@@ -136,7 +136,13 @@ func (c Config) validateSDR() []error {
 		if d.Role == "wideband" && strings.TrimSpace(d.Group) == "" {
 			// Group members are validated by validateSDRGroups, on their
 			// expanded (planned) form.
-			if err := validateWidebandDevice(i, d, c.SDR.SampleRate, c.Trunking.Systems); err != nil {
+			// The channel plan is checked against the window this device
+			// actually streams: its own sample_rate when set (#1411).
+			planRate := c.SDR.SampleRate
+			if d.SampleRate != 0 {
+				planRate = d.SampleRate
+			}
+			if err := validateWidebandDevice(i, d, planRate, c.Trunking.Systems); err != nil {
 				errs = append(errs, err)
 				continue
 			}
@@ -1184,8 +1190,11 @@ func validateWidebandDevice(idx int, d DeviceConfig, sampleRateHz uint32, system
 	default:
 		return fmt.Errorf("sdr.devices[%d]: tuner_strategy must be auto|ddc|polyphase, got %q", idx, d.TunerStrategy)
 	}
-	if len(d.Channels) == 0 && len(d.Conventional) == 0 && !member {
-		return fmt.Errorf("sdr.devices[%d]: role: wideband requires at least one channel (channels: or conventional:)", idx)
+	// A voice-only wideband device (voice_taps > 0, no channels) records the
+	// grants a separate control SDR decodes (#1411): its engine streams the
+	// dongle so the virtual voice taps have IQ, and decodes nothing itself.
+	if len(d.Channels) == 0 && len(d.Conventional) == 0 && !member && d.VoiceTaps == 0 {
+		return fmt.Errorf("sdr.devices[%d]: role: wideband requires at least one channel (channels: or conventional:), or voice_taps > 0 for a voice-only device beside a separate control SDR", idx)
 	}
 	rate := sampleRateHz
 	if rate == 0 {
@@ -1571,14 +1580,22 @@ func scale(v []int, k int) []int {
 }
 
 // validateDeviceSampleRate checks a per-device sample_rate override (issue
-// #1260). The conventional scanner is the one consumer that reads its SDR's
-// own rate end to end (scanner, LO offset, data decoders, the call's voice
-// chain), so the override is accepted only on a role: voice SDR that a
-// scanner.conventional channel names with `device:` — such an SDR is the
-// scanner's alone and never serves trunking grants. Anywhere else (control,
-// wideband, a shared voice SDR) dozens of readers still assume
-// sdr.sample_rate, and a silently mismatched rate decodes nothing, so it is
-// rejected rather than half-honoured.
+// #1260, extended to control and wideband SDRs by #1411). It is accepted only
+// where every reader of the device's IQ is built from the rate the pool
+// programmed on that device (PoolEntry.SampleRateHz):
+//   - a role: voice SDR that a scanner.conventional channel names with
+//     `device:` — the scanner's alone, never serving trunking grants;
+//   - an SDR pinned to a single-channel decoder (#1316);
+//   - a role: control SDR — the control-channel hunter and decoder, their
+//     DC-avoid offset, same-carrier voice taps and recorders all read it;
+//   - a standalone role: wideband SDR — its engine, channel plan, virtual
+//     voice and signalling taps and recorders all read it.
+//
+// Everywhere else it is rejected rather than half-honoured, because a
+// silently mismatched rate decodes nothing: a shared voice SDR (the voice pool
+// and composer assume sdr.sample_rate), role: auto (it may become a voice
+// SDR), and an sdr.groups member (the group planner tiles every member at
+// sdr.sample_rate).
 func validateDeviceSampleRate(i int, d DeviceConfig, c Config) error {
 	if d.SampleRate == 0 {
 		return nil
@@ -1600,8 +1617,17 @@ func validateDeviceSampleRate(i int, d DeviceConfig, c Config) error {
 	if d.Serial != "" && c.SingleChannelDecoderSerials()[d.Serial] {
 		return nil
 	}
+	switch d.Role {
+	case "control":
+		return nil
+	case "wideband":
+		if strings.TrimSpace(d.Group) != "" {
+			return fmt.Errorf("sdr.devices[%d]: sample_rate cannot be set on an sdr.groups member (group %q): the group planner tiles every member at sdr.sample_rate", i, d.Group)
+		}
+		return nil
+	}
 	if d.Role != "voice" {
-		return fmt.Errorf("sdr.devices[%d]: sample_rate is supported only on a role: voice SDR used by scanner.conventional channels (`device:`) or on an SDR pinned to a single-channel decoder (aprs/ais/dsc/adsb/paging/m17/mdc1200/fleetsync/lora channels naming serial %q); other roles share sdr.sample_rate", i, d.Serial)
+		return fmt.Errorf("sdr.devices[%d]: sample_rate is supported only on a role: control SDR, a role: wideband SDR, a role: voice SDR used by scanner.conventional channels (`device:`) or an SDR pinned to a single-channel decoder (aprs/ais/dsc/adsb/paging/m17/mdc1200/fleetsync/lora channels naming serial %q); role %q shares sdr.sample_rate", i, d.Serial, d.Role)
 	}
 	if d.Serial != "" {
 		for _, ch := range c.Scanner.Conventional {

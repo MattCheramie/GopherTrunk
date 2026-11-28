@@ -355,7 +355,10 @@ sdr:
       # sample_rate: 768000 # this SDR's own IQ rate instead of sdr.sample_rate
                            # (#1260), for a radio that cannot reach the shared
                            # rate, e.g. an AirspyHF (768000) beside
-                           # 2.4 MS/s RTL-SDRs. Only on a role: voice SDR that
+                           # 2.4 MS/s RTL-SDRs. Allowed on a role: control SDR,
+                           # a role: wideband SDR (#1411: e.g. a 2500000 control
+                           # SDR beside a 10000000 voice-only wideband one; not
+                           # on an sdr.groups member), a role: voice SDR that
                            # scanner.conventional channels name with device:, or
                            # on an SDR an aprs/ais/dsc/adsb/paging/m17/mdc1200/
                            # fleetsync/lora section pins (#1316: e.g. 240000 for

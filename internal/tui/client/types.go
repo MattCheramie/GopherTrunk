@@ -301,6 +301,7 @@ type SDRStatus struct {
 	TunerName    string `json:"tuner_name,omitempty"`
 	Role         string `json:"role"`
 	Attached     bool   `json:"attached"`
+	SampleRateHz uint32 `json:"sample_rate_hz,omitempty"`
 	GainTenthDB  int    `json:"gain_tenth_db"`
 	GainAuto     bool   `json:"gain_auto"`
 	PPM          int    `json:"ppm"`

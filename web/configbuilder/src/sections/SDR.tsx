@@ -412,9 +412,9 @@ function DeviceEditor(props: {
         value={d.BiasTee}
         onChange={(x) => onChange({ ...d, BiasTee: x })}
       />
-      {d.Role === "voice" ? (
+      {d.Role === "voice" || d.Role === "control" || (isWideband && !inGroup) ? (
         <NumberField
-          label="Own sample rate (Hz, scanner-only SDR; 0 = shared)"
+          label="Own sample rate (Hz; 0 = shared)"
           value={d.SampleRate ?? 0}
           onChange={(x) => onChange({ ...d, SampleRate: x })}
         />

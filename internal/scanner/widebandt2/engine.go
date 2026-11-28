@@ -350,6 +350,10 @@ func (e *Engine) Group() string { return e.group }
 // CenterFreqHz is the frequency the engine tunes its dongle to.
 func (e *Engine) CenterFreqHz() uint32 { return e.centerHz }
 
+// SampleRateHz is the IQ rate the engine's down-converter bank was built for:
+// the rate the dongle streams (its own sdr.devices[].sample_rate when set).
+func (e *Engine) SampleRateHz() uint32 { return e.sampleRate }
+
 // Suspend pauses decoding: the Run pump keeps draining the IQ stream (so the
 // SDR/broker never blocks) but processes nothing until Resume. Idempotent and
 // safe to call from any goroutine. Used while a hunt borrows this engine's SDR.

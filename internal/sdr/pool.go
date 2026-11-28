@@ -58,6 +58,11 @@ type PoolEntry struct {
 	Info   Info
 	Role   Role
 	Hint   Hint
+	// rateHz is the sample rate the pool programmed on Device at open /
+	// reacquire (its own Hint.SampleRateHz, else the pool's shared rate).
+	// Reported in the status snapshot so an operator can confirm each SDR's
+	// rate (#1411); zero for entries built outside OpenWith.
+	rateHz uint32
 }
 
 // Snapshot returns the wire-format status payload for this entry. Used
@@ -76,6 +81,7 @@ func (e *PoolEntry) Snapshot(attached bool) SDRStatus {
 		TunerName:    e.Info.TunerName,
 		Role:         e.Role.String(),
 		Attached:     attached,
+		SampleRateHz: e.rateHz,
 		PPM:          e.Hint.PPM,
 		BiasTee:      e.Hint.BiasTee,
 		Gains:        append([]int(nil), e.Info.Gains...),
@@ -391,7 +397,7 @@ func (p *Pool) OpenWith(opts PoolOpenOptions) error {
 		if hinted {
 			p.applyHintSettings(dev, d.info, hint)
 		}
-		entry := &PoolEntry{Driver: d.drv, Device: dev, Info: d.info, Role: role, Hint: hint}
+		entry := &PoolEntry{Driver: d.drv, Device: dev, Info: d.info, Role: role, Hint: hint, rateHz: devRate}
 		p.entries = append(p.entries, entry)
 		if hinted {
 			hintUsed[hi] = true
@@ -844,6 +850,7 @@ func (p *Pool) Reacquire(serial string, sampleRateHz uint32) (*PoolEntry, error)
 	p.mu.Lock()
 	entry.Device = dev
 	entry.Info = mergedInfo
+	entry.rateHz = rate
 	p.mu.Unlock()
 
 	p.publish(events.KindSDRAttached, entry.Snapshot(true))

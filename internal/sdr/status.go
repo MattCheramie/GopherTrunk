@@ -22,6 +22,9 @@ type SDRStatus struct {
 	TunerName    string `json:"tuner_name,omitempty"`
 	Role         string `json:"role"`
 	Attached     bool   `json:"attached"`
+	// SampleRateHz is the IQ rate the pool programmed on this device: its
+	// own sdr.devices[].sample_rate when set, else sdr.sample_rate (#1411).
+	SampleRateHz uint32 `json:"sample_rate_hz,omitempty"`
 
 	// Configured hint values applied at open time. PPM is in
 	// parts-per-million; GainTenthDB follows the SetGain convention

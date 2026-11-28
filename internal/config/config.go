@@ -1303,12 +1303,15 @@ type DeviceConfig struct {
 	// reach the shared rate, e.g. an AirspyHF (≤ 912 kS/s) beside 2.4 MS/s
 	// RTL-SDRs. Supported on a role: voice SDR that a
 	// scanner.conventional channel names with `device:` (the scanner then
-	// owns it outright) and on an SDR a single-channel decoder section
+	// owns it outright), on an SDR a single-channel decoder section
 	// (aprs / ais / dsc / adsb / paging / m17 / mdc1200 / fleetsync / lora)
 	// pins by serial (#1316: the decoder is built for the pool's rate for
-	// that device); every other consumer still assumes the shared rate, so
-	// config validation rejects it anywhere else, and alongside
-	// sdr.input_sample_rate.
+	// that device), on a role: control SDR and on a standalone role:
+	// wideband SDR (#1411: a narrow control SDR at 2.5 MS/s beside a 10 MS/s
+	// voice-only wideband SDR; every consumer of those devices is built from
+	// the device's own rate). A shared voice SDR, role: auto and an
+	// sdr.groups member still assume the shared rate, so config validation
+	// rejects it there, and alongside sdr.input_sample_rate.
 	SampleRate uint32 `yaml:"sample_rate"`
 
 	// NarrowbandFilter engages the HackRF Pro's switchable narrowband
