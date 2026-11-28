@@ -168,6 +168,32 @@ outright. The rate must be one the radio's firmware offers; otherwise the
 radio is not used, and the log names the rate it would have run at. (Issue
 #1260.)
 
+**A narrow control SDR beside a wide voice SDR.** `sample_rate` on an
+`sdr.devices` entry also works on a `role: control` SDR and on a `role:
+wideband` SDR (#1411). An Airspy Mini tops out at 6 MS/s, an R2 runs 10 MS/s,
+and a control channel decodes best at a moderate rate (see "Choosing a sample
+rate" below). So run the Mini as the control SDR at 2.5 MS/s and the R2 as a
+**voice-only** wideband SDR at 10 MS/s: `voice_taps` and no `channels:`, so it
+records the grants the Mini decodes anywhere in its 10 MHz window. Every
+reader of each radio's IQ is built from that radio's own rate, and
+`GET /api/v1/devices` reports it as `sample_rate_hz`. Not on an `sdr.groups`
+member (the group planner tiles every member at `sdr.sample_rate`), a shared
+voice SDR or `role: auto`, and not with `sdr.input_sample_rate`.
+
+```yaml
+sdr:
+  sample_rate: 2_400_000           # default for SDRs without their own rate
+  devices:
+    - serial: "MINI-SERIAL"
+      role: control
+      sample_rate: 2_500_000
+    - serial: "R2-SERIAL"
+      role: wideband
+      sample_rate: 10_000_000
+      center_freq_hz: 855_368_750  # every grant must fall within ±4.75 MHz
+      voice_taps: 3                # no channels: the Mini supplies the grants
+```
+
 The R2 / Mini driver pins the device to `INT16_IQ` sample mode at
 open-time and reads the firmware's advertised sample-rate table —
 `SetSampleRate` then picks the closest available rate, so a

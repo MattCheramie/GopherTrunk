@@ -1696,7 +1696,9 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 				}
 				// Build the down-converter from the rate the hardware
 				// actually delivers, not the requested one (issue #402).
-				effectiveRate := effectiveStreamRate(log, controlEntry.Device, controlEntry.Info.Serial, cfg.SDR.SampleRate)
+				// The control SDR may run at its own sample_rate (#1411).
+				effectiveRate := effectiveStreamRate(log, controlEntry.Device, controlEntry.Info.Serial,
+					controlEntry.SampleRateHz(cfg.SDR.SampleRate))
 				// DC-spike-avoidance LO offset (issue #402). The same value
 				// feeds the cchunt tuner wrapper (shifts the physical LO) and
 				// the ccdecoder DDC (mixes the channel back to baseband); the
@@ -1819,7 +1821,7 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 				// Reacquire re-requests the configured rate (and re-quantizes
 				// on the fresh handle); the decoder, by contrast, is built from
 				// the delivered effectiveRate above.
-				d.controlSampleRate = cfg.SDR.SampleRate
+				d.controlSampleRate = controlEntry.SampleRateHz(cfg.SDR.SampleRate)
 				dec, err := ccdecoder.New(d.ccDecoderOpts)
 				if err != nil {
 					return nil, fmt.Errorf("daemon: ccdecoder: %w", err)
@@ -1951,7 +1953,9 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 			// clock drifts on non-exact-divisor rates (issue #402). Query the
 			// raw entry.Device: the iqtap broker doesn't forward the optional
 			// ActualSampleRate() extension. Mirrors the CC decoder above.
-			effectiveRate := effectiveStreamRate(log, entry.Device, entry.Info.Serial, cfg.SDR.SampleRate)
+			// A wideband SDR may run at its own sample_rate (#1411).
+			effectiveRate := effectiveStreamRate(log, entry.Device, entry.Info.Serial,
+				entry.SampleRateHz(cfg.SDR.SampleRate))
 			// Per-channel + whole-capture IQ-power diagnostics (issue #749).
 			// Same typed-nil guard as the CC decoder above: a nil
 			// *metrics.Metrics wrapped in the interface still tests non-nil
@@ -1976,7 +1980,10 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 				// A group member may carry no channel (it is there for
 				// voice-grant coverage / the stitched spectrum view); its
 				// engine still owns the stream its broker fans out.
-				AllowNoChannels: devCfg.Group != "",
+				// A voice-only device (voice_taps, no channels, #1411)
+				// likewise: a separate control SDR decodes the grants
+				// and this engine only streams IQ to the voice taps.
+				AllowNoChannels: devCfg.Group != "" || devCfg.VoiceTaps > 0,
 				Group:           devCfg.Group,
 			})
 			if err != nil {
@@ -4488,7 +4495,11 @@ func (d *Daemon) runWidebandWithRetry(ctx context.Context, eng *widebandt2.Engin
 		// escalate-to-fatal path then restarts a clean process. Mirrors
 		// the ccdecoder reacquire above.
 		if d.pool != nil && serial != "" {
-			if newEntry, rerr := d.pool.Reacquire(serial, d.cfg.SDR.SampleRate); rerr != nil {
+			rate := d.cfg.SDR.SampleRate
+			if e := d.pool.FindBySerial(serial); e != nil {
+				rate = e.SampleRateHz(rate) // its own sample_rate (#1411) wins
+			}
+			if newEntry, rerr := d.pool.Reacquire(serial, rate); rerr != nil {
 				d.log.Warn("daemon: widebandt2: SDR reacquire failed; will retry",
 					"serial", serial, "err", rerr)
 			} else {
@@ -4752,7 +4763,8 @@ func (d *Daemon) buildVirtualVoiceTuners(cfg config.Config, log *slog.Logger) er
 		// non-exact-divisor rates (issue #402). Same fix as the wideband
 		// engine and CC decoder; query the raw device since the broker doesn't
 		// forward ActualSampleRate().
-		effectiveRate := effectiveStreamRate(log, entry.Device, entry.Info.Serial, cfg.SDR.SampleRate)
+		effectiveRate := effectiveStreamRate(log, entry.Device, entry.Info.Serial,
+			entry.SampleRateHz(cfg.SDR.SampleRate)) // its own sample_rate (#1411) wins
 		for i := 0; i < taps; i++ {
 			vt, err := wbvoice.New(wbvoice.Options{
 				Serial:           fmt.Sprintf("wb:%s:tap-%d", entry.Info.Serial, i),
@@ -4864,7 +4876,8 @@ func (d *Daemon) buildP25P2SignallingFollower(cfg config.Config, log *slog.Logge
 			log.Warn("daemon: wideband: high signalling_taps count; CPU scales ~linearly per tap (each is an independent DDC)",
 				"serial", devCfg.Serial, "signalling_taps", taps)
 		}
-		effectiveRate := effectiveStreamRate(log, entry.Device, entry.Info.Serial, cfg.SDR.SampleRate)
+		effectiveRate := effectiveStreamRate(log, entry.Device, entry.Info.Serial,
+			entry.SampleRateHz(cfg.SDR.SampleRate)) // its own sample_rate (#1411) wins
 		for i := 0; i < taps; i++ {
 			vt, err := wbvoice.New(wbvoice.Options{
 				Serial:           fmt.Sprintf("sig:%s:tap-%d", entry.Info.Serial, i),
@@ -5497,7 +5510,10 @@ func (d *Daemon) wrapBasebandRecorders(cfg config.Config, log *slog.Logger) {
 			continue
 		}
 		rec := baseband.NewRecordingDevice(e.Device, rc.Dir, rc.RecordFormat(), log)
-		_ = rec.SetSampleRate(rate)
+		// Re-programs the device through the recorder so it learns the
+		// rate: the device's own sample_rate when set (#1260, #1411), or
+		// the global one would silently replace it.
+		_ = rec.SetSampleRate(e.SampleRateHz(rate))
 		e.Device = rec
 		log.Info("baseband recording enabled", "serial", e.Info.Serial,
 			"dir", rc.Dir, "format", rc.RecordFormat())
