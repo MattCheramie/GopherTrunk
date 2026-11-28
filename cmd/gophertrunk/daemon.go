@@ -1985,6 +1985,11 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 				// and this engine only streams IQ to the voice taps.
 				AllowNoChannels: devCfg.Group != "" || devCfg.VoiceTaps > 0,
 				Group:           devCfg.Group,
+				// One retunable control tap walks the system's control
+				// channels instead of a tap per candidate (#1412).
+				ControlHunt:       devCfg.ControlHunt,
+				ControlHuntSystem: devCfg.ControlSystem,
+				ControlHuntDwell:  time.Duration(devCfg.ControlDwellMs) * time.Millisecond,
 			})
 			if err != nil {
 				return nil, fmt.Errorf("daemon: widebandt2 %q: %w", devCfg.Serial, err)
@@ -4661,6 +4666,25 @@ func cchuntSystems(systems []trunking.System, devices []config.DeviceConfig) []t
 				wb[ch.System] = make(map[uint32]bool)
 			}
 			wb[ch.System][ch.FrequencyHz] = true
+		}
+		// A control_hunt device (#1412) hosts every control channel of its
+		// system: its one tap walks them all.
+		if dev.ControlHunt {
+			name := dev.ControlSystem
+			if name == "" && len(systems) == 1 {
+				name = systems[0].Name
+			}
+			for _, sys := range systems {
+				if sys.Name != name {
+					continue
+				}
+				if wb[name] == nil {
+					wb[name] = make(map[uint32]bool)
+				}
+				for _, cc := range sys.ControlChannels {
+					wb[name][cc] = true
+				}
+			}
 		}
 	}
 	if len(wb) == 0 {

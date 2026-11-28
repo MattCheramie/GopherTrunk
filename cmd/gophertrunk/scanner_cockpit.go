@@ -559,7 +559,13 @@ func widebandSystemRow(ch widebandt2.ChannelHealth) api.SystemHuntStatusDTO {
 		SignalDbFS:     ch.SignalDbFS,
 		HasSignal:      ch.HasSignal,
 	}
+	row.AttemptIndex, row.TotalCandidates = ch.HuntIndex, ch.HuntTotal
 	switch {
+	case ch.Hunting:
+		// A wideband control hunt (#1412) walking its candidates: the same
+		// state the single-tuner hunter reports while it hunts.
+		row.State = string(cchunt.StateHunting)
+		row.AttemptedFreqHz = ch.FreqHz
 	case ch.Decoding:
 		row.State = widebandStateLocked
 		row.LockedFreqHz = ch.FreqHz

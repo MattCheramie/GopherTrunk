@@ -404,6 +404,21 @@ function DeviceEditor(props: {
             />
             <NumberField label="Voice taps" value={d.VoiceTaps ?? 0} onChange={(x) => onChange({ ...d, VoiceTaps: x })} />
             <NumberField label="Signalling taps (P25 P2 alias)" value={d.SignallingTaps ?? 0} onChange={(x) => onChange({ ...d, SignallingTaps: x })} />
+            {!inGroup ? (
+              <>
+                <BoolField
+                  label="Control hunt (one retunable control tap, P25)"
+                  value={d.ControlHunt ?? false}
+                  onChange={(x) => onChange({ ...d, ControlHunt: x })}
+                />
+                {d.ControlHunt ? (
+                  <>
+                    <TextField label="Control hunt system (blank = the only one)" value={d.ControlSystem ?? ""} onChange={(x) => onChange({ ...d, ControlSystem: x })} />
+                    <NumberField label="Control hunt dwell (ms; 0 = 5000)" value={d.ControlDwellMs ?? 0} onChange={(x) => onChange({ ...d, ControlDwellMs: x })} />
+                  </>
+                ) : null}
+              </>
+            ) : null}
           </>
         ) : null}
       </div>

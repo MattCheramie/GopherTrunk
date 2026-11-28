@@ -102,6 +102,34 @@ depends on the path:
   Other protocols do not count their failures, so their chip stays `decode: —`
   while the state reads `locked`. Hold, resume and retune do not apply to a
   wideband system: nothing hunts it.
+- **A P25 system whose control channel rotates, on one wideband SDR.** A
+  `channels:` entry is a tap that runs all the time, so following a site that
+  moves its control channel among eleven frequencies took eleven taps to listen
+  to one, and the CPU to match. `control_hunt: true` gives the system **one**
+  retunable control tap instead (#1412). It walks the system's
+  `control_channels` like a `role: control` SDR's hunter: it tries each for
+  `control_dwell_ms` (default 5000), parks on the first that decodes, and moves
+  on when the parked one goes 10 s without a decoded frame. The tap moves
+  digitally inside the IQ window and the SDR is never retuned, so the voice
+  taps keep recording through a rotation:
+
+  ```yaml
+  sdr:
+    devices:
+      - serial: "00000009"
+        role: wideband
+        sample_rate: 10_000_000
+        center_freq_hz: 855_368_750   # every candidate inside the IQ window
+        voice_taps: 3
+        control_hunt: true
+        # control_system: "Spotsylvania"  # needed with more than one system
+  ```
+
+  Leave the system out of `channels:` (the hunt owns its control channels), and
+  use `tuner_strategy` `auto` or `ddc`. P25 Phase 1 and Phase 2 only. While it
+  walks, `GET /api/v1/scanner` reports the system as `hunting` with
+  `attempted_freq_hz`, `attempt_index` and `total_candidates`, as for a hunted
+  system; once it parks, `locked`.
 - **Many conventional channels on one wideband SDR, all at once.** List them
   under the device's `conventional:` key (the same fields as a
   `scanner.conventional` channel, and every scan-list mode: `fm`, `nfm`, `am`,

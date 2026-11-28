@@ -95,6 +95,10 @@ export interface DeviceConfig {
   TunerStrategy?: string;
   VoiceTaps?: number;
   SignallingTaps?: number;
+  // One retunable control tap walking a P25 system's control channels (#1412).
+  ControlHunt?: boolean;
+  ControlSystem?: string;
+  ControlDwellMs?: number;
   // Member of the named sdr.groups entry: the group supplies channels, taps
   // and strategy and plans CenterFreqHz unless it is set (a pin).
   Group?: string;

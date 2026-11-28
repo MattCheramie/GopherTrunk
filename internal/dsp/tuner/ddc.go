@@ -1,6 +1,7 @@
 package tuner
 
 import (
+	"fmt"
 	"math"
 
 	"github.com/MattCheramie/GopherTrunk/internal/dsp"
@@ -236,6 +237,27 @@ func (b *DDCBank) AddTapAtRate(offsetHz, outRateHz float64, sink SinkFunc) (actu
 	return actual, nil
 }
 
+// RetuneTap moves tap index (in AddTap order) to a new offset, keeping its
+// output rate and sink. Its NCO restarts at the new offset and its resampler
+// history is cleared, so no sample of the old carrier reaches the sink after
+// the retune; every other tap is untouched. The wideband engine's control
+// hunt (#1412) uses it to walk one control tap across a system's candidate
+// control channels. Not safe concurrently with Process: call it between
+// Process calls, on the goroutine that drives the bank.
+func (b *DDCBank) RetuneTap(index int, offsetHz float64) error {
+	if index < 0 || index >= len(b.taps) {
+		return fmt.Errorf("tuner: RetuneTap: no tap %d (bank has %d)", index, len(b.taps))
+	}
+	if !b.offsetInBand(offsetHz) {
+		return ErrOffsetOutOfBand
+	}
+	t := b.taps[index]
+	t.offsetHz = offsetHz
+	t.nco = newNCO(offsetHz, b.redRateHz)
+	t.resampler.Reset()
+	return nil
+}
+
 // offsetInBand tests the offset against the usable band AFTER the shared
 // decimation cascade. A tap beyond the reduced Nyquist would alias once the
 // cascade narrows the band, so it is rejected here rather than silently
@@ -245,6 +267,9 @@ func (b *DDCBank) offsetInBand(offsetHz float64) bool {
 	half := b.redRateHz * (0.5 - b.guardFrac)
 	return offsetHz >= -half && offsetHz <= half
 }
+
+// TapCount is the number of taps added to the bank.
+func (b *DDCBank) TapCount() int { return len(b.taps) }
 
 // OffsetInBand reports whether AddTap would accept a tap at offsetHz, so a
 // caller can validate its plan before it builds the taps.
