@@ -84,7 +84,6 @@ func (l *ccEventLog) watch(bus *events.Bus) func() {
 	return func() { sub.Close(); <-done }
 }
 
-
 // TestControlHuntFollowsARotatingControlChannel is #1412 on real air: ONE
 // retunable control tap walks a system's candidates and follows the live
 // control channel when it moves.
