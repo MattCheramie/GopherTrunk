@@ -7,6 +7,8 @@ for tagged releases.
 
 ## [Unreleased]
 
+## [v1.4.6] — 2026-11-29
+
 ### Fixed
 - **A Motorola Type II analog call now ends when the control channel says
   it has** (#1408). On a busy SmartNet / SmartZone system a call stayed
