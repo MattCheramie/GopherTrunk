@@ -37,12 +37,14 @@ func (s *syncBuf) String() string {
 // a serial collision, and the network entries refuse role: wideband, so there
 // was no way to say "this remote radio, this centre, these voice taps". It
 // must also be ONE radio: one pool hint, no "configured SDR not present"
-// warning for a second, and the plan entry must not turn sdr.devices into a
-// USB allowlist (an unlisted local dongle still opens, as it would with no
-// sdr.devices at all).
+// warning for a second. A populated sdr.devices list is the operator's USB
+// allowlist (#264) whether its entries are local hints or plans: an unlisted
+// local dongle stays closed, while a network SDR named only in its own section
+// (no plan) still opens, as network sources always have.
 func TestNetworkSDRPlannedByDevicesEntry(t *testing.T) {
 	wbSrv := newFakeRTLTCP(t, 0)
 	ccSrv := newFakeRTLTCP(t, 0)
+	plainSrv := newFakeRTLTCP(t, 0)
 	sdr.Register(&fakeWidebandDriver{dev: newStreamingFake("usb-unlisted-1404")})
 
 	cfg := config.Default()
@@ -50,6 +52,7 @@ func TestNetworkSDRPlannedByDevicesEntry(t *testing.T) {
 	cfg.SDR.RTLTCP = []config.RTLTCPConfig{
 		{Addr: wbSrv.ln.Addr().String(), Serial: "net-wb", Gain: "300"},
 		{Addr: ccSrv.ln.Addr().String(), Serial: "net-cc"},
+		{Addr: plainSrv.ln.Addr().String(), Serial: "net-plain"},
 	}
 	cfg.SDR.Devices = []config.DeviceConfig{
 		// The plan for net-wb. A trailing space and a different case still
@@ -98,8 +101,11 @@ func TestNetworkSDRPlannedByDevicesEntry(t *testing.T) {
 		t.Error("dc_avoid on the plan of a network control SDR applied no LO offset")
 	}
 
-	if d.pool.FindBySerial("usb-unlisted-1404") == nil {
-		t.Error("an unlisted local SDR was not opened: the plan entries turned on the strict USB allowlist")
+	if d.pool.FindBySerial("usb-unlisted-1404") != nil {
+		t.Error("an unlisted local SDR opened: a plan-only sdr.devices list must keep the USB allowlist on (#1404 follow-up)")
+	}
+	if d.pool.FindBySerial("net-plain") == nil {
+		t.Error("a network SDR with no plan entry did not open under the USB allowlist")
 	}
 	if strings.Contains(logs.String(), "configured SDR not present") {
 		t.Errorf("spurious missing-SDR warning for a planned radio:\n%s", logs.String())

@@ -7,6 +7,16 @@ for tagged releases.
 
 ## [Unreleased]
 
+### Fixed
+- **An `sdr.devices` list that holds only the plan of a network SDR no
+  longer opens every local SDR** (#1404, regression in v1.4.6). The pool's
+  "only the devices I listed" mode counted local USB hints only, so a config
+  naming just a LimeSDR plan also opened an attached Airspy as a control SDR
+  and tried to set every RTL-SDR to `sdr.sample_rate` (`set sample rate
+  failed`). Any `sdr.devices` entry, plan or local, now keeps unlisted local
+  SDRs closed, as v1.4.5 did. Network SDRs named in their own section still
+  open whether or not they have a plan.
+
 ## [v1.4.6] — 2026-11-29
 
 ### Fixed

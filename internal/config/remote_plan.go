@@ -75,8 +75,9 @@ func (c Config) RemoteSources() []RemoteSource {
 // signalling_taps, tuner_strategy, control_hunt, group, sample_rate,
 // dc_avoid, iq_correct, iq_invert, autotune — while the network entry keeps
 // how to reach it (addr, driver, format, antennas, …). The two are one radio:
-// the pool gets one hint for it, and the plan entry does not make the pool
-// treat sdr.devices as a USB allowlist.
+// the pool gets one hint for it. Like any sdr.devices entry it keeps the
+// pool's USB allowlist on, so a plan-only list leaves unlisted local SDRs
+// closed.
 func (c Config) RemotePlan(d DeviceConfig) (RemoteSource, bool) {
 	key := SerialKey(d.Serial)
 	if key == "" {
@@ -88,19 +89,6 @@ func (c Config) RemotePlan(d DeviceConfig) (RemoteSource, bool) {
 		}
 	}
 	return RemoteSource{}, false
-}
-
-// LocalDeviceCount is the number of sdr.devices entries that hint a local
-// SDR, i.e. not the plan of a network source. The pool's strict USB
-// allowlist is on only when this is non-zero.
-func (c Config) LocalDeviceCount() int {
-	n := 0
-	for _, d := range c.SDR.Devices {
-		if _, plan := c.RemotePlan(d); !plan {
-			n++
-		}
-	}
-	return n
 }
 
 // validateRemotePlan checks an sdr.devices entry that plans network source r.

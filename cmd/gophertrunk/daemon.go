@@ -1479,9 +1479,12 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 			// that are physically connected but not named are left
 			// alone — they may belong to another process on the
 			// host (issue #264).
-			// An entry that plans a network SDR (#1404) is not a USB hint,
-			// so it does not turn the allowlist on.
-			Strict: cfg.LocalDeviceCount() > 0,
+			// Every entry counts, including the plan of a network SDR
+			// (#1404): listing devices is the signal that only the radios
+			// named may be touched. Network sources are hinted by their own
+			// sections, so they still open. Counting only local hints made
+			// a plan-only list open every local dongle at sdr.sample_rate.
+			Strict: len(cfg.SDR.Devices) > 0,
 		}); err != nil {
 			log.Warn("daemon: SDR pool open failed", "err", err)
 			d.addWarning(fmt.Sprintf(

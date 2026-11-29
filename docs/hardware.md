@@ -823,8 +823,10 @@ Or the minimum fix for a zero-IF control channel on a network radio:
 The two entries are one radio. Put `role` on the plan only, and set `gain` /
 `ppm` on either entry (the plan's wins if it sets one; set both only if they
 agree). USB-only keys (`blog_v4`, `narrowband_filter`, `fpga_dc_block`) are
-refused on a plan. A plan does not make `sdr.devices` an allowlist for local
-USB SDRs. Serials are matched the way the pool matches them (case and
+refused on a plan. Like any `sdr.devices` entry, a plan makes the list an
+allowlist for local USB SDRs: an attached dongle that no entry names is left
+closed (it may belong to another program). Network SDRs in their own sections
+open either way. Serials are matched the way the pool matches them (case and
 surrounding spaces ignored), so two entries that would bind the same radio
 cannot pass as different ones.
 

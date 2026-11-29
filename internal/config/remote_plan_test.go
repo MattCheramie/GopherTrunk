@@ -28,9 +28,6 @@ func TestRemotePlanLimeWideband(t *testing.T) {
 	if !ok || r.Path != "sdr.soapy_remote[0]" {
 		t.Errorf("RemotePlan = %+v, %v; want sdr.soapy_remote[0]", r, ok)
 	}
-	if n := c.LocalDeviceCount(); n != 0 {
-		t.Errorf("LocalDeviceCount = %d, want 0: a plan is not a USB hint", n)
-	}
 	// A control plan with dc_avoid — the issue's minimum fix.
 	c.SDR.Devices = []DeviceConfig{{Serial: "lime-mini", Role: "control", DCAvoid: true}}
 	if err := c.Validate(); err != nil {
