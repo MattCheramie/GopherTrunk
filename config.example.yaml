@@ -783,6 +783,12 @@ sdr:
   # Plaintext like rtl_tcp — keep it on trusted networks or behind a
   # tunnel.
   #
+  # A network entry here (or under rtl_tcp / iio / ka9q_radio / sidecar)
+  # says how to reach a radio. To give it role: wideband (channels,
+  # voice_taps, control_hunt), dc_avoid, iq_correct, a group or its own
+  # sample_rate, add an sdr.devices entry with the SAME serial: that
+  # entry is the radio's plan (#1404). Put role on the plan only.
+  #
   # soapy_remote:
   #   - addr: "192.168.1.60:55132"  # bare host gets :55132 appended
   #     driver: "uhd"               # SoapySDR device key: uhd | lime |

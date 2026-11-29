@@ -1177,7 +1177,25 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 		d.pool = sdr.NewPool(log)
 		d.pool.SetBus(d.bus)
 		var hints []sdr.Hint
+		// An sdr.devices entry may be the PLAN of a network source (#1404):
+		// the radio gets ONE pool hint, built here from the plan, taking gain
+		// / ppm / bias_tee from the network entry when the plan leaves them
+		// unset; the network block below then adds no hint of its own.
+		planned := make(map[string]bool)
 		for _, dev := range cfg.SDR.Devices {
+			remote, isPlan := cfg.RemotePlan(dev)
+			if isPlan {
+				planned[config.SerialKey(dev.Serial)] = true
+				if dev.Gain == "" {
+					dev.Gain = remote.Gain
+				}
+				if dev.PPM == 0 {
+					dev.PPM = remote.PPM
+				}
+				dev.BiasTee = dev.BiasTee || remote.BiasTee
+				log.Info("daemon: sdr.devices entry is the plan for a network SDR",
+					"serial", dev.Serial, "source", remote.Path, "role", dev.Role)
+			}
 			h := sdr.Hint{
 				Serial:           dev.Serial,
 				Role:             sdr.ParseRole(dev.Role),
@@ -1246,7 +1264,7 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 					Role:           r.Role,
 					ConnectTimeout: time.Duration(r.ConnectTimeoutMs) * time.Millisecond,
 				})
-				if r.Serial != "" {
+				if r.Serial != "" && !planned[config.SerialKey(r.Serial)] {
 					h := sdr.Hint{
 						Serial:  r.Serial,
 						Role:    sdr.ParseRole(r.Role),
@@ -1311,7 +1329,7 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 					DiversityCaptureFormat:  s.DiversityCaptureFormat,
 					VerboseDebug:            s.VerboseDebug,
 				})
-				if s.Serial != "" {
+				if s.Serial != "" && !planned[config.SerialKey(s.Serial)] {
 					h := sdr.Hint{
 						Serial:  s.Serial,
 						Role:    sdr.ParseRole(s.Role),
@@ -1360,7 +1378,7 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 					Channels:       k.Channels,
 					ConnectTimeout: time.Duration(k.ConnectTimeoutMs) * time.Millisecond,
 				})
-				if k.Serial != "" {
+				if k.Serial != "" && !planned[config.SerialKey(k.Serial)] {
 					hints = append(hints, sdr.Hint{
 						Serial: k.Serial,
 						Role:   sdr.ParseRole(k.Role),
@@ -1391,7 +1409,7 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 					RFPort:         b.RFPort,
 					ConnectTimeout: time.Duration(b.ConnectTimeoutMs) * time.Millisecond,
 				})
-				if b.Serial != "" {
+				if b.Serial != "" && !planned[config.SerialKey(b.Serial)] {
 					h := sdr.Hint{Serial: b.Serial, Role: sdr.ParseRole(b.Role)}
 					gain, ok := parseGain(b.Gain)
 					if !ok {
@@ -1428,7 +1446,7 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 					Role:           sc.Role,
 					ConnectTimeout: time.Duration(sc.ConnectTimeoutMs) * time.Millisecond,
 				})
-				if sc.Serial != "" {
+				if sc.Serial != "" && !planned[config.SerialKey(sc.Serial)] {
 					h := sdr.Hint{Serial: sc.Serial, Role: sdr.ParseRole(sc.Role)}
 					if sc.Gain != "" {
 						gain, ok := parseGain(sc.Gain)
@@ -1461,7 +1479,9 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 			// that are physically connected but not named are left
 			// alone — they may belong to another process on the
 			// host (issue #264).
-			Strict: len(cfg.SDR.Devices) > 0,
+			// An entry that plans a network SDR (#1404) is not a USB hint,
+			// so it does not turn the allowlist on.
+			Strict: cfg.LocalDeviceCount() > 0,
 		}); err != nil {
 			log.Warn("daemon: SDR pool open failed", "err", err)
 			d.addWarning(fmt.Sprintf(
@@ -1686,7 +1706,7 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 				dcAvoid := false
 				dcAvoidOffsetHz := 0
 				for _, dev := range cfg.SDR.Devices {
-					if dev.Serial == controlEntry.Info.Serial {
+					if config.SerialKey(dev.Serial) == config.SerialKey(controlEntry.Info.Serial) {
 						iqCorrect = dev.IQCorrect
 						iqInvert = dev.IQInvert
 						dcAvoid = dev.DCAvoid

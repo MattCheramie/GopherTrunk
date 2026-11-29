@@ -122,7 +122,10 @@ func (c Config) validateSDR() []error {
 			errs = append(errs, errors.New("sdr.input_sample_rate must be <= 20 MHz"))
 		}
 	}
-	seenSerials := make(map[string]int, len(c.SDR.Devices))
+	// Serials are compared as the pool binds them (SerialKey: trimmed,
+	// case-folded), so a trailing space cannot slip a collision past
+	// validation (#1404). seenSerials maps a key to the entry that took it.
+	seenSerials := make(map[string]string, len(c.SDR.Devices))
 	for i, d := range c.SDR.Devices {
 		switch d.Role {
 		case "", "control", "voice", "auto", "wideband", "dedicated":
@@ -171,15 +174,36 @@ func (c Config) validateSDR() []error {
 		if d.Serial == "" {
 			continue
 		}
-		if prev, dup := seenSerials[d.Serial]; dup {
+		if prev, dup := seenSerials[SerialKey(d.Serial)]; dup {
 			errs = append(errs, fmt.Errorf(
-				"sdr.devices[%d]: duplicate serial %q (also at sdr.devices[%d]) — "+
+				"sdr.devices[%d]: duplicate serial %q (also at %s) — "+
 					"one physical SDR cannot serve multiple roles; P25 trunking needs "+
 					"separate dongles for control and voice",
 				i, d.Serial, prev))
 			continue
 		}
-		seenSerials[d.Serial] = i
+		seenSerials[SerialKey(d.Serial)] = fmt.Sprintf("sdr.devices[%d]", i)
+		// An sdr.devices entry may be the plan of a network source (#1404).
+		if r, plan := c.RemotePlan(d); plan {
+			if err := validateRemotePlan(i, d, r); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	// claimRemote registers a network source's serial. Sharing one with an
+	// sdr.devices entry is that entry being the source's plan (checked
+	// above); sharing one with another network source is a collision.
+	// Network sources are checked against each other in their own map, so
+	// two of them sharing a serial collide even when an sdr.devices entry
+	// claimed it first.
+	seenRemote := make(map[string]string)
+	claimRemote := func(path, serial string) error {
+		key := SerialKey(serial)
+		if prev, dup := seenRemote[key]; dup {
+			return fmt.Errorf("%s: serial %q collides with %s", path, serial, prev)
+		}
+		seenRemote[key] = path
+		return nil
 	}
 	errs = append(errs, c.validateSDRGroups()...)
 	// Validate rtl_tcp endpoints. Addr is required; role must match
@@ -193,13 +217,9 @@ func (c Config) validateSDR() []error {
 		if r.Serial == "" {
 			continue
 		}
-		if prev, dup := seenSerials[r.Serial]; dup {
-			errs = append(errs, fmt.Errorf(
-				"sdr.rtl_tcp[%d]: serial %q collides with sdr.devices[%d]",
-				i, r.Serial, prev))
-			continue
+		if err := claimRemote(fmt.Sprintf("sdr.rtl_tcp[%d]", i), r.Serial); err != nil {
+			errs = append(errs, err)
 		}
-		seenSerials[r.Serial] = i
 	}
 	// Validate SoapySDRServer endpoints. Same rules as rtl_tcp, plus the
 	// stream protocol and sample format must be ones the driver supports.
@@ -211,13 +231,9 @@ func (c Config) validateSDR() []error {
 		if s.Serial == "" {
 			continue
 		}
-		if prev, dup := seenSerials[s.Serial]; dup {
-			errs = append(errs, fmt.Errorf(
-				"sdr.soapy_remote[%d]: serial %q collides with sdr.devices[%d]",
-				i, s.Serial, prev))
-			continue
+		if err := claimRemote(fmt.Sprintf("sdr.soapy_remote[%d]", i), s.Serial); err != nil {
+			errs = append(errs, err)
 		}
-		seenSerials[s.Serial] = i
 	}
 	// Validate ka9q-radio channels. Addr + SSRC are required; role, encoding
 	// and serial collisions follow the same rules as the blocks above.
@@ -229,32 +245,24 @@ func (c Config) validateSDR() []error {
 		if k.Serial == "" {
 			continue
 		}
-		if prev, dup := seenSerials[k.Serial]; dup {
-			errs = append(errs, fmt.Errorf(
-				"sdr.ka9q_radio[%d]: serial %q collides with sdr.devices[%d]",
-				i, k.Serial, prev))
-			continue
+		if err := claimRemote(fmt.Sprintf("sdr.ka9q_radio[%d]", i), k.Serial); err != nil {
+			errs = append(errs, err)
 		}
-		seenSerials[k.Serial] = i
 	}
 	// Validate iiod (Pluto) boards. Addr is required, the decode rate has
 	// to fit the AD9361 without a FIR, and serials follow the same
 	// collision rule as every other source.
 	for i, b := range c.SDR.IIO {
-		if err := validateIIOFields(i, b, c.SDR.SampleRate); err != nil {
+		if err := validateIIOFields(i, b, c.planSampleRate(b.Serial)); err != nil {
 			errs = append(errs, err)
 			continue
 		}
 		if b.Serial == "" {
 			continue
 		}
-		if prev, dup := seenSerials[b.Serial]; dup {
-			errs = append(errs, fmt.Errorf(
-				"sdr.iio[%d]: serial %q collides with sdr.devices[%d]",
-				i, b.Serial, prev))
-			continue
+		if err := claimRemote(fmt.Sprintf("sdr.iio[%d]", i), b.Serial); err != nil {
+			errs = append(errs, err)
 		}
-		seenSerials[b.Serial] = i
 	}
 	// Validate sidecar endpoints. Same serial-collision rule; the transport
 	// and format must be ones the driver implements, and the sample rate is
@@ -267,13 +275,9 @@ func (c Config) validateSDR() []error {
 		if sc.Serial == "" {
 			continue
 		}
-		if prev, dup := seenSerials[sc.Serial]; dup {
-			errs = append(errs, fmt.Errorf(
-				"sdr.sidecar[%d]: serial %q collides with sdr.devices[%d]",
-				i, sc.Serial, prev))
-			continue
+		if err := claimRemote(fmt.Sprintf("sdr.sidecar[%d]", i), sc.Serial); err != nil {
+			errs = append(errs, err)
 		}
-		seenSerials[sc.Serial] = i
 	}
 	return errs
 }
@@ -332,7 +336,7 @@ func validateKa9qFields(i int, k Ka9qRadioConfig) error {
 	switch k.Role {
 	case "", "control", "voice", "auto", "dedicated":
 	default:
-		return fmt.Errorf("sdr.ka9q_radio[%d]: role must be control|voice|auto|dedicated", i)
+		return fmt.Errorf("sdr.ka9q_radio[%d]: role must be control|voice|auto|dedicated (for role: wideband, add an sdr.devices entry with the same serial and put the role, center_freq_hz, channels and voice_taps there)", i)
 	}
 	switch k.Encoding {
 	case "", "s16be", "s16le", "f32le", "f32be":
@@ -357,7 +361,7 @@ func validateIIOFields(i int, b IIOConfig, sampleRate uint32) error {
 	switch b.Role {
 	case "", "control", "voice", "auto", "dedicated":
 	default:
-		return fmt.Errorf("sdr.iio[%d]: role must be control|voice|auto|dedicated", i)
+		return fmt.Errorf("sdr.iio[%d]: role must be control|voice|auto|dedicated (for role: wideband, add an sdr.devices entry with the same serial and put the role, center_freq_hz, channels and voice_taps there)", i)
 	}
 	if sampleRate != 0 && sampleRate < iioMinSampleRate {
 		return fmt.Errorf("sdr.iio[%d]: sdr.sample_rate %d is below the AD9361's %d Hz floor without a FIR filter", i, sampleRate, iioMinSampleRate)
@@ -378,7 +382,7 @@ func validateRTLTCPFields(i int, r RTLTCPConfig) error {
 	switch r.Role {
 	case "", "control", "voice", "auto", "dedicated":
 	default:
-		return fmt.Errorf("sdr.rtl_tcp[%d]: role must be control|voice|auto|dedicated", i)
+		return fmt.Errorf("sdr.rtl_tcp[%d]: role must be control|voice|auto|dedicated (for role: wideband, add an sdr.devices entry with the same serial and put the role, center_freq_hz, channels and voice_taps there)", i)
 	}
 	return nil
 }
@@ -390,7 +394,7 @@ func validateSoapyFields(i int, s SoapyRemoteConfig) error {
 	switch s.Role {
 	case "", "control", "voice", "auto", "dedicated":
 	default:
-		return fmt.Errorf("sdr.soapy_remote[%d]: role must be control|voice|auto|dedicated", i)
+		return fmt.Errorf("sdr.soapy_remote[%d]: role must be control|voice|auto|dedicated (for role: wideband, add an sdr.devices entry with the same serial and put the role, center_freq_hz, channels and voice_taps there)", i)
 	}
 	switch s.Format {
 	case "", "CS16", "cs16", "CF32", "cf32":
@@ -1724,4 +1728,17 @@ func validateControlHunt(idx int, d DeviceConfig, usableHalfBand float64, rate u
 		}
 	}
 	return nil
+}
+
+// planSampleRate is the rate a network source runs at: its sdr.devices plan's
+// own sample_rate when it has one (#1404), else sdr.sample_rate.
+func (c Config) planSampleRate(serial string) uint32 {
+	if key := SerialKey(serial); key != "" {
+		for _, d := range c.SDR.Devices {
+			if SerialKey(d.Serial) == key && d.SampleRate != 0 {
+				return d.SampleRate
+			}
+		}
+	}
+	return c.SDR.SampleRate
 }

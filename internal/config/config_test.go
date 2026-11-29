@@ -432,10 +432,17 @@ func TestValidate(t *testing.T) {
 		{"sidecar bad format rejected", Config{SDR: SDRConfig{Sidecar: []SidecarConfig{{DataAddr: "h:1", Format: "u8", SampleRateHz: 1}}}}, true},
 		{"sidecar bad role rejected", Config{SDR: SDRConfig{Sidecar: []SidecarConfig{{DataAddr: "h:1", Role: "listener", SampleRateHz: 1}}}}, true},
 		{"sidecar inverted freq range rejected", Config{SDR: SDRConfig{Sidecar: []SidecarConfig{{DataAddr: "h:1", SampleRateHz: 1, FreqMinHz: 900_000_000, FreqMaxHz: 100_000_000}}}}, true},
-		{"sidecar serial collides with devices", Config{SDR: SDRConfig{
-			Devices: []DeviceConfig{{Serial: "dup"}},
+		// A network source sharing a serial with another network source
+		// collides; sharing it with an sdr.devices entry makes that entry
+		// the source's plan (#1404, remote_plan_test.go).
+		{"sidecar serial collides with rtl_tcp", Config{SDR: SDRConfig{
+			RTLTCP:  []RTLTCPConfig{{Addr: "h:2", Serial: "dup"}},
 			Sidecar: []SidecarConfig{{DataAddr: "h:1", SampleRateHz: 1, Serial: "dup"}},
 		}}, true},
+		{"sidecar planned by sdr.devices", Config{SDR: SDRConfig{
+			Devices: []DeviceConfig{{Serial: "dup"}},
+			Sidecar: []SidecarConfig{{DataAddr: "h:1", SampleRateHz: 1, Serial: "dup"}},
+		}}, false},
 		// soapy_remote args: SoapySDR make() kwargs as "k=v,k=v" (issue #542).
 		{"soapy args ok", Config{SDR: SDRConfig{SoapyRemote: []SoapyRemoteConfig{{Addr: "h:1", Args: "rx_subdev_spec=A:0"}}}}, false},
 		// antenna= in args reaches make() only and never sets the per-RX-channel
@@ -521,8 +528,9 @@ func TestValidate(t *testing.T) {
 		{"iio bad role", Config{SDR: SDRConfig{IIO: []IIOConfig{{Addr: "192.168.2.1", Role: "wideband-ish"}}}}, true},
 		{"iio rate below AD9361 floor", Config{SDR: SDRConfig{SampleRate: 250_000, IIO: []IIOConfig{{Addr: "192.168.2.1"}}}}, true},
 		{"iio bad bandwidth", Config{SDR: SDRConfig{IIO: []IIOConfig{{Addr: "192.168.2.1", RFBandwidthHz: 100_000}}}}, true},
-		{"iio serial collides", Config{SDR: SDRConfig{Devices: []DeviceConfig{{Serial: "x"}}, IIO: []IIOConfig{{Addr: "192.168.2.1", Serial: "x"}}}}, true},
-		{"ka9q serial collides", Config{SDR: SDRConfig{Devices: []DeviceConfig{{Serial: "x"}}, Ka9qRadio: []Ka9qRadioConfig{{Addr: "hf.local", SSRC: 1, Serial: "x"}}}}, true},
+		{"iio serial collides", Config{SDR: SDRConfig{RTLTCP: []RTLTCPConfig{{Addr: "h:2", Serial: "x"}}, IIO: []IIOConfig{{Addr: "192.168.2.1", Serial: "x"}}}}, true},
+		{"ka9q serial collides", Config{SDR: SDRConfig{RTLTCP: []RTLTCPConfig{{Addr: "h:2", Serial: "x"}}, Ka9qRadio: []Ka9qRadioConfig{{Addr: "hf.local", SSRC: 1, Serial: "x"}}}}, true},
+		{"iio planned by sdr.devices", Config{SDR: SDRConfig{Devices: []DeviceConfig{{Serial: "x"}}, IIO: []IIOConfig{{Addr: "192.168.2.1", Serial: "x"}}}}, false},
 		// baseband.auto_record: event-triggered raw-IQ capture.
 		{"auto_record disabled ignores fields", Config{Baseband: BasebandConfig{AutoRecord: BasebandAutoRecordConfig{Format: "bogus"}}}, false},
 		{"auto_record concurrent ok", Config{Baseband: BasebandConfig{AutoRecord: BasebandAutoRecordConfig{Enabled: true, Dir: "iq", Seconds: 8, OnConcurrentCalls: 2}}}, false},
