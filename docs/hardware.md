@@ -784,6 +784,50 @@ Each entry becomes a pool device alongside any local USB dongles and
 `rtl_tcp` endpoints, roled through the same hint matcher, with the same
 broker / fan-out path.
 
+#### Wideband, DC-avoid and the rest of `sdr.devices` on a network SDR
+
+A network entry (`sdr.soapy_remote`, `sdr.rtl_tcp`, `sdr.iio`,
+`sdr.ka9q_radio`, `sdr.sidecar`) says how to reach a radio. What the radio
+*does* is said by an `sdr.devices` entry with the **same serial**, which then
+becomes that radio's plan (#1404). The plan takes everything `sdr.devices`
+supports: `role: wideband` with `center_freq_hz`, `channels:`,
+`conventional:`, `voice_taps`, `tuner_strategy` and `control_hunt`; an
+`sdr.groups` membership; `sample_rate`; and `dc_avoid`, `iq_correct` and
+`iq_invert` on a control SDR. A LimeSDR Mini covering a P25 site's
+2.35 MHz with two voice taps:
+
+```yaml
+sdr:
+  sample_rate: 3_200_000
+  soapy_remote:
+    - addr: "127.0.0.1:55132"
+      driver: "lime"
+      serial: "lime-mini"
+      format: "CS16"
+      gain: "450"
+      antenna: ["LNAW"]
+  devices:
+    - serial: "lime-mini"           # the same radio: this is its plan
+      role: wideband
+      center_freq_hz: 770_781_250
+      voice_taps: 2
+      tuner_strategy: ddc
+      channels:
+        - { frequency_hz: 769_606_250, system: "King George County" }
+        - { frequency_hz: 770_806_250, system: "King George County" }
+```
+
+Or the minimum fix for a zero-IF control channel on a network radio:
+`{ serial: "lime-mini", role: control, dc_avoid: true }` under `devices:`.
+
+The two entries are one radio. Put `role` on the plan only, and set `gain` /
+`ppm` on either entry (the plan's wins if it sets one; set both only if they
+agree). USB-only keys (`blog_v4`, `narrowband_filter`, `fpga_dc_block`) are
+refused on a plan. A plan does not make `sdr.devices` an allowlist for local
+USB SDRs. Serials are matched the way the pool matches them (case and
+surrounding spaces ignored), so two entries that would bind the same radio
+cannot pass as different ones.
+
 ### USRP B210 (UHD) — local setup
 
 There is no native/local UHD backend — USRP support goes through the
