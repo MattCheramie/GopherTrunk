@@ -57,6 +57,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -269,6 +270,21 @@ type Options struct {
 	// ("" for a standalone wideband dongle). Reporting only.
 	Group string
 
+	// ControlHunt gives one system ONE retunable control tap that walks
+	// its control_channels (#1412), instead of a fixed tap per candidate:
+	// the tap dwells ControlHuntDwell on each candidate, parks on the first
+	// that decodes, and moves on when the parked one stops decoding for
+	// ControlHuntLossTimeout. Needs the DDC strategy (forced), a P25 Phase 1
+	// / Phase 2 system, every candidate inside the IQ window, and no fixed
+	// channel for the same system.
+	ControlHunt bool
+	// ControlHuntSystem names the hunted system; "" picks the only one.
+	ControlHuntSystem string
+	// ControlHuntDwell / ControlHuntLossTimeout default to 5 s / 10 s,
+	// measured in signal time.
+	ControlHuntDwell       time.Duration
+	ControlHuntLossTimeout time.Duration
+
 	// Channels is the list of per-repeater carriers to monitor.
 	// All FrequencyHz values must fall inside the dongle's IQ
 	// band (CenterFreqHz ± SampleRateHz/2 minus guardFrac).
@@ -305,6 +321,16 @@ type Engine struct {
 	group  string
 	// now is the clock the diagnostics window uses; injectable for tests.
 	now func() time.Time
+	// nowOpt is Options.Now verbatim (may be nil), for channels the control
+	// hunt builds after New.
+	nowOpt func() time.Time
+	// hunt is the control hunt (#1412), nil when the engine has none.
+	hunt *controlHunt
+	// chanMu guards the channel fields API goroutines read (Channels,
+	// ChannelProtocolTags, channel, ChannelHealth) against the control
+	// hunt's in-place channel rebuild. The pump reads them without it: it
+	// is the only writer.
+	chanMu sync.RWMutex
 	// lastDiagAt is the wall-clock time the per-channel diagnostics were
 	// last flushed. Owned by the Run pump goroutine.
 	lastDiagAt time.Time
@@ -592,7 +618,7 @@ func New(opts Options) (*Engine, error) {
 	if opts.CenterFreqHz == 0 {
 		return nil, errors.New("widebandt2: CenterFreqHz is required")
 	}
-	if len(opts.Channels) == 0 && !opts.AllowNoChannels {
+	if len(opts.Channels) == 0 && !opts.AllowNoChannels && !opts.ControlHunt {
 		return nil, errors.New("widebandt2: at least one channel is required")
 	}
 	if len(opts.Systems) == 0 && !allConventional(opts.Channels) {
@@ -607,6 +633,24 @@ func New(opts Options) (*Engine, error) {
 		log = slog.Default()
 	}
 
+	// Control hunt (#1412): one tap for the hunted system, first in the plan
+	// (so it is tap 0 of the bank), starting on the first candidate.
+	var huntSys trunking.System
+	if opts.ControlHunt {
+		var err error
+		if huntSys, err = controlHuntSystem(opts, systemsByName); err != nil {
+			return nil, err
+		}
+		switch opts.TunerStrategy {
+		case "", "auto", "ddc":
+		default:
+			return nil, fmt.Errorf("widebandt2: control hunt needs tuner_strategy ddc (it retunes one DDC tap), not %q", opts.TunerStrategy)
+		}
+		opts.TunerStrategy = "ddc"
+		opts.Channels = append([]ChannelConfig{{FrequencyHz: huntSys.ControlChannels[0], SystemName: huntSys.Name}},
+			opts.Channels...)
+	}
+
 	// Pre-compute every channel's offset from the dongle centre so the
 	// strategy picker can see the actual plan (how close taps sit to bin
 	// edges, how wide the set spans) and so the DDC fallback can size its
@@ -616,6 +660,13 @@ func New(opts Options) (*Engine, error) {
 	for i, ch := range opts.Channels {
 		offsets[i] = float64(ch.FrequencyHz) - float64(opts.CenterFreqHz)
 		if a := math.Abs(offsets[i]); a > maxAbsOffset {
+			maxAbsOffset = a
+		}
+	}
+	// The shared decimator must keep every hunt candidate in band, not only
+	// the one the tap starts on.
+	for _, cc := range huntSys.ControlChannels {
+		if a := math.Abs(float64(cc) - float64(opts.CenterFreqHz)); a > maxAbsOffset {
 			maxAbsOffset = a
 		}
 	}
@@ -698,6 +749,16 @@ func New(opts Options) (*Engine, error) {
 		return nil, fmt.Errorf("widebandt2: unknown tuner strategy %q", strategy)
 	}
 
+	if opts.ControlHunt {
+		ddc := bank.(*tuner.DDCBank) // forced above
+		for _, cc := range huntSys.ControlChannels {
+			if off := float64(cc) - float64(opts.CenterFreqHz); !ddc.OffsetInBand(off) {
+				return nil, fmt.Errorf("widebandt2: control hunt candidate %d Hz (offset %.0f Hz) is outside this dongle's IQ window",
+					cc, off)
+			}
+		}
+	}
+
 	now := opts.Now
 	if now == nil {
 		now = time.Now
@@ -714,6 +775,7 @@ func New(opts Options) (*Engine, error) {
 		serial:      opts.Serial,
 		group:       opts.Group,
 		now:         now,
+		nowOpt:      opts.Now,
 	}
 
 	for i, ch := range opts.Channels {
@@ -782,6 +844,25 @@ func New(opts Options) (*Engine, error) {
 				ch.FrequencyHz, offset, err)
 		}
 		engine.channels = append(engine.channels, ec)
+	}
+
+	if opts.ControlHunt {
+		dwellIn, lossIn := controlHuntDurations(opts)
+		engine.hunt = &controlHunt{
+			sys:        huntSys,
+			candidates: append([]uint32(nil), huntSys.ControlChannels...),
+			dwellIn:    dwellIn,
+			lossIn:     lossIn,
+			state:      ControlHuntHunting,
+			status: ControlHuntStatus{
+				System:     huntSys.Name,
+				Candidates: append([]uint32(nil), huntSys.ControlChannels...),
+			},
+		}
+		engine.hunt.publish()
+		log.Info("widebandt2: control hunt: one retunable control tap for the system's control channels",
+			"system", huntSys.Name, "candidates", len(huntSys.ControlChannels),
+			"dwell", dwellOf(opts), "serial", opts.Serial)
 	}
 
 	if cb, ok := bank.(*tuner.ChannelizerBank); ok {
@@ -1226,6 +1307,8 @@ func applyP25Phase2Modes(cc *p25phase2.ControlChannel, sys trunking.System, log 
 // monitoring. Used by callers (the daemon, tests) for logging and
 // status snapshots.
 func (e *Engine) Channels() []uint32 {
+	e.chanMu.RLock()
+	defer e.chanMu.RUnlock()
 	out := make([]uint32, 0, len(e.channels))
 	for _, c := range e.channels {
 		out = append(out, c.freqHz)
@@ -1238,6 +1321,8 @@ func (e *Engine) Channels() []uint32 {
 // or "p25-phase2"). Used by the daemon's startup log and by tests to
 // verify the dispatcher picked the right state machine per channel.
 func (e *Engine) ChannelProtocolTags() map[uint32]string {
+	e.chanMu.RLock()
+	defer e.chanMu.RUnlock()
 	out := make(map[uint32]string, len(e.channels))
 	for _, c := range e.channels {
 		out[c.freqHz] = c.protoTag
@@ -1255,6 +1340,8 @@ func (e *Engine) Strategy() string { return e.strategyTag }
 // daemon uses it to bind a dmrlcn.Learner's resolver hot-swap to the
 // running control channel.
 func (e *Engine) DMRTier3ControlChannel(freqHz uint32) *tier3.ControlChannel {
+	e.chanMu.RLock()
+	defer e.chanMu.RUnlock()
 	for _, c := range e.channels {
 		if c.freqHz == freqHz && c.dmrTier3 != nil {
 			return c.dmrTier3
@@ -1352,6 +1439,7 @@ func (e *Engine) Run(ctx context.Context) error {
 				continue
 			}
 			e.bank.Process(chunk)
+			e.stepControlHunt(len(chunk))
 			e.maybeLogDiagnostics(e.now())
 		}
 	}

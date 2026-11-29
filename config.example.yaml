@@ -602,6 +602,24 @@ sdr:
     # the signalling stream instead, the way SDRTrunk does (#376). Set
     # 2-4 on such a system; CPU scales ~linearly per tap (warns above 16),
     # and out-of-window grants are skipped.
+    # `control_hunt: true` (#1412) gives a P25 system ONE retunable
+    # control tap on this dongle instead of a `channels:` tap per
+    # candidate: it walks the system's control_channels like a role:
+    # control SDR's hunter (`control_dwell_ms` per candidate, 0 = 5000),
+    # parks on the one that decodes and moves on when it stops decoding
+    # for 10 s. CPU scales with one control tap, not with the candidate
+    # count. Every candidate must be inside the IQ window; leave the
+    # system out of `channels:`; `control_system` names it when more than
+    # one system is configured.
+    # - serial: "00000006"
+    #   role: wideband
+    #   sample_rate: 10_000_000
+    #   center_freq_hz: 855_368_750
+    #   voice_taps: 3
+    #   control_hunt: true
+    #   control_system: "regional-p25"
+    #   # control_dwell_ms: 5000
+    #
     # - serial: "00000005"
     #   role: wideband
     #   center_freq_hz: 851_500_000

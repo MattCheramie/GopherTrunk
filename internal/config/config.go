@@ -1428,6 +1428,23 @@ type DeviceConfig struct {
 	// are skipped silently.
 	SignallingTaps int `yaml:"signalling_taps"`
 
+	// ControlHunt gives a wideband device ONE retunable control tap that
+	// walks a P25 system's control_channels (#1412), the way a role:
+	// control SDR's hunter does, instead of one fixed `channels:` tap per
+	// candidate: it dwells control_dwell_ms on each, parks on the first
+	// that decodes, and moves on when the parked one stops decoding. CPU
+	// scales with one control tap, not with the number of candidates. Every
+	// candidate must sit inside this device's IQ window; the system must
+	// not also have a fixed `channels:` entry. P25 Phase 1 / Phase 2 only,
+	// tuner_strategy auto or ddc.
+	ControlHunt bool `yaml:"control_hunt"`
+	// ControlSystem names the trunking.systems entry ControlHunt follows;
+	// required when more than one system is configured.
+	ControlSystem string `yaml:"control_system"`
+	// ControlDwellMs is how long ControlHunt tries each candidate, in
+	// milliseconds of signal. 0 = 5000.
+	ControlDwellMs int `yaml:"control_dwell_ms"`
+
 	// IQCorrect enables blind I/Q-imbalance correction on this device's
 	// raw IQ before decimation (issue #402). Off by default. An
 	// uncorrected RTL-SDR I/Q imbalance distorts the demodulated symbol

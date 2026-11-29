@@ -70,6 +70,13 @@ type ChannelHealth struct {
 	// and while the channel is not decoding.
 	DecodeQuality   string
 	HasDecodeHealth bool
+	// Hunting is set on a control-hunt tap (#1412) while it is walking its
+	// candidates rather than parked on a decoding one; HuntIndex (1-based)
+	// and HuntTotal place FreqHz in the candidate list. HuntIndex is set on
+	// a hunt tap whether or not it is hunting.
+	Hunting   bool
+	HuntIndex int
+	HuntTotal int
 	// SignalDbFS is the channel's mean narrowband power over the last
 	// diagnostics window. HasSignal is false before the first window and once
 	// the reading is older than healthSignalFresh.
@@ -196,6 +203,8 @@ func (e *Engine) updateHealth(i int, ec *engineChannel, now time.Time, dbfs floa
 // Safe to call from any goroutine.
 func (e *Engine) ChannelHealth() []ChannelHealth {
 	now := e.now()
+	e.chanMu.RLock() // before health.mu: the control hunt's rebuild order
+	defer e.chanMu.RUnlock()
 	e.health.mu.Lock()
 	defer e.health.mu.Unlock()
 	out := make([]ChannelHealth, 0, len(e.channels))
@@ -203,6 +212,16 @@ func (e *Engine) ChannelHealth() []ChannelHealth {
 		h, ok := staticHealth(ec, e.serial, e.group)
 		if !ok {
 			continue
+		}
+		if e.hunt != nil && i == e.hunt.tapIndex {
+			st, _ := e.ControlHunt()
+			h.Hunting = st.State == ControlHuntHunting
+			h.HuntTotal = len(st.Candidates)
+			for j, c := range st.Candidates {
+				if c == st.CandidateHz {
+					h.HuntIndex = j + 1
+				}
+			}
 		}
 		if i >= len(e.health.states) {
 			out = append(out, h)

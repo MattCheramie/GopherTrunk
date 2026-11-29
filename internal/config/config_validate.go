@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -131,6 +132,10 @@ func (c Config) validateSDR() []error {
 		}
 		if err := validateDedicatedRole(fmt.Sprintf("sdr.devices[%d]", i), d.Serial, d.Role, c); err != nil {
 			errs = append(errs, err)
+			continue
+		}
+		if (d.ControlHunt || d.ControlSystem != "" || d.ControlDwellMs != 0) && d.Role != "wideband" {
+			errs = append(errs, fmt.Errorf("sdr.devices[%d]: control_hunt / control_system / control_dwell_ms apply only to role: wideband (a role: control SDR already hunts its system's control channels)", i))
 			continue
 		}
 		if d.Role == "wideband" && strings.TrimSpace(d.Group) == "" {
@@ -1193,8 +1198,8 @@ func validateWidebandDevice(idx int, d DeviceConfig, sampleRateHz uint32, system
 	// A voice-only wideband device (voice_taps > 0, no channels) records the
 	// grants a separate control SDR decodes (#1411): its engine streams the
 	// dongle so the virtual voice taps have IQ, and decodes nothing itself.
-	if len(d.Channels) == 0 && len(d.Conventional) == 0 && !member && d.VoiceTaps == 0 {
-		return fmt.Errorf("sdr.devices[%d]: role: wideband requires at least one channel (channels: or conventional:), or voice_taps > 0 for a voice-only device beside a separate control SDR", idx)
+	if len(d.Channels) == 0 && len(d.Conventional) == 0 && !member && d.VoiceTaps == 0 && !d.ControlHunt {
+		return fmt.Errorf("sdr.devices[%d]: role: wideband requires at least one channel (channels: or conventional:), voice_taps > 0 for a voice-only device beside a separate control SDR, or control_hunt: true", idx)
 	}
 	rate := sampleRateHz
 	if rate == 0 {
@@ -1204,6 +1209,9 @@ func validateWidebandDevice(idx int, d DeviceConfig, sampleRateHz uint32, system
 	systemsByName := make(map[string]SystemConfig, len(systems))
 	for _, s := range systems {
 		systemsByName[s.Name] = s
+	}
+	if err := validateControlHunt(idx, d, usableHalfBand, rate, systems); err != nil {
+		return err
 	}
 	seenFreq := make(map[uint32]int, len(d.Channels))
 	for j, ch := range d.Channels {
@@ -1653,6 +1661,67 @@ func validateDedicatedRole(path, serial, role string, c Config) error {
 	}
 	if !c.SingleChannelDecoderSerials()[strings.TrimSpace(serial)] {
 		return fmt.Errorf("%s: role: dedicated but no aprs/ais/dsc/adsb/paging/m17/mdc1200/fleetsync/lora channel names serial %q — the dongle would never be used; pin a decoder to it or pick another role", path, serial)
+	}
+	return nil
+}
+
+// validateControlHunt checks a wideband device's control_hunt (#1412): one
+// retunable tap walking a P25 system's control channels. Every candidate must
+// fit the device's IQ window (the tap is retuned digitally, never the SDR), and
+// the system must not also have a fixed tap here — the hunt owns its control
+// channels.
+func validateControlHunt(idx int, d DeviceConfig, usableHalfBand float64, rate uint32, systems []SystemConfig) error {
+	if !d.ControlHunt {
+		if d.ControlSystem != "" || d.ControlDwellMs != 0 {
+			return fmt.Errorf("sdr.devices[%d]: control_system / control_dwell_ms need control_hunt: true", idx)
+		}
+		return nil
+	}
+	if strings.TrimSpace(d.Group) != "" {
+		return fmt.Errorf("sdr.devices[%d]: control_hunt cannot be used on an sdr.groups member", idx)
+	}
+	if d.TunerStrategy == "polyphase" {
+		return fmt.Errorf("sdr.devices[%d]: control_hunt needs tuner_strategy auto or ddc (it retunes one DDC tap), not polyphase", idx)
+	}
+	if d.ControlDwellMs < 0 {
+		return fmt.Errorf("sdr.devices[%d]: control_dwell_ms must be >= 0 (0 = 5000)", idx)
+	}
+	name := strings.TrimSpace(d.ControlSystem)
+	if name == "" {
+		if len(systems) != 1 {
+			return fmt.Errorf("sdr.devices[%d]: control_hunt needs control_system when trunking.systems has %d entries", idx, len(systems))
+		}
+		name = systems[0].Name
+	}
+	var sys *SystemConfig
+	for i := range systems {
+		if systems[i].Name == name {
+			sys = &systems[i]
+			break
+		}
+	}
+	if sys == nil {
+		return fmt.Errorf("sdr.devices[%d]: control_system %q is not declared in trunking.systems", idx, name)
+	}
+	switch sys.Protocol {
+	case "p25", "p25-phase2", "p25_phase2", "p25p2":
+	default:
+		return fmt.Errorf("sdr.devices[%d]: control_hunt supports P25 Phase 1 / Phase 2 systems; %q is %q", idx, name, sys.Protocol)
+	}
+	if len(sys.ControlChannels) == 0 {
+		return fmt.Errorf("sdr.devices[%d]: control_hunt system %q has no control_channels", idx, name)
+	}
+	for _, cc := range sys.ControlChannels {
+		off := math.Abs(float64(cc) - float64(d.CenterFreqHz))
+		if off > usableHalfBand {
+			return fmt.Errorf("sdr.devices[%d]: control_hunt candidate %d Hz of %q is %.1f kHz from center_freq_hz, outside this device's usable ±%.1f kHz at %d S/s",
+				idx, cc, name, off/1000, usableHalfBand/1000, rate)
+		}
+	}
+	for j, ch := range d.Channels {
+		if ch.System == name {
+			return fmt.Errorf("sdr.devices[%d].channels[%d]: %q is hunted by control_hunt on this device; remove its fixed channel", idx, j, name)
+		}
 	}
 	return nil
 }
