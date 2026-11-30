@@ -17,6 +17,16 @@ for tagged releases.
   SDRs closed, as v1.4.5 did. Network SDRs named in their own section still
   open whether or not they have a plan.
 
+- **Live audio on an Android phone keeps playing when the phone locks**
+  (#1417). The web console's live player now uses an `<audio>` element on
+  Android, which the OS keeps running as a media session; the Web Audio
+  player was suspended when the screen went off and did not come back. The
+  element asks for the new `?keepalive=1` on `/api/v1/audio/stream`, which
+  fills the gaps between calls with an inaudible sub-bass waveform so the
+  media notification stays up before the first call and between calls.
+  Desktop, iOS and daemons with a token keep the Web Audio player; the
+  stream is unchanged for clients that do not ask for the keepalive.
+
 - **A system's whole RadioReference download set imports as one system**
   (#1403). RadioReference's download page offers a sites CSV, a talkgroups
   CSV, a printable PDF and the same PDF sorted by talkgroup; selected
