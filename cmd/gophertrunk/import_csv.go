@@ -72,6 +72,7 @@ func parseCSVFile(path string, opts csvImportOpts) (parsedSystem, error) {
 		}
 		sys, err = parseRRNativeCSVStream(bytes.NewReader(data), fillOpts)
 		sys.rrCSV, sys.rrSID = rrCSVTalkgroups, rrExportSID(path, opts.Name)
+		sys.noIdentity = sys.SysID == "" && (opts.Name == "" || opts.Name == filenameStem(path))
 	case looksLikeRRSitesCSV(data):
 		// A RadioReference native *sites* CSV (trs_sites_<id>.csv) is
 		// neither a talkgroup CSV nor a multi-section bundle; it used to
@@ -83,6 +84,12 @@ func parseCSVFile(path string, opts csvImportOpts) (parsedSystem, error) {
 		}
 		sys, err = parseRRSitesCSVStream(bytes.NewReader(data), fillOpts)
 		sys.rrCSV, sys.rrSID = rrCSVSites, rrExportSID(path, opts.Name)
+		sys.noIdentity = sys.SysID == "" && (opts.Name == "" || opts.Name == filenameStem(path))
+	case !hasCSVSectionMarker(data):
+		// Neither a RadioReference export nor a bundle. The bundle
+		// parser's own error ("data at line 1 before any # Section
+		// marker") says nothing useful about such a file (#1403).
+		err = errUnrecognisedCSV
 	default:
 		sys, err = parseCSVStream(bytes.NewReader(data))
 	}
@@ -91,6 +98,29 @@ func parseCSVFile(path string, opts csvImportOpts) (parsedSystem, error) {
 	}
 	sys.SourcePath = path
 	return sys, nil
+}
+
+// errUnrecognisedCSV is the error for a CSV that is none of the formats the
+// importer reads. RadioReference's download page offers "DSD formatted"
+// sites and talkgroup files beside its CSVs; their layout is not documented
+// and none has been seen here, so they are named as unsupported rather than
+// guessed at (#1403).
+var errUnrecognisedCSV = errors.New("not a CSV GopherTrunk can import: it reads RadioReference's " +
+	"\"CSV File of All Sites and Frequencies\" and \"CSV File of All Talkgroups\" downloads, " +
+	"and its own multi-section CSV (docs/import.md). RadioReference's DSD-formatted downloads " +
+	"are not supported: leave them out of the import")
+
+// hasCSVSectionMarker reports whether data holds a `# Section: …` line, the
+// mark of the multi-section bundle format.
+func hasCSVSectionMarker(data []byte) bool {
+	sc := bufio.NewScanner(bytes.NewReader(data))
+	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for sc.Scan() {
+		if _, ok := matchSectionMarker(strings.TrimSpace(sc.Text())); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // filenameStem returns the base filename with its extension stripped —

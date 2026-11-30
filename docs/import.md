@@ -154,6 +154,20 @@ talkgroup CSV alone has no control channels, and a sites CSV alone has no
 talkgroups. `gophertrunk config`'s import dialog takes one file at a
 time, so use one of the three ways above for a pair.
 
+**Selecting a system's whole download set.** RadioReference's download
+page for a trunked system offers six files: the two CSVs, a printable PDF,
+the same PDF with the talkgroups sorted, and two "DSD formatted" files.
+The PDFs and the CSVs describe the same system, so imported together they
+become **one** system: the PDF's name, System ID and WACN, with the sites
+and talkgroups of all of them (a talkgroup listed in both keeps the
+details either file gives). Two files are taken for the same system when
+they name the same System ID, or when one is a bare CSV export and they
+share most of their control channels (or, without control channels to
+compare, most of their talkgroups). Two files that name different System
+IDs are never merged. The DSD-formatted files are not supported: leave
+them out. A CSV the importer does not recognise is refused with a message
+saying so.
+
 Use the TUI to drop sites you don't want before writing (a statewide
 system can list dozens).
 

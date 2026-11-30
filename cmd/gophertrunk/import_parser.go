@@ -31,6 +31,9 @@ type parsedSystem struct {
 	// is half a system: see pairRRNativeCSVs.
 	rrCSV rrCSVKind
 	rrSID string
+	// noIdentity marks a system whose name is only a file name and which
+	// names no System ID: a RadioReference CSV export (see mergeSameSystem).
+	noIdentity bool
 }
 
 type parsedSite struct {

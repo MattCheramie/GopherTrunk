@@ -75,7 +75,8 @@ func parseImportSources(sources []api.ImportSource) ([]parsedSystem, error) {
 		ps.SourcePath = s.Filename
 		parsed = append(parsed, ps)
 	}
-	return pairRRNativeCSVs(parsed), nil
+	merged, _ := combineUploadSystems(parsed)
+	return merged, nil
 }
 
 // Commit parses every source and merges the result into the daemon's
@@ -171,7 +172,13 @@ func parseImportFile(path string, kind api.ImportSourceKind, filename string) (p
 		if filename != "" {
 			opts.Name = filenameStem(filename)
 		}
-		return parseCSVFile(path, opts)
+		ps, err := parseCSVFile(path, opts)
+		// An upload's name is always its file name, never the operator's,
+		// so a RadioReference export with no System ID has no identity.
+		if ps.rrCSV != rrCSVNone && ps.SysID == "" {
+			ps.noIdentity = true
+		}
+		return ps, err
 	}
 	return parsedSystem{}, fmt.Errorf("import: unsupported kind %q", kind)
 }
