@@ -305,11 +305,33 @@ stream to one SDR or one talkgroup. What to expect:
 
 - **The stream is live.** It has no length and you cannot seek in it.
 - **It carries nothing between calls**, so a player shows no progress on
-  a quiet system.
+  a quiet system. `?keepalive=1` changes that: between calls the stream
+  carries a very quiet sub-bass waveform (peak about −69 dBFS, nearly all
+  of it below 50 Hz) in real time. It is written to that one response
+  only, never to recordings or other listeners.
 - **A player buffers before it starts**, and then plays that far behind
   the air. On a steady test tone VLC 3.0 started after about 7 seconds
-  and Chromium's `<audio>` element after about 14. The console's own
-  player reads the PCM directly instead of using a media element.
+  and Chromium's `<audio>` element after about 14. On a desktop the
+  console's own player reads the PCM directly instead of using a media
+  element.
+
+#### Listening on an Android phone
+
+On Android the console plays the live stream through an `<audio>`
+element with `?keepalive=1` (#1417). A media element is an OS media
+session; the desktop player's Web Audio graph is not, and the browser
+suspends it when the phone locks. So:
+
+- the media notification appears when you enable audio, and stays
+  while the phone is locked or its screen is off, between calls too;
+- waking the phone finds the stream still playing.
+
+Two limits. The volume slider stops at 100 % on this player (the
+desktop player's boost above 100 % needs Web Audio). And a daemon that
+requires a token keeps the Web Audio player, because a media element
+cannot send the token: on such a setup the stream still stops when the
+phone locks. iOS also keeps Web Audio for now; the `<audio>` path has
+not been tried there.
 
 ### Tabs
 
