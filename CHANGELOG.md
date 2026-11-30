@@ -27,6 +27,16 @@ for tagged releases.
   Desktop, iOS and daemons with a token keep the Web Audio player; the
   stream is unchanged for clients that do not ask for the keepalive.
 
+- **A system's whole RadioReference download set imports as one system**
+  (#1403). RadioReference's download page offers a sites CSV, a talkgroups
+  CSV, a printable PDF and the same PDF sorted by talkgroup; selected
+  together they imported as three systems, two of them with the same name,
+  and the commit refused. Files of one upload that name the same System ID,
+  or a bare CSV export that shares most of a system's control channels (or
+  talkgroups), are now merged under the PDF's name and System ID. A CSV that
+  is neither a RadioReference export nor a GopherTrunk bundle (such as the
+  DSD-formatted downloads) is refused with a message that says so.
+
 ## [v1.4.6] — 2026-11-29
 
 ### Fixed
