@@ -317,11 +317,14 @@ export async function probe(cfg: ClientConfig): Promise<Health> {
 // fetch, never as a query parameter, so it stays out of access logs.
 export function audioStreamURL(
   cfg: ClientConfig,
-  filter: { device?: string; talkgroup?: number } = {},
+  filter: { device?: string; talkgroup?: number; keepalive?: boolean } = {},
 ): string {
   const q = new URLSearchParams();
   if (filter.device) q.set("device", filter.device);
   if (filter.talkgroup != null) q.set("talkgroup", String(filter.talkgroup));
+  // keepalive asks the daemon to fill the gaps between calls with an
+  // inaudible waveform, which keeps a phone's media session alive (#1417).
+  if (filter.keepalive) q.set("keepalive", "1");
   const qs = q.toString();
   return joinURL(cfg.baseURL, `/api/v1/audio/stream${qs ? `?${qs}` : ""}`);
 }
