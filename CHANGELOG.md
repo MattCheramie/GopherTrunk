@@ -37,6 +37,17 @@ for tagged releases.
   is neither a RadioReference export nor a GopherTrunk bundle (such as the
   DSD-formatted downloads) is refused with a message that says so.
 
+- **A TETRA cell whose lock keeps dropping now says so** (#1321). A weak
+  cell whose sync bursts decode only now and then locks, falls silent past
+  the 5 s stale timeout, loses the lock and locks again: the reporter's
+  weakest cell did it nine times in ten minutes with nothing in the log but
+  lock / lost INFO pairs, because the `iq power very low` WARN stays quiet
+  for a channel that decodes at all. Three losses within ten minutes now
+  raise one `tetra cc lock keeps dropping` WARN (repeated at most every
+  30 minutes) with the loss count, and say whether any of the cell's
+  SYSINFO broadcasts has decoded: when none has, its location area is
+  unknown and its calls cannot be followed.
+
 ## [v1.4.6] — 2026-11-29
 
 ### Fixed

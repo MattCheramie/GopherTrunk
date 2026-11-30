@@ -122,6 +122,11 @@ type ControlChannel struct {
 	sysLAKnown     bool
 	pendingLA      uint16
 	pendingLAVotes int
+	// lossTimes holds the times of this cell's recent lock losses (within
+	// lockFlapWindow) and flapWarnedAt when the "lock keeps dropping" WARN
+	// last fired; see noteLossLocked.
+	lossTimes    []time.Time
+	flapWarnedAt time.Time
 	// mainCarrier is the cell's own carrier number, learned from the
 	// broadcast SYSINFO. With the tuned control-channel frequency it lets a
 	// grant's carrier number resolve to Hz relative to this carrier, without a
@@ -1862,7 +1867,7 @@ func (c *ControlChannel) CheckStale(now time.Time, timeout time.Duration) {
 	if silent <= timeout {
 		return
 	}
-	c.markLost("no sync burst or signalling decoded",
+	c.markLostAt(now, "no sync burst or signalling decoded",
 		"silent_for", silent.Round(100*time.Millisecond), "timeout", timeout)
 }
 
@@ -1979,6 +1984,43 @@ func (c *ControlChannel) maybeLock(s LockState) {
 	c.publishSiteIdentity()
 }
 
+// A weak cell that the sync burst's FEC can still decode now and then locks,
+// goes silent past the stale timeout, loses the lock, and locks again: on the
+// #1321 reporter's weakest cell nine times in ten minutes. Each lock is real
+// (a CRC-valid sync burst), so nothing is wrong with locking; but nothing told
+// the operator the cell was too weak to hold. The "iq power very low" WARN
+// stays quiet for a channel that decodes at all, and the lock / lost INFO pairs
+// read like ordinary churn. noteLossLocked counts losses per cell and WARNs
+// once lockFlapLosses have happened within lockFlapWindow, then at most every
+// lockFlapWarnInterval.
+const (
+	lockFlapLosses       = 3
+	lockFlapWindow       = 10 * time.Minute
+	lockFlapWarnInterval = 30 * time.Minute
+)
+
+// noteLossLocked records a lock loss at now and reports whether the
+// "lock keeps dropping" WARN is due, with the loss count in the window.
+// Caller holds c.mu.
+func (c *ControlChannel) noteLossLocked(now time.Time) (warn bool, losses int) {
+	keep := c.lossTimes[:0]
+	for _, t := range c.lossTimes {
+		if now.Sub(t) < lockFlapWindow {
+			keep = append(keep, t)
+		}
+	}
+	c.lossTimes = append(keep, now)
+	losses = len(c.lossTimes)
+	if losses < lockFlapLosses {
+		return false, losses
+	}
+	if !c.flapWarnedAt.IsZero() && now.Sub(c.flapWarnedAt) < lockFlapWarnInterval {
+		return false, losses
+	}
+	c.flapWarnedAt = now
+	return true, losses
+}
+
 // MarkLost publishes cc.lost and resets the locked flag. CheckStale calls this
 // when a locked control channel has gone silent past the staleness timeout, so
 // the cchunt supervisor leaves StateLocked and re-hunts. Idempotent while
@@ -1999,6 +2041,10 @@ func (c *ControlChannel) MarkLostReason(reason string) {
 // seconds and came back showed "tetra cc locked" over and over with nothing
 // between the lines to say the lock had been lost (#1321).
 func (c *ControlChannel) markLost(reason string, attrs ...any) {
+	c.markLostAt(c.now(), reason, attrs...)
+}
+
+func (c *ControlChannel) markLostAt(now time.Time, reason string, attrs ...any) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.locked {
@@ -2015,6 +2061,23 @@ func (c *ControlChannel) markLost(reason string, attrs ...any) {
 	}
 	args = append(args, "system", c.systemName, "reason", reason)
 	c.log.Info("tetra cc lost", append(args, attrs...)...)
+
+	if warn, losses := c.noteLossLocked(now); warn {
+		// Whether the cell's broadcasts ever decoded says how weak it is: a
+		// sync burst survives a margin that its SYSINFO (and every grant
+		// and call on the cell) does not.
+		readBroadcasts := c.sysInfoSet || c.sysInfoExtSet
+		hint := "the cell is too weak to hold a lock: its sync bursts decode only now and then"
+		if !readBroadcasts {
+			hint += "; none of its broadcasts (SYSINFO) has decoded, so its location area is unknown and its calls cannot be followed"
+		}
+		hint += ". Raise the gain or improve the antenna for this cell"
+		c.log.Warn("tetra cc lock keeps dropping — "+hint,
+			"freq", c.last.FrequencyHz, "mcc", c.last.MCC, "mnc", c.last.MNC,
+			"system", c.systemName,
+			"losses", losses, "window", lockFlapWindow,
+			"sysinfo_decoded", readBroadcasts)
+	}
 }
 
 // ResyncReset drops the dibit-domain synchronisation state so the next Process
