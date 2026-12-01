@@ -60,8 +60,13 @@ export function createMediaElementPlayer(
   let muted = false;
   // A play() rejected by an AbortError (the src was swapped while the
   // previous load was starting) leaves the element paused; the next
-  // `canplay` retries it once.
+  // `loadedmetadata` / `loadeddata` / `canplay`, whichever comes first,
+  // retries it once.
   let retryOnCanPlay = false;
+  // loading is true from open() until the stream plays. A pause the
+  // element reports in that window comes from its own load, not from the
+  // operator or the OS.
+  let loading = false;
 
   const clearReconnect = () => {
     if (reconnectTimer !== null) {
@@ -92,6 +97,7 @@ export function createMediaElementPlayer(
   const open = () => {
     clearReconnect();
     opts.onStateChange("connecting");
+    loading = true;
     el.src = url;
     play();
   };
@@ -102,7 +108,18 @@ export function createMediaElementPlayer(
   };
 
   const onPlaying = () => {
+    loading = false;
     if (!userStopped) opts.onStateChange("playing");
+  };
+  // A pause nobody here asked for: the lock-screen Pause button, or the
+  // OS handing audio focus to another app (a phone call, a music app).
+  // The stream is no longer playing, so say so (#1417): the console used
+  // to keep showing a playing player, and its button then did nothing.
+  // The end of the stream fires a pause too, just before "ended"; that
+  // one is the reconnect's business.
+  const onPause = () => {
+    if (userStopped || loading || el.ended) return;
+    opts.onStateChange("paused");
   };
   const onWaiting = () => {
     if (!userStopped) opts.onStateChange("connecting");
@@ -130,7 +147,10 @@ export function createMediaElementPlayer(
   el.addEventListener("playing", onPlaying);
   el.addEventListener("waiting", onWaiting);
   el.addEventListener("stalled", onWaiting);
+  el.addEventListener("loadedmetadata", onCanPlay);
+  el.addEventListener("loadeddata", onCanPlay);
   el.addEventListener("canplay", onCanPlay);
+  el.addEventListener("pause", onPause);
   el.addEventListener("ended", onEnded);
   el.addEventListener("error", onError);
 
@@ -163,7 +183,10 @@ export function createMediaElementPlayer(
       el.removeEventListener("playing", onPlaying);
       el.removeEventListener("waiting", onWaiting);
       el.removeEventListener("stalled", onWaiting);
+      el.removeEventListener("loadedmetadata", onCanPlay);
+      el.removeEventListener("loadeddata", onCanPlay);
       el.removeEventListener("canplay", onCanPlay);
+      el.removeEventListener("pause", onPause);
       el.removeEventListener("ended", onEnded);
       el.removeEventListener("error", onError);
       opts.onStateChange("stopped");

@@ -9,6 +9,7 @@ class FakeAudio extends EventTarget {
   volume = 1;
   muted = false;
   error: { code: number } | null = null;
+  ended = false;
   plays = 0;
   paused = true;
   playResult: () => Promise<void> = () => Promise.resolve();
@@ -134,5 +135,44 @@ describe("createMediaElementPlayer (#1417)", () => {
     expect(el.volume).toBeCloseTo(0.4);
     player.setMuted(true);
     expect(el.muted).toBe(true);
+  });
+
+  it("retries play() after an AbortError on loadedmetadata too", async () => {
+    const { el, player } = setup();
+    el.playResult = () => Promise.reject(new DOMException("aborted", "AbortError"));
+    player.start();
+    await Promise.resolve();
+    await Promise.resolve();
+    el.playResult = () => Promise.resolve();
+    el.fire("loadedmetadata");
+    expect(el.plays).toBe(2);
+    el.fire("canplay");
+    expect(el.plays).toBe(2);
+  });
+
+  // #1417: the lock-screen Pause button, or another app taking audio
+  // focus, pauses the element behind the player's back. The console kept
+  // showing a playing stream, and its button then did nothing.
+  it("reports a pause the OS made", () => {
+    const { el, states, player } = setup();
+    player.start();
+    el.fire("playing");
+    el.fire("pause");
+    expect(states.at(-1)).toBe("paused");
+  });
+
+  it("ignores the pauses that are not the OS's", () => {
+    const { el, states, player } = setup();
+    player.start();
+    el.fire("pause"); // the element's own load, before it plays
+    expect(states).toEqual(["connecting"]);
+    el.fire("playing");
+    el.ended = true;
+    el.fire("pause"); // the stream ended: the reconnect handles it
+    expect(states.at(-1)).toBe("playing");
+    el.ended = false;
+    player.stop();
+    el.fire("pause");
+    expect(states).not.toContain("paused");
   });
 });

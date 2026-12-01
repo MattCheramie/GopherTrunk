@@ -73,6 +73,16 @@ for tagged releases.
   SYSINFO broadcasts has decoded: when none has, its location area is
   unknown and its calls cannot be followed.
 
+- **Live audio: the lock-screen controls work, and a stopped stream can be
+  restarted** (#1417). On Android the notification's Pause / Play / Stop
+  now stop, restart and turn off the stream; before, Pause only paused the
+  `<audio>` element behind the console's back. A pause from the OS (a phone
+  call, another app taking audio focus) now shows **Tap to enable audio**
+  instead of a player that looks like it is playing. And **Audio failed —
+  tap to retry** retries: on desktop and Android alike, the tap used to do
+  nothing because the failed player was kept and reconnecting it to the
+  same stream was a no-op.
+
 ## [v1.4.6] — 2026-11-29
 
 ### Fixed
