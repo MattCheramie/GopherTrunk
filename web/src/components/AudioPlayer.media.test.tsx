@@ -108,3 +108,93 @@ describe("AudioPlayer mobile backend (#1417)", () => {
     expect(media).toHaveLength(0);
   });
 });
+
+// #1417 follow-up: a pause the OS made (the lock-screen Pause button,
+// another app taking audio focus), the lock-screen controls, and a failed
+// stream must all leave a player the next tap can restart.
+describe("AudioPlayer lock-screen controls (#1417)", () => {
+  const origUA = navigator.userAgent;
+  type Opts = { url: string; onStateChange: (s: string) => void; onError: (m: string) => void };
+  let opts: Opts[] = [];
+  let stops = 0;
+  const handlers: Record<string, (() => void) | null> = {};
+  const fakeSession = {
+    metadata: null as FakeMetadata | null,
+    playbackState: "none",
+    setActionHandler: (a: string, h: (() => void) | null) => {
+      handlers[a] = h;
+    },
+  };
+
+  beforeEach(async () => {
+    opts = [];
+    stops = 0;
+    for (const k of Object.keys(handlers)) delete handlers[k];
+    fakeSession.metadata = null;
+    fakeSession.playbackState = "none";
+    Object.defineProperty(navigator, "mediaSession", { value: fakeSession, configurable: true });
+    vi.stubGlobal("MediaMetadata", FakeMetadata);
+    setUA(ANDROID);
+    const mod = await import("../audio/mediaElementPlayer");
+    vi.spyOn(mod, "createMediaElementPlayer").mockImplementation(((o: Opts) => {
+      opts.push(o);
+      return {
+        start: vi.fn(),
+        stop: vi.fn(() => {
+          stops++;
+          o.onStateChange("stopped");
+        }),
+        reconnect: vi.fn(),
+        setVolume: vi.fn(),
+        setMuted: vi.fn(),
+      };
+    }) as never);
+    useShared.setState({ serverURL: "http://localhost:8080", token: null, activeCalls: [], audio: null });
+  });
+  afterEach(() => {
+    setUA(origUA);
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("an OS pause shows the enable button, keeps a paused notification, and the next tap restarts", async () => {
+    render(<AudioPlayer />);
+    fireEvent.click(screen.getByLabelText("Enable audio"));
+    await waitFor(() => expect(opts).toHaveLength(1));
+    act(() => opts[0].onStateChange("playing"));
+    act(() => opts[0].onStateChange("paused"));
+    expect(screen.getByLabelText("Enable audio")).toBeTruthy();
+    expect(stops).toBe(1);
+    expect(fakeSession.playbackState).toBe("paused");
+    expect(fakeSession.metadata).not.toBeNull();
+    fireEvent.click(screen.getByLabelText("Enable audio"));
+    await waitFor(() => expect(opts).toHaveLength(2));
+  });
+
+  it("lock-screen Pause stops the stream, Play starts it again, Stop turns audio off", async () => {
+    render(<AudioPlayer />);
+    expect(handlers.play).toBeTypeOf("function");
+    fireEvent.click(screen.getByLabelText("Enable audio"));
+    await waitFor(() => expect(opts).toHaveLength(1));
+    act(() => opts[0].onStateChange("playing"));
+    act(() => handlers.pause!());
+    expect(stops).toBe(1);
+    expect(fakeSession.playbackState).toBe("paused");
+    act(() => handlers.play!());
+    await waitFor(() => expect(opts).toHaveLength(2));
+    act(() => opts[1].onStateChange("playing"));
+    expect(fakeSession.playbackState).toBe("playing");
+    act(() => handlers.stop!());
+    expect(fakeSession.playbackState).toBe("none");
+    expect(fakeSession.metadata).toBeNull();
+  });
+
+  it("a failed stream is retried by the next tap", async () => {
+    render(<AudioPlayer />);
+    fireEvent.click(screen.getByLabelText("Enable audio"));
+    await waitFor(() => expect(opts).toHaveLength(1));
+    act(() => opts[0].onError("stream error"));
+    fireEvent.click(screen.getByLabelText("Enable audio"));
+    await waitFor(() => expect(opts).toHaveLength(2));
+  });
+});

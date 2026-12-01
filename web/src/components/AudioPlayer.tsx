@@ -63,6 +63,11 @@ export function AudioPlayer() {
   // follow logic stays live wherever the operator is.
   useActiveCallsPoll();
   const [enabled, setEnabled] = useState(false);
+  // pausedByOS: the browser or OS paused the stream (the lock-screen
+  // Pause button, another app taking audio focus). The lock-screen
+  // notification stays, showing "paused", so its Play button can start
+  // the stream again (#1417).
+  const [pausedByOS, setPausedByOS] = useState(false);
   const [muted, setMuted] = useState(false);
   const [volume, setVolume] = useState(prefs.audioVolume());
   const [recording, setRecording] = useState<boolean | null>(null);
@@ -149,7 +154,7 @@ export function AudioPlayer() {
   useEffect(() => {
     if (!("mediaSession" in navigator) || typeof MediaMetadata === "undefined") return;
     const session = navigator.mediaSession;
-    if (!enabled) {
+    if (!enabled && !pausedByOS) {
       session.metadata = null;
       session.playbackState = "none";
       return;
@@ -166,8 +171,8 @@ export function AudioPlayer() {
           artist: "GopherTrunk",
           album: "Waiting for a call",
         });
-    session.playbackState = "playing";
-  }, [activeCalls, enabled]);
+    session.playbackState = enabled ? "playing" : "paused";
+  }, [activeCalls, enabled, pausedByOS]);
 
   // Tear the player down when the target daemon (URL or token) changes
   // so a stale stream from the previous server doesn't keep playing.
@@ -203,18 +208,39 @@ export function AudioPlayer() {
         playerRef.current.reconnect(url);
         return;
       }
+      // A player that failed, or that the OS paused, is torn down, so
+      // the next tap (or the lock-screen Play button) builds a fresh one.
+      // Kept, it ignored that tap: reconnect() to the same URL is a no-op
+      // on a player that still thinks it is streaming (#1417).
+      const dropPlayer = (p: StreamPlayer) => {
+        if (playerRef.current !== p) return;
+        playerRef.current = null;
+        playerSerialRef.current = null;
+        p.stop();
+      };
+      let built: StreamPlayer | null = null;
       const callbacks = {
         onError: (msg: string) => {
           setError(msg);
           setEnabled(false);
+          setPausedByOS(false);
+          if (built) dropPlayer(built);
         },
         onStateChange: (state: PlayerState) => {
+          if (state === "paused") {
+            setPausedByOS(true);
+            setEnabled(false);
+            if (built) dropPlayer(built);
+            return;
+          }
+          if (state === "playing" || state === "connecting") setPausedByOS(false);
           setEnabled(state === "playing" || state === "connecting");
         },
       };
       const player = media
         ? createMediaElementPlayer({ url, element: media, ...callbacks })
         : createStreamPlayer({ url, token: cfg.token, ...callbacks });
+      built = player;
       playerRef.current = player;
       playerSerialRef.current = serial;
       player.setVolume(volumeRef.current);
@@ -229,16 +255,62 @@ export function AudioPlayer() {
   // reject playback. Open onto the current primary call straight away.
   const enable = () => {
     if (!cfg.baseURL) return;
+    setPausedByOS(false);
     startPlayer(primarySerial);
     setEnabled(true);
   };
 
   const disable = () => {
-    playerRef.current?.stop();
+    const p = playerRef.current;
     playerRef.current = null;
     playerSerialRef.current = null;
+    p?.stop();
+    setPausedByOS(false);
     setEnabled(false);
   };
+
+  // Lock-screen / notification controls (#1417). Without handlers the
+  // browser's default Pause only paused the <audio> element behind the
+  // player's back; now Pause stops the stream and leaves a "paused"
+  // notification whose Play starts it again, and Stop turns audio off
+  // like the ■ button. The handlers read the latest enable/disable
+  // through refs, so they are registered once.
+  const enableRef = useRef(enable);
+  enableRef.current = enable;
+  const disableRef = useRef(disable);
+  disableRef.current = disable;
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
+  useEffect(() => {
+    if (!("mediaSession" in navigator)) return;
+    const session = navigator.mediaSession;
+    if (typeof session.setActionHandler !== "function") return;
+    const set = (action: MediaSessionAction, h: MediaSessionActionHandler | null) => {
+      try {
+        session.setActionHandler(action, h);
+      } catch {
+        /* an action this browser does not know */
+      }
+    };
+    set("play", () => {
+      if (!enabledRef.current) enableRef.current();
+    });
+    set("pause", () => {
+      if (!enabledRef.current) return;
+      const p = playerRef.current;
+      playerRef.current = null;
+      playerSerialRef.current = null;
+      setPausedByOS(true);
+      setEnabled(false);
+      p?.stop();
+    });
+    set("stop", () => disableRef.current());
+    return () => {
+      set("play", null);
+      set("pause", null);
+      set("stop", null);
+    };
+  }, []);
 
   // Follow the primary call: when it changes, re-point the running stream
   // at the new device so audio switches cleanly instead of overlapping.

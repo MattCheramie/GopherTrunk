@@ -8,9 +8,11 @@ import { render, screen, fireEvent, waitFor, act } from "@testing-library/react"
 // records every URL the stream is pointed at (initial + each reconnect).
 const built: number[] = [];
 const opened: string[] = [];
+const onErrors: ((msg: string) => void)[] = [];
 vi.mock("../audio/streamPlayer", () => ({
-  createStreamPlayer: (opts: { url: string }) => {
+  createStreamPlayer: (opts: { url: string; onError: (msg: string) => void }) => {
     built.push(1);
+    onErrors.push(opts.onError);
     opened.push(opts.url);
     return {
       start: vi.fn(),
@@ -120,6 +122,18 @@ describe("AudioPlayer live-audio follow", () => {
     // The whole point of the leak fix: one player/context, re-pointed — not a
     // fresh one per switch.
     expect(built).toHaveLength(1);
+  });
+
+  // "Audio failed — tap to retry" did nothing: the failed player was kept,
+  // and reconnect() to the same URL is a no-op on a player that still
+  // holds its connection. The tap must build a fresh player (#1417).
+  it("retries a failed stream with a fresh player", async () => {
+    render(<AudioPlayer />);
+    fireEvent.click(screen.getByLabelText("Enable audio"));
+    await waitFor(() => expect(built).toHaveLength(1));
+    act(() => onErrors[onErrors.length - 1]("stream HTTP 503"));
+    fireEvent.click(screen.getByLabelText("Enable audio"));
+    await waitFor(() => expect(built).toHaveLength(2));
   });
 
   it("opens unfiltered when no call is active", async () => {

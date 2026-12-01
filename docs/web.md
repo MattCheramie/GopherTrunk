@@ -324,7 +324,15 @@ suspends it when the phone locks. So:
 
 - the media notification appears when you enable audio, and stays
   while the phone is locked or its screen is off, between calls too;
-- waking the phone finds the stream still playing.
+- waking the phone finds the stream still playing;
+- the notification's controls work: **Pause** stops the stream and
+  leaves a paused notification, **Play** starts it again, **Stop** turns
+  audio off like the ■ button.
+
+If something else pauses the stream (a phone call, or another app
+starting to play), the console shows **Tap to enable audio** again
+instead of a player that looks like it is playing; tap it, or press Play
+on the notification, to resume.
 
 Two limits. The volume slider stops at 100 % on this player (the
 desktop player's boost above 100 % needs Web Audio). And a daemon that

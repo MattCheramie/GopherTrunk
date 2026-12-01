@@ -119,7 +119,11 @@ export type PlayerState =
   | "connecting"
   | "playing"
   | "stopped"
-  | "error";
+  | "error"
+  // The browser or OS paused playback on its own (the lock-screen Pause
+  // button, another app taking audio focus). The media-element player
+  // reports it (#1417); the Web Audio player never does.
+  | "paused";
 
 export interface StreamPlayerOptions {
   url: string;
