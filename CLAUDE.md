@@ -422,6 +422,16 @@ confirmation before any close-as-completed.
   payload bit-error, no-harm on clean). Production composer still runs CMA only; flip
   LMS on there once the capture A/B validates it. A/B on captures with `GT_TETRA_LMS=1`
   in `TestTETRAMultiSlotReplay` (compare `traffic_marked_crc_soft`).
+- **#1001's "garbles only when 2+ slots are active" had a ROUTING half the July "decode-limited"
+  analysis missed.** The shared demux sends a burst whose AACH marker didn't decode to the
+  call through the CRC gate only while ONE call is up; under concurrency it dropped it (the
+  29 Aug log: `undecoded_drops=24784` vs `tch_frames=7052`). Now each owner learns its
+  TDMA-frame phase (burst lead mod 1020 from the receiver's continuous dibit count,
+  `TrafficExtractor.BurstLead`, NOT the SB `slotOf` index that scattered one call across all
+  four slots) from its marker-routed bursts, and marker-less / stray-marker bursts route to
+  the one owner whose confirmed phase matches (`tetra_slot_phase.go`, `phase_routed`). An
+  untracked slot still matches nobody. Synthetic-pinned only (old: 20/60 bursts per call);
+  on-air-gated (#764/#771).
 - **The same training-sequence LMS lever is wired into the DMO (Direct Mode) path**
   (#1003 follow-up). `ExtractDMBurstsEqualized` (`dmo.go` → `dmo_equalizer.go`) re-derives
   each **rotation-0** DNB's `SoftBKN1/SoftBKN2` from equalized raw symbols, so the

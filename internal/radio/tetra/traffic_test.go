@@ -237,3 +237,48 @@ func TestTrafficExtractorNoFalseEmitOnNoise(t *testing.T) {
 		t.Errorf("emitted %d frames on noise, want 0", n)
 	}
 }
+
+// TestTrafficExtractorBurstLeadNamesTheTimeslot pins what the shared voice
+// demux's frame-phase routing (#1001) relies on: during onBurst, BurstLead is
+// the burst's absolute training-sequence index in the caller's dibit count,
+// whatever the chunking, so a timeslot's bursts share one lead modulo
+// TDMAFrameDibits and the four timeslots are a whole slot apart. Outside a
+// callback it is -1.
+func TestTrafficExtractorBurstLeadNamesTheTimeslot(t *testing.T) {
+	const frames, first, base = 6, 140, 50_000
+	stream := make([]uint8, first+frames*TDMAFrameDibits+400)
+	var want []int
+	for f := 0; f < frames; f++ {
+		for s := 0; s < 4; s++ {
+			L := first + f*TDMAFrameDibits + s*ndbSlotDibits
+			buildNCDB(stream, L, rampDibits(ndbBlockDibits, uint8(s)), rampDibits(ndbBlockDibits, uint8(s+1)))
+			want = append(want, base+L)
+		}
+	}
+	var te *TrafficExtractor
+	var got []int
+	te = NewTrafficExtractor(0, func(_ []byte, _ []float32, _, _ uint8) {
+		got = append(got, te.BurstLead())
+	})
+	for off := 0; off < len(stream); off += 97 { // chunk size unrelated to the slot grid
+		end := off + 97
+		if end > len(stream) {
+			end = len(stream)
+		}
+		te.Process(stream[off:end], base+off)
+	}
+	if te.BurstLead() != -1 {
+		t.Errorf("BurstLead outside a callback = %d, want -1", te.BurstLead())
+	}
+	if len(got) != len(want) {
+		t.Fatalf("emitted %d bursts, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("burst %d lead = %d, want %d", i, got[i], want[i])
+		}
+		if s := i % 4; got[i]%TDMAFrameDibits != got[s]%TDMAFrameDibits {
+			t.Errorf("slot %d burst %d frame phase %d, first was %d", s, i, got[i]%TDMAFrameDibits, got[s]%TDMAFrameDibits)
+		}
+	}
+}

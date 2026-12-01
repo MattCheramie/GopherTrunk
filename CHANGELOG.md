@@ -33,6 +33,19 @@ for tagged releases.
   has been decoded yet.
 
 ### Fixed
+- **TETRA same-carrier calls no longer lose most of their bursts as soon as
+  a second timeslot keys up** (#1001). The shared voice demux routes each
+  burst by its AACH usage marker. A burst whose marker did not decode went to
+  the call through the TCH/S CRC gate when only one call was up. With two or
+  more busy slots it was dropped, so each call kept only its marker-decoded
+  bursts, and the audio garbled under load. A field log showed
+  `undecoded_drops=24784` against `tch_frames=7052`. Each call now learns its
+  position in the TDMA frame from its own marker-routed bursts (training
+  sequence index modulo 1020 dibits, from the receiver's continuous dibit
+  count, not the SB slot index). A marker-less or stray-marker burst then goes
+  to the one call whose slot it rode. A burst on a slot GT is not following
+  still reaches nobody. The shared demux's ended line gains `phase_routed`.
+  Synthetic-verified only; a live run on a busy carrier is the check.
 - **An `sdr.devices` list that holds only the plan of a network SDR no
   longer opens every local SDR** (#1404, regression in v1.4.6). The pool's
   "only the devices I listed" mode counted local USB hints only, so a config
