@@ -24,7 +24,7 @@ const (
 func TestLoadWMBusKeys(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "keys.txt")
-	if err := os.WriteFile(file, []byte("# my meters\n\n"+wmbusElf2ID+" "+strings.ToLower(wmbusElf2Key)+"\n0000abcd,"+wmbusOtherKey+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(file, []byte("# my meters\n\n"+wmbusElf2ID+" "+strings.ToLower(wmbusElf2Key)+"  # kitchen radiator\n0000abcd,"+wmbusOtherKey+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	keys, n, err := loadWMBusKeys([]string{"12345678:" + wmbusOtherKey}, file)

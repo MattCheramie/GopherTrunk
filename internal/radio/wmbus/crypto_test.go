@@ -152,3 +152,26 @@ func TestParseTelegramReadsAFLCounterOnRealAir(t *testing.T) {
 		t.Errorf("%+v", tg)
 	}
 }
+
+// Only ELL security value 1 is AES-CTR. A telegram with another value used
+// to be decrypted as AES-CTR anyway, fail the payload CRC and be reported as
+// "wrong key" while the operator's key was right; it is now named as an
+// unsupported ELL security mode.
+func TestParseTelegramUnsupportedELLSecurityMode(t *testing.T) {
+	data := mustHex(t, "2A442D2C998734761B168D2091D37CAC21E1D68CDAFFCD3DC452BD802913FF7B1706CA9E355D6C2701CC24")
+	if data[10] != 0x8D {
+		t.Fatalf("CI = %02X, want 8D", data[10])
+	}
+	data[16] = data[16]&0x1F | 2<<5 // SN bits 31..29 = 2
+	frame := Frame{Mode: ModeT1, Format: FormatA, Data: data, CRCOK: true}
+	tg, err := ParseTelegramKeys(frame, KeyMap(map[string][]byte{"76348799": mustKey(t, "28F64A24988064A079AA2C807D6102AE")}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tg.ELLSec != 2 || tg.Decrypted || !tg.Encrypted {
+		t.Fatalf("ell_sec=%d decrypted=%v encrypted=%v", tg.ELLSec, tg.Decrypted, tg.Encrypted)
+	}
+	if strings.Contains(tg.DecryptErr, "wrong key") || !strings.Contains(tg.DecryptErr, "ELL security mode 2 not supported") {
+		t.Errorf("DecryptErr = %q", tg.DecryptErr)
+	}
+}

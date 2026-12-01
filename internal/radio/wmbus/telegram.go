@@ -138,6 +138,14 @@ func ParseTelegramKeys(f Frame, keys KeyLookup) (Telegram, error) {
 				t.AppCI, t.Encrypted, t.Payload = 0, true, enc
 				return t, nil
 			}
+			// Only ELL security value 1 is AES-CTR (EN 13757-4). Any other
+			// value would fail the CRC under a correct key and be reported
+			// as a wrong key, so name it instead.
+			if t.ELLSec != 1 {
+				t.AppCI, t.Encrypted, t.Payload = 0, true, enc
+				t.DecryptErr = fmt.Sprintf("ELL security mode %d not supported", t.ELLSec)
+				return t, nil
+			}
 			iv := make([]byte, 0, 13)
 			iv = append(iv, d[2:10]...)
 			iv = append(iv, p[0]&^0x12)

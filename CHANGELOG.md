@@ -17,6 +17,9 @@ for tagged releases.
   A wrong key is detected by each scheme's own check and reported, never
   printed as readings; `-json` gains `decrypted` / `decrypt_error`. Tested on
   real encrypted telegrams from wmbusmeters' test set with their published keys.
+  An extended link layer with a security value other than 1 (AES-CTR) is
+  reported as not supported rather than as a wrong key, and a key file entry
+  may carry a trailing `# comment`.
 - **wM-Bus: Qundis walk-by data sets** (#1256): Qundis heat cost allocators and
   water/heat meters that send their readings in the manufacturer-specific
   0D FF 5F record (101 of the 126 QDS telegrams on the reporter's 23 Nov walk)

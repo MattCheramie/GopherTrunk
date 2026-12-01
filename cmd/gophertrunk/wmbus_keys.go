@@ -20,6 +20,10 @@ func (k *wmbusKeyFlags) Set(v string) error { *k = append(*k, v); return nil }
 // the meter's 8-digit identification number as the decoder prints it and its
 // 32-hex-digit AES-128 key.
 func parseWMBusKey(s string) (id string, key []byte, err error) {
+	// A trailing "# comment" (a meter's room, say) is not part of the entry.
+	if i := strings.IndexByte(s, '#'); i >= 0 {
+		s = s[:i]
+	}
 	f := strings.FieldsFunc(s, func(r rune) bool {
 		return r == ':' || r == ',' || r == '=' || r == ' ' || r == '\t' || r == ';'
 	})
@@ -38,7 +42,8 @@ func parseWMBusKey(s string) (id string, key []byte, err error) {
 }
 
 // loadWMBusKeys builds the key lookup from -key flags and a -keys file (one
-// ID:KEY per line; blank lines and lines starting with # are ignored).
+// ID:KEY per line; blank lines, lines starting with # and anything after a
+// # on an entry's line are ignored).
 // It returns nil when no key was given.
 func loadWMBusKeys(flags []string, file string) (wmbus.KeyLookup, int, error) {
 	m := map[string][]byte{}

@@ -67,8 +67,9 @@ gophertrunk wmbus -keys meters.keys
 
 `-key` takes the 8-digit meter ID exactly as `wmbus` prints it, a colon, and
 the 32 hex digits of the key; it can be given more than once. A `-keys` file
-holds one `ID:KEY` per line (a space, comma or `=` works too); blank lines and
-lines starting with `#` are ignored. Telegrams of meters without a key are
+holds one `ID:KEY` per line (a space, comma or `=` works too); blank lines,
+lines starting with `#`, and a `# comment` after an entry (a meter's room, say)
+are ignored. Telegrams of meters without a key are
 shown as before.
 
 Supported:
@@ -79,7 +80,9 @@ Supported:
 - **Security mode 7** (AES-128-CBC under a key derived from the meter key with
   AES-CMAC and the authentication layer's message counter, key derivation
   function 1), as Techem and other OMS 4 meters send it.
-- **Encrypted extended link layer** (CI 8D, AES-128-CTR).
+- **Encrypted extended link layer** (CI 8D, AES-128-CTR, ELL security value 1).
+  Any other ELL security value is reported as not supported, not as a wrong
+  key.
 - **Encrypted Qundis walk-by data sets** (see above).
 
 Each scheme checks its own result (modes 5 and 7: the decrypted data opens
