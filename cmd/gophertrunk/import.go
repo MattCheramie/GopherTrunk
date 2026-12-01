@@ -142,6 +142,9 @@ Flags:
 		if err != nil {
 			failErr(err)
 		}
+		if sys.SourcePath == "" {
+			sys.SourcePath = p
+		}
 		parsed = append(parsed, sys)
 		fmt.Fprintf(os.Stderr, "import-pdf: parsed PDF %s: %s (%d sites, %d talkgroups)\n",
 			p, sys.Name, len(sys.Sites), len(sys.Talkgroups))
@@ -168,6 +171,13 @@ Flags:
 		}
 		parsed = paired
 	}
+	// The same system named by several files of one RadioReference
+	// download set (the PDFs and the CSVs) is imported once (#1403).
+	merged, notes := mergeSameSystem(parsed)
+	for _, n := range notes {
+		fmt.Fprintf(os.Stderr, "import-pdf: %s\n", n)
+	}
+	parsed = merged
 
 	opts := mergeOptions{
 		ConfigPath: *cfgPath,

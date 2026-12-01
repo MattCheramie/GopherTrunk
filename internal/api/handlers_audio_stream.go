@@ -29,6 +29,9 @@ const (
 //
 //	?device=<serial>     restrict to one SDR (repeatable)
 //	?talkgroup=<id>      restrict to one talkgroup (repeatable)
+//	?keepalive=1         fill the gaps between calls with an inaudible
+//	                     sub-bass waveform so a phone's media session
+//	                     stays alive (#1417, see audio_keepalive.go)
 //
 // Empty filters match everything. When the publisher hasn't been
 // wired (audio off, no composer), the endpoint returns 503.
@@ -135,11 +138,38 @@ func (s *Server) handleAudioStream(w http.ResponseWriter, r *http.Request) {
 	}
 	flusher.Flush()
 
+	// Keepalive (#1417): only for a client that asks for it. A nil
+	// channel never fires, so without it the loop is unchanged.
+	var (
+		kaTick  <-chan time.Time
+		kaClock *keepaliveClock
+		kaGen   *keepaliveGen
+		kaBuf   []byte
+	)
+	if wantKeepalive(r) {
+		t := time.NewTicker(keepaliveTick)
+		defer t.Stop()
+		kaTick = t.C
+		kaClock = &keepaliveClock{rate: float64(rate), start: time.Now()}
+		kaGen = newKeepaliveGen(rate, uint64(time.Now().UnixNano()))
+		kaBuf = make([]byte, 2*int(keepaliveMaxFill.Seconds()*float64(rate)))
+	}
+
 	ctx := r.Context()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case now := <-kaTick:
+			n := kaClock.due(now)
+			if n == 0 {
+				continue
+			}
+			if _, err := w.Write(kaGen.fill(kaBuf, n)); err != nil {
+				return
+			}
+			kaClock.written += int64(n)
+			flusher.Flush()
 		case <-s.closing():
 			// See handleSSE: Shutdown waits on this request without
 			// cancelling it, so the server's stop signal is what ends it.
@@ -156,6 +186,9 @@ func (s *Server) handleAudioStream(w http.ResponseWriter, r *http.Request) {
 			// buildPCMFrame; write them straight through.
 			if _, err := w.Write(pcm.GetSamples()); err != nil {
 				return
+			}
+			if kaClock != nil {
+				kaClock.written += int64(len(pcm.GetSamples()) / 2)
 			}
 			flusher.Flush()
 		}
@@ -195,6 +228,13 @@ func parseRange(h string) (start int64, end int64, ok bool) {
 		return 0, 0, false
 	}
 	return start, end, true
+}
+
+// wantKeepalive reports whether the request asked for the between-call
+// keepalive (`?keepalive=1` or `=true`).
+func wantKeepalive(r *http.Request) bool {
+	v, err := strconv.ParseBool(r.URL.Query().Get("keepalive"))
+	return err == nil && v
 }
 
 // parseAudioStreamFilter pulls the device + talkgroup filters off

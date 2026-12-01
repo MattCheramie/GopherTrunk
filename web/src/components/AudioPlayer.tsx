@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, audioStreamURL } from "../api/client";
-import { createStreamPlayer, type StreamPlayer } from "../audio/streamPlayer";
+import {
+  createStreamPlayer,
+  type PlayerState,
+  type StreamPlayer,
+} from "../audio/streamPlayer";
+import {
+  createMediaElementPlayer,
+  preferMediaElement,
+} from "../audio/mediaElementPlayer";
 import { MAX_VOLUME } from "../audio/volume";
 import { writes } from "../api/write";
 import { selectClientConfig, useShared } from "../store/shared";
@@ -25,6 +33,14 @@ import { prefs } from "../store/prefs";
 // Mobile niceties:
 //   - Media Session API lights up the OS lock-screen / control
 //     center with track-style metadata pulled from the active call.
+//   - #1417: on Android the stream plays through a real <audio> element
+//     (../audio/mediaElementPlayer.ts), because a Web Audio graph is not
+//     an OS media session and the browser suspends it when the phone
+//     locks. The element's URL asks the daemon for its between-call
+//     keepalive, and the media session keeps a standing identity while
+//     audio is on, so the lock-screen notification (and the tab with it)
+//     survives the gaps between calls. A daemon with a token keeps Web
+//     Audio: a media element cannot send the Authorization header.
 //
 // Issue #1351: the player used to read the daemon's cockpit state from
 // the shared store, but nothing ever loaded it there, so `recording`
@@ -52,6 +68,8 @@ export function AudioPlayer() {
   const [recording, setRecording] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
   const playerRef = useRef<StreamPlayer | null>(null);
+  // The <audio> element the Android backend plays through (#1417).
+  const mediaRef = useRef<HTMLAudioElement | null>(null);
   // Device serial the running stream is filtered to (null = unfiltered).
   const playerSerialRef = useRef<string | null>(null);
   // Read inside startPlayer without re-creating it (and thus restarting
@@ -122,22 +140,34 @@ export function AudioPlayer() {
           title: "Connected to the daemon's live stream; audio plays when a call is decoded.",
         };
 
-  // When the active call list changes, update the Media Session
-  // metadata so the lock-screen shows what's playing.
+  // Media Session metadata for the lock-screen. While audio is on it
+  // always has an identity: the call that is playing, or a standing
+  // "waiting for a call" one. Android builds the media notification from
+  // it, and clearing it between calls took the notification down while
+  // the stream was still playing (#1417). It is cleared only when the
+  // operator turns audio off.
   useEffect(() => {
-    if (!("mediaSession" in navigator)) return;
-    const top = activeCalls[0];
-    if (!top) {
-      navigator.mediaSession.metadata = null;
+    if (!("mediaSession" in navigator) || typeof MediaMetadata === "undefined") return;
+    const session = navigator.mediaSession;
+    if (!enabled) {
+      session.metadata = null;
+      session.playbackState = "none";
       return;
     }
-    navigator.mediaSession.metadata = new MediaMetadata({
-      title:
-        top.talkgroup?.alpha_tag || `TG ${top.grant.group_id}`,
-      artist: top.grant.system,
-      album: top.talkgroup?.group ?? "",
-    });
-  }, [activeCalls]);
+    const top = activeCalls[0];
+    session.metadata = top
+      ? new MediaMetadata({
+          title: top.talkgroup?.alpha_tag || `TG ${top.grant.group_id}`,
+          artist: top.grant.system,
+          album: top.talkgroup?.group ?? "",
+        })
+      : new MediaMetadata({
+          title: "Live scanner audio",
+          artist: "GopherTrunk",
+          album: "Waiting for a call",
+        });
+    session.playbackState = "playing";
+  }, [activeCalls, enabled]);
 
   // Tear the player down when the target daemon (URL or token) changes
   // so a stale stream from the previous server doesn't keep playing.
@@ -160,23 +190,31 @@ export function AudioPlayer() {
     (serial: string | null) => {
       if (!cfg.baseURL) return;
       setError(null);
-      const url = audioStreamURL(cfg, serial ? { device: serial } : {});
+      // Android plays through the <audio> element (#1417); desktop, and
+      // any daemon with a token, through Web Audio.
+      const media =
+        preferMediaElement() && !cfg.token ? mediaRef.current : null;
+      const url = audioStreamURL(cfg, {
+        ...(serial ? { device: serial } : {}),
+        ...(media ? { keepalive: true } : {}),
+      });
       if (playerRef.current) {
         playerSerialRef.current = serial;
         playerRef.current.reconnect(url);
         return;
       }
-      const player = createStreamPlayer({
-        url,
-        token: cfg.token,
-        onError: (msg) => {
+      const callbacks = {
+        onError: (msg: string) => {
           setError(msg);
           setEnabled(false);
         },
-        onStateChange: (state) => {
+        onStateChange: (state: PlayerState) => {
           setEnabled(state === "playing" || state === "connecting");
         },
-      });
+      };
+      const player = media
+        ? createMediaElementPlayer({ url, element: media, ...callbacks })
+        : createStreamPlayer({ url, token: cfg.token, ...callbacks });
       playerRef.current = player;
       playerSerialRef.current = serial;
       player.setVolume(volumeRef.current);
@@ -249,6 +287,9 @@ export function AudioPlayer() {
   if (!cfg.baseURL) return null;
   return (
     <div className="fixed sm:bottom-3 bottom-16 right-3 z-30 panel p-3 flex items-center gap-2 max-w-[calc(100%-1.5rem)]">
+      {/* The Android live-stream backend (#1417). Always rendered so the
+          element exists inside the enable gesture; unused on desktop. */}
+      <audio ref={mediaRef} preload="none" hidden aria-hidden />
       {!enabled ? (
         <>
           <button

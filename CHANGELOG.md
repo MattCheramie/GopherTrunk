@@ -39,6 +39,37 @@ for tagged releases.
   SDRs closed, as v1.4.5 did. Network SDRs named in their own section still
   open whether or not they have a plan.
 
+- **Live audio on an Android phone keeps playing when the phone locks**
+  (#1417). The web console's live player now uses an `<audio>` element on
+  Android, which the OS keeps running as a media session; the Web Audio
+  player was suspended when the screen went off and did not come back. The
+  element asks for the new `?keepalive=1` on `/api/v1/audio/stream`, which
+  fills the gaps between calls with an inaudible sub-bass waveform so the
+  media notification stays up before the first call and between calls.
+  Desktop, iOS and daemons with a token keep the Web Audio player; the
+  stream is unchanged for clients that do not ask for the keepalive.
+
+- **A system's whole RadioReference download set imports as one system**
+  (#1403). RadioReference's download page offers a sites CSV, a talkgroups
+  CSV, a printable PDF and the same PDF sorted by talkgroup; selected
+  together they imported as three systems, two of them with the same name,
+  and the commit refused. Files of one upload that name the same System ID,
+  or a bare CSV export that shares most of a system's control channels (or
+  talkgroups), are now merged under the PDF's name and System ID. A CSV that
+  is neither a RadioReference export nor a GopherTrunk bundle (such as the
+  DSD-formatted downloads) is refused with a message that says so.
+
+- **A TETRA cell whose lock keeps dropping now says so** (#1321). A weak
+  cell whose sync bursts decode only now and then locks, falls silent past
+  the 5 s stale timeout, loses the lock and locks again: the reporter's
+  weakest cell did it nine times in ten minutes with nothing in the log but
+  lock / lost INFO pairs, because the `iq power very low` WARN stays quiet
+  for a channel that decodes at all. Three losses within ten minutes now
+  raise one `tetra cc lock keeps dropping` WARN (repeated at most every
+  30 minutes) with the loss count, and say whether any of the cell's
+  SYSINFO broadcasts has decoded: when none has, its location area is
+  unknown and its calls cannot be followed.
+
 ## [v1.4.6] — 2026-11-29
 
 ### Fixed
