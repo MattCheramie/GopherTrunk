@@ -320,6 +320,11 @@ type tetraSlotDemux struct {
 	// a valid TCH/S CRC proves a burst is speech, not WHOSE speech, so funnelling
 	// another slot's speech into the sole recording bled calls together.
 	concurrencySuppressed atomic.Uint64
+	// phaseRouted counts bursts with no routable usage marker that were
+	// delivered to the one owner whose learned TDMA-frame phase they matched
+	// (tetra_slot_phase.go). Before #1001's follow-up these were dropped
+	// whenever two or more calls shared the carrier.
+	phaseRouted atomic.Uint64
 
 	// Voice-path decode telemetry, aggregated across all owners on this carrier
 	// and logged at demux teardown (the voice analogue of the CC decode-status
@@ -393,6 +398,11 @@ type tetraSlotOwner struct {
 
 	jobs         chan tetraDecodeJob // decoded bursts awaiting the vocoder worker
 	vocoderDrops atomic.Uint64       // bursts dropped because the worker queue was full
+
+	// phase is this call's learned TDMA-frame phase, from its marker-routed
+	// bursts; it routes the call's marker-less bursts (tetra_slot_phase.go).
+	// Touched only on the demux goroutine.
+	phase slotPhase
 }
 
 // enqueue hands a decoded burst to the owner's vocoder worker without ever
@@ -464,7 +474,10 @@ func (d *tetraSlotDemux) run(ctx context.Context, iqCh <-chan []complex64, iqHz 
 
 	fe := newTETRAVoiceFrontEnd(iqHz, d.c.bw)
 	symbolHz := fe.OutRateHz()
-	extractor := tetra.NewTrafficExtractor(d.colour, d.onBurst)
+	var extractor *tetra.TrafficExtractor
+	extractor = tetra.NewTrafficExtractor(d.colour, func(frame []byte, softType5 []float32, slot, usage uint8) {
+		d.onBurstAt(frame, softType5, extractor.BurstLead(), slot, usage)
+	})
 	rxOpts := tetrarx.Options{
 		SampleRateHz:        symbolHz,
 		DibitSink:           func(di []uint8, base int) { extractor.Process(di, base) },
@@ -494,7 +507,8 @@ func (d *tetraSlotDemux) run(ctx context.Context, iqCh <-chan []complex64, iqHz 
 			"ownerless_drops", d.ownerlessDrops.Load(),
 			"crc_fallbacks", d.crcFallbacks.Load(),
 			"marker_collisions", d.markerCollisions.Load(),
-			"concurrency_suppressed", d.concurrencySuppressed.Load())
+			"concurrency_suppressed", d.concurrencySuppressed.Load(),
+			"phase_routed", d.phaseRouted.Load())
 	}()
 
 	for {
@@ -534,6 +548,16 @@ func (d *tetraSlotDemux) observe(iq []complex64) {
 // possible. Runs on the single demux goroutine, so each owner's boundary tracker
 // has exactly one writer.
 func (d *tetraSlotDemux) onBurst(frame []byte, softType5 []float32, slot, usage uint8) {
+	d.onBurstAt(frame, softType5, -1, slot, usage)
+}
+
+// onBurstAt is onBurst with the burst's absolute leading dibit (lead, -1 when
+// unknown). A marker-routed burst teaches its owner the call's TDMA-frame
+// phase; a burst the marker cannot route, which onBurst used to drop when
+// several calls shared the carrier, goes to the one owner whose confirmed
+// phase it matches (tetra_slot_phase.go, #1001).
+func (d *tetraSlotDemux) onBurstAt(frame []byte, softType5 []float32, lead int, slot, usage uint8) {
+	ph := framePhase(lead)
 	// Fold this burst's physical slot into the concurrency window (traffic-marked
 	// bursts only — those unambiguously mark a slot as carrying an active call).
 	d.noteSlotActivity(slot, usage)
@@ -552,6 +576,9 @@ func (d *tetraSlotDemux) onBurst(frame []byte, softType5 []float32, slot, usage 
 	// rather than mixed into an arbitrary recording.
 	if usage < tetra.DLUsageTraffic {
 		if d.onAirConcurrent() {
+			if d.routeByPhase(ph, frame, softType5) {
+				return
+			}
 			d.concurrencySuppressed.Add(1)
 			d.undecodedDrops.Add(1)
 			return
@@ -568,6 +595,9 @@ func (d *tetraSlotDemux) onBurst(frame []byte, softType5 []float32, slot, usage 
 		}
 		d.mu.Unlock()
 		if sole == nil {
+			if d.routeByPhase(ph, frame, softType5) {
+				return
+			}
 			d.undecodedDrops.Add(1)
 			return
 		}
@@ -598,12 +628,21 @@ func (d *tetraSlotDemux) onBurst(frame []byte, softType5 []float32, slot, usage 
 			sole = only
 		}
 	}
+	if o != nil {
+		o.phase.learn(ph)
+	}
 	d.mu.Unlock()
 	if o == nil {
 		if sole != nil {
 			d.crcFallbacks.Add(1)
 			sole.bursts.Add(1)
 			sole.enqueue(frame, softType5)
+			return
+		}
+		// A decoded traffic marker nobody owns: on a loaded carrier this is
+		// usually one of our calls' bursts whose AACH miscorrected to a stray
+		// value. Its frame phase still says which slot it rode.
+		if d.routeByPhase(ph, frame, softType5) {
 			return
 		}
 		if d.onAirConcurrent() {
@@ -614,6 +653,33 @@ func (d *tetraSlotDemux) onBurst(frame []byte, softType5 []float32, slot, usage 
 	}
 	o.bursts.Add(1)
 	o.enqueue(frame, softType5)
+}
+
+// routeByPhase delivers a burst that carries no routable usage marker to the
+// one owner whose confirmed TDMA-frame phase it matches. It returns false, and
+// delivers nothing, when the phase is unknown, matches no owner (a slot GT is
+// not following), or would match more than one.
+func (d *tetraSlotDemux) routeByPhase(ph int, frame []byte, softType5 []float32) bool {
+	if ph < 0 {
+		return false
+	}
+	d.mu.Lock()
+	var match *tetraSlotOwner
+	n := 0
+	for _, o := range d.owners {
+		if o.phase.matches(ph) {
+			match = o
+			n++
+		}
+	}
+	d.mu.Unlock()
+	if n != 1 {
+		return false
+	}
+	d.phaseRouted.Add(1)
+	match.bursts.Add(1)
+	match.enqueue(frame, softType5)
+	return true
 }
 
 // noteSlotActivity folds a traffic-marked burst's physical slot into the sliding
