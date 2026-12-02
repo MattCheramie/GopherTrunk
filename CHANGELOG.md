@@ -7,6 +7,8 @@ for tagged releases.
 
 ## [Unreleased]
 
+## [v1.4.7] — 2026-12-02
+
 ### Added
 - **wM-Bus: decrypt your own meters** (#1256): `gophertrunk wmbus -key
   ID:KEY` (repeatable) or `-keys FILE` decrypts the telegrams of meters whose
