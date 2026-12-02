@@ -7,6 +7,16 @@ for tagged releases.
 
 ## [Unreleased]
 
+### Fixed
+- **The Config Builder's CSV / PDF import works on a daemon started without
+  a config file** (#1403). Uploading a RadioReference CSV or PDF answered
+  `config: import parser not wired`, because the daemon wired its importer
+  only when `-config` named a file. Parsing an upload writes nothing, and a
+  daemon on built-in defaults is where the builder makes a first config, so
+  the importer is now always wired. Committing an import still needs a file:
+  without one it now says so, and once the builder has loaded a config the
+  commit merges into it.
+
 ## [v1.4.7] — 2026-12-02
 
 ### Added

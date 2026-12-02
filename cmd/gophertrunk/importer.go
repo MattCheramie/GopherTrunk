@@ -82,8 +82,11 @@ func parseImportSources(sources []api.ImportSource) ([]parsedSystem, error) {
 // Commit parses every source and merges the result into the daemon's
 // config.yaml.
 func (i *daemonImporter) Commit(sources []api.ImportSource, force bool) (api.ImportCommitResult, error) {
-	if i.d.cfgPath == "" {
-		return api.ImportCommitResult{}, fmt.Errorf("import: daemon started without -config; nothing to merge into")
+	// The live path: a daemon started without -config gains one when the
+	// Config Builder loads a file (reloadFrom re-points it under cfgMu).
+	cfgPath := i.d.liveConfigPath()
+	if cfgPath == "" {
+		return api.ImportCommitResult{}, fmt.Errorf("import: no config file backs this daemon yet; save or load one in the Config Builder (or start with -config), then commit")
 	}
 
 	i.mu.Lock()
@@ -97,8 +100,8 @@ func (i *daemonImporter) Commit(sources []api.ImportSource, force bool) (api.Imp
 	}
 
 	res, err := mergeIntoConfig(parsed, mergeOptions{
-		ConfigPath: i.d.cfgPath,
-		CSVDir:     filepath.Dir(i.d.cfgPath),
+		ConfigPath: cfgPath,
+		CSVDir:     filepath.Dir(cfgPath),
 		Force:      force,
 		DryRun:     false,
 	})
@@ -126,7 +129,7 @@ func (i *daemonImporter) Commit(sources []api.ImportSource, force bool) (api.Imp
 	return api.ImportCommitResult{
 		SystemsAdded: added,
 		CSVPaths:     csvPaths,
-		ConfigPath:   i.d.cfgPath,
+		ConfigPath:   cfgPath,
 	}, nil
 }
 
@@ -228,4 +231,13 @@ func parsedToDTO(p parsedSystem, filename string) api.ParsedSystemDTO {
 		ControlChannels: ccs,
 		Talkgroups:      tgs,
 	}
+}
+
+// liveConfigPath returns the config file backing the daemon now, or "" when
+// none does. It reads under cfgMu because a config-builder reload re-points
+// cfgPath while the daemon runs.
+func (d *Daemon) liveConfigPath() string {
+	d.cfgMu.RLock()
+	defer d.cfgMu.RUnlock()
+	return d.cfgPath
 }
