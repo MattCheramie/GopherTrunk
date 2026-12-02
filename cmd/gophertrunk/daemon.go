@@ -3282,8 +3282,15 @@ func (d *Daemon) buildAPIServer(cfg config.Config, version string, log *slog.Log
 			// reflected by later settings edits.
 			opts.ConfigWriter = d
 			opts.SettingsApplier = newDaemonSettingsApplier(d, version)
-			opts.Importer = newDaemonImporter(d)
 		}
+		// PDF / CSV import. Wired whether or not a config file backs the
+		// daemon (#1403): parsing an upload (the Config Builder's
+		// POST /api/v1/config/parse, the import preview) writes nothing,
+		// and a daemon started on built-in defaults is exactly where the
+		// builder is used to make a first config. Only Commit needs a
+		// file, and it reads the live path, so it works once the builder
+		// has loaded one.
+		opts.Importer = newDaemonImporter(d)
 		// Config hot-swap (reload/restart) from the web Config Builder.
 		// Wired unconditionally so a daemon started on built-in defaults
 		// can still load a freshly-created config file (restart mode
