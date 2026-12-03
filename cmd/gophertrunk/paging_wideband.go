@@ -36,7 +36,8 @@ func newWidebandPagingBank(sampleRateHz uint32) *tuner.DDCBank {
 // failed tune, a stream that cannot open or a stream that ends are retried.
 func (d *Daemon) runWidebandPagingGroup(ctx context.Context, g widebandPagingGroup) error {
 	if d.iqBrokers[g.serial] == nil {
-		d.log.Warn("paging.wideband: SDR not found, skipping group", "serial", g.serial)
+		d.log.Warn("paging.wideband: SDR not found, skipping group: "+sdrNotFoundHint(d.openSDRSerials()),
+			"serial", g.serial, "open_sdrs", d.openSDRSerials())
 		return nil
 	}
 	freqs := make([]uint32, len(g.channels))

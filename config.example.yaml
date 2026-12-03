@@ -1001,8 +1001,9 @@ sdr:
 #
 # aprs:
 #   channels:
-#     - serial: "antenna-pi"          # SDR serial (must be in sdr.devices
-#                                     #  or sdr.rtl_tcp)
+#     - serial: "antenna-pi"          # the serial of an open SDR (sdr.devices,
+#                                     #  sdr.iio, sdr.rtl_tcp, …); the decoder
+#                                     #  takes that SDR for itself
 #       frequency_hz: 144_390_000     # NA primary; EU R1 144.575,
 #                                     #  ISS digipeater 145.825
 #       drop_bad_fcs: false           # true to silently drop CRC-failed

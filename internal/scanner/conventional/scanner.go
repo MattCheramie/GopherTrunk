@@ -517,6 +517,9 @@ const (
 	squelchOpenState
 )
 
+// DeviceSerial is the SDR this scanner tunes (Options.DeviceSerial).
+func (s *Scanner) DeviceSerial() string { return s.opts.DeviceSerial }
+
 // SquelchOpen reports the scanner's live per-chunk squelch decision for
 // its device, so the composer's FM voice chain can gate audio on it
 // (issue #1090 follow-up). beginDwell's hangtime debounce only decides
