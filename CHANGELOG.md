@@ -8,6 +8,15 @@ for tagged releases.
 ## [Unreleased]
 
 ### Added
+- **Airspy per-stage gain, and a warning for a fixed gain that starves the
+  tuner** (#1431, from @mmiller7's patch). `sdr.devices[].gain_elements`
+  sets the R820T stages by name after `gain`, like SoapyAirspy: `LNA`,
+  `MIX`, `VGA`, each 0–15 (Airspy R2 / Mini / HydraSDR; other SDRs ignore
+  it with a warning). `gain: auto` plus `VGA: 5` keeps LNA / mixer AGC with
+  that VGA. A fixed gain outside the documented `1200`–`1350` (e.g. `500`,
+  which is LNA 15 / MIX 1 / VGA 0 and never locks) is still applied but now
+  logs a startup WARN with the stage split. config.example.yaml no longer
+  gives `0–500` as the Airspy gain range.
 - **`data_calls` policy: data grants no longer have to take a voice SDR**
   (#1429, from @mmiller7's patch). A data grant (today: P25 Phase 1 SNDCP
   data channel grants) carries no audio, but it bound a voice SDR or

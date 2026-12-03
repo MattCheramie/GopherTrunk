@@ -171,6 +171,11 @@ type Hint struct {
 	// 912 kS/s, so it cannot share the RTL-SDRs' 2.4 MS/s). Honoured by
 	// OpenWith and Reacquire alike.
 	SampleRateHz uint32
+	// GainElements overrides named gain stages after Gain is applied
+	// (sdr.devices[].gain_elements, issue #1431), e.g. {"VGA": 5} on an
+	// Airspy. Applied only to a device implementing GainElementSetter;
+	// others log a warning and open normally. Nil = no override.
+	GainElements map[string]int
 	// gainSet distinguishes "Gain not configured" (apply auto) from
 	// the explicit "auto" choice. The daemon sets this when it parses
 	// the YAML; tests that don't care can leave Hint zero-valued and
@@ -638,6 +643,28 @@ func (p *Pool) applyHintSettings(dev Device, info Info, h Hint) {
 		// surfacing for weak-signal sites.
 		p.log.Info("sdr: no explicit gain hint; relying on the driver's AGC default — set a specific tenth-dB `gain:` (e.g. \"496\" = 49.6 dB) if reception is weak",
 			"serial", info.Serial, "role", h.Role.String())
+	}
+	// Out-of-range fixed gain (#1431): applied as asked, but say why it may
+	// leave the receiver deaf. Skipped when gain_elements names the stages,
+	// since those are explicit.
+	if h.gainSet && h.Gain >= 0 && len(h.GainElements) == 0 {
+		if gw, ok := dev.(GainWarner); ok {
+			if msg, warn := gw.GainWarning(h.Gain); warn {
+				p.log.Warn("sdr: fixed gain is outside the documented usable range; applied as configured",
+					"serial", info.Serial, "driver", info.Driver, "gain", h.Gain, "detail", msg)
+			}
+		}
+	}
+	if len(h.GainElements) > 0 {
+		if gs, ok := dev.(GainElementSetter); !ok {
+			p.log.Warn("sdr: gain_elements set but this driver has no per-stage gain control; ignoring it",
+				"serial", info.Serial, "driver", info.Driver)
+		} else if err := gs.SetGainElements(h.GainElements); err != nil {
+			p.log.Warn("sdr: set gain_elements failed", "serial", info.Serial, "err", err)
+		} else {
+			p.log.Info("sdr: per-stage gain set",
+				"serial", info.Serial, "role", h.Role.String(), "elements", h.GainElements)
+		}
 	}
 	if h.BiasTee {
 		if err := dev.SetBiasTee(true); err != nil {

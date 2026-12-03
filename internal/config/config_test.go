@@ -910,3 +910,29 @@ func TestEncryptionKeysTalkgroupScope(t *testing.T) {
 		t.Fatalf("parsed %+v", k)
 	}
 }
+
+func TestValidateGainElements(t *testing.T) {
+	for _, c := range []struct {
+		elements map[string]int
+		wantErr  bool
+	}{
+		{nil, false},
+		{map[string]int{"LNA": 15, "MIX": 0, "VGA": 5}, false},
+		{map[string]int{"VGA": -1}, true},
+		{map[string]int{"VGA": 16}, true},
+		{map[string]int{" ": 3}, true},
+	} {
+		err := validateGainElements(0, c.elements)
+		if (err != nil) != c.wantErr {
+			t.Errorf("validateGainElements(%v) = %v, wantErr %v", c.elements, err, c.wantErr)
+		}
+	}
+	cfg := Config{SDR: SDRConfig{Devices: []DeviceConfig{{Serial: "A", Role: "control", GainElements: map[string]int{"VGA": 99}}}}}
+	found := false
+	for _, err := range cfg.validateSDR() {
+		found = found || strings.Contains(err.Error(), "gain_elements")
+	}
+	if !found {
+		t.Error("validateSDR accepted gain_elements VGA 99")
+	}
+}

@@ -23,6 +23,7 @@ const (
 	kindStruct      // nested struct → drill into a sub-form
 	kindPtr         // *struct → enable/clear + drill
 	kindMap         // map[string]bool → drill into a toggle list
+	kindIntMap      // map[string]int (gain_elements) → "NAME=value, …" inline
 	kindUnsupported // a kind the engine can't edit (guarded by a test)
 )
 
@@ -158,6 +159,9 @@ func kindOf(f reflect.StructField, m fieldMeta) rowKind {
 		// Only map[string]bool (web.tabs) has a real editor today.
 		if ft.Key().Kind() == reflect.String && ft.Elem().Kind() == reflect.Bool {
 			return kindMap
+		}
+		if ft.Key().Kind() == reflect.String && ft.Elem().Kind() == reflect.Int {
+			return kindIntMap
 		}
 		return kindUnsupported
 	}

@@ -1290,6 +1290,15 @@ type DeviceConfig struct {
 	// gain table (e.g. "496" → 49.6 dB). Use `gophertrunk sdr
 	// list` to see the supported values per device.
 	Gain string `yaml:"gain"`
+	// GainElements sets named gain stages after Gain is applied (issue
+	// #1431). On an Airspy R2 / Mini / HydraSDR the stages are LNA, MIX and
+	// VGA, each 0-15 (the names SoapyAirspy uses); a stage left out keeps
+	// what Gain set, and the AGC mode is Gain's (`auto` keeps LNA / mixer
+	// AGC on). Other drivers ignore it with a startup warning. Example:
+	//
+	//   gain: "1200"
+	//   gain_elements: {LNA: 15, MIX: 15, VGA: 5}
+	GainElements map[string]int `yaml:"gain_elements"`
 	// BiasTee enables the dongle's 5V bias-tee output, used to
 	// power external LNAs through the antenna SMA. Off by
 	// default. Most modern RTL-SDR clones (e.g. NooElec NESDR

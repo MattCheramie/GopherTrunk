@@ -1207,6 +1207,7 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 				ForceBlogV4:      dev.BlogV4,
 				ForceBlogV4Lite:  dev.BlogV4Lite,
 				SampleRateHz:     dev.SampleRate,
+				GainElements:     dev.GainElements,
 			}
 			// Always resolve a gain hint so the pool applies it explicitly:
 			// an empty/omitted `gain:` parses to -1 (auto/AGC), matching the

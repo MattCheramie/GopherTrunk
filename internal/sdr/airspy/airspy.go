@@ -522,6 +522,80 @@ func (d *Device) SetGain(tenthDB int) error {
 	return d.setVGAGain(vga)
 }
 
+// Documented usable range of a fixed Airspy gain (docs/hardware.md, #1321):
+// below it the mixer and VGA sit at or near 0 and the IF can starve.
+const (
+	gainDocumentedMin = 1200
+	gainDocumentedMax = 1350
+)
+
+// SetGainElements writes named tuner stages, the per-stage control
+// SoapyAirspy offers (issue #1431). Names are LNA, MIX (or MIXER) and VGA,
+// any case; each value clamps to 0-15 (the HydraSDR's LNA to 14). Stages
+// not named keep what SetGain wrote. It does not touch the AGC switches,
+// so `gain: auto` plus a VGA value is AGC on the LNA / mixer with that VGA
+// (a mid value under plain auto), and a numeric gain keeps manual mode. An
+// unknown name fails before anything is written.
+func (d *Device) SetGainElements(elements map[string]int) error {
+	if d.isClosed() {
+		return usb.ErrClosed
+	}
+	lna, mix, vga := -1, -1, -1
+	for name, value := range elements {
+		switch strings.ToUpper(strings.TrimSpace(name)) {
+		case "LNA":
+			lna = clamp15(value)
+		case "MIX", "MIXER":
+			mix = clamp15(value)
+		case "VGA":
+			vga = clamp15(value)
+		default:
+			return fmt.Errorf("airspy: unknown gain element %q (want LNA, MIX or VGA)", name)
+		}
+	}
+	if d.hydra && lna > hydraLNAMaxGain {
+		lna = hydraLNAMaxGain
+	}
+	if lna >= 0 {
+		if err := d.setLNAGain(lna); err != nil {
+			return err
+		}
+	}
+	if mix >= 0 {
+		if err := d.setMixerGain(mix); err != nil {
+			return err
+		}
+	}
+	if vga >= 0 {
+		return d.setVGAGain(vga)
+	}
+	return nil
+}
+
+// GainWarning names a fixed gain outside the documented 1200-1350 range,
+// with the stage split it produces (issue #1431). The value is still
+// applied; this is the startup diagnostic for a receiver that opens,
+// accepts its gain and never locks.
+func (d *Device) GainWarning(tenthDB int) (string, bool) {
+	if tenthDB < 0 {
+		return "", false
+	}
+	lna, mixer, vga := splitAirspyGain(tenthDB)
+	if d.hydra && lna > hydraLNAMaxGain {
+		lna = hydraLNAMaxGain
+	}
+	switch {
+	case tenthDB < gainDocumentedMin:
+		return fmt.Sprintf("fixed gain %d is below the documented %d-%d range: it sets LNA %d / MIX %d / VGA %d, "+
+			"which can starve the mixer and IF so nothing locks. Raise gain toward %d-%d, or set gain_elements for per-stage control",
+			tenthDB, gainDocumentedMin, gainDocumentedMax, lna, mixer, vga, gainDocumentedMin, gainDocumentedMax), true
+	case tenthDB > gainDocumentedMax:
+		return fmt.Sprintf("fixed gain %d is above the maximum %d: it is clamped to LNA %d / MIX %d / VGA %d",
+			tenthDB, gainDocumentedMax, lna, mixer, vga), true
+	}
+	return "", false
+}
+
 // splitAirspyGain distributes a tenth-dB target across the three R820T
 // gain stages. Each step covers roughly 3 dB; remaining gain rolls
 // from LNA → mixer → VGA. Values clamp to 0–15 per stage.

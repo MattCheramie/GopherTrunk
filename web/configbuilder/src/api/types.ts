@@ -86,6 +86,9 @@ export interface DeviceConfig {
   Role: string;
   PPM: number;
   Gain: string;
+  // Per-stage tuner gain (issue #1431), e.g. { VGA: 5 } on an Airspy.
+  // Edited through the device's AdvancedJSON block.
+  GainElements?: Record<string, number> | null;
   BiasTee: boolean;
   CenterFreqHz: number;
   Channels?: DeviceChannelConfig[] | null;
