@@ -87,6 +87,11 @@ type Driver struct {
 
 	mu     sync.Mutex
 	cached []usb.Descriptor
+	// models caches each device's board label by serial once the firmware
+	// banner or rate table settled it; openKeys counts the devices this
+	// process holds open, which Enumerate must not open again (model.go).
+	models   map[string]string
+	openKeys map[string]int
 }
 
 // New returns a Driver backed by enum (nil → platform default).
@@ -119,19 +124,18 @@ func (d *Driver) Enumerate() ([]sdr.Info, error) {
 			Serial:       d.fallbackSerial(desc.Serial, i),
 			Manufacturer: desc.Manufacturer,
 			Product:      desc.Product,
-			TunerName:    d.tunerName(desc.Product),
+			TunerName:    d.enumeratedTunerName(desc),
 			Gains:        gainPresetsTenthDB,
 		}
 	}
 	return out, nil
 }
 
-// tunerNameFor distinguishes Airspy R2 from Airspy Mini for the
-// TunerName surface. Both share VID:PID 0x1d50:0x60a1 and the same
-// R820T tuner — the USB descriptor's Product string is the only
-// observable difference at enumeration time. A missing Product
-// falls back to the R2 label since R2 is the older, more common
-// variant.
+// tunerNameFor is the label from the USB Product string alone: the fallback
+// when neither the firmware banner nor the rate table could be read
+// (model.go). Real boards all say "AIRSPY" there (#1428), so it can only
+// recognise a descriptor that names the Mini; anything else reads as the R2,
+// the older and more common board.
 func tunerNameFor(product string) string {
 	if strings.Contains(strings.ToUpper(product), "MINI") {
 		return "R820T (Airspy Mini)"
@@ -234,6 +238,12 @@ func (d *Driver) openDevice(desc usb.Descriptor, idx int, serial string) (*Devic
 		// defaults apply without them).
 		dev.hydraOpenInit()
 	}
+	// The descriptor cannot tell an R2 from a Mini (#1428): settle the
+	// label from the firmware banner and the rate table just read.
+	dev.info.TunerName = d.openedTunerName(desc, t, dev.rates)
+	key := modelKey(desc)
+	d.markOpen(key, 1)
+	dev.onClose = func() { d.markOpen(key, -1) }
 	return dev, nil
 }
 
@@ -272,6 +282,8 @@ type Device struct {
 	info sdr.Info
 	// hydra marks a HydraSDR RFOne (see hydrasdr.go for what differs).
 	hydra bool
+	// onClose tells the driver the device is no longer held (model.go).
+	onClose func()
 	// rateADCBits holds the ADC width the firmware reports per entry of
 	// rates (HydraSDR extended sample-rate info; nil = 12-bit for every
 	// rate). adcBits is the width for the rate last programmed, which
@@ -805,6 +817,9 @@ func (d *Device) Close() error {
 	}
 	d.closed = true
 	d.mu.Unlock()
+	if d.onClose != nil {
+		d.onClose()
+	}
 	if d.streaming {
 		_ = d.t.StopBulkIn()
 		_ = d.setReceiver(receiverModeOff)

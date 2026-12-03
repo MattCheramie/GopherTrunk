@@ -20,6 +20,15 @@ for tagged releases.
   channel is locked out.
 
 ### Fixed
+- **`sdr list` labels an Airspy Mini as a Mini, not an R2** (#1428). Both
+  boards report the same USB IDs and the Product string `AIRSPY`, so every
+  Airspy was labelled `R820T (Airspy R2)`. The board now comes from its
+  sample-rate table (6 / 3 MS/s on a Mini, 10 / 2.5 MS/s on an R2) or its
+  firmware banner (`AirSpy MINI …` / `AirSpy NOS …`, what `airspy_info`
+  prints). Enumeration reads the banner once per board, and never from a
+  board this process already has open; if it can't be read (another
+  program holds the board, permissions), the label stays as before.
+  Device order and serials are unchanged.
 - **`power -iio` with `-gain auto` no longer leaves the tuner's DC line in
   busy hops** (#1230). On a PlutoSky the AD9361's AGC kept stepping its gain
   in hops with two strong stations, and each step moved the board's DC

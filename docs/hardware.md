@@ -37,8 +37,11 @@ vendor C libraries and are out of scope for the zero-CGO build.
 At enumeration time each driver reports the canonical model name
 rather than echoing whatever the USB descriptor happens to carry:
 HackRF maps the PID to `HackRF One` / `HackRF Jawbreaker` / `Rad1o`,
-Airspy R2/Mini detects the `MINI` substring in the descriptor to
-emit `R820T (Airspy R2)` or `R820T (Airspy Mini)`, and the HF+
+Airspy R2/Mini reads the firmware banner (VERSION_STRING_READ:
+`AirSpy MINI …` / `AirSpy NOS …`, once per board, and never from a board
+this process already has open) to emit `R820T (Airspy Mini)` or
+`R820T (Airspy R2)`, since both boards' descriptors say `AIRSPY`; on Open
+the rate table settles it (6 / 3 MS/s Mini, 10 / 2.5 MS/s R2). The HF+
 driver distinguishes Discovery / Dual Port / legacy units the same
 way. On Open, the HackRF driver also reads the firmware's
 BOARD_ID_READ + VERSION_STRING_READ control transfers, so the
@@ -141,7 +144,7 @@ sdr:
 | Device | PID | Coverage | Max sample rate | Gain chain | Bias-tee | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
 | **Airspy R2** | `0x60a1` (`airspy`) | 24 – 1700 MHz | 10 MSPS | R820T LNA + Mixer + VGA (each 0–15) with per-stage AGC | +4.5 V on SMA | Most common variant. Identified by the USB Product string `Airspy R2`. |
-| **Airspy Mini** | `0x60a1` (`airspy`) | 24 – 1700 MHz | 6 MSPS | Same as R2 | +4.5 V on SMA | Identified by the `MINI` substring in the USB Product string. Same R820T tuner; smaller form factor and lower max rate. |
+| **Airspy Mini** | `0x60a1` (`airspy`) | 24 – 1700 MHz | 6 MSPS | Same as R2 | +4.5 V on SMA | Identified by its firmware banner (`AirSpy MINI …`) or its 6 / 3 MS/s rate table; the USB Product string reads `AIRSPY` on both boards. Same R820T tuner; smaller form factor and lower max rate. |
 | **HydraSDR RFOne** | `0x38af:0x0001` or `0x1d50:0x60a1` (`hydrasdr`) | 24 – 1800 MHz | 10 MSPS | R828D LNA (0–14) + Mixer + VGA (each 0–15) with LNA / mixer AGC | +4.5 V on the ANT port | Airspy R2 successor with the same 12-bit real-sampling design. A `0x1d50:0x60a1` unit is listed under `hydrasdr` when its USB Product string names HydraSDR, under `airspy` otherwise. Frequency is sent as a 64-bit value and the bias tee uses the RFOne's own command, so it is not driven as an Airspy. Firmware that reports per-rate ADC widths (8–16 bit) is honoured; older firmware is 12-bit at every rate. Sample packing is switched off on every open (the firmware remembers it while powered, so an app that left it on would otherwise hand GopherTrunk a packed stream), and on firmware with selectable IF bandwidths the narrowest one covering the sample rate is set when streaming starts, as the vendor library does. The ANT port is used (CABLE1/CABLE2 selection is not exposed). On macOS no driver install is needed. |
 | **Airspy HF+ Discovery** | `0x800c` (`airspyhf`) | 9 kHz – 31 MHz HF + 60 – 260 MHz VHF | 768 kSPS | HF AGC (firmware-managed) + HF attenuator 0–48 dB (6 dB steps) + +6 dB LNA preamp | +4.5 V on HF SMA | Most popular HF receiver. `gain: "auto"` enables firmware HF AGC; numeric values map to attenuator step + LNA preamp. |
 | Airspy HF+ Dual Port | `0x800c` (`airspyhf`) | Same as Discovery | 768 kSPS | Same as Discovery | +4.5 V on the HF SMA only | Identified by the `DUAL` substring. The VHF SMA does not carry bias voltage. |
