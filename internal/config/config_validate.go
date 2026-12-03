@@ -704,6 +704,11 @@ func validateSystem(i int, s SystemConfig) error {
 	if s.EncryptedCalls.MetadataFollowMs < 0 {
 		return fmt.Errorf("trunking.systems[%d].encrypted_calls.metadata_follow_ms: %d ms must be ≥ 0", i, s.EncryptedCalls.MetadataFollowMs)
 	}
+	switch s.DataCalls.Mode {
+	case "", "follow", "metadata", "ignore":
+	default:
+		return fmt.Errorf("trunking.systems[%d].data_calls.mode: %q must be \"follow\", \"metadata\", or \"ignore\"", i, s.DataCalls.Mode)
+	}
 	return nil
 }
 

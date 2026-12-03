@@ -1600,6 +1600,24 @@ type EncryptedCallsConfig struct {
 	MetadataFollowMs int `yaml:"metadata_follow_ms"`
 }
 
+// DataCallsConfig configures how data (non-voice) grants are handled on a
+// system (issue #1429). A data grant carries no voice, but under "follow" it
+// binds a voice SDR / wideband tap for the whole call like a voice grant, so
+// on a busy system data sessions crowd clear voice out of a small pool. The
+// only decoder that flags data grants today is P25 Phase 1 (SNDCP data
+// channel grants).
+type DataCallsConfig struct {
+	// Mode selects the policy:
+	//   "follow" (default / empty) — allocate a voice SDR to a data grant,
+	//     exactly like a voice grant.
+	//   "metadata" — never allocate one; log each distinct data grant at
+	//     INFO (once while the control channel repeats it). The grant event
+	//     stays on the events bus (SSE, grant webhook).
+	//   "ignore" — never allocate one; log at DEBUG only.
+	// Emergency grants are always followed. Any other value is rejected.
+	Mode string `yaml:"mode"`
+}
+
 // SiteConfig names one P25 site by its RFSS and Site IDs. It is pure
 // presentation metadata: GT discovers a site's identity from the
 // control channel and merges the Name into GET /api/v1/sites so the
@@ -1993,6 +2011,11 @@ type SystemConfig struct {
 	// "follow" / "ignore" on another. Empty mode = "follow" (the
 	// pre-issue-711 behaviour). Issue #711.
 	EncryptedCalls EncryptedCallsConfig `yaml:"encrypted_calls"`
+
+	// DataCalls controls whether data (non-voice) grants on this system
+	// take a voice SDR. Empty mode = "follow" (the behaviour before issue
+	// #1429).
+	DataCalls DataCallsConfig `yaml:"data_calls"`
 }
 
 // P25BandPlanEntryConfig is one operator-supplied IDEN_UP slot seed

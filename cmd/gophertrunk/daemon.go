@@ -2316,6 +2316,21 @@ func (d *Daemon) buildEngine(cfg config.Config, log *slog.Logger) error {
 		}
 		return out
 	}
+	// trunking.systems[].data_calls (#1429), the same shape.
+	dataModesBySystem := func(systems []config.SystemConfig) map[string]trunking.DataMode {
+		var out map[string]trunking.DataMode
+		for _, s := range systems {
+			m := trunking.ParseDataMode(s.DataCalls.Mode)
+			if m == trunking.DataFollow {
+				continue // default — no entry needed
+			}
+			if out == nil {
+				out = make(map[string]trunking.DataMode)
+			}
+			out[s.Name] = m
+		}
+		return out
+	}
 	encryptedFollowsBySystem := func(systems []config.SystemConfig) map[string]time.Duration {
 		var out map[string]time.Duration
 		for _, s := range systems {
@@ -2339,6 +2354,7 @@ func (d *Daemon) buildEngine(cfg config.Config, log *slog.Logger) error {
 		CallTimeout:      engineCallTimeout(cfg.Trunking, log),
 		EncryptedModes:   encryptedModesBySystem(cfg.Trunking.Systems),
 		EncryptedFollows: encryptedFollowsBySystem(cfg.Trunking.Systems),
+		DataModes:        dataModesBySystem(cfg.Trunking.Systems),
 		ConfiguredKeys:   configuredKeysBySystem(d.keySystems),
 		// Same per-transmission grouping the voice composer uses (below): lets the
 		// engine roll a TETRA recording on a talker change so each over is

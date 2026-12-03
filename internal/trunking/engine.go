@@ -56,6 +56,12 @@ type Engine struct {
 	// #711.
 	encModes   map[string]EncryptedMode
 	encFollows map[string]time.Duration
+	// dataModes is the per-system data_calls policy (issue #1429),
+	// read-only after NewEngine like encModes. dataSeen remembers the data
+	// grants metadata mode logged in the last dataGrantLogWindow, so a
+	// repeating grant logs once; guarded by mu.
+	dataModes map[string]DataMode
+	dataSeen  map[dataGrantKey]time.Time
 
 	// configuredKeys maps a system name to the set of encryption key IDs
 	// the operator supplied for it (trunking.systems[].encryption_keys).
@@ -189,6 +195,10 @@ type EngineOptions struct {
 	// EncryptedIgnore never allocates a voice SDR to an encrypted call.
 	// Per-system (trunking.systems[].encrypted_calls). Issue #711.
 	EncryptedModes map[string]EncryptedMode
+	// DataModes maps system name -> how data (non-voice) grants on that
+	// system are handled (trunking.systems[].data_calls.mode, issue
+	// #1429). An absent system is DataFollow.
+	DataModes map[string]DataMode
 	// EncryptedFollows maps system name -> how long an encrypted call on
 	// that system is followed under EncryptedMetadata before its voice SDR
 	// is released, measured from when the call is first known to be
@@ -259,6 +269,7 @@ func NewEngine(opts EngineOptions) (*Engine, error) {
 		now:            opts.Now,
 		scanMode:       opts.ScanMode,
 		encModes:       opts.EncryptedModes,
+		dataModes:      opts.DataModes,
 		encFollows:     opts.EncryptedFollows,
 		configuredKeys: opts.ConfiguredKeys,
 		calls:          make(map[string]*ActiveCall),
@@ -748,6 +759,14 @@ func (e *Engine) HandleGrant(g Grant) {
 		!e.keyConfigured(g.System, g.KeyID) && !e.systemHasKeys(g.System) {
 		e.log.Debug("dropping encrypted grant (encrypted_calls mode: ignore)",
 			"grant", g.String())
+		return
+	}
+
+	// Data-call policy (issue #1429): a data grant carries no voice, so under
+	// data_calls mode metadata / ignore it never takes a voice SDR. The grant
+	// is already on the bus (SSE, grant webhook). Emergency grants bypass the
+	// policy, as they bypass lockout, the scan list and encrypted ignore.
+	if g.DataCall && !g.Emergency && e.applyDataPolicy(g) {
 		return
 	}
 

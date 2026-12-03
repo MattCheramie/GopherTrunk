@@ -4,7 +4,7 @@ title: Encrypted-call handling
 entry_type: term
 category: fn-config
 description: "Encrypted-call handling is GopherTrunk's per-system encrypted_calls policy for spending scarce voice SDRs on encrypted traffic, shaped by when encryption is actually detectable and by the skip_encrypted and metadata-mode traps worth knowing in advance."
-keywords: encrypted_calls, skip_encrypted, metadata_follow_ms, encryption policy, algorithm id, key id, talker alias, webhook, p25 encryption
+keywords: encrypted_calls, data_calls, skip_encrypted, metadata_follow_ms, encryption policy, algorithm id, key id, talker alias, webhook, p25 encryption
 aka: [encrypted_calls policy, encryption policy, metadata follow mode]
 infobox:
   - { label: Type, value: Config policy }
@@ -87,8 +87,34 @@ publishing — an unknown ID is withheld, not guessed
 `algorithm_id` is a claim with evidence behind it, and its absence on an encrypted call is
 information, not a bug.
 
+## Data calls: the sibling policy
+
+Data (non-voice) grants have a policy of their own, `data_calls`, on the same
+`trunking.systems[]` entry ([#1429](https://github.com/MattCheramie/GopherTrunk/issues/1429)).
+Today the only decoder that flags a data grant is P25 Phase 1, for SNDCP data channel grants.
+A data call carries no audio, but under the default it takes a voice SDR for the whole call,
+and on a busy system data grants can outnumber clear voice calls several to one.
+
+- `mode: follow` (default) — take a voice SDR for the data call, like a voice grant.
+- `mode: metadata` — never take one; log each data grant once at INFO (the control channel
+  repeats a grant while the session runs, and the repeats are not logged again).
+- `mode: ignore` — never take one; log at DEBUG only.
+
+Unlike `encrypted_calls: metadata` there is nothing to follow briefly for: a data channel has
+no talker alias to harvest. Either skipping mode leaves the grant on the events stream and the
+grant webhook, writes no call-log row and no recording, and follows emergency grants anyway.
+
+```yaml
+trunking:
+  systems:
+    - name: County P25
+      data_calls:
+        mode: metadata
+```
+
 ## Provenance
 
 - [#711](https://github.com/MattCheramie/GopherTrunk/issues/711) — the `encrypted_calls` policy, mid-call detection requirement, hangtime alias timing, the never-completing-alias failure, and the alias reliability flag.
 - [#897](https://github.com/MattCheramie/GopherTrunk/issues/897) — the stale-snapshot webhook bug and the `skip_encrypted` webhook-suppression trap.
+- [#1429](https://github.com/MattCheramie/GopherTrunk/issues/1429) — the `data_calls` policy for data grants.
 - [#813](https://github.com/MattCheramie/GopherTrunk/issues/813) — where Phase 2 ALGID/KID really live and the validity gate that keeps garbage IDs out of the API.

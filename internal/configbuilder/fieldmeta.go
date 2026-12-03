@@ -214,6 +214,7 @@ var fieldMetas = map[string]FieldMeta{
 	"TrunkingConfig.VoiceCallGrouping": {Help: "How recordings split: transmission (one file per over) or conversation (group same-TG overs). Empty = transmission.", Options: opts("", "(default: transmission)", "transmission", "transmission", "conversation", "conversation")},
 
 	"EncryptedCallsConfig.Mode":             {Help: "Encrypted-call handling. follow (default) holds a voice SDR for the whole call; metadata follows briefly to capture talker alias / RID then releases (as soon as the alias completes, or after the follow window); ignore never ties up a voice SDR. Calls you have a matching encryption key for are always followed.", Options: opts("", "(default: follow)", "follow", "follow", "metadata", "metadata", "ignore", "ignore")},
+	"DataCallsConfig.Mode":                  {Help: "Data-call handling (P25 SNDCP data grants). follow (default) takes a voice SDR for the data call like a voice grant; metadata never takes one and logs each data grant once at INFO; ignore never takes one and logs at DEBUG only. The grant still appears on the events stream and grant webhook. Emergency grants are always followed.", Options: opts("", "(default: follow)", "follow", "follow", "metadata", "metadata", "ignore", "ignore")},
 	"EncryptedCallsConfig.MetadataFollowMs": {Help: "Metadata mode only: how long (ms) to follow an encrypted call after it is known encrypted before releasing the voice SDR. 0 = engine default (1500 ms)."},
 
 	"SystemConfig.Name":            {Help: "Unique label for this system. Used in the UI and to name its talkgroup sidecar."},
@@ -225,6 +226,7 @@ var fieldMetas = map[string]FieldMeta{
 	"SystemConfig.DMRBandPlan":     {Label: "DMR band plan", Help: "LCN→frequency map REQUIRED for DMR Tier III voice grants. Pick linear (grid) or table (explicit list). DMR only."},
 	"SystemConfig.NXDNBandPlan":    {Label: "NXDN band plan", Help: "Channel→frequency map REQUIRED for NXDN voice grants (VCALL_ASSGN references a channel number). Pick linear (grid) or table (explicit list). NXDN only."},
 	"SystemConfig.EncryptionKeys":  {Help: "Operator-held decryption keys: DMR RC4 'Enhanced Privacy', P25 ADP / DES / AES, the NXDN 15-bit scrambler. No key recovery is performed."},
+	"SystemConfig.DataCalls":       {Help: "Whether data (non-voice) grants on this system take a voice SDR. Data calls carry no audio, so metadata / ignore keep the voice pool for voice (issue #1429)."},
 	"SystemConfig.EncryptedCalls":  {Help: "How scarce voice SDRs are allocated to encrypted calls on this system, so encrypted traffic can't starve clear calls (issue #711)."},
 	// SystemConfig advanced protocol knobs (edited under the Advanced group).
 	"SystemConfig.TETRAColourCode":         {Label: "TETRA colour code", Help: "30-bit extended colour code seeding the TETRA descrambler. Set to the cell's colour code. TETRA only."},

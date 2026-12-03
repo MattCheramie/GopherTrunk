@@ -1308,6 +1308,21 @@ trunking:
       # encrypted_calls:
       #   mode: metadata
       #   metadata_follow_ms: 1500
+      #
+      # data_calls: whether data (non-voice) grants on THIS system take a
+      # voice SDR (issue #1429). Today only P25 Phase 1 flags data grants
+      # (SNDCP data channel grants); they carry no audio, and on a busy
+      # system they can outnumber clear voice calls several to one.
+      #   mode:
+      #     follow   (default) — take a voice SDR for the data call, like a
+      #                voice grant.
+      #     metadata — never take one; log each data grant once at INFO
+      #                (repeats of the same grant are not logged again).
+      #     ignore   — never take one; log at DEBUG only.
+      # Either way the grant stays on the events stream and grant webhook,
+      # and emergency grants are always followed.
+      # data_calls:
+      #   mode: metadata
 
     # DMR Tier III trunked system. A T3 voice-grant CSBK references its
     # traffic channel by a 12-bit Logical Channel Number (LCN), never an
