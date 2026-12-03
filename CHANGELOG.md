@@ -26,6 +26,10 @@ for tagged releases.
   take a voice SDR; log each data grant once at INFO) or `ignore` (never
   take one; DEBUG only). The grant stays on the events stream and grant
   webhook either way, and emergency grants are always followed.
+
+## [v1.4.8] — 2026-12-03
+
+### Added
 - **A quiet scan list says what it is doing** (#1329). The conventional
   scanner logged nothing while no channel opened, so a run that heard
   nothing looked the same as a scanner that never started, and a scan
