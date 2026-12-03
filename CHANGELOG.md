@@ -7,6 +7,8 @@ for tagged releases.
 
 ## [Unreleased]
 
+## [v1.4.8] — 2026-12-03
+
 ### Added
 - **A quiet scan list says what it is doing** (#1329). The conventional
   scanner logged nothing while no channel opened, so a run that heard
