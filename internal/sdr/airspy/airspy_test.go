@@ -88,8 +88,15 @@ func TestDriverOpenRetriesTransientDeviceGoneOnOpen(t *testing.T) {
 			openCalls++
 			switch openCalls {
 			case 1:
-				return nil, usb.ErrDeviceGone
+				// Enumerate's one-off firmware-banner read (#1428).
+				mt := usb.NewMockTransport()
+				mt.Script = []usb.CtrlExchange{
+					{In: true, BRequest: reqVersionStringRead, Reply: []byte("AirSpy NOS v1.0.0-rc10\x00")},
+				}
+				return mt, nil
 			case 2:
+				return nil, usb.ErrDeviceGone
+			case 3:
 				mt := usb.NewMockTransport()
 				count := make([]byte, 4)
 				binary.LittleEndian.PutUint32(count, 1)
@@ -119,8 +126,8 @@ func TestDriverOpenRetriesTransientDeviceGoneOnOpen(t *testing.T) {
 	}
 	defer dev.Close()
 
-	if openCalls < 2 {
-		t.Fatalf("OpenFunc calls = %d, want at least 2", openCalls)
+	if openCalls != 3 {
+		t.Fatalf("OpenFunc calls = %d, want 3 (banner probe, transient failure, retry)", openCalls)
 	}
 	if second == nil {
 		t.Fatalf("second transport not captured")
