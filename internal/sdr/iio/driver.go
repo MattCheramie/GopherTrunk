@@ -456,6 +456,51 @@ func (d *device) SetGain(tenthDB int) error {
 	})
 }
 
+var _ sdr.GainHolder = (*device)(nil)
+
+// HoldGain implements sdr.GainHolder: it reads the gain the AD9361's AGC
+// has set (hardwaregain reads back the live value in an AGC mode, as
+// "71.000000 dB") and switches to manual at that gain, so it stays where
+// the AGC put it. The AD9361 steps its manual gain in whole dB, which is
+// also what the AGC uses.
+func (d *device) HoldGain() (int, error) {
+	var tenths int
+	err := d.control(func(c *client) error {
+		v, err := c.ReadChnAttr(d.phy.ID, false, rxChan, attrGain)
+		if err != nil {
+			return err
+		}
+		db, err := parseHardwareGain(v)
+		if err != nil {
+			return err
+		}
+		if err := c.WriteChnAttr(d.phy.ID, false, rxChan, attrGainMd, "manual"); err != nil {
+			return err
+		}
+		whole := int(math.Round(db))
+		if err := c.WriteChnAttr(d.phy.ID, false, rxChan, attrGain, strconv.Itoa(whole)); err != nil {
+			return err
+		}
+		tenths = whole * 10
+		return nil
+	})
+	return tenths, err
+}
+
+// parseHardwareGain reads an AD9361 hardwaregain value ("71.000000 dB",
+// possibly NUL-terminated) in dB.
+func parseHardwareGain(v string) (float64, error) {
+	f := strings.Fields(strings.TrimRight(v, "\x00"))
+	if len(f) == 0 {
+		return 0, fmt.Errorf("iio: %s: empty value", attrGain)
+	}
+	db, err := strconv.ParseFloat(f[0], 64)
+	if err != nil {
+		return 0, fmt.Errorf("iio: %s: unparseable gain %q", attrGain, v)
+	}
+	return db, nil
+}
+
 // SetPPM is a no-op: the AD9361 exposes no ppm trim through the attributes
 // this driver drives (xo_correction is board-specific). The carrier-offset
 // estimator reports the error as on any SDR.

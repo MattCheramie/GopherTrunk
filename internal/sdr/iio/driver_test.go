@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/MattCheramie/GopherTrunk/internal/sdr"
 )
 
 // The command strings below are LITERALS from libiio v0.25's client
@@ -141,6 +143,49 @@ func TestSetGainLiterals(t *testing.T) {
 		"WRITE iio:device0 INPUT voltage0 gain_control_mode 7\r\nmanual\x00",
 		"WRITE iio:device0 INPUT voltage0 hardwaregain 3\r\n41\x00",
 	})
+}
+
+// TestHoldGainLiterals pins sdr.GainHolder on the AD9361 (#1230): read the
+// gain the AGC set, as the kernel driver prints it, then switch to manual at
+// that gain so it stays where the AGC put it.
+func TestHoldGainLiterals(t *testing.T) {
+	f := newFakeIIOD(t)
+	dev := openFake(t, f, Spec{})
+	f.mu.Lock()
+	f.attrs["iio:device0 voltage0 hardwaregain"] = "71.000000 dB\x00"
+	f.mu.Unlock()
+	n := len(f.commands())
+	var h sdr.GainHolder = dev
+	got, err := h.HoldGain()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != 710 {
+		t.Errorf("HoldGain = %d tenths of a dB, want 710", got)
+	}
+	assertCommands(t, f.commands()[n:], []string{
+		"READ iio:device0 INPUT voltage0 hardwaregain\r\n",
+		"WRITE iio:device0 INPUT voltage0 gain_control_mode 7\r\nmanual\x00",
+		"WRITE iio:device0 INPUT voltage0 hardwaregain 3\r\n71\x00",
+	})
+}
+
+func TestHoldGainRejectsAnUnreadableGain(t *testing.T) {
+	f := newFakeIIOD(t)
+	dev := openFake(t, f, Spec{})
+	f.mu.Lock()
+	f.attrs["iio:device0 voltage0 hardwaregain"] = "n/a"
+	f.mu.Unlock()
+	n := len(f.commands())
+	var h sdr.GainHolder = dev
+	if _, err := h.HoldGain(); err == nil {
+		t.Fatal("HoldGain read \"n/a\" without an error")
+	}
+	for _, c := range f.commands()[n:] {
+		if strings.HasPrefix(c, "WRITE") {
+			t.Errorf("an unreadable gain still wrote %q; the AGC must be left running", c)
+		}
+	}
 }
 
 func TestNegativeStatusIsAnErrno(t *testing.T) {
