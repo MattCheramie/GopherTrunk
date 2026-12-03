@@ -348,9 +348,17 @@ sdr:
                            # Run `gophertrunk sdr list --probe` to print each
                            # device's supported gain ladder (tenths of dB).
                            # Typical ranges: RTL-SDR R820T 0–496; Airspy R2/Mini
-                           # 0–500 (~0–50 dB, spread across LNA/mixer/VGA);
-                           # HackRF One 0–560 (~0–56 dB). HackRF has no true AGC,
-                           # so "auto" maps to a fixed LNA 16 / VGA 20 dB split.
+                           # 0–1350 in steps of 30 that fill LNA, then mixer,
+                           # then VGA — use 1200–1350, as below ~1200 the mixer
+                           # and VGA sit near 0 and nothing locks (a WARN says
+                           # so, #1431); HackRF One 0–560 (~0–56 dB). HackRF has
+                           # no true AGC, so "auto" maps to a fixed LNA 16 / VGA
+                           # 20 dB split.
+      # gain_elements: { VGA: 5 } # Airspy R2/Mini/HydraSDR: set tuner stages by
+                           # name after gain (LNA, MIX, VGA, each 0–15, the
+                           # SoapyAirspy names); stages left out keep what gain
+                           # set, and gain still picks AGC or manual (#1431).
+                           # Other SDRs ignore it with a startup warning.
       bias_tee: false      # enable the 5V bias-tee output for an external LNA
       # sample_rate: 768000 # this SDR's own IQ rate instead of sdr.sample_rate
                            # (#1260), for a radio that cannot reach the shared
@@ -1309,6 +1317,21 @@ trunking:
       # encrypted_calls:
       #   mode: metadata
       #   metadata_follow_ms: 1500
+      #
+      # data_calls: whether data (non-voice) grants on THIS system take a
+      # voice SDR (issue #1429). Today only P25 Phase 1 flags data grants
+      # (SNDCP data channel grants); they carry no audio, and on a busy
+      # system they can outnumber clear voice calls several to one.
+      #   mode:
+      #     follow   (default) — take a voice SDR for the data call, like a
+      #                voice grant.
+      #     metadata — never take one; log each data grant once at INFO
+      #                (repeats of the same grant are not logged again).
+      #     ignore   — never take one; log at DEBUG only.
+      # Either way the grant stays on the events stream and grant webhook,
+      # and emergency grants are always followed.
+      # data_calls:
+      #   mode: metadata
 
     # DMR Tier III trunked system. A T3 voice-grant CSBK references its
     # traffic channel by a 12-bit Logical Channel Number (LCN), never an

@@ -1290,6 +1290,15 @@ type DeviceConfig struct {
 	// gain table (e.g. "496" → 49.6 dB). Use `gophertrunk sdr
 	// list` to see the supported values per device.
 	Gain string `yaml:"gain"`
+	// GainElements sets named gain stages after Gain is applied (issue
+	// #1431). On an Airspy R2 / Mini / HydraSDR the stages are LNA, MIX and
+	// VGA, each 0-15 (the names SoapyAirspy uses); a stage left out keeps
+	// what Gain set, and the AGC mode is Gain's (`auto` keeps LNA / mixer
+	// AGC on). Other drivers ignore it with a startup warning. Example:
+	//
+	//   gain: "1200"
+	//   gain_elements: {LNA: 15, MIX: 15, VGA: 5}
+	GainElements map[string]int `yaml:"gain_elements"`
 	// BiasTee enables the dongle's 5V bias-tee output, used to
 	// power external LNAs through the antenna SMA. Off by
 	// default. Most modern RTL-SDR clones (e.g. NooElec NESDR
@@ -1598,6 +1607,24 @@ type EncryptedCallsConfig struct {
 	// the engine default (1500 ms). Negative values are rejected by
 	// Validate. Ignored in "follow" / "ignore" modes.
 	MetadataFollowMs int `yaml:"metadata_follow_ms"`
+}
+
+// DataCallsConfig configures how data (non-voice) grants are handled on a
+// system (issue #1429). A data grant carries no voice, but under "follow" it
+// binds a voice SDR / wideband tap for the whole call like a voice grant, so
+// on a busy system data sessions crowd clear voice out of a small pool. The
+// only decoder that flags data grants today is P25 Phase 1 (SNDCP data
+// channel grants).
+type DataCallsConfig struct {
+	// Mode selects the policy:
+	//   "follow" (default / empty) — allocate a voice SDR to a data grant,
+	//     exactly like a voice grant.
+	//   "metadata" — never allocate one; log each distinct data grant at
+	//     INFO (once while the control channel repeats it). The grant event
+	//     stays on the events bus (SSE, grant webhook).
+	//   "ignore" — never allocate one; log at DEBUG only.
+	// Emergency grants are always followed. Any other value is rejected.
+	Mode string `yaml:"mode"`
 }
 
 // SiteConfig names one P25 site by its RFSS and Site IDs. It is pure
@@ -1993,6 +2020,11 @@ type SystemConfig struct {
 	// "follow" / "ignore" on another. Empty mode = "follow" (the
 	// pre-issue-711 behaviour). Issue #711.
 	EncryptedCalls EncryptedCallsConfig `yaml:"encrypted_calls"`
+
+	// DataCalls controls whether data (non-voice) grants on this system
+	// take a voice SDR. Empty mode = "follow" (the behaviour before issue
+	// #1429).
+	DataCalls DataCallsConfig `yaml:"data_calls"`
 }
 
 // P25BandPlanEntryConfig is one operator-supplied IDEN_UP slot seed

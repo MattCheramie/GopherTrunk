@@ -160,6 +160,32 @@ mixer and IF amplifier entirely, and the signal can fall to the ADC's noise floo
 gain (#1321). Start near the top (`1200`–`1350`) and step down by 30–90 while the
 decode holds, rather than starting low. `gain: auto` turns on the LNA and mixer
 AGC with the VGA at a fixed mid value. The HydraSDR's LNA tops out at 14.
+A fixed gain outside `1200`–`1350` is still applied as written, but logs a
+startup WARN naming the LNA / MIX / VGA split it produces (#1431), so a
+receiver that opens and never locks says why.
+
+**Per-stage gain (Airspy R2 / Mini / HydraSDR).** `gain_elements` sets the
+tuner stages by name after `gain` is applied, as SoapyAirspy does: `LNA`, `MIX`
+and `VGA`, each 0–15 (the HydraSDR's LNA is capped at 14). A stage left out
+keeps what `gain` set, and `gain` still chooses the mode: with `gain: auto` the
+LNA and mixer stay on AGC and a `VGA` value replaces the fixed mid value; with a
+number the radio stays manual. The range WARN above is skipped when
+`gain_elements` is set. Other SDRs ignore the key with a startup warning, so a
+config shared between radios still opens.
+
+```yaml
+sdr:
+  devices:
+    - serial: "AIRSPY SN:..."
+      role: wideband
+      gain: "auto"            # LNA + mixer AGC
+      gain_elements:
+        VGA: 5                # instead of auto's fixed VGA 10
+```
+
+SoapyAirspy's own "auto" does not write the VGA at all, so it keeps whatever
+VGA a previous manual setting left. When comparing GopherTrunk with a
+SoapyAirspy run, set the VGA explicitly on both sides.
 
 **Mixing an Airspy HF+ with RTL-SDRs (scanner only).** `sdr.sample_rate` is
 shared by every SDR, and an HF+ cannot run an RTL-SDR's 2.4 MS/s. Give the HF+

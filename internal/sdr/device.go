@@ -120,6 +120,25 @@ type RFAmper interface {
 	SetRFAmp(enable bool) error
 }
 
+// GainElementSetter is an optional Device extension for a radio whose gain
+// is a set of named stages (issue #1431). On an Airspy R2 / Mini / HydraSDR
+// those are the tuner's LNA, MIX and VGA, each 0-15, the names SoapyAirspy
+// uses. The pool applies sdr.devices[].gain_elements through it after the
+// overall gain, so a stage left out keeps what `gain` set. Callers
+// type-assert for it like RFAmper; a device without it (every RTL-SDR
+// tuner) gets a startup warning and opens normally.
+type GainElementSetter interface {
+	SetGainElements(map[string]int) error
+}
+
+// GainWarner is an optional Device extension for a fixed gain the driver
+// accepts but knows is outside its documented usable range (issue #1431).
+// The pool logs the message at WARN and still applies the value. ok is
+// false for an in-range value and for AGC (a negative tenthDB).
+type GainWarner interface {
+	GainWarning(tenthDB int) (message string, ok bool)
+}
+
 // GainHolder is an optional Device extension for a tuner whose automatic
 // gain can be frozen where it stands. HoldGain switches from automatic to
 // manual gain at the value the AGC is using now and returns it in tenths of

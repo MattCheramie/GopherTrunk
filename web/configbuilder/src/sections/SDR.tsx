@@ -43,6 +43,7 @@ const REMOTE_ROLES = [
 
 const DEVICE_ADVANCED: (keyof DeviceConfig)[] = [
   "BlogV4", "BlogV4Lite", "IQCorrect", "IQInvert", "DCAvoid", "DCAvoidOffsetHz",
+  "GainElements",
 ];
 
 export function SDRSection() {
@@ -452,7 +453,7 @@ function DeviceEditor(props: {
         value={d}
         onChange={onChange}
         pick={DEVICE_ADVANCED}
-        help="RTL-SDR Blog V4 mode (blog_v4 / blog_v4_lite) and IQ correction/inversion flags."
+        help="RTL-SDR Blog V4 mode (blog_v4 / blog_v4_lite), IQ correction/inversion flags, and per-stage gain (GainElements, e.g. VGA 5 on an Airspy)."
       />
     </div>
   );

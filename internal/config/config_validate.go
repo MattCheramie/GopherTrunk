@@ -137,6 +137,10 @@ func (c Config) validateSDR() []error {
 			errs = append(errs, err)
 			continue
 		}
+		if err := validateGainElements(i, d.GainElements); err != nil {
+			errs = append(errs, err)
+			continue
+		}
 		if (d.ControlHunt || d.ControlSystem != "" || d.ControlDwellMs != 0) && d.Role != "wideband" {
 			errs = append(errs, fmt.Errorf("sdr.devices[%d]: control_hunt / control_system / control_dwell_ms apply only to role: wideband (a role: control SDR already hunts its system's control channels)", i))
 			continue
@@ -703,6 +707,11 @@ func validateSystem(i int, s SystemConfig) error {
 	}
 	if s.EncryptedCalls.MetadataFollowMs < 0 {
 		return fmt.Errorf("trunking.systems[%d].encrypted_calls.metadata_follow_ms: %d ms must be ≥ 0", i, s.EncryptedCalls.MetadataFollowMs)
+	}
+	switch s.DataCalls.Mode {
+	case "", "follow", "metadata", "ignore":
+	default:
+		return fmt.Errorf("trunking.systems[%d].data_calls.mode: %q must be \"follow\", \"metadata\", or \"ignore\"", i, s.DataCalls.Mode)
 	}
 	return nil
 }
@@ -1741,4 +1750,26 @@ func (c Config) planSampleRate(serial string) uint32 {
 		}
 	}
 	return c.SDR.SampleRate
+}
+
+// validateGainElements checks sdr.devices[i].gain_elements (issue #1431):
+// stage names are not blank and values are 0-15, the tuner's step range on
+// the radios that have per-stage gain. Which names a radio accepts is the
+// driver's business (an Airspy takes LNA / MIX / VGA and rejects others at
+// open with a warning); validation only rules out what no radio takes.
+func validateGainElements(i int, elements map[string]int) error {
+	names := make([]string, 0, len(elements))
+	for name := range elements {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if strings.TrimSpace(name) == "" {
+			return fmt.Errorf("sdr.devices[%d].gain_elements: a stage name is empty", i)
+		}
+		if v := elements[name]; v < 0 || v > 15 {
+			return fmt.Errorf("sdr.devices[%d].gain_elements.%s: %d is outside 0-15", i, name, v)
+		}
+	}
+	return nil
 }

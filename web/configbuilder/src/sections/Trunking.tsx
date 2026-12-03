@@ -17,6 +17,7 @@ import { useStore } from "../store/shared";
 import { api, HTTPError } from "../api/client";
 import type {
   DMRBandPlanTableEntry,
+  DataCallsConfig,
   EncryptedCallsConfig,
   EncryptionKey,
   EncryptionKeyFile,
@@ -134,6 +135,28 @@ export function TrunkingSection() {
       {rrOpen ? <RRBrowseModal onClose={() => setRROpen(false)} onAdd={addSystem} /> : null}
       {importOpen ? <ImportModal onClose={() => setImportOpen(false)} onAdd={addSystem} /> : null}
     </Section>
+  );
+}
+
+// DataCallsField edits a system's data_calls policy (issue #1429): whether
+// data (non-voice) grants take a voice SDR.
+function DataCallsField(props: {
+  value: DataCallsConfig | undefined;
+  onChange: (next: DataCallsConfig) => void;
+}) {
+  const data: DataCallsConfig = props.value ?? { Mode: "" };
+  return (
+    <SelectField
+      label="Data call handling"
+      value={data.Mode || "follow"}
+      onChange={(x) => props.onChange({ ...data, Mode: x })}
+      options={[
+        { value: "follow", label: "follow — take a voice SDR for the data call" },
+        { value: "metadata", label: "metadata — never take one; log each data grant once" },
+        { value: "ignore", label: "ignore — never take one; log at debug only" },
+      ]}
+      help="Data calls (P25 SNDCP) carry no audio. The grant still shows on the events stream and grant webhook. Emergency grants are always followed."
+    />
   );
 }
 
@@ -439,6 +462,13 @@ function SystemEditor(props: { sys: SystemConfig; onChange: (next: SystemConfig)
         <EncryptedCallsField
           value={sys.EncryptedCalls}
           onChange={(x) => onChange({ ...sys, EncryptedCalls: x })}
+        />
+      </Fieldset>
+
+      <Fieldset legend="Data call handling">
+        <DataCallsField
+          value={sys.DataCalls}
+          onChange={(x) => onChange({ ...sys, DataCalls: x })}
         />
       </Fieldset>
 
