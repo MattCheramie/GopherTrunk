@@ -180,6 +180,14 @@ FLAGS:`)
 	if err != nil {
 		rep.Fatal(1, fmt.Errorf("start IQ stream: %w", err))
 	}
+	// With -gain auto on a tuner that can hold its AGC's gain (the AD9361),
+	// each hop's gain is the AGC's, held while the hop integrates (#1230).
+	sweepSrc, hold := powerSweepSource(src, dev, gainTenthDB, settleFor, os.Stderr)
+	deadTime := settleFor
+	if hold != nil {
+		deadTime += hold.flushFor
+		fmt.Fprintln(os.Stderr, "power: -gain auto: the tuner's AGC sets each hop's gain after the retune, and that gain is held while the hop is measured, so the tuner's DC line stands still and is removed")
+	}
 
 	w := io.Writer(os.Stdout)
 	if *out != "" {
@@ -193,7 +201,7 @@ FLAGS:`)
 	bw := bufio.NewWriter(w)
 	defer bw.Flush()
 
-	integ := powerIntegration(every, uint32(*rate), len(plan.Hops), settleFor)
+	integ := powerIntegration(every, uint32(*rate), len(plan.Hops), deadTime)
 	integ.KeepDC = *keepDC
 	integ.FillDC = *fillDC
 	fmt.Fprint(os.Stderr, powerPlanSummary(name, r, plan, every))
@@ -206,7 +214,12 @@ FLAGS:`)
 	defer sdr.SetIQDropObserver(nil)
 	drops := func() uint64 { return driverDrops.count() + src.dropped.Load() }
 
-	err = runPowerSweeps(ctx, src, plan, integ, powerSchedule{every: every, stopAfter: stopAfter, single: *single, dcReport: *dcReport, fixedGain: gainTenthDB >= 0}, bw, os.Stderr, time.Now, sleepCtx, drops)
+	sched := powerSchedule{every: every, stopAfter: stopAfter, single: *single, dcReport: *dcReport, fixedGain: gainTenthDB >= 0}
+	if hold != nil {
+		sched.fixedGain = true
+		sched.heldGain = hold.gainAt
+	}
+	err = runPowerSweeps(ctx, sweepSrc, plan, integ, sched, bw, os.Stderr, time.Now, sleepCtx, drops)
 	if errors.Is(err, io.ErrUnexpectedEOF) {
 		err = iqStreamEnded(dev, err)
 	}
@@ -244,9 +257,100 @@ type powerSchedule struct {
 	single    bool
 	// dcReport prints every hop's DC line measurements (-dc-report).
 	dcReport bool
-	// fixedGain says the tuner's gain is not automatic, so a DC line left
-	// after the removal is not put down to an AGC.
+	// fixedGain says the tuner's gain does not change during a hop (a fixed
+	// -gain, or the AGC's gain held per hop), so a DC line left after the
+	// removal is not put down to an AGC.
 	fixedGain bool
+	// heldGain, when set, reports the gain (tenths of a dB) held for the hop
+	// tuned to centerHz, for -dc-report.
+	heldGain func(centerHz uint32) (tenthDB int, ok bool)
+}
+
+// powerGainDevice is a tuner `power` can hand back to its AGC (SetGain(-1))
+// and freeze at the AGC's gain (sdr.GainHolder).
+type powerGainDevice interface {
+	SetGain(tenthDB int) error
+	sdr.GainHolder
+}
+
+// gainHoldSource holds a tuner's automatic gain still for each hop of a sweep
+// (#1230). A zero-IF tuner's DC offset moves when its gain does, and the
+// sweep removes only an offset that stands still. On the reporter's PlutoSky
+// (AD9361) the AGC kept stepping in hops with two stations of nearly equal
+// strength, and those hops kept the line; the same sweep at a fixed -gain 400
+// came out clean in every hop. A fixed gain is one gain for the whole band,
+// though: here the AGC picks each hop's gain after the retune, as before, and
+// that gain is then held while the hop integrates.
+//
+// Tune hands the gain back to the AGC, retunes (the source's settle discards
+// the transient while the AGC converges), holds the AGC's gain, and discards
+// flushFor more of the stream: the samples that straddled the switch.
+type gainHoldSource struct {
+	src      *streamIQSource
+	dev      powerGainDevice
+	flushFor time.Duration
+	notes    io.Writer
+
+	off  bool // holding failed once; the sweep runs with the AGC
+	held map[uint32]int
+}
+
+func (g *gainHoldSource) Tune(centerHz uint32) error {
+	if !g.off {
+		if err := g.dev.SetGain(-1); err != nil {
+			g.giveUp(err)
+		}
+	}
+	if err := g.src.Tune(centerHz); err != nil {
+		return err
+	}
+	if g.off {
+		return nil
+	}
+	t, err := g.dev.HoldGain()
+	if err != nil {
+		g.giveUp(err)
+		_ = g.dev.SetGain(-1)
+		return nil
+	}
+	g.held[centerHz] = t
+	g.src.flush(g.flushFor)
+	return nil
+}
+
+func (g *gainHoldSource) Capture(ctx context.Context, n int) ([]complex64, error) {
+	return g.src.Capture(ctx, n)
+}
+
+// gainAt is the gain held for the hop tuned to centerHz, for -dc-report.
+func (g *gainHoldSource) gainAt(centerHz uint32) (int, bool) {
+	t, ok := g.held[centerHz]
+	return t, ok && !g.off
+}
+
+func (g *gainHoldSource) giveUp(err error) {
+	if g.off {
+		return
+	}
+	g.off = true
+	if g.notes != nil {
+		fmt.Fprintf(g.notes, "power: note — could not hold the AGC's gain for each hop (%v); sweeping with the AGC running, so its gain steps can leave the tuner's DC line in a hop (a fixed -gain avoids that)\n", err)
+	}
+}
+
+// powerSweepSource is the source a sweep drives: src itself, or, with an
+// automatic gain (gainTenthDB < 0) on a tuner that can hold it, src behind a
+// gainHoldSource (returned too, nil otherwise).
+func powerSweepSource(src *streamIQSource, dev sdr.Device, gainTenthDB int, settle time.Duration, notes io.Writer) (powersweep.Source, *gainHoldSource) {
+	if gainTenthDB >= 0 {
+		return src, nil
+	}
+	gd, ok := dev.(powerGainDevice)
+	if !ok {
+		return src, nil
+	}
+	g := &gainHoldSource{src: src, dev: gd, flushFor: settle, notes: notes, held: map[uint32]int{}}
+	return g, g
 }
 
 // newPowerIQSource opens the device's IQ stream for `power`. Falling behind
@@ -353,8 +457,14 @@ func runPowerSweeps(ctx context.Context, src powersweep.Source, plan powersweep.
 		}
 		if notes != nil {
 			if sched.dcReport {
-				for _, row := range rows {
-					fmt.Fprintln(notes, powerDCReportLine(row, plan))
+				for i, row := range rows {
+					line := powerDCReportLine(row, plan)
+					if sched.heldGain != nil && i < len(plan.Hops) {
+						if g, ok := sched.heldGain(plan.Hops[i].CenterHz); ok {
+							line += fmt.Sprintf("; gain held at %.0f dB", float64(g)/10)
+						}
+					}
+					fmt.Fprintln(notes, line)
 				}
 			}
 			if note := powerDCLineNote(sweep, rows, plan, sched.fixedGain); note != "" && !notedDC {

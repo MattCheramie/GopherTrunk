@@ -120,6 +120,18 @@ type RFAmper interface {
 	SetRFAmp(enable bool) error
 }
 
+// GainHolder is an optional Device extension for a tuner whose automatic
+// gain can be frozen where it stands. HoldGain switches from automatic to
+// manual gain at the value the AGC is using now and returns it in tenths of
+// a dB; SetGain(-1) hands control back to the AGC. Callers type-assert for
+// it. `gophertrunk power` uses it to let the AGC pick each hop's gain after
+// a retune and then hold it while the hop integrates: an AGC stepping
+// mid-hop moves a zero-IF tuner's DC offset, and an offset that moves
+// cannot be removed from the spectrum (#1230).
+type GainHolder interface {
+	HoldGain() (tenthDB int, err error)
+}
+
 // TunerDiagnoser is an optional Device extension that surfaces tuner
 // detection state for boot-time diagnostics. Callers type-assert for it
 // (like ActualSampleRate / SettleAfterRetune) so backends that don't

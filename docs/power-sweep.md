@@ -153,8 +153,27 @@ Each sweep's lines are flushed as soon as the sweep finishes, so you can
   offset jumps while a hop is being measured, part of the spike stays. An
   AGC that keeps changing its gain does this: a PlutoSky in #1230 came out
   clean in hops with one strong station and kept the whole spike, 7 dB
-  over the noise, in a hop with two equally strong ones. That it was the
-  AGC is inferred from the sweep, not confirmed on the board.
+  over the noise, in a hop with two equally strong ones. The same sweep at
+  a fixed `-gain 400` came out clean in all six hops, which confirmed the
+  AGC as the cause.
+
+  **On a Pluto / PlutoSky (`-iio`) with `-gain auto`, `power` now holds the
+  AGC's gain for each hop.** After each retune the AGC sets the gain as
+  before. `power` then switches the board to manual gain at that same value
+  while the hop is measured, and hands the gain back to the AGC before the
+  next retune. Each hop still gets the gain the AGC chose for it, but the
+  gain no longer moves during the hop, so the removal takes the whole spike.
+  `power` says so at start-up, and `-dc-report` names each hop's held gain:
+
+  ```
+  power: -gain auto: the tuner's AGC sets each hop's gain after the retune, and that gain is held while the hop is measured, so the tuner's DC line stands still and is removed
+  power: dc 98.8000–102.4000 MHz (centre 100.6000): … : clean; gain held at 41 dB
+  ```
+
+  Each hop spends one extra settle time (`-settle`) on the switch to manual
+  gain, so it measures a little less of its share of the interval. The
+  other tuners have no way to hold their AGC's gain from `power`, so the
+  rest of this section still applies to them.
 
   `power` tells you when it happens, once per run:
 

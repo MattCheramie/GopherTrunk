@@ -36,6 +36,14 @@ type fakeIIODBoard struct {
 	// as the AD9361 driver does for a rate its clock chain lands a fraction
 	// of a hertz under.
 	truncRate bool
+	// agcJumpFrames, when > 0, models the #1230 PlutoSky's AGC hunting:
+	// while gain_control_mode is an AGC mode the DC offset jumps to a new,
+	// unrelated value about that often (in frames of agcFFT samples), as it
+	// does when the AGC steps its gain. In manual mode the offset is dc,
+	// standing still. agcGainDB is what hardwaregain reads back.
+	agcJumpFrames float64
+	agcFFT        int
+	agcGainDB     int
 
 	mu    sync.Mutex
 	freq  float64
@@ -43,6 +51,11 @@ type fakeIIODBoard struct {
 	tunes []uint32
 	n     int64
 	rng   *rand.Rand
+
+	manual   bool       // gain_control_mode is "manual"
+	modes    []string   // every gain_control_mode written
+	gainsSet []string   // every hardwaregain written
+	agcDC    complex128 // the AGC's current offset
 }
 
 func newFakeIIODBoard(t *testing.T, toneHz float64) *fakeIIODBoard {
@@ -101,6 +114,10 @@ func (s *fakeIIODBoard) handle(c net.Conn) {
 					v = strconv.Itoa(int(s.rate) - 1)
 				}
 				s.mu.Unlock()
+			case "hardwaregain":
+				s.mu.Lock()
+				v = fmt.Sprintf("%d.000000 dB", s.agcGainDB)
+				s.mu.Unlock()
 			default:
 				io.WriteString(c, "-2\n")
 				continue
@@ -119,6 +136,15 @@ func (s *fakeIIODBoard) handle(c net.Conn) {
 				s.mu.Lock()
 				s.freq = hz
 				s.tunes = append(s.tunes, uint32(hz))
+				s.mu.Unlock()
+			case tok[1] == "iio:device0" && tok[3] == "voltage0" && tok[4] == "gain_control_mode":
+				s.mu.Lock()
+				s.manual = val == "manual"
+				s.modes = append(s.modes, val)
+				s.mu.Unlock()
+			case tok[1] == "iio:device0" && tok[3] == "voltage0" && tok[4] == "hardwaregain":
+				s.mu.Lock()
+				s.gainsSet = append(s.gainsSet, val)
 				s.mu.Unlock()
 			case tok[1] == "iio:device3" && tok[4] == "sampling_frequency":
 				hz, _ := strconv.ParseFloat(val, 64)
@@ -142,7 +168,13 @@ func (s *fakeIIODBoard) handle(c net.Conn) {
 					ph := 2 * math.Pi * off * float64(s.n) / rate
 					iv, qv = 0.5*math.Cos(ph), 0.5*math.Sin(ph)
 				}
-				if s.noise != 0 {
+				if s.agcJumpFrames > 0 && !s.manual {
+					if s.agcDC == 0 || s.rng.Float64() < 1/(s.agcJumpFrames*float64(s.agcFFT)) {
+						s.agcDC = complex(s.rng.NormFloat64(), s.rng.NormFloat64()) * complex(s.dc/math.Sqrt2, 0)
+					}
+					iv += real(s.agcDC) + s.noise*s.rng.NormFloat64()
+					qv += imag(s.agcDC) + s.noise*s.rng.NormFloat64()
+				} else if s.noise != 0 {
 					iv += s.dc + s.noise*s.rng.NormFloat64()
 					qv += s.noise * s.rng.NormFloat64()
 				}

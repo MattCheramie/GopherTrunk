@@ -8,6 +8,16 @@ for tagged releases.
 ## [Unreleased]
 
 ### Fixed
+- **`power -iio` with `-gain auto` no longer leaves the tuner's DC line in
+  busy hops** (#1230). On a PlutoSky the AD9361's AGC kept stepping its gain
+  in hops with two strong stations, and each step moved the board's DC
+  offset, so its spike stayed in the CSV. The reporter's sweep at a fixed
+  `-gain 400` came out clean in every hop, which confirmed the cause. With
+  `-gain auto` on a Pluto / PlutoSky, `power` now lets the AGC set each hop's
+  gain after the retune and holds that gain while the hop is measured. It
+  says so at start-up, and `-dc-report` names each hop's held gain.
+
+### Fixed
 - **The Config Builder's CSV / PDF import works on a daemon started without
   a config file** (#1403). Uploading a RadioReference CSV or PDF answered
   `config: import parser not wired`, because the daemon wired its importer
