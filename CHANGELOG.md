@@ -8,6 +8,28 @@ for tagged releases.
 ## [Unreleased]
 
 ### Added
+- **Airspy per-stage gain, and a warning for a fixed gain that starves the
+  tuner** (#1431, from @mmiller7's patch). `sdr.devices[].gain_elements`
+  sets the R820T stages by name after `gain`, like SoapyAirspy: `LNA`,
+  `MIX`, `VGA`, each 0–15 (Airspy R2 / Mini / HydraSDR; other SDRs ignore
+  it with a warning). `gain: auto` plus `VGA: 5` keeps LNA / mixer AGC with
+  that VGA. A fixed gain outside the documented `1200`–`1350` (e.g. `500`,
+  which is LNA 15 / MIX 1 / VGA 0 and never locks) is still applied but now
+  logs a startup WARN with the stage split. config.example.yaml no longer
+  gives `0–500` as the Airspy gain range.
+- **`data_calls` policy: data grants no longer have to take a voice SDR**
+  (#1429, from @mmiller7's patch). A data grant (today: P25 Phase 1 SNDCP
+  data channel grants) carries no audio, but it bound a voice SDR or
+  wideband tap for the whole call like a voice grant; on the reporter's
+  system data calls outnumbered clear voice calls about 3 to 1. Per system,
+  `data_calls.mode` is `follow` (the default, unchanged), `metadata` (never
+  take a voice SDR; log each data grant once at INFO) or `ignore` (never
+  take one; DEBUG only). The grant stays on the events stream and grant
+  webhook either way, and emergency grants are always followed.
+
+## [v1.4.8] — 2026-12-03
+
+### Added
 - **A quiet scan list says what it is doing** (#1329). The conventional
   scanner logged nothing while no channel opened, so a run that heard
   nothing looked the same as a scanner that never started, and a scan

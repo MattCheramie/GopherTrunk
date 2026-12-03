@@ -103,6 +103,10 @@ func TestValidate(t *testing.T) {
 		{"encrypted_calls metadata ok", Config{Trunking: TrunkingConfig{Systems: []SystemConfig{{Name: "x", Protocol: "p25", EncryptedCalls: EncryptedCallsConfig{Mode: "metadata", MetadataFollowMs: 1000}}}}}, false},
 		{"encrypted_calls ignore ok", Config{Trunking: TrunkingConfig{Systems: []SystemConfig{{Name: "x", Protocol: "p25", EncryptedCalls: EncryptedCallsConfig{Mode: "ignore"}}}}}, false},
 		{"encrypted_calls bad mode", Config{Trunking: TrunkingConfig{Systems: []SystemConfig{{Name: "x", Protocol: "p25", EncryptedCalls: EncryptedCallsConfig{Mode: "drop"}}}}}, true},
+		{"data_calls empty ok", Config{Trunking: TrunkingConfig{Systems: []SystemConfig{{Name: "x", Protocol: "p25"}}}}, false},
+		{"data_calls metadata ok", Config{Trunking: TrunkingConfig{Systems: []SystemConfig{{Name: "x", Protocol: "p25", DataCalls: DataCallsConfig{Mode: "metadata"}}}}}, false},
+		{"data_calls ignore ok", Config{Trunking: TrunkingConfig{Systems: []SystemConfig{{Name: "x", Protocol: "p25", DataCalls: DataCallsConfig{Mode: "ignore"}}}}}, false},
+		{"data_calls bad mode", Config{Trunking: TrunkingConfig{Systems: []SystemConfig{{Name: "x", Protocol: "p25", DataCalls: DataCallsConfig{Mode: "drop"}}}}}, true},
 		{"encrypted_calls negative follow", Config{Trunking: TrunkingConfig{Systems: []SystemConfig{{Name: "x", Protocol: "p25", EncryptedCalls: EncryptedCallsConfig{Mode: "metadata", MetadataFollowMs: -1}}}}}, true},
 		{"rc4 key ok", Config{Trunking: TrunkingConfig{Systems: []SystemConfig{{Name: "x", Protocol: "dmr", EncryptionKeys: []EncryptionKeyConfig{{KeyID: 1, Algorithm: "rc4", Key: "0123456789"}}}}}}, false},
 		{"arc4 alias ok", Config{Trunking: TrunkingConfig{Systems: []SystemConfig{{Name: "x", Protocol: "dmr", EncryptionKeys: []EncryptionKeyConfig{{KeyID: 1, Algorithm: "ARC4", Key: "0x AB CD EF"}}}}}}, false},
@@ -904,5 +908,31 @@ func TestEncryptionKeysTalkgroupScope(t *testing.T) {
 	}
 	if k.Talkgroup != 21 || k.Scope() != (EncryptionKeyScope{KeyID: 0, Talkgroup: 21}) {
 		t.Fatalf("parsed %+v", k)
+	}
+}
+
+func TestValidateGainElements(t *testing.T) {
+	for _, c := range []struct {
+		elements map[string]int
+		wantErr  bool
+	}{
+		{nil, false},
+		{map[string]int{"LNA": 15, "MIX": 0, "VGA": 5}, false},
+		{map[string]int{"VGA": -1}, true},
+		{map[string]int{"VGA": 16}, true},
+		{map[string]int{" ": 3}, true},
+	} {
+		err := validateGainElements(0, c.elements)
+		if (err != nil) != c.wantErr {
+			t.Errorf("validateGainElements(%v) = %v, wantErr %v", c.elements, err, c.wantErr)
+		}
+	}
+	cfg := Config{SDR: SDRConfig{Devices: []DeviceConfig{{Serial: "A", Role: "control", GainElements: map[string]int{"VGA": 99}}}}}
+	found := false
+	for _, err := range cfg.validateSDR() {
+		found = found || strings.Contains(err.Error(), "gain_elements")
+	}
+	if !found {
+		t.Error("validateSDR accepted gain_elements VGA 99")
 	}
 }
