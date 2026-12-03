@@ -1093,6 +1093,25 @@ compares, smoothed over about 200 ms, with `level_at` saying when it was
 last measured. The scanner measures a channel only while it is on it, so
 read it with no signal present and set the squelch a few dB above.
 
+**What a quiet scan logs.** A scan list with nothing on the air still
+says what it is doing, so a quiet run's log answers whether the scanner
+ran and where the squelch sits:
+
+- `conv: scanning serial=… channels=… scan_window_ms=…` when the scanner
+  starts, with `locked_out` / `locked_out_hz` naming any channels skipped
+  by a lockout. Lockouts are kept across restarts when storage is on.
+- `conv: first scan pass …` once each unlocked channel has had a scan
+  window: the quietest and loudest channel's level (`quietest_level_dbfs`,
+  `loudest_level_dbfs`) against `loudest_squelch_dbfs`, how many channels
+  sat at or above their `squelch_dbfs` (`above_squelch`, the first few in
+  `above_squelch_hz`), how many opened, and the loudest channel's
+  `loudest_quieting_db` on an FM channel. With nothing transmitting, those
+  levels are the noise floor at the current gain. AM channels are not in
+  it (they squelch on carrier-to-noise, not dBFS).
+- A WARN, `conv: every channel on the scan list is locked out`, when
+  there is nothing left to scan. It repeats only if a channel is scanned
+  in between.
+
 **The noise squelch (`fm` / `nfm`).** `squelch_dbfs` is an absolute
 level: it moves with the tuner's gain, and under automatic gain
 (`gain: auto`) the tuner raises an empty channel's noise until it clears

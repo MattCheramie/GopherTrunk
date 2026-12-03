@@ -7,6 +7,18 @@ for tagged releases.
 
 ## [Unreleased]
 
+### Added
+- **A quiet scan list says what it is doing** (#1329). The conventional
+  scanner logged nothing while no channel opened, so a run that heard
+  nothing looked the same as a scanner that never started, and a scan
+  list with every channel locked out idled with no word. It now logs
+  `conv: scanning` at start-up (SDR, channel count, locked-out channels),
+  one `conv: first scan pass` line once every unlocked channel has been
+  scanned (the quietest and loudest channel's level against
+  `squelch_dbfs`, and how many sat above it: with nothing transmitting,
+  that is the noise floor at the current gain), and a WARN when every
+  channel is locked out.
+
 ### Fixed
 - **`power -iio` with `-gain auto` no longer leaves the tuner's DC line in
   busy hops** (#1230). On a PlutoSky the AD9361's AGC kept stepping its gain

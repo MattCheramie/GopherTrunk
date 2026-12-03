@@ -454,6 +454,12 @@ type Scanner struct {
 	// "above squelch_dbfs on noise alone" note has been logged, so each
 	// says it once. Scan-goroutine only.
 	noiseNoted map[*fmNoiseMeter]bool
+	// lap holds each channel's first scan window (by frequency) until the
+	// first-pass report is logged (lapDone); allLockedWarned is the
+	// all-locked-out WARN's latch. Scan goroutine only (scan_report.go).
+	lap             map[uint32]lapReading
+	lapDone         bool
+	allLockedWarned bool
 	// squelchState publishes beginDwell's live per-chunk squelch
 	// decision for SquelchOpen (one of the squelch* constants).
 	// Atomic because the composer's FM chain polls it from its own
@@ -912,6 +918,7 @@ func buildDetector(t ToneConfig, sampleHz float64, log *slog.Logger) toneDetecto
 // to the engine on break, and resumes scanning after hangtime.
 // Returns ctx.Err() on shutdown.
 func (s *Scanner) Run(ctx context.Context) error {
+	s.logScanStart()
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -928,13 +935,15 @@ func (s *Scanner) Run(ctx context.Context) error {
 		// (index out of range, CI 16 Nov).
 		v, ch, ok := s.pickVisit()
 		if !ok {
-			// Empty channel list — operator has neither configured
-			// any static channels nor added a temporary one. Idle
-			// in 100 ms ticks so AddTemporaryChannel picks up on
-			// the next round.
+			// Empty channel list (neither static channels nor a
+			// temporary one), or every channel locked out. Idle in
+			// 100 ms ticks so AddTemporaryChannel or an unlock picks up
+			// on the next round; the all-locked case says so once.
+			s.noteAllLockedOut()
 			s.sleep(ctx, 100*time.Millisecond)
 			continue
 		}
+		s.allLockedWarned = false
 
 		s.applyChannelGain(ch)
 		if err := s.opts.Tuner.SetCenterFreq(ch.FrequencyHz); err != nil {
@@ -1065,6 +1074,8 @@ func (s *Scanner) scanWindow(ctx context.Context, idx int, ch Channel, stream <-
 	// 32-bit int would wrap in half of one.
 	var levelOnly, seen int64
 	var lastLevel float64
+	// maxLevel is the window's loudest chunk, for the first-pass report.
+	maxLevel := math.Inf(-1)
 	// sawLevel: some chunk cleared squelch_dbfs. If the window ends before
 	// the noise squelch has made its first reading (a stream that started
 	// late, a short window), it gets one extension to make it, like a call
@@ -1128,12 +1139,16 @@ func (s *Scanner) scanWindow(ctx context.Context, idx int, ch Channel, stream <-
 			if nsq != nil && seen > 0 && levelOnly*2 > seen {
 				s.noteNoiseAboveSquelch(ch, nsq, lastLevel)
 			}
+			s.noteLapWindow(idx, ch, maxLevel, nsq, false)
 			return false
 		case iq, ok := <-stream:
 			if !ok {
 				return false
 			}
 			lv := level(iq)
+			if lv > maxLevel {
+				maxLevel = lv
+			}
 			gauge.observeChunk(lv, len(iq), s.opts.SampleRateHz, s.opts.Now)
 			// levelOK: the level clears squelch_dbfs. powerOK: the squelch
 			// is open, which on an analog FM channel also takes a carrier.
@@ -1165,6 +1180,7 @@ func (s *Scanner) scanWindow(ctx context.Context, idx int, ch Channel, stream <-
 				}
 				if openOK && present {
 					s.log.Info("conv: call gate opened", "gate", gate.gateName(), "freq_hz", ch.FrequencyHz, "label", ch.Label)
+					s.noteLapWindow(idx, ch, maxLevel, nsq, true)
 					return true
 				}
 				continue
@@ -1182,6 +1198,7 @@ func (s *Scanner) scanWindow(ctx context.Context, idx int, ch Channel, stream <-
 			if det == nil {
 				if openOK {
 					s.logSquelchOpened(idx, ch, lv, nsq)
+					s.noteLapWindow(idx, ch, maxLevel, nsq, true)
 					return true
 				}
 				continue
@@ -1191,6 +1208,7 @@ func (s *Scanner) scanWindow(ctx context.Context, idx int, ch Channel, stream <-
 					continue
 				}
 				s.logSquelchOpened(idx, ch, lv, nsq)
+				s.noteLapWindow(idx, ch, maxLevel, nsq, true)
 				if nd, ok := det.(*NACDetector); ok {
 					s.log.Info("conv: NAC gate opened",
 						"freq_hz", ch.FrequencyHz, "label", ch.Label,
