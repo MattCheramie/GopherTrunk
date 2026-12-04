@@ -53,6 +53,14 @@ for tagged releases.
   take one; DEBUG only). The grant stays on the events stream and grant
   webhook either way, and emergency grants are always followed.
 
+### Fixed
+- **`voice_iq_debug` with `format: flac` wrote empty files from a physical
+  voice SDR** (#1408). FLAC cannot carry a sample rate above 1 048 575 Hz,
+  so at 2.4 MS/s the container failed to open and each call left a 0-byte
+  `.flac` and a sidecar marked truncated. Such a tap is now captured as
+  cs16 (the sidecar records `requested_format: flac`) with one WARN;
+  wideband-derived 48 kHz taps still get FLAC.
+
 ## [v1.4.8] — 2026-12-03
 
 ### Added

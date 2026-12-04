@@ -576,7 +576,7 @@ var fieldMetas = map[string]FieldMeta{
 	"BasebandConfig.VoiceIQDebug": {Label: "Voice IQ debug", Help: "Per-call voice-channel IQ debug captures: each voice call's exact channelised IQ stream plus a metadata sidecar, written to per-call files — the voice half of the diagnostic-container workflow (pair with auto_record's on_voice_grant)."},
 	"VoiceIQDebugConfig.Enabled":  {Help: "Turn per-call voice-channel IQ captures on. Off costs nothing."},
 	"VoiceIQDebugConfig.Dir":      {Help: "Directory per-call captures (and their .metadata.json sidecars) are written into."},
-	"VoiceIQDebugConfig.Format":   {Help: "On-disk container: cs16 (default raw), wav (opens in Audacity/analysis tools), or flac (lossless ~30–50% smaller). All stay replayable.", Options: opts("", "cs16 (default)", "wav", "wav", "flac", "flac")},
+	"VoiceIQDebugConfig.Format":   {Help: "On-disk container: cs16 (default raw), wav (opens in Audacity/analysis tools), or flac (lossless ~30–50% smaller). All stay replayable. FLAC cannot carry a sample rate above 1048575 Hz, so a voice tap at a full SDR rate (a physical voice tuner at 2.4 MS/s) is captured as cs16 instead, with one warning.", Options: opts("", "cs16 (default)", "wav", "wav", "flac", "flac")},
 	"VoiceIQDebugConfig.MaxMB":    {Label: "Max MB", Help: "Per-call capture size cap in megabytes; the sidecar notes truncation when hit. 0 = default 512 MB."},
 
 	// ---- Paging ------------------------------------------------------------

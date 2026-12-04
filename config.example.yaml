@@ -2160,6 +2160,10 @@ broadcast:
 #     format: cs16               # cs16 (default) | wav (Audacity-ready) | flac
 #                                #   (lossless, ~30–50% smaller). All wrap the
 #                                #   same 16-bit body and stay replayable.
+#                                #   FLAC cannot carry a rate above 1048575 Hz,
+#                                #   so a voice tap at a full SDR rate (a
+#                                #   physical voice tuner at 2.4 MS/s) is
+#                                #   captured as cs16 instead, with one WARN.
 #     max_mb: 512                # per-call size cap (0 = default 512 MB);
 #                                #   the sidecar notes truncation when hit
 
