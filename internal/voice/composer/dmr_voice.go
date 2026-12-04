@@ -437,9 +437,13 @@ func (c *Composer) runDMRVoiceChain(ctx context.Context, serial, system string, 
 		// lcSuperframes counts superframes that carried a CRC-valid embedded
 		// LC, so the decode-quality log shows whether slot routing is driven
 		// by embedded signalling or by the phase fallback (issue #644).
-		lcSuperframes  atomic.Uint64
-		loggedFallback bool
-		loggedRC       bool
+		lcSuperframes atomic.Uint64
+		// unroutedSuperframes counts the superframes an interleaved
+		// (two-slot) chain's slot router did not give this call: the other
+		// timeslot's, or any before the call's slot was bound (issue #1438).
+		unroutedSuperframes atomic.Uint64
+		loggedFallback      bool
+		loggedRC            bool
 	)
 	rx := dmrrx.New(dmrrx.Options{
 		SampleRateHz: symbolHz,
@@ -493,6 +497,7 @@ func (c *Composer) runDMRVoiceChain(ctx context.Context, serial, system string, 
 				if router != nil && !router.accept(sf) {
 					// A superframe from the other timeslot (or an
 					// as-yet-unbound phase) — not this call's audio.
+					unroutedSuperframes.Add(1)
 					continue
 				}
 				// One-shot: surface when the call records via the active-slot
@@ -567,6 +572,22 @@ func (c *Composer) runDMRVoiceChain(ctx context.Context, serial, system string, 
 	// (issue #356 follow-up). See runP25Phase1VoiceChain.
 	var lastQualityLogSuperframes uint64
 	const qualityLogEverySuperframes = 25
+	decodeAttrs := func() []any {
+		attrs := []any{
+			"serial", serial,
+			"superframes", superframes.Load(), "uncorrectable_frames", uncorrectableFrames.Load(),
+			"corrected_bit_errs", corrErrBits.Load(),
+			"lc_superframes", lcSuperframes.Load(),
+		}
+		if router != nil {
+			// Which slot phase the call was bound to (-1: never), and
+			// whether by its embedded LC or by the phase fallback.
+			attrs = append(attrs,
+				"unrouted_superframes", unroutedSuperframes.Load(),
+				"slot_phase", router.bound, "slot_by_fallback", router.byFallback)
+		}
+		return attrs
+	}
 	logDecodeQuality := func(final bool) {
 		n := superframes.Load()
 		if n == 0 || (!final && n-lastQualityLogSuperframes < qualityLogEverySuperframes) {
@@ -576,14 +597,13 @@ func (c *Composer) runDMRVoiceChain(ctx context.Context, serial, system string, 
 		// Debug (not Info): this fires every ~9 s for every active call, so at
 		// Info it was steady per-call noise. The counters remain available at
 		// debug level for weak-signal diagnosis (issue #356).
-		c.log.Debug("composer: dmr decode quality",
-			"serial", serial,
-			"superframes", n, "uncorrectable_frames", uncorrectableFrames.Load(),
-			"corrected_bit_errs", corrErrBits.Load(),
-			"lc_superframes", lcSuperframes.Load())
+		c.log.Debug("composer: dmr decode quality", decodeAttrs()...)
 		ep.logQuality(final)
 	}
 
+	// The call's diagnostic record takes the counters even for a call that
+	// decoded no superframe (issue #1438).
+	defer func() { bt.recordDecode(decodeAttrs()) }()
 	for {
 		select {
 		case <-ctx.Done():

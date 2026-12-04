@@ -2915,6 +2915,16 @@ confirmation before any close-as-completed.
   0-byte files (FLAC's 1 048 575 Hz ceiling); such a tap now falls back to cs16 with one WARN.
   Capture-verified on Motorola only; LTR / MPT 1327 / EDACS get the squelch with no capture
   behind them, and no live run yet (#764/#771).
+- **`log.voice_diagnostics` (#1438) is one record per voice call; read it before any decode theory
+  on a "granted, recorded nothing" report.** `composer/voice_diag.go`: the record (grant / tap /
+  decode / outcome) lives in `c.diags[serial]` from `handleStart` to `handleEnd` (after the chain
+  drains), the IQ meter runs in `boundaryTracker.observe` (NOT a relay goroutine: one would strand
+  IQ in TETRA's teardown drain), the chain's own end-of-call attrs reach it through
+  `bt.recordDecode` (a new chain must call it), and `bt.end(reason, cause)` attributes the end
+  (withdrawn when `EndCall` returns false). Off ⇒ `startCallDiag` returns nil and every hook is a
+  nil check. Last 256 in memory → `GET /api/v1/diag/voice[/{call_id}]`; call_id is the voice
+  pool's, 0 for scan-list calls (synthetic, no pool), so 0 is not addressable. DDC geometry comes
+  from the optional `tapGeometrySource` (only `wbvoice.VirtualTuner` implements it).
 - **A static GOOS=linux binary is NOT an Android binary — the Termux builds are GOOS=android
   (#1230).** v1.2.3 shipped static `GOOS=linux` Termux tarballs (`-tags nolibasound` to drop
   purego's libdl, which a Linux build links even with cgo off) and they died before `main` with

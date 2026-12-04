@@ -170,9 +170,11 @@ func (c *Composer) runNXDNVoiceChain(ctx context.Context, serial, system string,
 	// the receiver tracked out: across calls it shows the dongle drifting.
 	ended := func(msg string) {
 		deliver(cipher.tracker.Flush())
-		c.log.Info(msg, append([]any{"serial", serial, "voice_frames", voiceFrames.Load(),
+		attrs := append([]any{"serial", serial, "voice_frames", voiceFrames.Load(),
 			"frames", tc.Frames, "lich_ok", tc.LICHOK, "carrier_offset_hz", int(rx.CarrierOffsetHz()),
-			"carrier_offset_at_voice_hz", int(voiceOffHz), "iq_samples", iqSamples}, cipher.logFields()...)...)
+			"carrier_offset_at_voice_hz", int(voiceOffHz), "iq_samples", iqSamples}, cipher.logFields()...)
+		c.log.Info(msg, attrs...)
+		bt.recordDecode(attrs)
 	}
 
 	for {

@@ -228,8 +228,17 @@ func (c *Composer) runP25Phase2VoiceChain(ctx context.Context, serial string, sy
 		iqSamples  atomic.Uint64
 		dibitsSeen atomic.Uint64
 		firstBurst atomic.Int64
+		// lastBurst is the stream position of the last burst framed: with
+		// first_burst_ms it says how long the framer held the grid.
+		lastBurst atomic.Int64
+		// voiceByLCH counts voice bursts on each logical channel before the
+		// call's own channel is picked out, so a call whose voice sat on the
+		// other channel than its grant named reads as such on one line
+		// (issue #1438).
+		voiceByLCH [2]atomic.Uint64
 	)
 	firstBurst.Store(-1)
+	lastBurst.Store(-1)
 	// oneBurst hands the dispatcher one signalling burst at a time, in
 	// stream order with the voice bursts around it: a MAC_END_PTT must roll
 	// the recording before the next over's first voice burst is written.
@@ -311,6 +320,7 @@ func (c *Composer) runP25Phase2VoiceChain(ctx context.Context, serial string, sy
 			if airBursts.Add(1) == 1 {
 				firstBurst.Store(int64(b.StartDibit))
 			}
+			lastBurst.Store(int64(b.StartDibit))
 			if b.DUID >= 0 && int(b.DUID) < len(duidHist) {
 				duidHist[b.DUID].Add(1)
 			}
@@ -330,6 +340,7 @@ func (c *Composer) runP25Phase2VoiceChain(ctx context.Context, serial string, sy
 			if !b.DUID.IsVoice() {
 				continue
 			}
+			voiceByLCH[b.LogicalChannel&1].Add(1)
 			if wantLCH < 0 {
 				wantLCH = b.LogicalChannel
 				c.log.Info("composer: p25p2 grant names no timeslot; following the first logical channel with voice",
@@ -413,6 +424,11 @@ func (c *Composer) runP25Phase2VoiceChain(ctx context.Context, serial string, sy
 			"air_bursts", airBursts.Load(),
 			"voice_bursts", voiceSubframes.Load(),
 			"other_slot_voice_bursts", otherSlotVoice.Load(),
+			// The voice bursts on logical channels 0/1, beside the
+			// grant's timeslot (1-based, 0 = not named) and the channel
+			// the chain recorded: timeslot t is logical channel t-1.
+			"voice_bursts_by_lch", p25p2CensusCounts(voiceByLCH[:]),
+			"grant_timeslot", timeslot,
 			"logical_channel", wantLCH,
 			"descramble_seed_known", airMasks != nil,
 			"descramble_seed_late", seedLate,
@@ -429,6 +445,7 @@ func (c *Composer) runP25Phase2VoiceChain(ctx context.Context, serial string, sy
 			"iq_seconds", math.Round(float64(iqSamples.Load())/iqHz*100) / 100,
 			"dibits", dibitsSeen.Load(),
 			"first_burst_ms", p25p2FirstBurstMs(firstBurst.Load()),
+			"last_burst_ms", p25p2FirstBurstMs(lastBurst.Load()),
 		}
 		for d := range duidHist {
 			if cnt := duidHist[d].Load(); cnt > 0 {
@@ -436,6 +453,7 @@ func (c *Composer) runP25Phase2VoiceChain(ctx context.Context, serial string, sy
 			}
 		}
 		c.log.Info("composer: p25p2 call census", attrs...)
+		bt.recordDecode(attrs)
 	}
 
 	for {
@@ -487,8 +505,9 @@ func p25p2CensusCounts(c []atomic.Uint64) string {
 	return sb.String()
 }
 
-// p25p2FirstBurstMs is the stream time of the first burst the framer cut,
-// from its dibit index at 6000 symbols a second; -1 when it cut none.
+// p25p2FirstBurstMs is the stream time of a burst the framer cut (the first
+// or the last), from its dibit index at 6000 symbols a second; -1 when it cut
+// none.
 func p25p2FirstBurstMs(startDibit int64) int64 {
 	if startDibit < 0 {
 		return -1

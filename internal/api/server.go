@@ -513,6 +513,11 @@ type Server struct {
 	// by the daemon over the SQLite-backed storage.PagerLog.
 	pager PagerProvider
 
+	// voiceDiag is the optional provider backing GET /api/v1/diag/voice
+	// (per-call voice diagnostic records, issue #1438). nil (no voice
+	// composer) answers 503. Implemented by the voice composer.
+	voiceDiag VoiceDiagProvider
+
 	// aprs is the optional provider backing /api/v1/aprs/...
 	// routes (APRS / AX.25 packet log). nil disables the routes.
 	// Implemented by the daemon over the SQLite-backed
@@ -1117,6 +1122,11 @@ type ServerOptions struct {
 	// DisplayLoc is the timezone the GET /api/v1/health daemon-time renders in.
 	// Nil means time.Local (the daemon passes display.timezone).
 	DisplayLoc *time.Location
+	// VoiceDiag, when non-nil, serves the per-call voice diagnostic
+	// records (log.voice_diagnostics, issue #1438) on
+	// GET /api/v1/diag/voice and GET /api/v1/diag/voice/{call_id}. The
+	// daemon passes its voice composer; nil answers 503.
+	VoiceDiag VoiceDiagProvider
 	// Pager, when non-nil, enables the
 	// GET /api/v1/pager/messages route serving recent decoded
 	// POCSAG (and eventually FLEX) pager messages. Wired by the
@@ -1306,6 +1316,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 		verboseErrors:  opts.VerboseErrors,
 		displayLoc:     orLocal(opts.DisplayLoc),
 		pager:          opts.Pager,
+		voiceDiag:      opts.VoiceDiag,
 		aprs:           opts.APRS,
 		ais:            opts.AIS,
 		dsc:            opts.DSC,
@@ -1460,6 +1471,8 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /api/v1/runtime", s.handleRuntime)
 	mux.HandleFunc("GET /api/v1/version", s.handleVersion)
 	mux.HandleFunc("GET /api/v1/diag/banner", s.handleDiagBanner)
+	mux.HandleFunc("GET /api/v1/diag/voice", s.handleVoiceDiagList)
+	mux.HandleFunc("GET /api/v1/diag/voice/{call_id}", s.handleVoiceDiagGet)
 	mux.HandleFunc("GET /api/v1/systems", s.handleListSystems)
 	mux.HandleFunc("GET /api/v1/systems/{name}", s.handleGetSystem)
 	mux.HandleFunc("GET /api/v1/systems/{name}/report", s.handleGetSystemReport)
