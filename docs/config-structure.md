@@ -58,7 +58,7 @@ An SDR's `role:` says what kind of job it takes:
 - **`voice`**: is tuned to calls as they are granted, and runs the scan list.
 - **`auto`**: GopherTrunk picks control or voice.
 - **`wideband`**: one SDR covering several channels at once (advanced; see
-  [multi-dongle setup](multi-dongle-sdr-setup.html)).
+  [multi-dongle setup](/multi-dongle-sdr-setup/)).
 
 You never set `dedicated` yourself: an SDR named by a single-channel decoder
 (Part 2) becomes dedicated to it automatically.
