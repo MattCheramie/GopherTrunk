@@ -96,8 +96,7 @@ func TestCarrierSquelchOnRealTypeIIUnkey(t *testing.T) {
 // list's meter, which has no such stage (a scan list tunes beside its
 // channel, so the line is outside it), reads the empty channel well under 1.
 // At -58.5 dBFS beside -56.8 dBFS of noise the line is nearly a carrier
-// already; less RF gain lowers the noise and not the line. With the line
-// taken out the same samples read 1, like any noise.
+// already. With the line taken out the same samples read 1, like any noise.
 func TestCarrierSquelchRemovesTunerDCLine(t *testing.T) {
 	slice := readCS16Fixture(t, typeIIUnkeySlice)
 	empty := slice[int((typeIIUnkeyAt+0.1)*48_000):]

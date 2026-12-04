@@ -24,12 +24,17 @@ import (
 // in the channel. It is a constant, i.e. an unmodulated "carrier" exactly on
 // the tuned frequency, and it quiets the discriminator like one. On the
 // reporter's captures it stood at -58.5 dBFS beside -56.8 dBFS of noise in
-// the channel, and the meter read 0.75 on the empty channel where noise
-// alone reads 1; at a lower RF gain (less noise, the same line) it would
-// have read "carrier" for good. A one-pole DC tracker takes it out ahead of
-// the channel filter. It removes only what stands still within
-// ±carrierSquelchDCHz of the tuned frequency: a real carrier is never that
-// close for long, and one that is modulated is not a line at all.
+// the channel, and the meter read 0.67 to 0.75 on the empty channel where
+// noise alone reads 1. A line stronger than the noise holds the meter open
+// for good (TestCarrierSquelchWithStrongDCLine fails that way with the
+// tracker switched off). A lower RF gain gives that on a tuner whose line
+// does not fall with its noise; that was not measured on the reporter's
+// hardware.
+//
+// A one-pole DC tracker takes the line out ahead of the channel filter. It
+// removes only what stands still within ±carrierSquelchDCHz of the tuned
+// frequency: a real carrier is never that close for long, and one that is
+// modulated is not a line at all.
 type CarrierSquelch struct {
 	pre        *dsp.Resampler // nil when the input is already near toneRefRateHz
 	chanFilter *filter.FIR    // nil when the rate is too low to need one

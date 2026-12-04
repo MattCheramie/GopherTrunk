@@ -2904,7 +2904,7 @@ confirmation before any close-as-completed.
   from before the report can be the empty channel). The finding that cost a round: **a voice
   SDR is tuned ONTO its channel, so the tuner's DC line is in it** (−58.5 dBFS beside
   −56.8 dBFS of noise on the reporter's captures) and the scan-list meter read 0.67–0.75 on
-  the empty channel, not 1; less RF gain would have read "carrier" for good. A 20 Hz one-pole
+  the empty channel, not 1; a line stronger than the noise reads "carrier" for good. A 20 Hz one-pole
   DC tracker ahead of the channel filter fixes it (1.00–1.01). The scan list tunes BESIDE its
   channel and has no such stage. Measured on the ten captured call endings (2.4 MS/s): ratio
   0.0001 on the carrier, opens 23–24 ms after it, closes 20–37 ms after the unkey; recordings
