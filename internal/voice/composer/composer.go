@@ -40,6 +40,7 @@ import (
 	"github.com/MattCheramie/GopherTrunk/internal/events"
 	gtlog "github.com/MattCheramie/GopherTrunk/internal/log"
 	p25p2 "github.com/MattCheramie/GopherTrunk/internal/radio/p25/phase2"
+	"github.com/MattCheramie/GopherTrunk/internal/scanner/conventional"
 	"github.com/MattCheramie/GopherTrunk/internal/sdr"
 	"github.com/MattCheramie/GopherTrunk/internal/trunking"
 	"github.com/MattCheramie/GopherTrunk/internal/voice/cryptocap"
@@ -162,9 +163,11 @@ type Devices interface {
 type SquelchState interface {
 	// SquelchOpen reports the current squelch decision for deviceSerial.
 	// ok=false means the provider has no live decision for this serial
-	// (not a conventional-scanner dwell); the chain must then stay
-	// ungated — analog-trunk voice channels (Motorola/LTR/MPT 1327)
-	// share runFMChain but have no scanner-side squelch.
+	// (not a conventional-scanner dwell); the chain must then not take
+	// it as "closed". Analog-trunk voice channels (Motorola / LTR /
+	// MPT 1327 / EDACS) share runFMChain but have no scanner-side
+	// squelch: they run their own carrier squelch instead
+	// (fm_trunk_squelch.go, issue #1408).
 	SquelchOpen(deviceSerial string) (open, ok bool)
 }
 
@@ -258,6 +261,11 @@ type Options struct {
 	// end (VoiceBandwidthHz as the cutoff, i.e. a 25 kHz channel), so
 	// existing analog recordings are byte-for-byte unchanged.
 	FMChannelBandwidthHz uint32
+	// TrunkSquelchOff switches off the carrier squelch a trunked analog
+	// voice call runs on its own IQ (fm_trunk_squelch.go, issue #1408):
+	// the chain then records whatever is on the frequency for as long as
+	// the call lasts, as it did before. The zero value keeps it on.
+	TrunkSquelchOff bool
 	// AudioAGC configures a real-valued envelope-follower-based AGC
 	// applied after the audio LPF (so the envelope follower sees a
 	// clean band-limited signal). The point is to level out the
@@ -299,8 +307,9 @@ type Options struct {
 	// conventional scanner's live squelch decision (issue #1090). The
 	// daemon builds the composer before the scanner, so it wires this
 	// via SetSquelchState instead; the option exists for callers (and
-	// tests) that have the provider up front. Nil leaves every chain
-	// ungated — identical to the pre-gate behavior.
+	// tests) that have the provider up front. Nil leaves scan-list
+	// chains ungated; a trunked analog call still gets its own carrier
+	// squelch (TrunkSquelchOff).
 	Squelch SquelchState
 }
 
@@ -382,6 +391,7 @@ type Composer struct {
 	lpfCfg        AudioLPFConfig
 	hpfCfg        AudioHPFConfig
 	fmChannelBWHz uint32
+	trunkSqOff    bool // Options.TrunkSquelchOff
 	agcCfg        AudioAGCConfig
 	resampCfg     AudioResamplerConfig
 	autotune      *autotune.Registry
@@ -513,6 +523,7 @@ func New(opts Options) (*Composer, error) {
 		lpfCfg:        opts.AudioLPF,
 		hpfCfg:        opts.AudioHPF,
 		fmChannelBWHz: opts.FMChannelBandwidthHz,
+		trunkSqOff:    opts.TrunkSquelchOff,
 		agcCfg:        opts.AudioAGC,
 		resampCfg:     opts.AudioResampler,
 		autotune:      opts.Autotune,
@@ -542,7 +553,9 @@ func New(opts Options) (*Composer, error) {
 // start, so calls made before the chain's CallStart take effect;
 // in the daemon both happen during single-threaded construction,
 // before Run delivers any event. A nil provider (or one reporting
-// ok=false for a serial) leaves chains ungated.
+// ok=false for a serial) leaves the chain without a scanner decision:
+// ungated, unless it is a trunked analog call with its own carrier
+// squelch (fm_trunk_squelch.go).
 func (c *Composer) SetSquelchState(sq SquelchState) {
 	c.mu.Lock()
 	c.squelch = sq
@@ -665,12 +678,23 @@ func classifyVoiceKind(cs trunking.CallStart) voiceKind {
 		return voiceKindAM
 	}
 	proto := cs.Grant.Protocol
-	isAnalogTrunk := proto == "motorola" || proto == "ltr" || proto == "mpt1327" ||
-		(proto == "edacs" && !cs.Grant.ProVoice)
-	if proto == "" || proto == "fm" || proto == "fm-conv" || proto == "analog" || isAnalogTrunk {
+	if proto == "" || proto == "fm" || proto == "fm-conv" || proto == "analog" || analogTrunkGrant(cs.Grant) {
 		return voiceKindFM
 	}
 	return voiceKindUnsupported
+}
+
+// analogTrunkGrant reports whether g is a trunked call whose voice channel is
+// analog FM: the control channel starts the call and the FM chain records it,
+// with no scanner squelch in front (see fm_trunk_squelch.go).
+func analogTrunkGrant(g trunking.Grant) bool {
+	switch g.Protocol {
+	case "motorola", "ltr", "mpt1327":
+		return true
+	case "edacs":
+		return !g.ProVoice
+	}
+	return false
 }
 
 // voiceGateTalkgroup is the talkgroup a digital voice chain gates its audio
@@ -813,11 +837,11 @@ func (c *Composer) handleStart(parent context.Context, cs trunking.CallStart) {
 	case voiceKindYSF:
 		go c.runYSFVoiceChain(chainCtx, cs.DeviceSerial, cs.Grant.System, iqCh, rateHzF, cs.Grant.GroupID, ch.done)
 	case voiceKindAM:
-		go c.runFMChain(chainCtx, cs.DeviceSerial, iqCh, uint32(math.Round(rateHzF)), true, cs.Grant.AudioGainDB, ch.done)
+		go c.runFMChain(chainCtx, cs.DeviceSerial, iqCh, uint32(math.Round(rateHzF)), true, false, cs.Grant.AudioGainDB, ch.done)
 	default:
 		// Analog FM has no symbol clock to drift, so the rounded integer
 		// rate is fine; keep its uint32 signature unchanged.
-		go c.runFMChain(chainCtx, cs.DeviceSerial, iqCh, uint32(math.Round(rateHzF)), false, cs.Grant.AudioGainDB, ch.done)
+		go c.runFMChain(chainCtx, cs.DeviceSerial, iqCh, uint32(math.Round(rateHzF)), false, analogTrunkGrant(cs.Grant), cs.Grant.AudioGainDB, ch.done)
 	}
 }
 
@@ -1016,17 +1040,61 @@ func (c *Composer) newFMChannelFilter(intermediateHzf float64) *filter.FIR {
 // audioGainDB is the call's Grant.AudioGainDB (a conventional channel's
 // audio_gain_db, #1239), applied to the demodulated audio just before PCM
 // conversion so the recording, live stream and tone-out all hear it.
-func (c *Composer) runFMChain(ctx context.Context, serial string, iqCh <-chan []complex64, iqHz uint32, am bool, audioGainDB float64, done chan<- struct{}) {
+//
+// trunked marks a trunked analog voice call (analogTrunkGrant). No scanner
+// squelches it, so the chain runs its own carrier squelch and writes, and
+// counts as voice, only what a carrier covers (fm_trunk_squelch.go, #1408).
+func (c *Composer) runFMChain(ctx context.Context, serial string, iqCh <-chan []complex64, iqHz uint32, am, trunked bool, audioGainDB float64, done chan<- struct{}) {
 	defer close(done)
 	defer gtlog.Recover(c.log, "voice-chain-fm:"+serial, nil)
 
 	// Shared boundary controller: Touch heartbeat + hangtime end-of-call,
 	// uniform with the digital chains. Analog FM has no in-band talkgroup
-	// (grantTG 0 → gating disabled) and emits PCM continuously, so in
-	// practice the engine's grant lifecycle / watchdog bounds the call;
-	// the tracker keeps the engine's LastHeardAt fresh.
+	// (grantTG 0 → gating disabled). A scan-list call emits PCM
+	// continuously, so the scanner's own hangtime bounds it and the tracker
+	// only keeps the engine's LastHeardAt fresh; a carrier-squelched trunked
+	// call counts as voice only while its carrier is up, so the tracker's
+	// hangtime ends it once the carrier is gone.
 	bt := c.newBoundaryTracker(serial, 0, nil)
 	go bt.run(ctx)
+
+	// Carrier squelch for a trunked analog call. nil leaves the chain
+	// ungated: not a trunked call, switched off (recordings.fm_trunk_squelch:
+	// false), or a rate too low for the measurement.
+	var carrierSq *conventional.CarrierSquelch
+	var gated *gatedPCM
+	if trunked && !am && !c.trunkSqOff {
+		if carrierSq = conventional.NewCarrierSquelch(float64(iqHz)); carrierSq != nil {
+			gated = newGatedPCM(c.pcmHz)
+		}
+	}
+	var carrierChunks, chunks, carrierOpens uint64
+	// peakQuietingDb is the squelch's best reading of the call (0 dB on
+	// noise, 3 where it opens) and peakLevelDbFS the channel power with it:
+	// what tells "nothing was there" from "something too weak to open on".
+	peakQuietingDb, peakLevelDbFS := math.Inf(-1), math.Inf(-1)
+	started := time.Now()
+	if carrierSq != nil {
+		defer func() {
+			// One line a call that never had a carrier: it wrote no audio,
+			// so no recording says what happened. Otherwise DEBUG.
+			lvl, msg := slog.LevelDebug, "composer: analog trunked call carrier squelch"
+			if carrierOpens == 0 && time.Since(started) > time.Second {
+				lvl, msg = slog.LevelInfo, "composer: no carrier on the analog voice channel for the whole call, nothing recorded (the grant outlived the transmission, or the voice SDR is off the channel; recordings.fm_trunk_squelch: false records the channel regardless)"
+			}
+			pct := 0.0
+			if chunks > 0 {
+				pct = math.Round(1000*float64(carrierChunks)/float64(chunks)) / 10
+			}
+			attrs := []any{"device", serial, "carrier_pct", pct, "carrier_opens", carrierOpens,
+				"seconds", math.Round(time.Since(started).Seconds()*10) / 10}
+			if !math.IsInf(peakQuietingDb, -1) {
+				attrs = append(attrs, "peak_quieting_db", math.Round(peakQuietingDb*10)/10,
+					"level_dbfs", math.Round(peakLevelDbFS*10)/10)
+			}
+			c.log.Log(ctx, lvl, msg, attrs...)
+		}()
+	}
 
 	// The PCM conversion clamps at full scale, so a boost that overshoots
 	// saturates rather than wrapping.
@@ -1220,6 +1288,7 @@ func (c *Composer) runFMChain(ctx context.Context, serial string, iqCh <-chan []
 	c.mu.Unlock()
 	var muteFade, muteStep float32
 	squelchWasOpen := true
+	carrierWasOpen := false
 
 	for {
 		select {
@@ -1235,9 +1304,30 @@ func (c *Composer) runFMChain(ctx context.Context, serial string, iqCh <-chan []
 				return
 			}
 			squelchOpen := true
+			scannerDecides := false
 			if squelch != nil {
 				if open, ok := squelch.SquelchOpen(serial); ok {
 					squelchOpen = open
+					scannerDecides = true
+				}
+			}
+			// A trunked call has no scanner decision; its own carrier
+			// squelch gates it. Closed until the first measurement.
+			carrierGated := carrierSq != nil && !scannerDecides
+			if carrierGated {
+				open, ok := carrierSq.Process(iq)
+				open = open && ok
+				chunks++
+				if open {
+					carrierChunks++
+					if !carrierWasOpen {
+						carrierOpens++
+					}
+				}
+				carrierWasOpen = open
+				squelchOpen = open
+				if q, ok := carrierSq.QuietingDb(); ok && q > peakQuietingDb {
+					peakQuietingDb, peakLevelDbFS = q, carrierSq.LevelDbFS()
 				}
 			}
 			bt.observe(iq)
@@ -1303,7 +1393,11 @@ func (c *Composer) runFMChain(ctx context.Context, serial string, iqCh <-chan []
 			} else {
 				pcm = decimateAndConvert(audio, decim2)
 			}
-			if !squelchOpen {
+			if carrierGated {
+				// Held back by the look-ahead and written only where a
+				// carrier covers it; fades are the gate's own.
+				pcm = gated.push(pcm, squelchOpen)
+			} else if !squelchOpen {
 				if squelchWasOpen {
 					// Entering the tail: fade from the last written
 					// sample to zero over ~10 ms — an abrupt mute
@@ -1339,6 +1433,13 @@ func (c *Composer) runFMChain(ctx context.Context, serial string, iqCh <-chan []
 				_ = c.sink.WritePCM(serial, pcm)
 				lastSample = pcm[len(pcm)-1]
 				pcmWrites.Add(1)
+				if !carrierGated {
+					bt.onVoice(0)
+				}
+			}
+			if carrierGated && squelchOpen {
+				// Voice is the carrier, not the PCM: the open channel
+				// after it must not keep the call alive.
 				bt.onVoice(0)
 			}
 		}

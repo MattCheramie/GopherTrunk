@@ -2581,6 +2581,20 @@ type RecordingsConfig struct {
 	// range is 2500..50000. Digital-voice protocols set their own channel-select
 	// width and are unaffected.
 	FMChannelBandwidthHz int `yaml:"fm_channel_bandwidth_hz"`
+	// FMTrunkSquelch is the carrier squelch on trunked analog voice calls
+	// (Motorola Type II / SmartNet, LTR, MPT 1327, analog EDACS; issue
+	// #1408). The control channel says when such a call starts but nothing
+	// says when the transmitter unkeys, so the voice chain watches its own
+	// channel for a carrier, the way the scan list's noise squelch does: a
+	// carrier quiets the FM discriminator and receiver noise never does, at
+	// any gain. Only audio a carrier covers is recorded and streamed, and
+	// only that counts as voice, so the call ends voice_hangtime_ms after
+	// the carrier drops instead of recording the open channel until the
+	// control channel gives the call up. It needs no setting. Unset = on;
+	// false records everything on the frequency for as long as the call
+	// lasts, as before (the A/B, and for a channel that carries something
+	// that is not FM). Scan-list channels have their own noise_squelch.
+	FMTrunkSquelch *bool `yaml:"fm_trunk_squelch,omitempty"`
 }
 
 // FM de-emphasis time constants for RecordingsConfig.FMDeEmphasis; the values

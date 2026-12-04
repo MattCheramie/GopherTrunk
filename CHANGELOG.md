@@ -54,6 +54,22 @@ for tagged releases.
   webhook either way, and emergency grants are always followed.
 
 ### Fixed
+- **Trunked analog recordings no longer end with seconds of static**
+  (#1408). On a Motorola Type II / SmartNet system (and LTR, MPT 1327,
+  analog EDACS) nothing on the control channel says when the transmitter
+  unkeys, and the voice chain had no squelch of its own, so every recording
+  closed with the open channel at full scale, louder than the speech before
+  it, until the control channel gave the call up (about 3 s later on the
+  reporter's system). The chain now watches its channel for a carrier, the
+  way the scan list's noise squelch does, and records and streams only what
+  a carrier covers; the call ends `voice_hangtime_ms` after the carrier
+  drops. Replayed over the reporter's ten captured call endings: 4.8-5.1 s
+  recorded, 0.8-1.0 s of it at over half scale, before; 2.2-3.0 s and none
+  after. A voice SDR tuned onto its channel also has the tuner's DC line in
+  it, which read as a weak carrier; the squelch removes it first. On by
+  default with no setting; `recordings.fm_trunk_squelch: false` records the
+  open channel as before. A grant that never has a carrier now records
+  nothing and logs one line saying so. Checked on captures, not yet on air.
 - **`voice_iq_debug` with `format: flac` wrote empty files from a physical
   voice SDR** (#1408). FLAC cannot carry a sample rate above 1 048 575 Hz,
   so at 2.4 MS/s the container failed to open and each call left a 0-byte

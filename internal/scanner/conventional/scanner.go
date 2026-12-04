@@ -532,8 +532,9 @@ func (s *Scanner) DeviceSerial() string { return s.opts.DeviceSerial }
 //
 // ok=false means there is no live decision for this serial (not this
 // scanner's device, or no dwell in progress). Callers must treat that
-// as "no gating available" — never as "squelch closed" — so every
-// non-conventional analog chain stays ungated.
+// as "no decision from the scanner" — never as "squelch closed". A
+// trunked analog voice chain, which never has one, runs its own
+// CarrierSquelch instead (issue #1408).
 func (s *Scanner) SquelchOpen(deviceSerial string) (open, ok bool) {
 	if deviceSerial != s.opts.DeviceSerial {
 		return false, false

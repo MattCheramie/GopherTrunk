@@ -884,6 +884,36 @@ The CMA equalizer is **opt-in** because simulcast mitigation costs
 CPU and may distort clean-RF capture. Operators not on a simulcast
 site shouldn't enable it.
 
+#### Trunked analog voice: the carrier squelch
+
+On an analog trunked system (Motorola Type II / SmartNet, LTR, MPT 1327,
+analog EDACS) the control channel says when a call starts, but nothing on
+it says when the transmitter unkeys. The voice chain therefore watches its
+own channel for a carrier, the same way the scan list's noise squelch does
+(§ "The noise squelch"): a carrier quiets the FM discriminator, and
+receiver noise never does, at any gain.
+
+- Only audio a carrier covers is recorded and streamed. A recording ends
+  where the transmission did, not with seconds of the open channel at full
+  volume.
+- The call ends `voice_hangtime_ms` (default 3.5 s) after the carrier
+  drops, or sooner if the control channel reassigns the channel. A reply
+  that keys up on the same channel inside that time continues the same
+  recording, with the pause kept as silence.
+- A grant with no carrier on the voice channel records nothing and logs
+  one line: `composer: no carrier on the analog voice channel for the
+  whole call, nothing recorded … peak_quieting_db=0.4 level_dbfs=-56.9`.
+  `peak_quieting_db` is the squelch's best reading of the call: about 0 on
+  noise, 3 where it opens, 15 and up on a usable signal. Seen on every
+  call with a reading near 0, it means the voice SDR is not hearing the
+  channel (frequency, band plan, `ppm`, antenna).
+- The first 25 ms or so of each transmission is not recorded: the time the
+  squelch takes to see the carrier.
+
+It needs no setting. `recordings.fm_trunk_squelch: false` switches it off
+and records everything on the frequency for as long as the call lasts, as
+before.
+
 ### `retention`
 
 ```yaml
