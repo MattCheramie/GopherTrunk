@@ -473,7 +473,7 @@ func TestRunPowerSweepsShortWithoutDropsIsNotTheCPU(t *testing.T) {
 	if strings.Contains(notes.String(), "can't keep up") {
 		t.Fatalf("blamed the CPU for a short sweep with no IQ dropped:\n%s", notes.String())
 	}
-	if n := strings.Count(notes.String(), "the SDR delivered fewer samples"); n != 1 {
+	if n := strings.Count(notes.String(), "the SDR delivered about"); n != 1 {
 		t.Fatalf("delivery note printed %d times, want once:\n%s", n, notes.String())
 	}
 	if !strings.Contains(notes.String(), "sweep 1 ") {

@@ -215,9 +215,15 @@ Each sweep's lines are flushed as soon as the sweep finishes, so you can
     faster than the CPU could take them. A lower `-rate` (for example
     `1024000`) needs less CPU but takes more hops.
   - *"no IQ was dropped on the way to the FFT, so the CPU kept up: the SDR
-    delivered fewer samples than its rate"*: the CPU took every sample the
-    dongle sent, and the dongle sent too few: a slow USB link or driver,
-    not the CPU, so a lower `-rate` won't help.
+    delivered about N MS/s"*: the CPU took every sample the SDR sent, and
+    the SDR sent too few. For a network SDR (`-iio`, `-rtltcp`) the note
+    also gives the link throughput this took and what the rate needs: the
+    link (Wi-Fi, 100 Mbit Ethernet, a USB network link) is the usual limit,
+    and what it cannot carry is lost at the SDR. The levels are not
+    affected, each hop just averaged fewer frames. The note names the rate
+    that fits and the halved `-rate` that keeps the same bins. In #1230 a
+    PlutoSky over iiod delivered about 2.3 MS/s of 4.8 (74 Mbit/s of the
+    154 that 4.8 MS/s needs at 32 bits per sample).
 
   The FFT was rewritten for speed (about 3–4× faster, measured on 32-bit
   and 64-bit x86). Measured on phones in #1230: a Galaxy S5 kept up at

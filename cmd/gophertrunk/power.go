@@ -214,7 +214,8 @@ FLAGS:`)
 	defer sdr.SetIQDropObserver(nil)
 	drops := func() uint64 { return driverDrops.count() + src.dropped.Load() }
 
-	sched := powerSchedule{every: every, stopAfter: stopAfter, single: *single, dcReport: *dcReport, fixedGain: gainTenthDB >= 0}
+	sched := powerSchedule{every: every, stopAfter: stopAfter, single: *single, dcReport: *dcReport, fixedGain: gainTenthDB >= 0,
+		link: powerLinkFor(*rtlTCP, *iioAddr)}
 	if hold != nil {
 		sched.fixedGain = true
 		sched.heldGain = hold.gainAt
@@ -264,6 +265,28 @@ type powerSchedule struct {
 	// heldGain, when set, reports the gain (tenths of a dB) held for the hop
 	// tuned to centerHz, for -dc-report.
 	heldGain func(centerHz uint32) (tenthDB int, ok bool)
+	// link says how IQ reaches `power` from the SDR, for the note on a
+	// sweep the SDR could not deliver in full (#1230).
+	link powerLink
+}
+
+// powerLink is how IQ reaches `power`: over the network (iiod, rtl_tcp) at
+// wireBits per complex sample, or from a local USB SDR (wireBits 0).
+type powerLink struct {
+	network  bool
+	wireBits int
+}
+
+// powerLinkFor names the link for the source flags: iiod sends two 16-bit
+// words per sample, rtl_tcp two bytes.
+func powerLinkFor(rtlTCP, iioAddr string) powerLink {
+	switch {
+	case iioAddr != "":
+		return powerLink{network: true, wireBits: 32}
+	case rtlTCP != "":
+		return powerLink{network: true, wireBits: 16}
+	}
+	return powerLink{}
 }
 
 // powerGainDevice is a tuner `power` can hand back to its AGC (SetGain(-1))
@@ -447,10 +470,7 @@ func runPowerSweeps(ctx context.Context, src powersweep.Source, plan powersweep.
 				default:
 					if !notedSource {
 						notedSource = true
-						fmt.Fprintf(notes, "power: note — sweep %d integrated %.0f%% of the samples real time delivers at %.0f S/s, "+
-							"but no IQ was dropped on the way to the FFT, so the CPU kept up: the SDR delivered fewer samples than its rate "+
-							"(a USB link or driver that was slow to deliver). The CSV's samples column has each hop's count.\n",
-							sweep, pct, plan.SampleRateHz)
+						fmt.Fprint(notes, powerShortSourceNote(sweep, pct, plan, sched.link))
 					}
 				}
 			}
@@ -660,3 +680,52 @@ func openPowerDevice(addr, iioAddr, serial string, log *slog.Logger) (sdr.Device
 	}
 	return dev, fmt.Sprintf("%s[%s]", info.Driver, info.Serial), nil
 }
+
+// powerShortSourceNote explains a sweep that integrated fewer samples than
+// real time delivers while the FFT kept up: the SDR delivered less than its
+// rate. The #1230 reporter's PlutoSky over iiod delivered 48-51 % of
+// 4.8 MS/s in every run, which is a link carrying ~74 Mbit/s of 16-bit IQ
+// where 154 are needed; the old note blamed "a USB link or driver" on a
+// board reached over the network, and did not say that the levels are
+// unaffected or which rate fits.
+func powerShortSourceNote(sweep int, pct float64, plan powersweep.Plan, link powerLink) string {
+	delivered := plan.SampleRateHz * pct / 100
+	var b strings.Builder
+	fmt.Fprintf(&b, "power: note — sweep %d integrated %.0f%% of the samples real time delivers at %.0f S/s, "+
+		"but no IQ was dropped on the way to the FFT, so the CPU kept up: the SDR delivered about %.2f MS/s. ",
+		sweep, pct, plan.SampleRateHz, delivered/1e6)
+	if link.network && link.wireBits > 0 {
+		fmt.Fprintf(&b, "Over the network that is %.0f Mbit/s of IQ, and %.2f MS/s needs %.0f Mbit/s: the link to the SDR "+
+			"(Wi-Fi, 100 Mbit Ethernet, a USB network link) is the usual limit, and the samples it could not carry are lost at the SDR. ",
+			delivered*float64(link.wireBits)/1e6, plan.SampleRateHz/1e6, plan.SampleRateHz*float64(link.wireBits)/1e6)
+	} else {
+		b.WriteString("Its USB link or driver delivered fewer samples than its rate. ")
+	}
+	b.WriteString("The levels are not affected: each hop averaged fewer FFT frames. ")
+	fmt.Fprintf(&b, "Any -rate up to about %.1f MS/s fits", delivered/1e6)
+	if r, n := powerFittingRate(plan, delivered); r > 0 && n >= powersweep.MinFFTSize {
+		fmt.Fprintf(&b, "; -rate %.0f keeps the same %.1f Hz bins (%d-point FFT) over %.0f× as many hops",
+			r, plan.BinHz, n, plan.SampleRateHz/r)
+	}
+	b.WriteString(". ")
+	b.WriteString("The CSV's samples column has each hop's count.\n")
+	return b.String()
+}
+
+// powerFittingRate halves the plan's rate until it is no more than what the
+// SDR delivered, and returns it with the FFT size that keeps the plan's bin
+// width at that rate; 0 when no halving above powerMinSuggestedRate fits.
+func powerFittingRate(plan powersweep.Plan, delivered float64) (rate float64, fftSize int) {
+	r, n := plan.SampleRateHz, plan.FFTSize
+	for r > delivered {
+		r, n = r/2, n/2
+		if r < powerMinSuggestedRate {
+			return 0, 0
+		}
+	}
+	return r, n
+}
+
+// powerMinSuggestedRate is the lowest rate the note suggests; below it a
+// sweep needs so many hops that suggesting a rate stops being useful.
+const powerMinSuggestedRate = 250_000

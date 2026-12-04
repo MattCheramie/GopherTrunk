@@ -611,8 +611,13 @@ func (d *device) StreamIQ(ctx context.Context) (<-chan []complex64, error) {
 
 		started := time.Now()
 		var total int64
+		meter := throughputMeter{rate: float64(rate), window: throughputWindow}
 		emit := func(b []byte) error {
 			total += int64(len(b))
+			if delivered, short := meter.observe(time.Now(), len(b)/4); short {
+				d.log.Warn(throughputWarning(d.addr, float64(rate), delivered),
+					"addr", d.addr, "rate_hz", rate, "delivered_hz", int64(delivered))
+			}
 			iq := d.convert(b)
 			select {
 			case out <- iq:

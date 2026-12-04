@@ -8,6 +8,18 @@ for tagged releases.
 ## [Unreleased]
 
 ### Added
+- **A Pluto / PlutoSky that cannot deliver its sample rate now says so**
+  (#1230). iiod returns one whole buffer per request while the board keeps
+  filling its own, so a link that carries less than the rate (32 bits a
+  sample: 4.8 MS/s needs about 154 Mbit/s) loses the rest on the board as
+  holes between buffers, and nothing on the host counted it. The iio stream
+  now measures what arrives and logs one WARN when it stays under 90 % of
+  the rate, naming the delivered rate, the link throughput and the rate that
+  fits. `power`'s note for a sweep the SDR under-delivered now gives the
+  delivered rate, the Mbit/s for a network SDR (`-iio`, `-rtltcp`) instead
+  of blaming "a USB link or driver", says the levels are unaffected, and
+  names the `-rate` that fits with the same bins. The reporter's PlutoSky
+  delivered about 2.3 MS/s of 4.8 in every run.
 - **Airspy per-stage gain, and a warning for a fixed gain that starves the
   tuner** (#1431, from @mmiller7's patch). `sdr.devices[].gain_elements`
   sets the R820T stages by name after `gain`, like SoapyAirspy: `LNA`,
