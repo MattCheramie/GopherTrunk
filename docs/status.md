@@ -41,7 +41,10 @@ affiliation subsystems, the decoded-message log, and
 per-talkgroup stream / record / mute / icon policy all ship and
 are covered by the test suite. Analog FM trunking (Motorola
 Type II, EDACS, LTR, MPT 1327) decodes voice through the
-composer's FM chain.
+composer's FM chain, behind a carrier squelch so a recording ends
+when the transmitter unkeys (pinned on real Type II call endings;
+not yet confirmed on air, and LTR / MPT 1327 / EDACS have no
+capture behind them).
 
 ## Remaining gaps
 

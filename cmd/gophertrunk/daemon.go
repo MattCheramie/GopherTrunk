@@ -938,6 +938,13 @@ func resolveFMChannelBandwidth(rec config.RecordingsConfig) uint32 {
 	return uint32(rec.FMChannelBandwidthHz)
 }
 
+// fmTrunkSquelchOff maps recordings.fm_trunk_squelch to the composer's
+// TrunkSquelchOff (issue #1408). The carrier squelch on trunked analog voice
+// is on unless the key is set to false.
+func fmTrunkSquelchOff(rec config.RecordingsConfig) bool {
+	return rec.FMTrunkSquelch != nil && !*rec.FMTrunkSquelch
+}
+
 func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *slog.Logger) (*Daemon, error) {
 	if log == nil {
 		return nil, errors.New("daemon: logger is required")
@@ -2699,6 +2706,9 @@ func (d *Daemon) buildComposer(cfg config.Config, log *slog.Logger) error {
 			// wide filter passes (issue #1184). 0 keeps the legacy 25 kHz
 			// front end; digital voice chains are unaffected.
 			FMChannelBandwidthHz: resolveFMChannelBandwidth(cfg.Recordings),
+			// Carrier squelch on trunked analog voice (recordings.
+			// fm_trunk_squelch, issue #1408): on unless set false.
+			TrunkSquelchOff: fmTrunkSquelchOff(cfg.Recordings),
 			VoiceIQDebug: composer.VoiceIQDebugConfig{
 				Enabled:  cfg.Baseband.VoiceIQDebug.Enabled,
 				Dir:      cfg.Baseband.VoiceIQDebug.Dir,

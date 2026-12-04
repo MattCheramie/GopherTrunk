@@ -617,10 +617,11 @@ func TestComposerFMChainMutesSquelchClosedTail(t *testing.T) {
 }
 
 // TestComposerFMChainIgnoresSquelchWithoutDecision pins the ok=false
-// contract: a provider with no live decision for the serial (any
-// non-conventional analog chain — Motorola/LTR/MPT 1327 voice — or a
-// scanner between dwells) must leave the chain ungated and the audio
-// flowing.
+// contract: a provider with no live decision for the serial (a scanner
+// between dwells, or a chain on another SDR) must not be read as
+// "closed"; a scan-list chain then runs ungated and the audio flows.
+// (A trunked analog call has its own carrier squelch for that case:
+// fm_trunk_squelch_test.go.)
 func TestComposerFMChainIgnoresSquelchWithoutDecision(t *testing.T) {
 	src := newFakeSource()
 	sq := &stubSquelch{open: false, ok: false} // closed-looking, but no decision

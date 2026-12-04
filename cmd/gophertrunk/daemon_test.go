@@ -269,3 +269,22 @@ func TestResolveFMChannelBandwidth(t *testing.T) {
 		}
 	}
 }
+
+// recordings.fm_trunk_squelch (issue #1408): the carrier squelch on trunked
+// analog voice is on unless the key is set to false.
+func TestFMTrunkSquelchOff(t *testing.T) {
+	on, off := true, false
+	for _, tc := range []struct {
+		name string
+		v    *bool
+		want bool
+	}{
+		{"unset", nil, false},
+		{"true", &on, false},
+		{"false", &off, true},
+	} {
+		if got := fmTrunkSquelchOff(config.RecordingsConfig{FMTrunkSquelch: tc.v}); got != tc.want {
+			t.Errorf("fm_trunk_squelch %s -> TrunkSquelchOff %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

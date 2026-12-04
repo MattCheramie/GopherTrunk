@@ -32,3 +32,20 @@ FM test tone at about ±1.8–2.6 kHz deviation, 1.4 kHz off frequency), and
 constellation is the clipping square: the handheld was next to the dongle). `ysf_gate_test.go` pins that the YSF call gate stays shut on
 it: on power alone the scanner had opened a "ysf" call that recorded
 nothing.
+
+`motorola_typeii_unkey_856262k5_48k.cs16` is a 1 s slice (2.1 s–3.1 s) of
+one of the ten call endings @mmiller7 posted on issue #1408: the last 5 s
+of a Motorola Type II analog voice call on 856.2625 MHz, recorded by
+GopherTrunk's per-call voice IQ debug tap (2.4 MS/s cs16, tuned
+on-channel), channelized to 48 kHz the same way as the CTCSS slices. The
+first 0.48 s is the repeater's carrier after the last speech (about
+-18 dBFS, about 580 Hz below the tuned frequency, carrying only the
+sub-audible low-speed data); then the transmitter unkeys and the rest is
+the empty channel, which holds the tuner's DC line at -58.5 dBFS beside
+-56.8 dBFS of noise. `carrier_squelch_test.go` pins that the trunked
+voice chain's carrier squelch closes within 60 ms of the unkey and reads
+the empty channel as noise once the DC line is removed (the scan list's
+meter, with no such stage, reads 0.67 on it);
+`internal/voice/composer/fm_trunk_squelch_test.go` pins that the FM chain
+records only the part the carrier covers. Before the fix the chain
+recorded the whole second, the empty half at full scale.

@@ -2891,6 +2891,30 @@ confirmation before any close-as-completed.
   noise, in the ±8 kHz channel and never opens (steadily; ±12 kHz still opens every window): the
   scan list has no wide-FM mode. NOT covered: a `p25` channel without `nac` still opens on the
   level alone (`nac: F7E` is its remedy). Not run on a PlutoSky (#764/#771).
+- **Trunked analog voice (Motorola Type II / LTR / MPT 1327 / analog EDACS) had NO squelch
+  (#1408): every recording ended with ~3 s of the open channel at full scale.** The control
+  channel starts the call and nothing says when the transmitter unkeys; `SquelchState` is the
+  scan list's feed and reads `ok=false` for a trunked call, so `runFMChain` demodulated noise
+  until the engine's 3 s grant-liveness rule ended the call. The chain now runs
+  `conventional.CarrierSquelch` (the #1329 noise meter on its own IQ) and `gatedPCM`
+  (`composer/fm_trunk_squelch.go`): audio is held back 60 ms so a close mutes before any
+  open-channel noise is written, closed audio is not written at all, only an open carrier
+  counts as voice (`bt.onVoice`), so the call ends `voice_hangtime_ms` after the carrier
+  drops. An open is NOT applied backwards (a strong carrier is reported in ~10 ms, so audio
+  from before the report can be the empty channel). The finding that cost a round: **a voice
+  SDR is tuned ONTO its channel, so the tuner's DC line is in it** (−58.5 dBFS beside
+  −56.8 dBFS of noise on the reporter's captures) and the scan-list meter read 0.67–0.75 on
+  the empty channel, not 1; a line stronger than the noise reads "carrier" for good. A 20 Hz one-pole
+  DC tracker ahead of the channel filter fixes it (1.00–1.01). The scan list tunes BESIDE its
+  channel and has no such stage. Measured on the ten captured call endings (2.4 MS/s): ratio
+  0.0001 on the carrier, opens 23–24 ms after it, closes 20–37 ms after the unkey; recordings
+  4.8–5.1 s with 0.8–1.0 s over half scale before, 2.2–3.0 s and none after. Harness:
+  `GT_FM_TRUNK_IQ=<file|dir> go test ./internal/voice/composer -run TestTrunkSquelchReplay -v`
+  (`GT_FM_TRUNK_RATE`). `recordings.fm_trunk_squelch: false` is the A/B; the end-of-call line
+  carries `peak_quieting_db`. Same issue: `voice_iq_debug format: flac` at 2.4 MS/s wrote
+  0-byte files (FLAC's 1 048 575 Hz ceiling); such a tap now falls back to cs16 with one WARN.
+  Capture-verified on Motorola only; LTR / MPT 1327 / EDACS get the squelch with no capture
+  behind them, and no live run yet (#764/#771).
 - **A static GOOS=linux binary is NOT an Android binary — the Termux builds are GOOS=android
   (#1230).** v1.2.3 shipped static `GOOS=linux` Termux tarballs (`-tags nolibasound` to drop
   purego's libdl, which a Linux build links even with cgo off) and they died before `main` with

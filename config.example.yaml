@@ -284,6 +284,16 @@ recordings:
                              # channel noise), 25000 = a 25 kHz wideband channel. 0 = the
                              # legacy 25 kHz front end; range 2500..50000. Digital voice
                              # protocols size their own filter and are unaffected.
+  # fm_trunk_squelch: true   # carrier squelch on TRUNKED analog voice calls (Motorola
+                             # Type II / SmartNet, LTR, MPT 1327, analog EDACS). Nothing
+                             # on the control channel says when the transmitter unkeys,
+                             # so the voice chain watches its own channel: a carrier
+                             # quiets the FM discriminator, receiver noise never does, at
+                             # any gain. Only audio a carrier covers is recorded and
+                             # streamed, and the call ends voice_hangtime_ms after the
+                             # carrier drops. On by default and needs no setting; false
+                             # records the open channel until the call ends, as before
+                             # (issue #1408). Scan-list channels have noise_squelch.
   normalize:
     enabled: false       # EBU R128 loudness-normalize each finished recording
     apply_to: recording  # recording (rewrite WAV) | distributed (MP3 only) | both
@@ -2160,6 +2170,10 @@ broadcast:
 #     format: cs16               # cs16 (default) | wav (Audacity-ready) | flac
 #                                #   (lossless, ~30–50% smaller). All wrap the
 #                                #   same 16-bit body and stay replayable.
+#                                #   FLAC cannot carry a rate above 1048575 Hz,
+#                                #   so a voice tap at a full SDR rate (a
+#                                #   physical voice tuner at 2.4 MS/s) is
+#                                #   captured as cs16 instead, with one WARN.
 #     max_mb: 512                # per-call size cap (0 = default 512 MB);
 #                                #   the sidecar notes truncation when hit
 
