@@ -1310,6 +1310,15 @@ What the driver does, all pinned to libiio v0.25 and SoapyPlutoSDR's source:
   carrier offset is the correction to read.
 - Samples stream on a second TCP connection, so a retune never waits behind
   sample data. Cancelling the stream closes that socket at once.
+- **The link to the board limits the rate.** iiod sends 32 bits per sample,
+  so 2.4 MS/s needs about 77 Mbit/s and 4.8 MS/s about 154 Mbit/s. Samples
+  the link cannot carry are lost on the board between buffers, so the IQ has
+  holes and decodes suffer. Nothing on the host is dropped, so no drop
+  counter sees it. The stream measures what arrives, and when it stays under
+  90 % of the rate it logs once `iio …: the board delivers X MS/s of the
+  Y MS/s configured`, with the rate that fits. In #1230 a PlutoSky on the LAN
+  delivered about 2.3 MS/s of 4.8. Use wired gigabit Ethernet for high
+  rates, or lower `sample_rate`.
 
 The `iio: connected` log line prints the iiod version, `hw_model`,
 `fw_version`, the RX device, its sample format and the full scale.
