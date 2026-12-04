@@ -32,6 +32,10 @@ daemon a `SIGHUP` to reload the file on the fly, and small tweaks made in the
 console write straight back to the file — both covered in
 [Live edits](live-edits.html).
 
+New to the file's layout? [How a config fits together](config-structure.html)
+shows where SDRs are declared, which section uses which SDR, and three complete
+example configs.
+
 ## Run more than one dongle
 
 A single dongle follows one control channel and records one call at a time. Add

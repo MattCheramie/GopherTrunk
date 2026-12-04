@@ -1891,6 +1891,12 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 			convRec = convFanoutRecorder{d.recorder, playerSink{p: d.player, engine: d.engine}}
 		}
 	}
+	if convWanted && d.pool != nil && (d.recorder == nil || d.engine == nil) {
+		// Said aloud since #1329: a scan list that silently never ran was
+		// indistinguishable from one hearing only noise.
+		log.Warn("daemon: scanner.conventional / manual_tune_enabled configured but the scanner is not built: it needs a recorder (set recordings.dir) and the trunking engine",
+			"recorder", d.recorder != nil, "engine", d.engine != nil)
+	}
 	if d.pool != nil && d.recorder != nil && d.engine != nil && convWanted {
 		if len(voiceEntries) == 0 {
 			log.Warn("daemon: scanner.conventional / manual_tune_enabled configured but no Voice SDRs in the pool; skipping")
@@ -5700,7 +5706,8 @@ func (d *Daemon) runSingleChannelDecoder(ctx context.Context, name, serial strin
 	fe *narrowband.FrontEnd, decode func(context.Context, <-chan []complex64) error) error {
 	br := d.iqBrokers[serial]
 	if br == nil {
-		d.log.Warn(name+": SDR not found, skipping receiver", "serial", serial, "freq_hz", freq)
+		d.log.Warn(name+": SDR not found, skipping receiver: "+sdrNotFoundHint(d.openSDRSerials()),
+			"serial", serial, "freq_hz", freq, "open_sdrs", d.openSDRSerials())
 		return nil
 	}
 	loHz := freq

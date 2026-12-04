@@ -7,6 +7,8 @@ groups:
         url: /getting-started-setup.html
       - title: Basics
         url: /guide-basics.html
+      - title: How a config fits together
+        url: /config-structure.html
       - title: Intermediate
         url: /guide-intermediate.html
       - title: Advanced

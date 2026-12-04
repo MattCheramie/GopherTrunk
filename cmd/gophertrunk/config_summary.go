@@ -30,6 +30,7 @@ import (
 func (d *Daemon) logConfigSummary() {
 	d.log.Info("daemon: config summary", summarizeGlobal(d.cfg)...)
 	d.warnRecordingDestination()
+	d.warnIdleSDRs()
 	for _, s := range d.systems {
 		d.log.Info("daemon: system config",
 			"name", s.Name,

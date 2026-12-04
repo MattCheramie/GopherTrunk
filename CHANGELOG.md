@@ -20,6 +20,20 @@ for tagged releases.
   of blaming "a USB link or driver", says the levels are unaffected, and
   names the `-rate` that fits with the same bins. The reporter's PlutoSky
   delivered about 2.3 MS/s of 4.8 in every run.
+- **The daemon says when an SDR is open but nothing will decode with it**
+  (#1329). A role: voice SDR is used only by trunking.systems (call grants)
+  and scanner.conventional (the scan list); with neither configured it was
+  opened and then sat idle with nothing in the log, so a config that could
+  never hear anything looked the same as a quiet band. Each such SDR now
+  gets a start-up WARN naming the sections that would use it, and a config
+  that decodes nothing at all gets one summary WARN. A single-channel
+  decoder (aprs, pocsag, …) whose `serial:` names an SDR that is not open
+  now lists the SDRs that are (`open_sdrs`), and a scan list skipped for
+  want of a recorder now says so. New beginner page,
+  [How a config fits together](docs/config-structure.md): where SDRs are
+  declared, which section uses which SDR, and three complete examples (a
+  PlutoSky scan list, a PlutoSky APRS decoder, one RTL-SDR on a trunked
+  system).
 - **Airspy per-stage gain, and a warning for a fixed gain that starves the
   tuner** (#1431, from @mmiller7's patch). `sdr.devices[].gain_elements`
   sets the R820T stages by name after `gain`, like SoapyAirspy: `LNA`,
