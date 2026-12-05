@@ -35,7 +35,10 @@ const p25p2VoiceIntermediateHz = 48_000
 // noise floor the coarse-carrier / Costas loops estimate against — degrading
 // carrier recovery and raising EVM. Filtering to ±6.25 kHz drops an adjacent
 // channel centred at ±12.5 kHz deep into the 81-tap front end's stopband while
-// the wanted H-DQPSK (occupied ≈ ±3.6 kHz at 6000 baud, α=0.2) passes flat.
+// the H-DQPSK carrier passes: its transmit filter (TIA-102.BBAB 4.2.1) is
+// 6 dB down at 3.6 kHz and runs to 7.2 kHz, but its power is 23 dB down by
+// 6 kHz, where this filter is −3.5 dB. On the real carrier in samples/mmr
+// that edge cost nothing measurable.
 const p25p2ChannelSelectHz = 6250.0
 
 // newP25P2VoiceFrontEnd builds the channel-select + decimation front end for
