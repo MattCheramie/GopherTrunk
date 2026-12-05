@@ -92,6 +92,14 @@ type boundaryTracker struct {
 	// was decoded (onVoice), and why the chain ended the call (end); the
 	// chain adds its decode counters through recordDecode.
 	diag *callDiag
+
+	// carrier puts a measured carrier offset in context (grant frequency,
+	// physical SDR, its configured ppm); carrierHzBits / haveCarrier hold
+	// the chain's latest measurement (noteCarrierOffset), read by run's
+	// no-voice line. Issue #1438.
+	carrier       callCarrier
+	carrierHzBits atomic.Uint64
+	haveCarrier   atomic.Bool
 }
 
 // Demod-metric accumulation bounds, mirroring internal/siglab so a per-call
@@ -145,6 +153,12 @@ func (c *Composer) newBoundaryTracker(serial string, grantTG uint32, patched []u
 			patches[p] = true
 		}
 	}
+	var carrier callCarrier
+	c.mu.Lock()
+	if ch := c.chains[serial]; ch != nil {
+		carrier = ch.carrier
+	}
+	c.mu.Unlock()
 	return &boundaryTracker{
 		c:              c,
 		serial:         serial,
@@ -155,6 +169,7 @@ func (c *Composer) newBoundaryTracker(serial string, grantTG uint32, patched []u
 		noVoiceTimeout: c.hangtime * noVoiceStartupFactor,
 		lastMatch:      true, // write optimistically until a talkgroup proves foreign
 		diag:           c.callDiagFor(serial),
+		carrier:        carrier,
 	}
 }
 
@@ -256,10 +271,14 @@ func (bt *boundaryTracker) run(ctx context.Context) {
 					// line cannot tell this from its own watchdog, and
 					// the window is the number to compare the call's
 					// first burst / first voice against (issue #1438).
-					bt.c.log.Info("composer: no voice decoded within the no-voice startup window; ending the call",
+					// The carrier fields say whether the chain ever found
+					// the transmitter, and how far off frequency: a
+					// tuner a few ppm off looks exactly like this.
+					attrs := append([]any{
 						"serial", bt.serial,
 						"window_ms", bt.noVoiceTimeout.Milliseconds(),
-						"elapsed_ms", elapsed.Milliseconds())
+						"elapsed_ms", elapsed.Milliseconds()}, bt.carrierAttrs()...)
+					bt.c.log.Info("composer: no voice decoded within the no-voice startup window; ending the call", attrs...)
 					bt.end(trunking.EndReasonTimeout, voiceDiagEndedByNoVoice)
 					return
 				}

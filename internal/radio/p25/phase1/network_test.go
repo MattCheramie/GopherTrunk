@@ -1,7 +1,9 @@
 package phase1
 
 import (
+	"bytes"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -496,6 +498,51 @@ func TestControlChannelStampsCarrierOffset(t *testing.T) {
 			return
 		case <-deadline:
 			t.Fatal("no KindSiteUpdate published within deadline")
+		}
+	}
+}
+
+// TestControlChannelLockLineCarriesCarrierOffset: the lock line prints the
+// carrier offset the control channel locked with, in Hz and in ppm of the
+// configured frequency (issue #1438): an SDR whose clock is a few ppm off
+// moves every channel it receives, so a control channel that locks a few kHz
+// off is the first sign that its voice channels are off too.
+func TestControlChannelLockLineCarriesCarrierOffset(t *testing.T) {
+	bus := events.NewBus(16)
+	defer bus.Close()
+	for _, tc := range []struct {
+		name     string
+		provider func() float64
+		want     []string
+		absent   string
+	}{
+		{"measured", func() float64 { return 3399.6 }, []string{"carrier_offset_hz=3400", "carrier_offset_ppm=4.41"}, ""},
+		{"no provider", nil, nil, "carrier_offset"},
+	} {
+		var logs bytes.Buffer
+		cc := New(Options{
+			Bus: bus, SystemName: "S", FrequencyHz: 771_106_250,
+			Log:             slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo})),
+			CarrierOffsetHz: tc.provider,
+		})
+		rfss := TSBK{Opcode: OpRFSSStatusBroadcast, Payload: [8]byte{9, 0x01, 0x23, 4, 7}}
+		cc.Process(buildLockedStreamWithTSBK(10, 0x293, DUIDTrunkingSignaling, rfss), 0)
+		line := ""
+		for _, l := range strings.Split(logs.String(), "\n") {
+			if strings.Contains(l, "control channel locked") {
+				line = l
+			}
+		}
+		if line == "" {
+			t.Fatalf("%s: no lock line:\n%s", tc.name, logs.String())
+		}
+		for _, w := range tc.want {
+			if !strings.Contains(line, w) {
+				t.Errorf("%s: lock line is missing %q:\n%s", tc.name, w, line)
+			}
+		}
+		if tc.absent != "" && strings.Contains(line, tc.absent) {
+			t.Errorf("%s: lock line has %q without a provider:\n%s", tc.name, tc.absent, line)
 		}
 	}
 }

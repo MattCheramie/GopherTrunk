@@ -447,6 +447,23 @@ func (c *Composer) runP25Phase2VoiceChain(ctx context.Context, serial string, sy
 			"first_burst_ms", p25p2FirstBurstMs(firstBurst.Load()),
 			"last_burst_ms", p25p2FirstBurstMs(lastBurst.Load()),
 		}
+		// The receiver's carrier measurement (issue #1438): the coarse
+		// seed, measured once a window held a carrier, and the total offset
+		// it tracked to. carrier_seed=none means no window ever held one
+		// (the transmitter never keyed up here, or it was too weak) and the
+		// receiver fell back to the fine loop's ±750 Hz pull-in alone.
+		seedHz, measured, decided := rx.CarrierSeed()
+		switch {
+		case measured:
+			attrs = append(attrs, "carrier_seed", "measured",
+				"carrier_seed_hz", int(math.Round(seedHz)),
+				"carrier_seed_ms", rx.CarrierSeedAtSample()*1000/int64(math.Round(symbolHz)),
+				"carrier_offset_hz", int(math.Round(rx.CarrierOffsetHz())))
+		case decided:
+			attrs = append(attrs, "carrier_seed", "none")
+		default:
+			attrs = append(attrs, "carrier_seed", "measuring")
+		}
 		for d := range duidHist {
 			if cnt := duidHist[d].Load(); cnt > 0 {
 				attrs = append(attrs, p25p2CensusDUIDKey(p25p2.DUID(d)), cnt)
@@ -475,6 +492,12 @@ func (c *Composer) runP25Phase2VoiceChain(ctx context.Context, serial string, sy
 			bt.observe(iq)
 			iqSamples.Add(uint64(len(iq)))
 			rx.Process(fe.Process(nil, iq))
+			// Once the receiver has measured the carrier (not while it is
+			// still waiting for the key-up, nor after giving up on one),
+			// publish how far off frequency it sits (issue #1438).
+			if _, measured, _ := rx.CarrierSeed(); measured {
+				bt.noteCarrierOffset(rx.CarrierOffsetHz())
+			}
 		}
 	}
 }
