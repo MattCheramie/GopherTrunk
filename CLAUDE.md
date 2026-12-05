@@ -236,6 +236,20 @@ confirmation before any close-as-completed.
   on-air questions: `voice_errs_by_frame` / `voice_errs_by_timeslot` (the call with ~2 corrections per
   voice frame beside clean MAC) and `iq_seconds` / `dibits` / `first_burst_ms` (the tap with
   `air_bursts=0`). All of this is reference-pinned; a live Phase 2 call is still the gate (#764/#771).
+- **A voice chain starts at the GRANT, before the transmitter keys up, so a one-shot acquisition on its first
+  samples measures noise (#1438).** The P25 Phase 2 receiver's coarse carrier seed (first 4096 samples, 85 ms)
+  and its timing acquisition (4 windows, 64 ms) both did: on an Airspy Mini +4.4 ppm off (+3.4 kHz at 770 MHz,
+  calibration block never written) the CC locked and 0/10 Phase 2 calls decoded, 5/5 after `airspy_calibrate`.
+  The seed now re-measures until a window passes the modulus-CV gate (up to 3 s, then 0 Hz; `CarrierSeed()`
+  says which), and windows with no eye no longer spend the timing budget. Pinned on the MMR fixture with 200 ms
+  of noise ahead (`carrier_seed_test.go`: 0-1 of 17 S-ISCH before, 16 after). Same pass: `CarrierOffsetHz` read
+  SymbolRate/16 = 375 Hz HIGH ON REAL AIR (MMR fixture: +43.9 Hz, read +419). The Costas lockPhase is
+  4·Rotation, so the loop runs π/8 per symbol past the carrier and `Decode` takes it back out: decoding was
+  never affected, every Phase 2 offset report was. The x⁴ line tells the two models apart (4f + f_sym/2 for
+  ±π/4, ±3π/4 steps, 4f + f_sym/4 for a π/8-rotating carrier); the x⁸ line alone cannot. The P25 P1/P2, NXDN
+  and dPMR voice chains publish their measured offset (`bt.noteCarrierOffset`) into the record's `sdr` group
+  (physical serial, `sdr.ppm`, Hz and ppm) and the no-voice line. `sdr.ppm` is a no-op on Airspy, AirspyHF,
+  HackRF, ka9q-radio and sidecar (iio warns): don't tell an operator to set it there.
 - **A Phase 2 traffic channel repeats GROUP_VOICE_CHANNEL_USER on every FACCH / SACCH burst (~60 ms), and
   the chain published each one** (same report: 79 `call source update` INFO lines in 4 s over three calls,
   one `call.source` bus event each). Invisible until MAC decoded on air (v1.3.1). `callSourceFilter`

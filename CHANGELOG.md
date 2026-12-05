@@ -26,6 +26,19 @@ for tagged releases.
   no-voice startup window logs that window and the elapsed time (the engine
   logged it as a plain `timeout`). New page:
   [Per-call voice diagnostics](docs/voice-diagnostics.md).
+- **Voice calls and P25 control channels report the carrier offset they
+  measure** (#1438). The `log.voice_diagnostics` record has a new `sdr`
+  part: the physical SDR the call's IQ came from (the parent of a wideband
+  tap), its configured `sdr.ppm`, and the offset of the received carrier
+  from the grant frequency in Hz and in ppm, from the P25 Phase 1 and
+  Phase 2, NXDN and dPMR voice chains. The no-voice-window line carries the
+  same fields (`carrier_offset="not measured"` when the chain never found a
+  carrier), the P25 Phase 2 call census prints the carrier measurement
+  (`carrier_seed`, `carrier_seed_hz`, `carrier_seed_ms`,
+  `carrier_offset_hz`), and the P25 `control channel locked` line prints
+  `carrier_offset_hz` / `carrier_offset_ppm`. The wideband engine's P25
+  control channels now fill `control_channel_carrier_offset_hz` on
+  `/api/v1/sites`, which only the single-channel decoder did before.
 - **A Pluto / PlutoSky that cannot deliver its sample rate now says so**
   (#1230). iiod returns one whole buffer per request while the board keeps
   filling its own, so a link that carries less than the rate (32 bits a
@@ -72,6 +85,30 @@ for tagged releases.
   webhook either way, and emergency grants are always followed.
 
 ### Fixed
+- **P25 Phase 2 voice decodes on an SDR whose clock is a few ppm off**
+  (#1438). On an uncalibrated Airspy Mini (+4.4 ppm, +3.4 kHz at 770 MHz)
+  the control channel locked but no Phase 2 call decoded, while every call
+  decoded once the dongle was calibrated. The voice chain starts at the
+  grant, before the radio keys up, and its receiver measured the carrier
+  once, on the first 85 ms of IQ: that was noise, so it settled on 0 Hz for
+  the rest of the call, and the fine carrier loop only pulls in ±750 Hz. It
+  now keeps measuring until a window holds a carrier (for up to 3 s), and
+  the symbol-timing acquisition likewise ignores windows with no signal in
+  them. Measured on the real MMR Phase 2 carrier with the key-up 200 ms
+  after the grant and the carrier 3.4 kHz off either way: at most 1 of its
+  17 sync words before, 16 now. At 4 kHz off it still loses the carrier,
+  so a tuner that far off needs `sdr.ppm` (on drivers that apply it) or a
+  calibration.
+- **The P25 Phase 2 carrier offset read 375 Hz high** (#1438). The
+  receiver's carrier loop locks the constellation onto GT's π/8-rotated
+  grid, which the decoder then takes back out, and the reported offset
+  included that rotation (symbol rate / 16). On the real MMR carrier, at
+  +43.9 Hz by its 4th- and 8th-power lines, it read +419 Hz; it now reads
+  +44.2 Hz. This is the Phase 2 control channel's offset in the
+  control-carrier-offset WARN and the scanner status, the symbol scope's
+  carrier readout on a Phase 2 carrier, and the new voice diagnostics.
+  Decoding was not affected.
+
 - **Trunked analog recordings no longer end with seconds of static**
   (#1408). On a Motorola Type II / SmartNet system (and LTR, MPT 1327,
   analog EDACS) nothing on the control channel says when the transmitter
