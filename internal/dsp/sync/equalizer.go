@@ -194,10 +194,9 @@ const cmaRadius = 1.0
 // modulus every π/4-DQPSK / H-DQPSK symbol carries, using NO phase decision.
 //
 // This is the correct blind equalizer for P25 Phase 2. The H-DQPSK absolute
-// constellation is not a fixed phase grid: the modulator adds a π/8 rotation
-// *cumulatively every symbol* (and the carrier loop is designed to keep it, so
-// it survives to the symbol stream), so the absolute symbols spin through every
-// phase. A decision-directed phase slicer has no fixed grid to lock to and
+// constellation is not a fixed phase grid: every symbol steps ±π/4 or ±3π/4
+// from the last, so the absolute symbols alternate between two QPSK grids
+// π/4 apart and visit eight phases. A decision-directed phase slicer has no fixed grid to lock to and
 // would fight the spin; CMA is immune to it — it only sees the modulus, which
 // is constant regardless of rotation and of any residual carrier phase. It
 // removes the amplitude ripple / inter-symbol interference a channel imposes;

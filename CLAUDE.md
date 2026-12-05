@@ -243,9 +243,11 @@ confirmation before any close-as-completed.
   The seed now re-measures until a window passes the modulus-CV gate (up to 3 s, then 0 Hz; `CarrierSeed()`
   says which), and windows with no eye no longer spend the timing budget. Pinned on the MMR fixture with 200 ms
   of noise ahead (`carrier_seed_test.go`: 0-1 of 17 S-ISCH before, 16 after). Same pass: `CarrierOffsetHz` read
-  SymbolRate/16 = 375 Hz HIGH ON REAL AIR (MMR fixture: +43.9 Hz, read +419). The Costas lockPhase is
-  4·Rotation, so the loop runs π/8 per symbol past the carrier and `Decode` takes it back out: decoding was
-  never affected, every Phase 2 offset report was. The x⁴ line tells the two models apart (4f + f_sym/2 for
+  SymbolRate/16 = 375 Hz HIGH ON REAL AIR (MMR fixture: +43.9 Hz, read +419). `Rotation` was π/8 then
+  (TIA-102.BBAB 4.2.1 makes the steps ±π/4 and ±3π/4), so the loop ran π/8 per symbol past the carrier and
+  `Decode` took it back out: decoding was not affected, every Phase 2 offset report was, and the loop pulled in
+  from -1125 to +375 Hz. `Rotation` is π/4 now: no ramp, nothing subtracted in the report, pull-in ±750 Hz
+  (noisy MMR fixture moved +400 Hz: 0 signalling bursts before, 50 after; moved -400 Hz: 67 and 60). The x⁴ line tells the two models apart (4f + f_sym/2 for
   ±π/4, ±3π/4 steps, 4f + f_sym/4 for a π/8-rotating carrier); the x⁸ line alone cannot. The P25 P1/P2, NXDN
   and dPMR voice chains publish their measured offset (`bt.noteCarrierOffset`) into the record's `sdr` group
   (physical serial, `sdr.ppm`, Hz and ppm) and the no-voice line. `sdr.ppm` is a no-op on Airspy, AirspyHF,

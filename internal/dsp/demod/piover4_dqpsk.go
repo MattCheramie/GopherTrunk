@@ -6,13 +6,11 @@ import (
 
 // PiOver4DQPSK is a π/4-shifted differential QPSK demodulator with an
 // integrated RRC matched filter. The same primitive serves a couple
-// of trunked-radio control-channel modulations; the rotation argument
-// in the constructor selects between them:
-//
-//   - math.Pi/4 — true π/4-DQPSK as used by TETRA TMO (18000 sym/s,
-//     α = 0.35) and IS-136
-//   - math.Pi/8 — the π/8-shifted variant P25 Phase 2 H-DQPSK
-//     (6000 sym/s, α = 0.20)
+// of trunked-radio modulations; the rotation argument in the
+// constructor is the constellation offset subtracted before slicing.
+// math.Pi/4 is true π/4-DQPSK (phase steps ±π/4, ±3π/4) as used by
+// TETRA TMO (18000 sym/s, α = 0.35), IS-136, P25 LSM and P25 Phase 2
+// H-DQPSK (6000 sym/s, α = 0.20).
 //
 // Pipeline: IQ → MatchedFilter → clock recovery (one sample per
 // symbol) → Decode (one dibit per symbol).
