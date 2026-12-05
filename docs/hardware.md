@@ -172,7 +172,11 @@ board whose correction was never written can sit several ppm off: in issue
 #1438 two Minis were +4.4 and +4.5 ppm off (+3.4 kHz at 770 MHz): the
 control channel locked, and P25 Phase 2 voice decoded nothing until the
 receiver was changed to measure the carrier after the key-up. It now copes
-with that much, but not with 4 kHz. To see how far off a radio is, turn on
+with that much, but not with 4 kHz. The daemon now warns by itself when an
+SDR's voice calls all sit the same ppm off, 1 kHz or more, and names the
+remedy for its driver: see
+[The SDR clock warning](voice-diagnostics.md#the-sdr-clock-warning). To see
+how far off a radio is before that, turn on
 [`log.voice_diagnostics`](voice-diagnostics.md): each call's record gives
 the carrier offset in Hz and ppm, and the P25 `control channel locked`
 line gives the control channel's.

@@ -684,8 +684,10 @@ func (c *Composer) finishCallDiag(d *callDiag, ce trunking.CallEnd, lost func() 
 	}
 	c.mu.Unlock()
 	rec := d.finish(ce, lost, time.Now())
-	c.voiceDiags.add(rec)
+	// The line first, then the record: whoever sees the record through the
+	// API (or a test waiting on it) can rely on the line being written.
 	c.log.Info("composer: voice call diagnostics", rec.logAttrs()...)
+	c.voiceDiags.add(rec)
 }
 
 // tapGeometrySource is the optional capability of a voice IQ source that is a

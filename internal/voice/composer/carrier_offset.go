@@ -2,6 +2,7 @@ package composer
 
 import (
 	"math"
+	"sync/atomic"
 
 	"github.com/MattCheramie/GopherTrunk/internal/trunking"
 )
@@ -61,9 +62,33 @@ func (bt *boundaryTracker) noteCarrierOffset(hz float64) {
 	if math.IsNaN(hz) || math.IsInf(hz, 0) {
 		return
 	}
-	bt.carrierHzBits.Store(math.Float64bits(hz))
-	bt.haveCarrier.Store(true)
+	bt.reading.store(hz)
 	bt.diag.setCarrierOffset(hz)
+}
+
+// carrierReading is a chain's latest carrier offset measurement, written
+// by the chain goroutine and read by the tracker's timer goroutine and,
+// once the chain has drained, by the composer.
+type carrierReading struct {
+	bits atomic.Uint64
+	have atomic.Bool
+}
+
+func (r *carrierReading) store(hz float64) {
+	if r == nil {
+		return
+	}
+	r.bits.Store(math.Float64bits(hz))
+	r.have.Store(true)
+}
+
+// load returns the latest measurement; ok is false when the chain never
+// measured a carrier (and for a nil reading).
+func (r *carrierReading) load() (hz float64, ok bool) {
+	if r == nil || !r.have.Load() {
+		return 0, false
+	}
+	return math.Float64frombits(r.bits.Load()), true
 }
 
 // carrierAttrs are the no-voice line's carrier fields: the SDR, its
@@ -75,10 +100,10 @@ func (bt *boundaryTracker) carrierAttrs() []any {
 	if bt.carrier.havePPM {
 		attrs = append(attrs, "ppm_configured", bt.carrier.ppm)
 	}
-	if !bt.haveCarrier.Load() {
+	hz, ok := bt.reading.load()
+	if !ok {
 		return append(attrs, "carrier_offset", "not measured")
 	}
-	hz := math.Float64frombits(bt.carrierHzBits.Load())
 	attrs = append(attrs, "carrier_offset_hz", int(math.Round(hz)))
 	if ppm, ok := carrierPPM(hz, bt.carrier.freqHz); ok {
 		attrs = append(attrs, "carrier_offset_ppm", ppm)

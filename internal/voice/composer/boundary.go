@@ -94,12 +94,11 @@ type boundaryTracker struct {
 	diag *callDiag
 
 	// carrier puts a measured carrier offset in context (grant frequency,
-	// physical SDR, its configured ppm); carrierHzBits / haveCarrier hold
-	// the chain's latest measurement (noteCarrierOffset), read by run's
-	// no-voice line. Issue #1438.
-	carrier       callCarrier
-	carrierHzBits atomic.Uint64
-	haveCarrier   atomic.Bool
+	// physical SDR, its configured ppm); reading holds the chain's latest
+	// measurement (noteCarrierOffset), read by run's no-voice line and,
+	// through the chain, by the SDR clock-error warning. Issue #1438.
+	carrier callCarrier
+	reading *carrierReading
 }
 
 // Demod-metric accumulation bounds, mirroring internal/siglab so a per-call
@@ -154,11 +153,15 @@ func (c *Composer) newBoundaryTracker(serial string, grantTG uint32, patched []u
 		}
 	}
 	var carrier callCarrier
+	var reading *carrierReading
 	c.mu.Lock()
 	if ch := c.chains[serial]; ch != nil {
-		carrier = ch.carrier
+		carrier, reading = ch.carrier, ch.reading
 	}
 	c.mu.Unlock()
+	if reading == nil {
+		reading = &carrierReading{}
+	}
 	return &boundaryTracker{
 		c:              c,
 		serial:         serial,
@@ -170,6 +173,7 @@ func (c *Composer) newBoundaryTracker(serial string, grantTG uint32, patched []u
 		lastMatch:      true, // write optimistically until a talkgroup proves foreign
 		diag:           c.callDiagFor(serial),
 		carrier:        carrier,
+		reading:        reading,
 	}
 }
 
