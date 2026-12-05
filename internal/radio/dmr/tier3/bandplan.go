@@ -23,6 +23,16 @@ type Resolver interface {
 // configuration gaps in metrics.
 var ErrUnknownLCN = errors.New("dmr/tier3: LCN outside band plan")
 
+// LPCNAbsolute is the Logical Physical Channel Number value that names no
+// channel: ETSI TS 102 361-4 (clause 7.1.1.1.1.x, 7.1.1.1.3, Table 7.29)
+// says the absolute Tx/Rx frequencies follow in an appended MBC block
+// (CG_AP, Table 7.16) instead. A linear plan would otherwise turn it into
+// base + 4094 x spacing.
+const LPCNAbsolute uint16 = 0xFFF
+
+// ErrAbsoluteLPCN is returned by every Resolver for LPCNAbsolute.
+var ErrAbsoluteLPCN = errors.New("dmr/tier3: LPCN 4095 names an absolute frequency, not a channel")
+
 // LinearBandPlan resolves LCN → BaseHz + (LCN - Offset) × SpacingHz.
 // Offset lets sites that start their LCN numbering at 1 (the most
 // common case) keep BaseHz pinned to the actual channel-1 downlink.
@@ -35,6 +45,9 @@ type LinearBandPlan struct {
 func (b LinearBandPlan) Frequency(lcn uint16) (uint32, error) {
 	if b.SpacingHz == 0 {
 		return 0, fmt.Errorf("dmr/tier3: linear band plan needs non-zero SpacingHz")
+	}
+	if lcn == LPCNAbsolute {
+		return 0, ErrAbsoluteLPCN
 	}
 	idx := int32(lcn) - int32(b.Offset)
 	if idx < 0 {
@@ -52,6 +65,9 @@ func (b LinearBandPlan) Frequency(lcn uint16) (uint32, error) {
 type TableBandPlan map[uint16]uint32
 
 func (t TableBandPlan) Frequency(lcn uint16) (uint32, error) {
+	if lcn == LPCNAbsolute {
+		return 0, ErrAbsoluteLPCN
+	}
 	hz, ok := t[lcn]
 	if !ok {
 		return 0, fmt.Errorf("%w: lcn=%d", ErrUnknownLCN, lcn)

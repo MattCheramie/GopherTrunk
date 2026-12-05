@@ -66,6 +66,11 @@ type ControlChannel struct {
 	// handleBroadcast. Single-threaded with the IQ pump.
 	chanFreqLogged bool
 
+	// Grants naming LPCNAbsolute since the last WARN, and when it was
+	// written (noteAbsoluteGrant). Single-threaded with the IQ pump.
+	absoluteGrants int
+	absoluteWarnAt time.Time
+
 	// CSBK debug-log parking (handleCSBK): an unchanged repeat of the
 	// last-logged (opcode, FID, cc) is summarised at csbkRepeatLogInterval
 	// instead of logged per burst. Single-threaded with the IQ pump.
@@ -334,6 +339,10 @@ func (c *ControlChannel) handleBroadcast(cc uint8, b BroadcastAnnouncement) {
 // Individual=true and discovery never lists the destination as a TG. The
 // shared TV/PV grant callers pass false/true respectively.
 func (c *ControlChannel) publishGrant(cc uint8, lcn uint16, slot uint8, group, source uint32, individual bool) (uint32, bool) {
+	if lcn == LPCNAbsolute {
+		c.noteAbsoluteGrant(cc, slot, group, source)
+		return 0, false
+	}
 	// Observe the granted LCN before resolution so the autoconfig learner
 	// sees it even when no band plan is configured yet (the very case it
 	// exists to fix). Additive: success/no-bandplan behaviour is unchanged.
@@ -403,6 +412,10 @@ func (c *ControlChannel) publishPVGrant(cc uint8, g PVGrant) {
 // log. No trunking.Grant is published, so the engine never follows the
 // data call.
 func (c *ControlChannel) observeDataGrant(cc uint8, g DataGrant) {
+	if g.LCN == LPCNAbsolute {
+		c.noteAbsoluteGrant(cc, g.Timeslot, g.TargetID, g.SourceID)
+		return
+	}
 	c.bus.Publish(events.Event{
 		Kind: events.KindDMRGrantObserved,
 		Payload: events.DMRGrantObserved{
@@ -423,6 +436,27 @@ func (c *ControlChannel) observeDataGrant(cc uint8, g DataGrant) {
 	c.log.Debug("dmr/tier3: "+kind+" (data, not followed)",
 		"system", c.systemName, "cc", cc, "target", g.TargetID, "src", g.SourceID,
 		"lcn", g.LCN, "ts", g.Timeslot)
+}
+
+// absoluteGrantWarnEvery rate-limits the LPCN 4095 WARN: a site that grants
+// that way does so on every call.
+const absoluteGrantWarnEvery = 10 * time.Minute
+
+// noteAbsoluteGrant drops a grant whose LPCN is LPCNAbsolute. It must not
+// reach the band plan (it is not a channel) nor the LCN learner (it would
+// pair a non-channel with a real carrier), and GT does not decode the
+// appended CG_AP block that carries the frequencies, so the call is not
+// followed and the operator is told why.
+func (c *ControlChannel) noteAbsoluteGrant(cc, slot uint8, target, source uint32) {
+	c.absoluteGrants++
+	now := c.now()
+	if !c.absoluteWarnAt.IsZero() && now.Sub(c.absoluteWarnAt) < absoluteGrantWarnEvery {
+		return
+	}
+	c.log.Warn("dmr/tier3: grant names an absolute frequency (LPCN 4095, appended MBC block), which is not decoded yet; the grant is ignored",
+		"system", c.systemName, "cc", cc, "target", target, "src", source, "ts", slot,
+		"grants", c.absoluteGrants)
+	c.absoluteWarnAt, c.absoluteGrants = now, 0
 }
 
 // SetResolver atomically swaps the LCN→frequency resolver. The DMR
