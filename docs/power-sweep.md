@@ -220,7 +220,8 @@ Each sweep's lines are flushed as soon as the sweep finishes, so you can
   time with the tuner a quarter of a hop higher. The hop's centre is then an
   ordinary frequency well away from the new centre. `power` prints the
   result once per run, and `-dc-report` prints it for every hop of every
-  sweep:
+  sweep. (The lines below come from a test scene with made-up stations at
+  97.0 and 100.6 MHz, not from a real band.)
 
   ```
   power: note — sweep 1: 6 of 6 hops had something at their centre and were measured a second time with the tuner 0.9000 MHz away (-dc-check). On the air (by how far it stands over the bins around it): 97.0000 MHz (+8.5 dB), 100.6000 MHz (+19.6 dB). The tuner's own, not on the air: 89.8000 MHz, 93.4000 MHz, 104.2000 MHz, 107.8000 MHz. The centre bins of those hops are the second measurement's. -dc-report prints every sweep's.
