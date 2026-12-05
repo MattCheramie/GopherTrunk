@@ -72,6 +72,16 @@ for tagged releases.
   webhook either way, and emergency grants are always followed.
 
 ### Fixed
+- **A failed P25 Phase 1 TSBK block no longer throws away the blocks after
+  it.** A trunking data unit carries up to three fixed-size TSBK blocks,
+  each with its own CRC, but one bad block ended the decode of the whole
+  unit. The decoder now goes on to the next block positions. A block
+  reached after a failure may not exist (the failed block's Last Block
+  flag is lost), so it must pass its CRC with no more than 20 trellis
+  corrections, which random dibits do about 3 times in a billion, and its
+  failure is not counted in the frame-error figures. On the nine MMR
+  captures with white noise added, three noise seeds each: 984 to 1012
+  TSBKs at -6 dB, 603 to 761 at -4 dB, 240 to 386 at -3 dB.
 - **Trunked analog recordings no longer end with seconds of static**
   (#1408). On a Motorola Type II / SmartNet system (and LTR, MPT 1327,
   analog EDACS) nothing on the control channel says when the transmitter

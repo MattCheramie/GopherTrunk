@@ -462,11 +462,17 @@ type pendingHit struct {
 	corroborate bool
 
 	cont       bool   // true ⇒ resume trailing TSBK blocks (NID already decoded)
-	blocksDone int    // TSBK blocks already dispatched for this data unit
+	blocksDone int    // TSBK blocks already attempted for this data unit
 	nextStart  int    // absolute index of the next TSBK block to decode
 	fswStart   int    // absolute index of the frame's first FSW dibit
 	strip      bool   // status-symbol stripping the alignment search chose
 	nac        uint16 // NAC the NID decoded to (for dispatch)
+
+	// speculative ⇒ the previous block failed, so its Last Block flag is
+	// unknown and the block at nextStart may not exist. Such a block is
+	// held to a stricter test than its CRC alone, and a failure is not
+	// counted (see resumeTSBKBlocks and tsbkSpeculativeMaxMetric).
+	speculative bool
 
 	// PDU (DUID 0xC) continuation state — the multi-block trunking path.
 	// A PDU frame reuses the TSBK block coding (98-dibit trellis blocks),
@@ -984,8 +990,8 @@ func (c *ControlChannel) parseFrame(buf []uint8, nidStart int, fswRot uint8, req
 
 // resumeTSBKBlocks decodes the TSBK blocks of a data unit that are fully
 // buffered now, advancing ph through the sequence. It dispatches each
-// block under the cached frame alignment, stops at the last block (LB),
-// a decode error, or maxTSBKBlocks, and returns true when blocks remain
+// block under the cached frame alignment, stops at the last block (LB)
+// or maxTSBKBlocks, and returns true when blocks remain
 // undecoded for want of buffered dibits — i.e. the caller should keep ph
 // pending and call again once more dibits land. Issue #402: this is what
 // lets blocks 2 and 3 decode even when the receiver hands the dibit
@@ -1030,6 +1036,20 @@ func (c *ControlChannel) emitSignalingBlock(t TSBK, nac uint16, metric int, crcO
 	})
 }
 
+// tsbkSpeculativeMaxMetric is the most trellis corrections a speculative
+// block (one reached after a failed block, so it may not exist) may need.
+// The CRC-16 alone passes 15 random blocks in a million. The hard Viterbi
+// decoder always finds a path, but for 98 random dibits it needs 28
+// corrections on average and 20 or fewer 1.7 times in 10 000 (3 million
+// random blocks), so the two tests together pass about 3 in a billion.
+// Real blocks that pass their CRC stay under it: over the nine MMR
+// captures with noise added, three seeds each, the worst block decoded in
+// its normal place needed 20, and of 125 speculative blocks at -3 dB one
+// needed more.
+const tsbkSpeculativeMaxMetric = 20
+
+var errSpeculativeTSBK = errors.New("p25/phase1: speculative TSBK block needed too many corrections")
+
 func (c *ControlChannel) resumeTSBKBlocks(ph *pendingHit) bool {
 	for ph.blocksDone < maxTSBKBlocks {
 		start := ph.nextStart - c.bufBase
@@ -1052,7 +1072,15 @@ func (c *ControlChannel) resumeTSBKBlocks(ph *pendingHit) bool {
 		// and the frame's rotation is expressible on the real soft track,
 		// run the true per-bit soft Viterbi; the TSBK CRC16 still
 		// corroborates either way. Anything else decodes hard, unchanged.
-		if llrs, ok := c.gatherFrameLLRs(start, 98, fswStart, ph.strip, ph.rot); ok {
+		//
+		// A speculative block always decodes hard: the limit on its
+		// corrections is in the hard decoder's units.
+		var llrs []float32
+		soft := false
+		if !ph.speculative {
+			llrs, soft = c.gatherFrameLLRs(start, 98, fswStart, ph.strip, ph.rot)
+		}
+		if soft {
 			var softMetric float64
 			tsbk, softMetric, err = DecodeTSBKChannelSoft(llrs)
 			// The soft metric is a correlation sum (lower = better, may be
@@ -1062,8 +1090,26 @@ func (c *ControlChannel) resumeTSBKBlocks(ph *pendingHit) bool {
 			metric = int(softMetric)
 		} else {
 			tsbk, metric, err = DecodeTSBKChannel(rotateDibits(tsbkChannel, ph.rot))
+			if err == nil && ph.speculative && metric > tsbkSpeculativeMaxMetric {
+				err = errSpeculativeTSBK
+			}
 		}
 		if err != nil {
+			// Blocks are a fixed 98 dibits, so the next block's position is
+			// known even when this one failed; only its existence is not
+			// (this block's Last Block flag is lost, TIA-102.AABC-D §2.1).
+			// Keep going: a block reached after a failure is speculative.
+			ph.blocksDone++
+			ph.nextStart = next + c.bufBase
+			if ph.speculative {
+				// It may not be a block at all, so it is not counted as a
+				// decode failure, published or shown: that would inflate the
+				// channel's frame-error rate with blocks that never existed.
+				c.log.Debug("tsbk speculative block did not decode", "err", err,
+					"metric", metric, "nac", ph.nac, "block", ph.blocksDone-1)
+				continue
+			}
+			ph.speculative = true
 			if errors.Is(err, CRCError) {
 				atomic.AddInt64(&c.stats.TSBKCRCFailed, 1)
 			} else {
@@ -1075,7 +1121,7 @@ func (c *ControlChannel) resumeTSBKBlocks(ph *pendingHit) bool {
 			// best-effort.
 			c.emitSignalingBlock(tsbk, ph.nac, metric, false, blockStart)
 			c.log.Debug("tsbk decode failed", "err", err, "metric", metric,
-				"nac", ph.nac, "block", ph.blocksDone)
+				"nac", ph.nac, "block", ph.blocksDone-1)
 			stage := events.StageTSBKTrellis
 			if errors.Is(err, CRCError) {
 				stage = events.StageTSBKCRC
@@ -1084,12 +1130,13 @@ func (c *ControlChannel) resumeTSBKBlocks(ph *pendingHit) bool {
 				Kind:    events.KindDecodeError,
 				Payload: events.DecodeError{Protocol: "p25", Stage: stage},
 			})
-			return false // a failed block leaves the next block's alignment unknown
+			continue
 		}
 		c.emitSignalingBlock(tsbk, ph.nac, metric, true, blockStart)
 		c.dispatchTSBK(tsbk, ph.nac, metric)
 		ph.blocksDone++
 		ph.nextStart = next + c.bufBase
+		ph.speculative = false // this block's flag says whether another follows
 		if tsbk.LB {
 			return false // last block in the data unit
 		}
