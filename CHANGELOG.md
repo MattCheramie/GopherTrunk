@@ -54,6 +54,18 @@ for tagged releases.
   webhook either way, and emergency grants are always followed.
 
 ### Fixed
+- **DMR Tier III: the Aloha beacon's System Identity Code was read from
+  the wrong bits.** `ParseAloha` took CSBK bits 32-47 as the system id.
+  ETSI TS 102 361-4 Table 7.19 puts the System Identity Code at bits 40-55;
+  bits 32-39 are the end of NRand_Wait, Reg and Backoff. So the id was half
+  access-control state, and because the lock is keyed on it, `cc.locked`
+  was published again with a new `sysid` every time the site changed its
+  backoff. On the off-air Aloha already in the test suite the old code read
+  0x1640 where the block carries 0x4003. The other Aloha fields (version,
+  mask, NRand_Wait, Reg, backoff, MS address) now follow the table too. A
+  Tier III system's logged and reported `sysid` changes with this fix.
+  Checked against the standard and the committed off-air block only: not
+  yet run against a live Tier III site.
 - **Trunked analog recordings no longer end with seconds of static**
   (#1408). On a Motorola Type II / SmartNet system (and LTR, MPT 1327,
   analog EDACS) nothing on the control channel says when the transmitter

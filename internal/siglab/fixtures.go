@@ -613,8 +613,7 @@ func buildDStarHeaderStream(repeats int, ur, my1, rpt2, rpt1 string) []byte {
 // integration_cc_dmr_test.go.
 func buildDMRTier3CSBKDibits(repeats int, colorCode uint8, systemID uint16) []uint8 {
 	csbk := tier3.CSBK{Opcode: tier3.OpAloha, LB: true}
-	csbk.Payload[2] = byte(systemID >> 8)
-	csbk.Payload[3] = byte(systemID & 0xFF)
+	csbk.Payload = tier3.Aloha{Version: 2, ActiveConnection: true, SystemID: systemID}.Payload()
 	csbkBytes := tier3.AssembleCSBK(csbk)
 	infoBits := framing.UnpackBitsMSB(csbkBytes, 96)
 	channelBits := framing.EncodeBPTC196_96(infoBits)

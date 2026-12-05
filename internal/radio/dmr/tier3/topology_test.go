@@ -44,7 +44,7 @@ func TestTopologyIdentityFirstWins(t *testing.T) {
 	c := New(Options{Bus: bus})
 	// Aloha sets SystemID + ColorCode first; a later SysInfo with SystemID 0
 	// must not clobber the identity.
-	c.handleCSBK(7, CSBK{Opcode: OpAloha, Payload: [8]byte{0x00, 0x00, 0xAB, 0xCD}})
+	c.handleCSBK(7, CSBK{Opcode: OpAloha, Payload: Aloha{SystemID: 0xABCD}.Payload()})
 	if got := c.Topology(); got.SystemID != 0xABCD || got.ColorCode != 7 {
 		t.Errorf("after Aloha: %+v, want SystemID ABCD ColorCode 7", got)
 	}
