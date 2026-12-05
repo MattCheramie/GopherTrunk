@@ -31,11 +31,8 @@ func tsbkBits(fields ...[3]uint64) [8]byte {
 // TestUnitSignallingLayoutsMatchSDRTrunk pins every parser against literal
 // field positions from SDRTrunk's osp/*.java bit arrays.
 func TestUnitSignallingLayoutsMatchSDRTrunk(t *testing.T) {
-	// StatusUpdate: UNIT_STATUS 16-23, USER_STATUS 24-31, TARGET 32-55, SOURCE 56-79.
-	su := ParseStatusUpdate(tsbkBits([3]uint64{16, 8, 0xA5}, [3]uint64{24, 8, 0x3C}, [3]uint64{32, 24, 0x00BEEF}, [3]uint64{56, 24, 0x0ABCDE}))
-	if su != (StatusUpdate{UnitStatus: 0xA5, UserStatus: 0x3C, TargetID: 0x00BEEF, SourceID: 0x0ABCDE}) {
-		t.Errorf("StatusUpdate = %+v", su)
-	}
+	// StatusUpdate is pinned to the standard, not SDRTrunk: see
+	// TestStatusUpdateUserStatusIsUpperOctet.
 	// MessageUpdate: MESSAGE 16-31, TARGET 32-55, SOURCE 56-79.
 	mu := ParseMessageUpdate(tsbkBits([3]uint64{16, 16, 0x1234}, [3]uint64{32, 24, 1001}, [3]uint64{56, 24, 70001}))
 	if mu != (MessageUpdate{Message: 0x1234, TargetID: 1001, SourceID: 70001}) {
@@ -89,6 +86,22 @@ func TestUnitSignallingLayoutsMatchSDRTrunk(t *testing.T) {
 	}
 }
 
+// TestStatusUpdateUserStatusIsUpperOctet pins STS_UPDT to TIA-102.AABC-D:
+// Figure 6.2.18-1 puts the 16-bit Status in TSBK octets 2-3 (bits 16-31),
+// and section 2.3.29 makes User Status its upper 8 bits and Unit Status the
+// lower 8. GT once pinned this to a decoder that had the two swapped.
+func TestStatusUpdateUserStatusIsUpperOctet(t *testing.T) {
+	// USER_STATUS 16-23, UNIT_STATUS 24-31, TARGET 32-55, SOURCE 56-79.
+	p := tsbkBits([3]uint64{16, 8, 0xA5}, [3]uint64{24, 8, 0x3C}, [3]uint64{32, 24, 0x00BEEF}, [3]uint64{56, 24, 0x0ABCDE})
+	want := StatusUpdate{UserStatus: 0xA5, UnitStatus: 0x3C, TargetID: 0x00BEEF, SourceID: 0x0ABCDE}
+	if got := ParseStatusUpdate(p); got != want {
+		t.Errorf("ParseStatusUpdate = %+v, want %+v", got, want)
+	}
+	if got := AssembleStatusUpdate(want); got != p {
+		t.Errorf("AssembleStatusUpdate = % X, want % X", got, p)
+	}
+}
+
 // TestUnitSignallingRoundTrips: Assemble* are exact inverses of Parse*.
 func TestUnitSignallingRoundTrips(t *testing.T) {
 	if in := (StatusUpdate{UnitStatus: 1, UserStatus: 2, TargetID: 3, SourceID: 4}); ParseStatusUpdate(AssembleStatusUpdate(in)) != in {
@@ -131,10 +144,11 @@ func TestControlChannelPublishesUnitSignalling(t *testing.T) {
 		kind  events.Kind
 		check func(any) bool
 	}{
-		{"status", TSBK{Opcode: OpStatusUpdate, MFID: MFIDStandard, Payload: AssembleStatusUpdate(StatusUpdate{UnitStatus: 9, UserStatus: 4, SourceID: 70001, TargetID: 1})}, events.KindUnitStatus,
+		{"status", TSBK{Opcode: OpStatusUpdate, MFID: MFIDStandard, Payload: tsbkBits([3]uint64{16, 8, 0xA5}, [3]uint64{24, 8, 0x3C}, [3]uint64{32, 24, 1}, [3]uint64{56, 24, 70001})}, events.KindUnitStatus,
 			func(p any) bool {
+				// Literal standard layout: user status bits 16-23, unit status 24-31.
 				u, ok := p.(trunking.UnitStatus)
-				return ok && u.SourceID == 70001 && u.UnitStatus == 9 && u.UserStatus == 4 && u.System == "SIG"
+				return ok && u.SourceID == 70001 && u.UserStatus == 0xA5 && u.UnitStatus == 0x3C && u.System == "SIG"
 			}},
 		{"message", TSBK{Opcode: OpMessageUpdate, MFID: MFIDStandard, Payload: AssembleMessageUpdate(MessageUpdate{Message: 0x0102, TargetID: 1001, SourceID: 70002})}, events.KindUnitMessage,
 			func(p any) bool {
