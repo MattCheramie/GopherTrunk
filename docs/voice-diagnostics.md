@@ -261,8 +261,8 @@ GT_P25P2_WACN=BEE00 GT_P25P2_SYSID=164 GT_P25P2_NAC=164 \
 `GT_P25P2_IQ` takes one file or a comma list; `.cs16` is 16-bit interleaved
 I/Q and `.cfile` / `.cf32` / `.f32` are 32-bit float. `GT_P25P2_RATE` is the
 file's sample rate (default 25000), and the file should be centred on the
-channel. The three identity values are hexadecimal, as the control channel's
-lock line prints them; without them the scrambled MAC bursts cannot be
+channel. The three identity values are hexadecimal, as the `p25 site
+configuration` log line prints them; without them the scrambled MAC bursts cannot be
 checked, and the rest still runs.
 
 For each file it prints the level and the share of samples at the ADC rail,
