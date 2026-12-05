@@ -3012,6 +3012,30 @@ confirmation before any close-as-completed.
   "turning" on an incoherent line at 44k frames until corrected). A strong
   jumping line also spreads 1–3.5 % of itself to bins ±2 (`dcSkirtMax`). If `-gain` confirms
   the AGC, the real fix is holding the gain per hop in the iio driver. Not run on a PlutoSky.
+- **`power` (#1230, 4 Dec): the "a signal on the centre" verdicts the reporter doubted were RIGHT,
+  and `-dc-check` now measures what three bins cannot.** He checked the flagged hop centres by ear on
+  another receiver and heard a station on one of four. His own two sweeps (4.8 and 2.4 MS/s, two
+  minutes apart, different hop centres) settled it without a capture: 96.1 / 101.5 / 103.3 MHz stand
+  7.9 / 4.5 / 1.7 dB over the bins around them as 2.4 MS/s hop centres and 8.0 / 5.0 / 2.1 dB in the
+  4.8 MS/s sweep, where they are ordinary bins, with the same bump shape in both (about ±3 bins, on
+  the 100 kHz raster, like the band's stations): signals at fixed radio frequencies, 1 to 10 dB
+  UNDER the noise of a 200 kHz channel (the station he could hear is 12 dB over), so inaudible on
+  any receiver while a 30 s sweep shows them plainly. That rules out the tuner's line, not
+  a front-end mixing product of strong stations (fixed in frequency too); "on the air" means only
+  the former. The one hop a later sweep called "a line like the tuner's is left" (103.3 MHz) was
+  the same, and the maintainer reply had offered `-fill-dc`, which erases it. (Every 2.4 MS/s hop
+  centre is 0.9 MHz from a 4.8 MS/s one by construction, so do not read symmetry about a hop edge
+  as intermodulation.) So: when a reporter posts two sweeps with
+  different `-rate`, compare them at the doubted frequency BEFORE any theory, and never recommend
+  `-fill-dc` for a hop without that comparison. `Integration.CheckDC` (`-dc-check`) makes it: a hop
+  with anything at its centre (left, or standing still and removed) is measured again with the tuner
+  a quarter of a hop higher (`SameGainTuner` keeps a held AGC gain), levelled to the first look by
+  the median ratio of the bins 3..10 either side that both measured, and judged against the median
+  of those bins, not the pair two bins away (an FM station is wider than that pair: 103.3 MHz is
+  1.0 dB over ±2 and 1.5 dB over the surround). The row's three centre bins become the second
+  look's, except clean + nothing on the air (the first look's longer measurement stays). Pinned by
+  `dcsecond_test.go` (incl. the `samples/mmr` channel on the centre: found again and kept, where
+  fill erases it). Not run on a PlutoSky (#764/#771).
 - **A detector threshold in radians-per-sample is a SAMPLE-RATE trap (#1184 CTCSS).** The
   conventional scanner's CTCSS gate never opened on air: its Goertzel threshold was calibrated
   on 48 kHz unit tests, but the scanner feeds 2.4 MS/s, where the same deviation is 50x smaller

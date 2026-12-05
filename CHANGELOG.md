@@ -51,6 +51,24 @@ for tagged releases.
   of blaming "a USB link or driver", says the levels are unaffected, and
   names the `-rate` that fits with the same bins. The reporter's PlutoSky
   delivered about 2.3 MS/s of 4.8 in every run.
+- **`power -dc-check`: a second measurement that tells a signal on a hop's
+  centre from the tuner's own DC line** (#1230). One tuning cannot tell
+  them apart: a leftover of the tuner's line and a narrowband signal exactly
+  on a hop's centre look the same in the three centre bins, and an
+  unmodulated carrier exactly there is removed with the line. With
+  `-dc-check`, every hop that has something at its centre is measured again
+  with the tuner a quarter of a hop higher, where a signal on the air is
+  still at its frequency and the tuner's line is not. `power` prints which
+  hop centres hold something on the air (and how far it stands out) and
+  which held only the tuner's line, `-dc-report` adds the result to each
+  hop's line, and the CSV's three centre bins for those hops are the second
+  measurement's, levelled to the first: a signal stays in at its own level
+  and a leftover line is gone. It takes a fifth of each hop's integration
+  time, needs hops of 64 bins or more, and keeps the gain held for the hop
+  on a Pluto / PlutoSky at `-gain auto`. The note about a line left at a
+  hop's centre now offers it beside `-fill-dc`. Checked on synthetic scenes
+  and on a recording in the repository whose centre holds a real narrowband
+  channel; not yet run on a PlutoSky.
 - **The daemon says when an SDR is open but nothing will decode with it**
   (#1329). A role: voice SDR is used only by trunking.systems (call grants)
   and scanner.conventional (the scan list); with neither configured it was
