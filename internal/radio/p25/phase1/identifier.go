@@ -63,7 +63,7 @@ type IdentifierUpdate struct {
 // ParseIdentifierUpdate decodes the 8-byte payload of opcode 0x3D
 // (OpIdentifierUpdate). The bit layout is, MSB first:
 //
-//	[ ChanID(4) | BW(9) | OFF(9) | STEP(10) | FREQ(32) ]
+//	[ ChanID(4) | BW(9) | OFFSign(1) | OFFMag(8) | STEP(10) | FREQ(32) ]
 func ParseIdentifierUpdate(p [8]byte) IdentifierUpdate {
 	chanID := p[0] >> 4
 	bw := uint16(p[0]&0x0F)<<5 | uint16(p[1])>>3
@@ -71,16 +71,19 @@ func ParseIdentifierUpdate(p [8]byte) IdentifierUpdate {
 	step := uint16(p[2]&0x03)<<8 | uint16(p[3])
 	freq5Hz := uint32(p[4])<<24 | uint32(p[5])<<16 | uint32(p[6])<<8 | uint32(p[7])
 
-	// Sign-extend OFF (9 bits, two's complement).
-	off := int16(offRaw)
-	if off&0x100 != 0 {
-		off -= 0x200
+	// OFF is a high/low flag plus an 8-bit magnitude in 250 kHz units
+	// (TIA-102.AABC-D 2.3.35): flag 0 = SU transmit below SU receive
+	// (negative), flag 1 = above. It is not two's complement. $000 is
+	// "same frequency" and $100 is "no transmit offset"; both read 0.
+	off := int64(offRaw&0xFF) * 250_000
+	if offRaw&0x100 == 0 {
+		off = -off
 	}
 	return IdentifierUpdate{
 		ChannelID:   chanID,
 		BandwidthHz: uint32(bw) * 125,
 		SpacingHz:   uint32(step) * 125,
-		TxOffsetHz:  int64(off) * 250_000,
+		TxOffsetHz:  off,
 		BaseHz:      uint64(freq5Hz) * 5,
 	}
 }
@@ -322,7 +325,15 @@ func vuhfBandwidthCode(hz uint32) uint8 {
 func AssembleIdentifierUpdate(u IdentifierUpdate) [8]byte {
 	bw := uint16(u.BandwidthHz/125) & 0x1FF
 	step := uint16(u.SpacingHz/125) & 0x3FF
-	off := uint16(u.TxOffsetHz/250_000) & 0x1FF
+	// High/low flag + 8-bit magnitude (TIA-102.AABC-D 2.3.35). A zero
+	// offset is sent as $000 (same frequency).
+	mag := u.TxOffsetHz / 250_000
+	var off uint16
+	if mag > 0 {
+		off = 0x100 | uint16(mag)&0xFF
+	} else {
+		off = uint16(-mag) & 0xFF
+	}
 	freq5 := uint32(u.BaseHz / 5)
 
 	var p [8]byte
