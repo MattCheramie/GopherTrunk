@@ -63,18 +63,16 @@ func TestControlChannelBroadcastPopulatesTopology(t *testing.T) {
 	defer bus.Close()
 
 	cc := NewControlChannel(bus, nil, 851_000_000)
-	// C_BCAST Gen_Site_Params (anncd_type 7 → payload[0] = 7<<3 = 0x38):
-	// SystemID 0xCAFE, RFSS 1, Site 7. Standard-FID broadcasts feed the
-	// topology model; locking stays Aloha-driven.
-	c := CSBK{LB: true, Opcode: OpBcast, Payload: [8]byte{0x38, 0xCA, 0xFE, 0x01, 0x07, 0, 0, 0}}
+	// C_BCAST Gen_Site_Params (Announcement_type 7 → payload[0] = 7<<3 =
+	// 0x38), System Identity Code 0xCAFE in payload octets 3-4 (CSBK bits
+	// 40-55). Standard-FID broadcasts feed the topology model; locking
+	// stays Aloha-driven.
+	c := CSBK{LB: true, Opcode: OpBcast, Payload: [8]byte{0x38, 0, 0, 0xCA, 0xFE, 0, 0, 0}}
 	cc.IngestBurst(burstWithCSBK(c), dmr.SlotType{ColorCode: 0xC, DataType: dmr.DTCSBK})
 
 	topo := cc.Topology()
 	if topo.SystemID != 0xCAFE {
 		t.Errorf("SystemID = %X, want CAFE", topo.SystemID)
-	}
-	if topo.RFSS != 1 || topo.Site != 7 {
-		t.Errorf("RFSS/Site = %d/%d, want 1/7", topo.RFSS, topo.Site)
 	}
 	if topo.ColorCode != 0xC {
 		t.Errorf("ColorCode = %d, want 12", topo.ColorCode)

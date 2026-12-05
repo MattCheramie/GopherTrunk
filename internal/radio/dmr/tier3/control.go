@@ -289,16 +289,14 @@ func (c *ControlChannel) handleCSBK(cc uint8, csbk CSBK) {
 }
 
 // handleBroadcast folds a C_BCAST announcement into the topology model.
-// Gen_Site_Params contributes the camped site's identity + RFSS/Site;
-// Adjacent_Site adds a neighbour. Locking stays Aloha-driven: the
-// Gen_Site_Params identity field differs from the Aloha raw identity, so
-// driving maybeLock from both would churn the lock state every burst.
+// Gen_Site_Params contributes the camped site's System Identity Code;
+// Adjacent_Site adds a neighbour. Locking stays Aloha-driven so one
+// message type alone keys the lock state.
 func (c *ControlChannel) handleBroadcast(cc uint8, b BroadcastAnnouncement) {
 	switch b.Type {
 	case AnncGenSiteParms:
 		gs := ParseGenSiteParams(b.Payload)
-		c.topo.applyIdentity(gs.SystemID, cc)
-		c.topo.applySiteParams(gs.RFSSID, gs.SiteID)
+		c.topo.applyIdentity(gs.SystemIdentityCode, cc)
 	case AnncAdjacentSite:
 		c.topo.applyAdjacent(ParseAdjacentSite(b.Payload))
 	case AnncChanFreq:
