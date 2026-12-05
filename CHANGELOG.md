@@ -72,6 +72,23 @@ for tagged releases.
   webhook either way, and emergency grants are always followed.
 
 ### Fixed
+- **DMR embedded Link Control now decodes on weaker signals, without
+  accepting more noise.** The embedded LC (talkgroup and radio ID carried
+  across voice bursts B-E) is a product code of seven Hamming rows and a
+  row of column parity, and the decoder used only part of it: a single bit
+  error in the parity row rejected the whole LC, and a row with two errors
+  was never rebuilt from the column parity. It now Hamming-decodes all
+  eight rows and rebuilds one row with two errors from the other seven when
+  they needed at most two corrections between them. Operators see late
+  entry, talker ID and slot routing hold on weak DMR signals where they
+  used to drop out. Measured over 100,000 LCs per random bit error rate,
+  right / wrong decodes at 1 / 2 / 3 / 5 %: 78790/0, 54582/0, 33696/0,
+  10177/1 before; 98863/3, 89116/8, 68454/38, 27466/56 after. Uniformly
+  random words accepted: 0 in 3,000,000 before and after (allowing more
+  corrections before a rebuild accepts 2 in 3,000,000 at three and 1 in
+  700 with no limit). Verified by Monte Carlo and by literal vectors built
+  from a real-air embedded LC; not yet measured on a live weak-signal
+  capture.
 - **Trunked analog recordings no longer end with seconds of static**
   (#1408). On a Motorola Type II / SmartNet system (and LTR, MPT 1327,
   analog EDACS) nothing on the control channel says when the transmitter
