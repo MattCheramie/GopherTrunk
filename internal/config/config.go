@@ -751,6 +751,13 @@ type LogConfig struct {
 	// event_log, and on Windows or under the TUI stderr is easy to lose,
 	// so this is the one place a support request can point to (#1242).
 	File LogFileConfig `yaml:"file"`
+	// VoiceDiagnostics ends every voice call with one "composer: voice call
+	// diagnostics" line: the grant, what the IQ source delivered to the
+	// voice chain (chunks, level, dropped chunks, the DDC tap's offset and
+	// rates), the chain's decode counters and how the call ended. The last
+	// 256 records are also served by GET /api/v1/diag/voice. Off by default;
+	// a config reload switches it (issue #1438).
+	VoiceDiagnostics bool `yaml:"voice_diagnostics"`
 }
 
 // LogFileConfig copies the daemon's diagnostic log to a file. Empty Path

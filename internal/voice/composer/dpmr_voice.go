@@ -170,14 +170,16 @@ func (c *Composer) runDPMRVoiceChain(ctx context.Context, serial, system string,
 	// count payload frames and their control channels by checksum.
 	ended := func(msg string) {
 		st := tc.Stats()
-		c.log.Info(msg, "serial", serial, "voice_frames", voiceFrames.Load(),
+		attrs := []any{"serial", serial, "voice_frames", voiceFrames.Load(),
 			"locks", st.Locks, "drops", st.Drops, "end_frames", st.EndFrames,
 			"frames", st.Frames, "cch_ok", st.CCHValid, "cch_bad", st.CCHInvalid,
 			"data_frames", st.DataFrames, "inverted", st.Inverted,
 			"channel_code", dpmrHex(st.ChannelCode, st.HaveChannelCode),
 			"called_id", dpmrHex(st.CalledID, st.HaveCalled), "calling_id", dpmrHex(st.CallingID, st.HaveCalling),
 			"carrier_offset_hz", int(rx.CarrierOffsetHz()), "carrier_offset_at_voice_hz", int(voiceOffHz),
-			"timing_seeds", rx.TimingSeeds(), "iq_samples", iqSamples)
+			"timing_seeds", rx.TimingSeeds(), "iq_samples", iqSamples}
+		c.log.Info(msg, attrs...)
+		bt.recordDecode(attrs)
 		if st.Locks == 0 && iqSamples > 0 {
 			c.log.Warn("composer: dpmr call carried no dPMR superframe — no frame sync (FS2) was followed by a valid control channel, so the carrier was not dPMR voice (analog FM, another digital mode, noise) or was too far off frequency or too weak to slice",
 				"serial", serial, "carrier_offset_hz", int(rx.CarrierOffsetHz()), "iq_samples", iqSamples)

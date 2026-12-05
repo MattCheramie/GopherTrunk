@@ -116,10 +116,12 @@ func (c *Composer) runYSFVoiceChain(ctx context.Context, serial, system string, 
 	touchTicker := time.NewTicker(c.touchEvery)
 	defer touchTicker.Stop()
 	ended := func(how string) {
-		c.log.Info("composer: ysf voice chain ended"+how, "serial", serial,
+		attrs := []any{"serial", serial,
 			"voice_frames", voiceFrames.Load(), "vd2_frames", vd2Frames.Load(),
 			"undecoded_mode_frames", otherFrames.Load(), "fich_failures", fichFailures.Load(),
-			"sync_hits", syncHits.Load(), "adc_rail_pct", rail.pct(), "iq_samples", iqSamples)
+			"sync_hits", syncHits.Load(), "adc_rail_pct", rail.pct(), "iq_samples", iqSamples}
+		c.log.Info("composer: ysf voice chain ended"+how, attrs...)
+		bt.recordDecode(attrs)
 		// A call with NO frame sync at all was not a System Fusion
 		// transmission as this receiver saw it. The first #1261 YSF
 		// capture was an analog FM carrier carrying a 1 kHz test tone,

@@ -8,6 +8,24 @@ for tagged releases.
 ## [Unreleased]
 
 ### Added
+- **Per-call voice diagnostics** (#1438, requested by @mmiller7).
+  `log.voice_diagnostics: true` writes one record per voice call at its end:
+  the grant (frequency, channel id and number, timeslot, NAC, descramble
+  seed), the IQ the voice chain received (chunks, samples, dropped chunks,
+  RMS and peak dBFS, first and last chunk, the longest gap, and for a
+  wideband voice tap the SDR, centre, DDC offset and rates), the chain's own
+  decode counters, and what ended the call (`voice_hangtime`,
+  `no_voice_window`, `foreign_talkgroup` or `engine`). It is one INFO line,
+  `composer: voice call diagnostics`, and the last 256 records are served at
+  `GET /api/v1/diag/voice` and `GET /api/v1/diag/voice/{call_id}`. Off by
+  default (no record is built and nothing extra is logged), and it applies
+  on reload from the next call. Two smaller changes are always on: the
+  P25 Phase 2 call census now prints the voice bursts per logical channel
+  (`voice_bursts_by_lch`) beside the grant's timeslot, so voice on the other
+  slot is visible on its own, plus `last_burst_ms`; and a call ended by the
+  no-voice startup window logs that window and the elapsed time (the engine
+  logged it as a plain `timeout`). New page:
+  [Per-call voice diagnostics](docs/voice-diagnostics.md).
 - **A Pluto / PlutoSky that cannot deliver its sample rate now says so**
   (#1230). iiod returns one whole buffer per request while the board keeps
   filling its own, so a link that carries less than the rate (32 bits a

@@ -2709,6 +2709,9 @@ func (d *Daemon) buildComposer(cfg config.Config, log *slog.Logger) error {
 			// Carrier squelch on trunked analog voice (recordings.
 			// fm_trunk_squelch, issue #1408): on unless set false.
 			TrunkSquelchOff: fmTrunkSquelchOff(cfg.Recordings),
+			// Per-call voice diagnostic record (log.voice_diagnostics,
+			// issue #1438); a reload switches it (reload.go).
+			VoiceDiagnostics: cfg.Log.VoiceDiagnostics,
 			VoiceIQDebug: composer.VoiceIQDebugConfig{
 				Enabled:  cfg.Baseband.VoiceIQDebug.Enabled,
 				Dir:      cfg.Baseband.VoiceIQDebug.Dir,
@@ -3135,6 +3138,11 @@ func (d *Daemon) buildAPIServer(cfg config.Config, version string, log *slog.Log
 			AudioPublisher: d.audioPub,
 			TLSCert:        cfg.API.TLSCert,
 			TLSKey:         cfg.API.TLSKey,
+		}
+		if d.composer != nil {
+			// GET /api/v1/diag/voice: the per-call voice diagnostic
+			// records (log.voice_diagnostics, issue #1438).
+			opts.VoiceDiag = d.composer
 		}
 		if len(d.iqBrokers) > 0 {
 			// Every live view goes through acquireViewerIQ so an SDR no

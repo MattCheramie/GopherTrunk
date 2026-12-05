@@ -85,6 +85,13 @@ type boundaryTracker struct {
 	demodMu sync.Mutex
 	softBuf []float32   // C4FM 4-level soft symbols (FM-discriminator path)
 	symBuf  []complex64 // CQPSK / linear constellation points
+
+	// diag is the call's voice diagnostic record, nil unless
+	// log.voice_diagnostics was on when the call started (issue #1438).
+	// The tracker feeds it the IQ the chain was handed (observe), when voice
+	// was decoded (onVoice), and why the chain ended the call (end); the
+	// chain adds its decode counters through recordDecode.
+	diag *callDiag
 }
 
 // Demod-metric accumulation bounds, mirroring internal/siglab so a per-call
@@ -147,7 +154,15 @@ func (c *Composer) newBoundaryTracker(serial string, grantTG uint32, patched []u
 		startNano:      time.Now().UnixNano(),
 		noVoiceTimeout: c.hangtime * noVoiceStartupFactor,
 		lastMatch:      true, // write optimistically until a talkgroup proves foreign
+		diag:           c.callDiagFor(serial),
 	}
+}
+
+// recordDecode hands the call's diagnostic record the chain's end-of-call
+// counters, as the key/value pairs of its summary line. A no-op when
+// diagnostics are off.
+func (bt *boundaryTracker) recordDecode(attrs []any) {
+	bt.diag.setDecode(attrs)
 }
 
 // onVoice records one decoded voice frame and returns whether its audio
@@ -176,14 +191,16 @@ func (bt *boundaryTracker) onVoice(tg uint32) bool {
 				// A different talkgroup has taken this (shared) frequency;
 				// our call is over. The engine will start the other
 				// talkgroup's call on its own tuner.
-				bt.end(trunking.EndReasonNormal)
+				bt.end(trunking.EndReasonNormal, voiceDiagEndedByForeignTG)
 			}
 		}
 	}
 	if bt.lastMatch {
-		bt.lastVoiceNano.Store(time.Now().UnixNano())
+		now := time.Now()
+		bt.lastVoiceNano.Store(now.UnixNano())
 		bt.sawVoice.Store(true)
 		bt.voiceSinceRoll = true
+		bt.diag.noteVoice(now)
 	}
 	return bt.lastMatch
 }
@@ -234,8 +251,16 @@ func (bt *boundaryTracker) run(ctx context.Context) {
 				// CC grant, or a mis-tuned / wrong-demod channel). Reason
 				// timeout: not a single frame was delivered, matching the
 				// engine's silent-from-start classification.
-				if time.Since(time.Unix(0, bt.startNano)) > bt.noVoiceTimeout {
-					bt.end(trunking.EndReasonTimeout)
+				if elapsed := time.Since(time.Unix(0, bt.startNano)); elapsed > bt.noVoiceTimeout {
+					// Say so: the engine's "call ended reason=timeout"
+					// line cannot tell this from its own watchdog, and
+					// the window is the number to compare the call's
+					// first burst / first voice against (issue #1438).
+					bt.c.log.Info("composer: no voice decoded within the no-voice startup window; ending the call",
+						"serial", bt.serial,
+						"window_ms", bt.noVoiceTimeout.Milliseconds(),
+						"elapsed_ms", elapsed.Milliseconds())
+					bt.end(trunking.EndReasonTimeout, voiceDiagEndedByNoVoice)
 					return
 				}
 				continue
@@ -250,7 +275,7 @@ func (bt *boundaryTracker) run(ctx context.Context) {
 				bt.lastTouchNano = last
 			}
 			if time.Since(time.Unix(0, last)) > bt.hangtime {
-				bt.end(trunking.EndReasonNormal)
+				bt.end(trunking.EndReasonNormal, voiceDiagEndedByHangtime)
 				return
 			}
 		}
@@ -272,6 +297,9 @@ func (bt *boundaryTracker) run(ctx context.Context) {
 func (bt *boundaryTracker) observe(iq []complex64) {
 	if len(iq) == 0 {
 		return
+	}
+	if bt.diag != nil {
+		bt.diag.observeIQ(iq, time.Now())
 	}
 	for _, s := range iq {
 		re := float64(real(s))
@@ -370,7 +398,12 @@ func capDemodSNR(db float64) float64 {
 
 // end ends the call exactly once via the engine, which publishes
 // CallEnd; the composer then cancels this chain's context.
-func (bt *boundaryTracker) end(reason trunking.EndReason) {
+//
+// cause names, for the call's diagnostic record, why the chain is ending it.
+// It is noted before EndCall, because the engine publishes CallEnd from inside
+// it and the composer may finish the record straight away, and withdrawn when
+// the engine had already ended the call another way.
+func (bt *boundaryTracker) end(reason trunking.EndReason, cause string) {
 	bt.endOnce.Do(func() {
 		if bt.c.engine == nil {
 			return
@@ -388,6 +421,9 @@ func (bt *boundaryTracker) end(reason trunking.EndReason) {
 		if evm, snr, ok := bt.demodMetrics(); ok {
 			bt.c.engine.UpdateDemod(bt.serial, evm, snr)
 		}
-		bt.c.engine.EndCall(bt.serial, reason)
+		bt.diag.noteEndedBy(cause)
+		if !bt.c.engine.EndCall(bt.serial, reason) {
+			bt.diag.withdrawEndedBy(cause)
+		}
 	})
 }

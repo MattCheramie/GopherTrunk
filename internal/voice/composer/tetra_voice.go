@@ -96,11 +96,14 @@ func (c *Composer) runTETRAVoiceChain(ctx context.Context, serial string, iqCh <
 		"usage_marker", usageMarker, "colour_code", colourExt&0x3F, "rate_hz", symbolHz)
 
 	defer func() {
-		c.log.Info("composer: tetra voice follow ended",
+		attrs := []any{
 			"serial", serial, "bursts", bursts.Load(),
 			"speech_frames", speech.Load(), "tch_frames", speech.Load(),
 			"stch_bursts", extractor.StolenBursts(), "bfi_count", bfi.Load(),
-			"other_call_bursts", offSlot.Load())
+			"other_call_bursts", offSlot.Load(),
+		}
+		c.log.Info("composer: tetra voice follow ended", attrs...)
+		bt.recordDecode(attrs)
 	}()
 
 	// feBuf is the reused front-end output scratch — fe.Process(nil, …)
@@ -798,9 +801,12 @@ func (c *Composer) runTETRASameCarrierChain(ctx context.Context, d *tetraSlotDem
 		// session and drop them (the "missing trailing voice frames" report).
 		d.removeOwner(o)
 		<-workerDone
-		c.log.Info("composer: tetra voice follow ended",
+		attrs := []any{
 			"serial", serial, "bursts", o.bursts.Load(), "speech_frames", o.speech.Load(),
-			"vocoder_drops", o.vocoderDrops.Load())
+			"vocoder_drops", o.vocoderDrops.Load(),
+		}
+		c.log.Info("composer: tetra voice follow ended", attrs...)
+		bt.recordDecode(attrs)
 	}()
 
 	<-ctx.Done()

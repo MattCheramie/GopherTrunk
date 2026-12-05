@@ -26,12 +26,20 @@ type fakeSource struct {
 	// the fractional-rate path the digital voice chains clock from.
 	baseHz  uint32
 	exactHz float64
+	// chBuf sizes each stream's channel (default 8): SendIQ drops a chunk
+	// when it is full, so a test that sends a burst of chunks at once and
+	// counts them raises it.
+	chBuf int
 }
 
 func newFakeSource() *fakeSource { return &fakeSource{} }
 
 func (f *fakeSource) StreamIQ(ctx context.Context) (<-chan []complex64, error) {
-	ch := make(chan []complex64, 8)
+	n := 8
+	if f.chBuf > 0 {
+		n = f.chBuf
+	}
+	ch := make(chan []complex64, n)
 	f.mu.Lock()
 	f.chs = append(f.chs, ch)
 	f.mu.Unlock()
