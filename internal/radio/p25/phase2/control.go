@@ -100,6 +100,9 @@ type ControlChannel struct {
 	// gate reads via DecodedFrames; bumped from the IQ-pump goroutine but
 	// exported as an atomic so other goroutines can sample it lock-free.
 	macDecoded atomic.Uint64
+	// protectedMACSeen latches the one log line for a discarded protected
+	// MAC PDU (noteProtectedMAC).
+	protectedMACSeen atomic.Bool
 
 	// lastActivityNano is the Unix-nanos timestamp of the most recent MAC
 	// PDU that reached Ingest (i.e. cleared the superframe sync + trellis

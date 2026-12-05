@@ -53,6 +53,10 @@ func (c *ControlChannel) processAir(dibits []uint8, rel []float32, baseIdx int) 
 		if !ok {
 			continue
 		}
+		if m.Protected {
+			c.noteProtectedMAC(m)
+			continue
+		}
 		for _, pdu := range m.Messages() {
 			c.Ingest(pdu)
 		}
@@ -61,6 +65,21 @@ func (c *ControlChannel) processAir(dibits []uint8, rel []float32, baseIdx int) 
 		c.syncAirMasks()
 	}
 	return baseIdx + len(dibits)
+}
+
+// noteProtectedMAC handles a CRC-valid MAC PDU whose P bit is set: its
+// contents are encrypted, so it is discarded (TIA-102.BBAD-A section 4.3)
+// and none of its messages reach Ingest. It still counts as a decoded
+// frame and refreshes the lock heartbeat, like any PDU that passed its
+// CRC. Logged once per control channel.
+func (c *ControlChannel) noteProtectedMAC(m AirMAC) {
+	c.macDecoded.Add(1)
+	c.lastActivityNano.Store(c.now().UnixNano())
+	if c.protectedMACSeen.CompareAndSwap(false, true) {
+		c.log.Debug("p25/phase2 cc protected mac pdu discarded (encrypted contents)",
+			"system", c.systemName, "freq", c.freqHz,
+			"channel", m.Channel, "pdu_type", m.Type)
+	}
 }
 
 // syncAirMasks rebuilds the descramble masks when the seed changed.
