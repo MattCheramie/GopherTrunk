@@ -72,6 +72,30 @@ for tagged releases.
   webhook either way, and emergency grants are always followed.
 
 ### Fixed
+- **The P25 Phase 1 control channel decodes the channel it is tuned to,
+  and weaker signals.** The C4FM control-channel receiver had no channel
+  filter: its FM discriminator saw the whole 48 kHz stream the
+  control-channel pipelines hand it, two neighbour channels either side
+  and four times the noise a 12.5 kHz channel needs. So the strongest
+  carrier in the stream won, whatever the tuned frequency. The MMR captures
+  hold control channels of one system on a 12.5 kHz raster: tuned to the
+  three weaker ones, the old receiver decoded the strong site next door,
+  nothing, and a few blocks of a third site; tuned to an empty channel
+  beside the strong site it decoded that site. The receiver now filters to
+  ±6.25 kHz ahead of the discriminator (the voice chain already did), with
+  an oscillator ahead of the filter that follows the carrier, so the tuner
+  error the old receiver tolerated is not cut off. Each of those channels
+  now decodes its own site (331 to 346 TSBKs over the nine captures, where
+  the strong site gives 348) and the empty one decodes nothing. With white
+  noise added to the strong site, TSBKs before / after: 76 / 325 at -3 dB,
+  0 / 127 at 0 dB (clean 343 / 348). On in the control-channel decoder, the
+  wideband engine and the symbol scope, with no setting. Limits: the filter
+  follows a tuner error up to about 10 kHz (8 kHz with noise at -3 dB).
+  Beyond that the old receiver still decoded a strong site, out to about
+  18 kHz; the new one decodes whatever is nearest the tuned frequency, or
+  nothing. Set `ppm` if the logged carrier offset is several kHz. Verified
+  by replaying the committed real captures, with added noise and synthetic
+  neighbours; no live run yet.
 - **Trunked analog recordings no longer end with seconds of static**
   (#1408). On a Motorola Type II / SmartNet system (and LTR, MPT 1327,
   analog EDACS) nothing on the control channel says when the transmitter
