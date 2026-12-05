@@ -1042,6 +1042,10 @@ func buildChannel(sys trunking.System, ch ChannelConfig, outRateHz float64, bus 
 			SampleRateHz: outRateHz,
 			DeviationHz:  p25Phase1DeviationHz,
 			DemodMode:    demodMode,
+			// Channel-select ahead of the discriminator, as the ccdecoder
+			// pipeline does: the DDC tap passes two neighbour channels
+			// either side.
+			EnableChannelFilter: true,
 			DibitSink: p25phase1.DibitSink(func(d []uint8, b int) {
 				cc.Process(d, b)
 			}),
