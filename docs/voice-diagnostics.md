@@ -165,7 +165,7 @@ the same parts per million. The daemon says so on its own, with
 
 ```
 level=WARN msg="composer: this SDR's clock looks off: its recent calls' carriers all sat about the same ppm off frequency, past what the receivers' fine carrier loops pull in, so decoding depends on each call's coarse acquisition"
-  sdr=637862DC2E575DD7 calls=3 carrier_offset_ppm=4.4 carrier_offset_hz=3397
+  sdr=0123456789ABCDEF calls=3 carrier_offset_ppm=4.4 carrier_offset_hz=3397
   freqs_mhz=771.20625,771.50625,771.95625 ppm_configured=0 driver=airspy
   remedy="sdr.ppm has no effect on this driver: write the correction into the unit with airspy_calibrate (about 4400 ppb, sign opposite to the offset), power-cycle it, and check that the offset reads near 0"
 ```
