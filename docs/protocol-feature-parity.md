@@ -117,7 +117,7 @@ gain on air — the same posture the TETRA `SnapshotLMS` and P25 Phase 2
 - **P25 Phase 2 symbol-scope panel** — the web symbol panels gained a
   `p25-phase2` receiver (`internal/scanner/symbolscope/scope.go`,
   `symbolProtoFor`, and the five SPA panel lists), driving the true
-  π/8-DQPSK complex constellation from the Phase 2 receiver's
+  π/4-DQPSK (H-DQPSK) complex constellation from the Phase 2 receiver's
   `SoftDibitSink`. Diagnostic-only; a P25 Phase 2 rig's panels no longer
   fall back to the wrong `p25-c4fm` receiver.
 - **NXDN post-clock CoarseAFC (`nxdn_afc`, opt-in)** — the DMR #836

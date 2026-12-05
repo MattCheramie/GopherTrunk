@@ -245,7 +245,7 @@ Silicon and Intel. Full per-OS recipes at
   [docs/hardware.md](docs/hardware.md) and
   [samples/dmr-tier2-multichannel/](samples/dmr-tier2-multichannel/).
 - **DSP** — Polyphase channelizer, Kaiser / RRC / Gaussian FIRs,
-  FM / C4FM / GFSK / FFSK / DQPSK / π/4-DQPSK / π/8-H-DQPSK
+  FM / C4FM / GFSK / FFSK / DQPSK / π/4-DQPSK / H-DQPSK
   demods, Mueller-Müller + Gardner clock recovery, LMS + CMA
   equalizers, diversity combining.
 - **APIs** — gRPC + HTTP/SSE + WebSocket; optional TLS +
