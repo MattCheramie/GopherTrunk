@@ -252,6 +252,10 @@ type CCStats struct {
 	MBTDecoded       int64
 	MBTHeaderFailed  int64
 	MBTDataCRCFailed int64
+	// TSBKProtected counts decoded TSBKs with the Protected (P) flag set.
+	// Their arguments are encrypted, so they are counted in TSBKDecoded
+	// but never parsed (TIA-102.AABC-D section 2.1).
+	TSBKProtected int64
 }
 
 // TSBKErrorRate returns the percentage (0..100) of decode-attempted TSBK
@@ -430,6 +434,7 @@ func (c *ControlChannel) Stats() CCStats {
 		MBTDecoded:        atomic.LoadInt64(&c.stats.MBTDecoded),
 		MBTHeaderFailed:   atomic.LoadInt64(&c.stats.MBTHeaderFailed),
 		MBTDataCRCFailed:  atomic.LoadInt64(&c.stats.MBTDataCRCFailed),
+		TSBKProtected:     atomic.LoadInt64(&c.stats.TSBKProtected),
 	}
 }
 
@@ -1610,6 +1615,20 @@ func InjectControlStatusSymbols(stream []uint8) []uint8 {
 func (c *ControlChannel) dispatchTSBK(t TSBK, nac uint16, metric int) {
 	atomic.AddInt64(&c.stats.TSBKDecoded, 1)
 	c.lastActivityNano.Store(c.now().UnixNano())
+	// A protected TSBK (P = 1, TIA-102.AABC-D section 2.1) carries
+	// encrypted arguments this decoder cannot read. It still proves the
+	// channel is decoding (the CRC passed, counted above), but none of
+	// its fields are parsed: treated as an unknown opcode, it never turns
+	// ciphertext into a grant, band plan or site entry.
+	if t.P {
+		atomic.AddInt64(&c.stats.TSBKProtected, 1)
+		if c.diagFirst(diagProtectedTSBK) {
+			c.log.Info("p25: protected tsbk ignored (encrypted arguments)",
+				"system", c.systemName, "mfid", t.MFID,
+				"opcode", fmt.Sprintf("0x%02X", uint8(t.Opcode)), "nac", nac)
+		}
+		return
+	}
 	// Manufacturer-specific TSBKs are decoded in the vendor's opcode
 	// namespace (Motorola patch/regroup, Harris regroup, talker alias)
 	// — see tsbk_vendor.go. The band-plan and network/site/secondary
@@ -1862,6 +1881,7 @@ const (
 	diagVendorBroadcast uint32 = 3 << 24
 	diagVendorProbe     uint32 = 4 << 24
 	diagStatusBroadcast uint32 = 5 << 24
+	diagProtectedTSBK   uint32 = 6 << 24
 )
 
 // isStandardBroadcastOpcode reports whether op is one of the band-plan or
