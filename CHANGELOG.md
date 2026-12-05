@@ -72,6 +72,20 @@ for tagged releases.
   webhook either way, and emergency grants are always followed.
 
 ### Fixed
+- **DMR Tier III: C_BCAST Adjacent Site and General Site Parameters
+  announcements were read from the wrong bits.** ETSI TS 102 361-4
+  Tables 7.20, 7.79 and 7.80 put the System Identity Code at CSBK bits
+  40-55 in every C_BCAST; an adjacent site is named by the top 14 bits of
+  its own code (bits 21-34) and its channel is a 12-bit logical channel
+  number at bits 68-79. The old parsers read a "system", "RFSS", "site",
+  "LCN" and "color code" from byte-aligned octets, none of which the
+  messages carry. On the committed off-air Gen_Site_Params block the old
+  code read system 0x00B1 where the block carries 0x4015, and every
+  neighbor of a site was stored under the serving site's own code, so the
+  topology kept only one. DMR Tier III topology no longer reports an RFSS
+  or site number; a neighbor's `system_id` is its 14-bit identity. Checked
+  against the standard and the off-air blocks only: no capture with an
+  Adjacent Site announcement has been decoded yet.
 - **Trunked analog recordings no longer end with seconds of static**
   (#1408). On a Motorola Type II / SmartNet system (and LTR, MPT 1327,
   analog EDACS) nothing on the control channel says when the transmitter
