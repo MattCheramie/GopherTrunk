@@ -1039,6 +1039,14 @@ type afcReporter interface {
 	AFCOffsetHz() float64
 }
 
+// afcStepReporter is the optional capability of a pipeline whose AFC can be
+// stepped by whole alias buckets on decode evidence (TETRA: sync-burst
+// rotation). The #815 offset WARN carries the count, so a log shows whether
+// the reported offset follows such a step.
+type afcStepReporter interface {
+	AFCBucketSteps() int
+}
+
 // autotuneApplier marks the pipelines whose measured carrier error is actually
 // consumed by the autotune subsystem — the P25 Phase 1 control channel feeds the
 // per-dongle autotune Manager that the P25 Phase 1 voice composer reads to
@@ -1238,11 +1246,15 @@ func (d *Decoder) checkCarrierOffsetLocked() {
 		return
 	}
 	d.lastOffsetWarnAt = now
+	attrs := []any{"offset_hz", total, "freq_hz", d.activeFreqHz, "system", d.activeAt}
+	if sr, ok := d.active.(afcStepReporter); ok {
+		attrs = append(attrs, "afc_bucket_steps", sr.AFCBucketSteps())
+	}
 	d.log.Warn("ccdecoder: control carrier offset far from configured frequency — "+
 		"GT may be locked onto an adjacent site's stronger carrier (wrong site identity) "+
 		"or the receiver oscillator is badly mistuned; verify the reported site against "+
 		"the configured frequency (issue #815)",
-		"offset_hz", total, "freq_hz", d.activeFreqHz, "system", d.activeAt)
+		attrs...)
 }
 
 // checkZeroIFHealthLocked emits one actionable WARN when a control channel is

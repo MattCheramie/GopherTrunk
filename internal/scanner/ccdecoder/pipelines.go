@@ -655,6 +655,7 @@ func (p *p25Phase2Pipeline) AFCOffsetHz() float64 { return p.rx.CarrierOffsetHz(
 // pipeline; the legacy ClockNaive path stays callable for
 // in-package tests that synthesize sample-aligned IQ fixtures.
 func newTETRAPipeline(opts PipelineOptions) (ProtocolPipeline, error) {
+	var rx *tetrarx.Receiver
 	trafficLMS, lmsOK := tetra.ParseTrafficLMS(opts.System.TETRATrafficLMS)
 	if !lmsOK {
 		opts.Log.Warn("ccdecoder: unrecognised tetra_traffic_lms; falling back to off",
@@ -672,6 +673,17 @@ func newTETRAPipeline(opts PipelineOptions) (ProtocolPipeline, error) {
 		// enables the midamble-trained LMS equalizer (tetra_traffic_lms,
 		// opt-in). The CC's own decode is unaffected.
 		TrafficLMS: trafficLMS,
+		// Each CRC-valid sync burst's BSCH rotation steps the receiver's
+		// AFC out of a wrong alias bucket (the "locked but deaf" latch).
+		// rx is assigned below, before any IQ reaches cc.
+		SyncRotationSink: func(rot uint8, burstStart int) {
+			if st, ok := rx.ObserveSyncBurst(rot, burstStart); ok && opts.Log != nil {
+				// Rare, and it moves the reported offset by a multiple of
+				// 4500 Hz, so a field log must show it.
+				opts.Log.Info("ccdecoder: "+tetrarx.StepLogMessage,
+					append([]any{"system", opts.SystemName}, st.LogAttrs()...)...)
+			}
+		},
 	})
 	codingMode, ok := tetra.ParseChannelCoding(opts.System.TETRAChannelCoding)
 	if !ok {
@@ -702,7 +714,7 @@ func newTETRAPipeline(opts PipelineOptions) (ProtocolPipeline, error) {
 		opts.Log.Warn("ccdecoder: unrecognised tetra_clock_mode; falling back to gardner",
 			"system", opts.SystemName, "value", opts.System.TETRAClockMode)
 	}
-	rx := tetrarx.New(tetrarx.Options{
+	rx = tetrarx.New(tetrarx.Options{
 		SampleRateHz: opts.SampleRateHz,
 		DibitSink: func(dibits []uint8, baseIdx int) {
 			opts.tapDibits(dibits, baseIdx)
@@ -888,6 +900,12 @@ func (p *tetraPipeline) Process(iq []complex64) {
 // can surface control_channel_carrier_offset for TETRA. Satisfies afcReporter.
 func (p *tetraPipeline) AFCOffsetHz() float64 { return p.rx.CarrierOffsetHz() }
 
+// AFCBucketSteps reports how many whole-bucket AFC steps sync-burst rotation
+// evidence has taken (tetrarx.Receiver.CarrierBucketSteps), so the #815
+// offset WARN can say whether the reported offset follows a step. Satisfies
+// afcStepReporter.
+func (p *tetraPipeline) AFCBucketSteps() int { return p.rx.CarrierBucketSteps() }
+
 // BSCHCounts exposes the control channel's always-on cumulative BSCH (ok, fail)
 // decode counts, from which the Decoder derives a TETRA decode-quality bucket —
 // the analogue of the P25 pipeline's TSBKCounts. Satisfies bschHealthReporter.
@@ -1049,6 +1067,7 @@ func (p *tetraPipeline) maybeLogStatus() {
 		"system", p.system,
 		"locked", p.cc.Locked(),
 		"carrier_off_hz", math.Round(p.rx.CarrierOffsetHz()*10)/10,
+		"afc_bucket_steps", p.rx.CarrierBucketSteps(),
 		"baud", math.Round(baud),
 		"baud_dev_pct", math.Round(dev*100)/100,
 		"sb_bursts", st.SBBursts,

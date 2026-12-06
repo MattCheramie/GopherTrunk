@@ -8,6 +8,17 @@ for tagged releases.
 ## [Unreleased]
 
 ### Added
+- **A TETRA control channel now steps its AFC out of a wrong alias bucket from the sync burst's
+  own evidence.** When the AFC's smoothed carrier estimate sits a whole f_sym/4 (4500 Hz) bucket
+  off, the BSCH still decodes (at a non-zero rotation) while every SCH fails: locked but deaf.
+  Two CRC-valid sync bursts agreeing on the same non-zero rotation now move the estimate by the
+  whole buckets that rotation names (rotation 1 = one bucket high, 3 = one low, 2 = two), and a
+  rotation-0 burst within the last three multiframes holds the bucket against a coarse-stage
+  bias. Wired into both the single-channel and wideband TETRA control channels; the status line
+  and the #815 offset warning carry `afc_bucket_steps`. On the real-air marginal CC capture with
+  a +13.5 kHz tone at the signal's level: main latches the wrong bucket in 1.0 s and decodes no
+  SCH after it; this build takes 1 step (tone from the start) or none (tone on an established
+  track) and keeps decoding. Synthetic fault on a real capture; not run on air.
 - **History: Previous / Next and auto-play next in the call window** (#1446,
   patch by @mmiller7). Following an incident used to mean closing the call,
   finding the next row and opening it. The call window now has **Previous**

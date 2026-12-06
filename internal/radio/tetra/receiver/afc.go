@@ -68,6 +68,21 @@ type carrierAFC struct {
 	// likely a transiently biased coarse stage than a carrier that really
 	// stepped exactly ±n·f_sym/4).
 	accSincePrime int
+
+	// bucketProven is set by the receiver, before each Process, while a
+	// recent CRC-valid synchronization burst decoded at differential
+	// rotation 0 (or a sync-burst bucket step just landed — see
+	// syncstep.go). Rotation 0 means the smoothed estimate is within
+	// ±f_sym/8 of the carrier, i.e. in the right alias bucket, so while it
+	// holds a raw estimate that differs from the EMA by a whole number of
+	// buckets is the coarse stage's bias, not the carrier: it is folded back
+	// into the EMA's bucket and tracked (see track) instead of feeding the
+	// re-prime streak. Never set when no sync-burst evidence is wired, so
+	// such a receiver behaves exactly as before.
+	bucketProven bool
+
+	// bucketSteps counts stepBuckets calls that moved the estimate.
+	bucketSteps int
 }
 
 // afcBlockSymbols is the feed-forward re-estimation window in symbols.
@@ -324,6 +339,21 @@ func (a *carrierAFC) track(rawOmega float64) {
 		}
 		return
 	}
+	if a.bucketProven {
+		// The EMA's bucket is decode-proven (a recent rotation-0 sync
+		// burst), so an alias-class estimate is the coarse stage's bias:
+		// fold it into the EMA's bucket and track its fine residual. An
+		// off-grid estimate (not alias-class) falls through to the reject
+		// path below unchanged.
+		if r, ok := foldToBucket(rawOmega - a.omegaEMA); ok {
+			a.omegaEMA += omegaEMAAlpha * r
+			a.rejStreak = 0
+			if a.accSincePrime < omegaEstablishedBlocks {
+				a.accSincePrime++
+			}
+			return
+		}
+	}
 	if a.rejStreak > 0 && math.Abs(rawOmega-a.rejMean) < omegaRejectClusterTol {
 		a.rejStreak++
 		a.rejMean += (rawOmega - a.rejMean) / float64(a.rejStreak)
@@ -358,6 +388,36 @@ func aliasClassOffset(d float64) bool {
 	return math.Abs(r) < omegaRejectClusterTol
 }
 
+// foldToBucket reduces an estimate-to-EMA delta modulo one f_sym/4 bucket
+// (π/2 rad/symbol) into (−π/4, π/4] and reports whether the delta is
+// alias-class: within omegaRejectClusterTol of a whole number of buckets (the
+// same test as aliasClassOffset).
+func foldToBucket(d float64) (float64, bool) {
+	const bucket = math.Pi / 2
+	r := d - bucket*math.Round(d/bucket)
+	return r, math.Abs(r) < omegaRejectClusterTol
+}
+
+// stepBuckets moves the smoothed carrier estimate by k whole f_sym/4 buckets
+// (k·π/2 rad/symbol, k·4500 Hz) on decode evidence: CRC-valid sync bursts that
+// decoded only under a non-zero differential rotation, which no ISI outlier or
+// coarse-stage bias can produce. The stepped estimate is as proven as a
+// rotation-0 decode, so the track is marked established and the reject streak
+// cleared. Reports false (and does nothing) for k == 0 or before the first
+// estimate exists.
+func (a *carrierAFC) stepBuckets(k int) bool {
+	if k == 0 || !a.omegaPrimed {
+		return false
+	}
+	a.omegaEMA += float64(k) * math.Pi / 2
+	a.omega = a.omegaEMA
+	a.rejStreak = 0
+	a.rejMean = 0
+	a.accSincePrime = omegaEstablishedBlocks
+	a.bucketSteps++
+	return true
+}
+
 // OffsetHz reports the most recent per-symbol offset estimate in Hz.
 func (a *carrierAFC) OffsetHz(symRate float64) float64 { return a.omega * symRate / (2 * math.Pi) }
 
@@ -370,6 +430,7 @@ func (a *carrierAFC) Reset() {
 	a.rejStreak = 0
 	a.rejMean = 0
 	a.accSincePrime = 0
+	a.bucketProven = false
 }
 
 func conjf(c complex64) complex64 { return complex(real(c), -imag(c)) }
