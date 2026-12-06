@@ -380,13 +380,15 @@ const airLockLossDibits = 2 * AirSlotsPerSuperframe * AirPacketDibits
 const airReanchorMisses = 1
 
 // AirFramer frames a Phase 2 outbound dibit stream into timeslot bursts.
-// It hunts the S-ISCH under all four constant quarter-turn rotations (a
-// residual carrier offset near a multiple of ±1500 Hz rotates the
-// differentially decoded stream, issue #915; see rotDibit), then cuts 180-dibit packets on that grid, naming each
-// packet's timeslot from its I-ISCH (or by counting from the last one,
-// across the S-ISCH pairs). Bursts before the first I-ISCH are dropped:
-// until then the timeslot, and so the logical channel, is unknown. Not
-// safe for concurrent use.
+// It hunts the S-ISCH under all four constant dibit rotations (a carrier
+// loop locked k·1500 Hz off the carrier turns the differentially decoded
+// stream by k quarter turns, issue #915), then cuts 180-dibit packets on
+// that grid, turned back, naming each packet's timeslot from its I-ISCH
+// (or by counting from the last one, across the S-ISCH pairs). Bursts
+// before the first I-ISCH are dropped: until then the timeslot, and so the
+// logical channel, is unknown. A receiver given the framer
+// (receiver.Options.SyncFramer) reads the rotation with Rotation and
+// reports a carrier step with CarrierStepped. Not safe for concurrent use.
 type AirFramer struct {
 	buf      []uint8
 	rel      []float32 // parallel to buf when fed by ProcessSoft, else nil
@@ -398,6 +400,13 @@ type AirFramer struct {
 	slot     int // timeslot of the next packet; -1 = not yet named
 	lastGood int // absolute index of the last packet with a recognised ISCH
 	misses   int // consecutive packets without a recognised ISCH
+	rotGood  int // consecutive recognized ISCHs since rot was last set
+
+	// A carrier step (CarrierStepped) removed the rotation from the dibits
+	// at index derotUntil on; the ones before it that arrive after the call
+	// still carry it and are turned by derotBy on arrival.
+	derotUntil int
+	derotBy    uint8
 
 	sisch [4]uint64 // S-ISCH under each rotation
 }
@@ -433,6 +442,42 @@ func rotDibit(c, r uint8) uint8 { return airRotRemap[(airRotRemap[c&3]+r)&3] }
 // Locked reports whether the framer is on a timeslot grid.
 func (f *AirFramer) Locked() bool { return f.locked }
 
+// airRotConfirm is how many consecutive packets with a recognized ISCH a
+// rotation needs before Rotation reports it: the S-ISCH that found the grid
+// and one more, so a single chance match (two bit errors allowed under a
+// rotation) never moves a receiver's carrier.
+const airRotConfirm = 2
+
+// Rotation reports the quarter turns r by which the framer is turning the
+// stream back (0..3; the stream arrives turned by r, so the carrier sits
+// r·SymbolRate/4 above where the receiver's carrier loop locked, modulo the
+// symbol rate), and ok when the framer is on grid and the last
+// airRotConfirm packets carried an ISCH recognized under r.
+func (f *AirFramer) Rotation() (r int, ok bool) {
+	return int(f.rot), f.OnGrid() && f.rotGood >= airRotConfirm
+}
+
+// CarrierStepped tells the framer the receiver moved its carrier by the
+// rotation the framer reported: the dibits at absolute index from on arrive
+// unturned. The ones before it, buffered or still to arrive (a receiver's
+// filters hold a few symbols mixed before the step), are turned back by
+// the old rotation, and the framer carries on at rotation 0 on the same
+// grid.
+func (f *AirFramer) CarrierStepped(from int) {
+	if !f.locked || f.rot == 0 {
+		return
+	}
+	derot := (4 - f.rot) & 3
+	for i := range f.buf {
+		if f.bufStart+i >= from {
+			break
+		}
+		f.buf[i] = rotDibit(f.buf[i], derot)
+	}
+	f.derotUntil, f.derotBy = from, derot
+	f.rot, f.rotGood = 0, 0
+}
+
 // OnGrid reports whether the last packet the framer cut carried an ISCH it
 // recognised: the carrier is there now. Locked stays true for two
 // superframes after a carrier drops (the flywheel that rides out a fade),
@@ -464,13 +509,18 @@ func (f *AirFramer) process(dibits []uint8, rel []float32, baseIdx int) []AirBur
 		// A discontinuity (dropped IQ): the grid is no longer valid.
 		f.buf, f.rel, f.bufStart = f.buf[:0], f.rel[:0], baseIdx
 		f.unlock()
+		f.derotUntil = 0
 	}
 	if rel != nil && len(f.rel) == len(f.buf) {
 		f.rel = append(f.rel, rel...)
 	} else {
 		f.rel = f.rel[:0]
 	}
+	n := len(f.buf)
 	f.buf = append(f.buf, dibits...)
+	for i := n; i < len(f.buf) && f.bufStart+i < f.derotUntil; i++ {
+		f.buf[i] = rotDibit(f.buf[i], f.derotBy)
+	}
 	var out []AirBurst
 	for {
 		if !f.locked && !f.hunt() {
@@ -499,7 +549,7 @@ func (f *AirFramer) process(dibits []uint8, rel []float32, baseIdx int) []AirBur
 }
 
 func (f *AirFramer) unlock() {
-	f.locked, f.slot, f.misses = false, -1, 0
+	f.locked, f.slot, f.misses, f.rotGood = false, -1, 0, 0
 }
 
 // reanchor looks through the buffered dibits for an S-ISCH that the current
@@ -523,7 +573,7 @@ func (f *AirFramer) reanchor() {
 				limit = sischMaxErrsRotated
 			}
 			if bits.OnesCount64(w^f.sisch[r]) <= limit {
-				f.rot = uint8(r)
+				f.rot, f.rotGood = uint8(r), 0
 				f.next, f.lastGood, f.slot, f.misses = f.bufStart+i, f.bufStart+i, -1, 0
 				return
 			}
@@ -553,7 +603,7 @@ func (f *AirFramer) hunt() bool {
 				for k := 1; k <= 2 && i-k*AirPacketDibits >= 0; k++ {
 					back = i - k*AirPacketDibits
 				}
-				f.locked, f.rot = true, uint8(r)
+				f.locked, f.rot, f.rotGood = true, uint8(r), 0
 				f.next, f.lastGood, f.slot = f.bufStart+back, f.bufStart+i, -1
 				return true
 			}
@@ -588,10 +638,13 @@ func (f *AirFramer) cut(raw []uint8) (AirBurst, bool) {
 	if ii, _, ok := DecodeIISCH(w); ok {
 		slot = ii.Slot()
 		f.lastGood, f.misses = start, 0
+		f.rotGood++
 	} else if bits.OnesCount64(w^SISCHSync) <= sischMaxErrs {
 		f.lastGood, f.misses = start, 0
+		f.rotGood++
 	} else {
 		f.misses++
+		f.rotGood = 0
 	}
 	if slot < 0 {
 		return AirBurst{}, false

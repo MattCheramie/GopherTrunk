@@ -33,10 +33,18 @@ func (c *ControlChannel) ProcessAirSoft(dibits []uint8, rel []float32, baseIdx i
 	return c.processAir(dibits, rel, baseIdx)
 }
 
-func (c *ControlChannel) processAir(dibits []uint8, rel []float32, baseIdx int) int {
+// AirFramer returns the framer ProcessAir feeds, for a receiver that steers
+// its carrier from the framer's sync (receiver.Options.SyncFramer). Call it
+// from the goroutine that calls ProcessAir, or before the first call.
+func (c *ControlChannel) AirFramer() *AirFramer {
 	if c.air == nil {
 		c.air = &airState{framer: NewAirFramer()}
 	}
+	return c.air.framer
+}
+
+func (c *ControlChannel) processAir(dibits []uint8, rel []float32, baseIdx int) int {
+	c.AirFramer()
 	a := c.air
 	c.syncAirMasks()
 	var bursts []AirBurst
