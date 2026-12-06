@@ -39,6 +39,30 @@ for tagged releases.
   `carrier_offset_hz` / `carrier_offset_ppm`. The wideband engine's P25
   control channels now fill `control_channel_carrier_offset_hz` on
   `/api/v1/sites`, which only the single-channel decoder did before.
+- **The daemon warns when an SDR's clock is off** (#1438). An SDR whose
+  reference is a few ppm out receives every carrier off frequency by the
+  same ppm; on the reporter's uncalibrated Airspy Minis (+4.4 ppm, +3.4 kHz
+  at 770 MHz) the control channel locked, P25 Phase 2 voice decoded nothing,
+  and it took raw IQ and an FFT to find out why. Now, when at least three of
+  an SDR's last five voice calls measured a carrier offset, the readings
+  agree within 1 ppm, and their median is 1 kHz or more, one WARN names the
+  SDR, the error in ppm and Hz, the frequencies it was seen on, and a remedy
+  that works on its driver (`sdr.ppm` for RTL-SDR, rtl_tcp and SoapyRemote;
+  `airspy_calibrate` for an Airspy; and so on for the drivers that ignore
+  `sdr.ppm`). It needs no setting, is given once per SDR until the error
+  changes, and is fed by the P25 Phase 1 and Phase 2, NXDN and dPMR voice
+  chains. Scan-list calls count only across two frequencies, since one
+  channel may be one handheld that is itself off. A P25 Phase 2 call's
+  `carrier_offset_hz` is now the last reading made on the carrier: the chain
+  kept updating it through the hangtime after the transmitter unkeyed, when
+  the carrier loop runs on noise (up to 430 Hz of drift in 4 s on the test
+  capture). Also new: a skip-guarded
+  harness that replays a narrow IQ recording of a P25 Phase 2 voice channel
+  through the voice chain's receiver and reports the carrier it measured,
+  the sync words and the bursts
+  ([Replaying a voice-channel capture](docs/voice-diagnostics.md#replaying-a-voice-channel-capture)).
+  Not yet seen on a real SDR: the warning is pinned on synthetic calls
+  3.4 kHz off.
 - **A Pluto / PlutoSky that cannot deliver its sample rate now says so**
   (#1230). iiod returns one whole buffer per request while the board keeps
   filling its own, so a link that carries less than the rate (32 bits a

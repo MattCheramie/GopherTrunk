@@ -494,8 +494,15 @@ func (c *Composer) runP25Phase2VoiceChain(ctx context.Context, serial string, sy
 			rx.Process(fe.Process(nil, iq))
 			// Once the receiver has measured the carrier (not while it is
 			// still waiting for the key-up, nor after giving up on one),
-			// publish how far off frequency it sits (issue #1438).
-			if _, measured, _ := rx.CarrierSeed(); measured {
+			// publish how far off frequency it sits (issue #1438). After
+			// the first framed burst, only while the framer's last packet
+			// carried a recognised ISCH: when the transmitter unkeys, the
+			// carrier loop runs on noise and its estimate walks (measured
+			// on the MMR carrier: up to 430 Hz in 4 s), and the call's
+			// last reading has to be the carrier's. A carrier that never
+			// frames keeps publishing, since its offset is then the first
+			// thing to look at.
+			if _, measured, _ := rx.CarrierSeed(); measured && (airFramer.OnGrid() || airBursts.Load() == 0) {
 				bt.noteCarrierOffset(rx.CarrierOffsetHz())
 			}
 		}
