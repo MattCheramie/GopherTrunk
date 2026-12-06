@@ -8,6 +8,16 @@ for tagged releases.
 ## [Unreleased]
 
 ### Added
+- **History: Previous / Next and auto-play next in the call window** (#1446,
+  patch by @mmiller7). Following an incident used to mean closing the call,
+  finding the next row and opening it. The call window now has **Previous**
+  and **Next**, which step through the calls of the current filter (the
+  table's search box included) in time order whatever the table's sort, with
+  the position shown as `n / total`. With **Auto-play next** ticked, Previous
+  and Next start the recording, and a recording that ends hands over to the
+  next call in time that has one. A plain row click still never starts audio.
+  The setting is remembered per browser. If the browser refuses to start a
+  recording on its own, the player says so instead of sitting silent.
 - **Per-call voice diagnostics** (#1438, requested by @mmiller7).
   `log.voice_diagnostics: true` writes one record per voice call at its end:
   the grant (frequency, channel id and number, timeslot, NAC, descramble
