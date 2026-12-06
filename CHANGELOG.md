@@ -137,6 +137,19 @@ for tagged releases.
   webhook either way, and emergency grants are always followed.
 
 ### Fixed
+- **P25 Phase 1 terminator link control (TDULC) decodes on real air**
+  (#376, #1438). The TDULC protects its link control with the (24,12,8)
+  extended Golay code of TIA-102.BAAA-B 4.7 Table 3. The decoder used
+  `framing.GolayDecode24_12`, a different (24,12) code (4094 of its 4096
+  codewords differ from Table 3, and its minimum distance is 4), so no real
+  TDULC could decode; the round-trip tests passed because the encoder
+  used the same wrong code. It now uses a Table 3 code in `phase1`.
+  Measured on the two captures attached to #1438, through the voice
+  chain's receiver: 0 of 864 TDULCs decoded before, 863 now, all 569 of
+  one capture with zero bit corrections. The 12 Golay codewords follow
+  one another with no interleave, as the file had assumed. The talker
+  alias and source ID the voice chain reads from the TDULC can now reach
+  it; no TDULC carrying either has been seen on air yet.
 - **P25 Phase 2 voice decodes on an SDR whose clock is a few ppm off**
   (#1438). On an uncalibrated Airspy Mini (+4.4 ppm, +3.4 kHz at 770 MHz)
   the control channel locked but no Phase 2 call decoded, while every call
