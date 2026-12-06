@@ -137,7 +137,7 @@ for tagged releases.
   webhook either way, and emergency grants are always followed.
 
 ### Fixed
-- **P25 Phase 2 framer finds and de-rotates a carrier a quarter turn off**
+- **P25 Phase 2 framer and Phase 1 CQPSK sync find a carrier a quarter turn off**
   (#1438, #915). A carrier error of a multiple of 1500 Hz (the symbol rate
   / 4) turns every differential symbol by whole quarter turns, which the
   fine carrier loop cannot see, so the framer searches its sync word under
@@ -148,8 +148,13 @@ for tagged releases.
   under the wrong rotation and every packet was de-rotated into garbage
   while the framer reported itself on grid. On the real MMR Phase 2 carrier
   with the coarse seed held off and the carrier moved ±1500 Hz: 0 of 33
-  bursts framed before, 33 of 33 now, with all 6 signalling bursts
-  CRC-valid.
+  bursts framed before, 33 of 33 now, with all 6 signaling bursts
+  CRC-valid. The P25 Phase 1 control channel's sync search on the CQPSK /
+  LSM path had the same table (there a quarter turn is 1200 Hz): on a
+  synthetic LSM control channel through the real receiver with its coarse
+  seed held off and the carrier ±1200 Hz off, 0 of 40 TSBKs decoded before,
+  40 of 40 now. The C4FM path's rotations (identity and the discriminator
+  polarity flip) are unchanged.
 - **P25 Phase 2 voice decodes on an SDR whose clock is a few ppm off**
   (#1438). On an uncalibrated Airspy Mini (+4.4 ppm, +3.4 kHz at 770 MHz)
   the control channel locked but no Phase 2 call decoded, while every call
