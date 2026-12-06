@@ -1010,6 +1010,11 @@ func buildChannel(sys trunking.System, ch ChannelConfig, outRateHz float64, bus 
 		// TrellisOff / ScramblerOff / zero seed and MAC decode fails.
 		// Parse and forward the same knobs the ccdecoder pipeline does.
 		p2Trellis, p2RS, p2Interleave, p2Scrambler, p2SoftDecision, p2Equalizer, p2DCBlock := parseP25Phase2FECModes(sys, log)
+		// rx is forward-declared so the control channel's CarrierOffsetHz
+		// provider can close over it, as the ccdecoder pipeline does; the
+		// control channel calls it from inside rx.Process (the lock line,
+		// site updates), after rx is assigned below (issues #815, #1438).
+		var rx *p25phase1rx.Receiver
 		cc := p25phase1.New(p25phase1.Options{
 			Bus:         bus,
 			Log:         log.With("system", sys.Name, "freq_hz", freqHz, "phase", 1),
@@ -1017,6 +1022,10 @@ func buildChannel(sys trunking.System, ch ChannelConfig, outRateHz float64, bus 
 			FrequencyHz: freqHz,
 			BandPlan:    bandPlan,
 			Rotations:   rotations,
+			// The tap is centred on the configured frequency and nothing
+			// corrects it ahead of the receiver, so the receiver's AFC is
+			// the whole offset from it.
+			CarrierOffsetHz: func() float64 { return rx.AFCOffsetHz() },
 			// Stamp the resolved demod mode onto every voice grant this CC
 			// publishes so the composer decodes the traffic channel on the
 			// same path — an LSM site's grants must run the LSM voice chain
@@ -1050,7 +1059,7 @@ func buildChannel(sys trunking.System, ch ChannelConfig, outRateHz float64, bus 
 			// Soft TSBK path, mirroring the ccdecoder pipeline (C4FM only).
 			p1RxOpts.BitLLRSink = cc.StashSoft
 		}
-		rx := p25phase1rx.New(p1RxOpts)
+		rx = p25phase1rx.New(p1RxOpts)
 		// Decode-drought watchdog, mirroring the ccdecoder p25Phase1Pipeline.
 		// The CC's Process handles the non-contiguous dibit index a receiver
 		// reset produces (its buffer resync path), so rx.Reset alone suffices.

@@ -2712,6 +2712,12 @@ func (d *Daemon) buildComposer(cfg config.Config, log *slog.Logger) error {
 			// Per-call voice diagnostic record (log.voice_diagnostics,
 			// issue #1438); a reload switches it (reload.go).
 			VoiceDiagnostics: cfg.Log.VoiceDiagnostics,
+			// The sdr.ppm each SDR was opened with, printed beside the
+			// carrier offset a voice chain measures (issue #1438).
+			SDRPPM: d.sdrPPM,
+			// And its driver, so the clock-error warning names a remedy
+			// that works on it (some drivers ignore sdr.ppm).
+			SDRDriver: d.sdrDriver,
 			VoiceIQDebug: composer.VoiceIQDebugConfig{
 				Enabled:  cfg.Baseband.VoiceIQDebug.Enabled,
 				Dir:      cfg.Baseband.VoiceIQDebug.Dir,
@@ -2725,6 +2731,35 @@ func (d *Daemon) buildComposer(cfg config.Config, log *slog.Logger) error {
 		d.composer = comp
 	}
 	return nil
+}
+
+// sdrPPM is the frequency correction (sdr.ppm) a pooled SDR was opened with,
+// for the voice chains' carrier-offset report (issue #1438). ok is false for
+// a serial the pool does not hold (a same-carrier tap's pseudo-serial, or no
+// pool at all). The value is what was configured, not what took effect: some
+// drivers (Airspy, AirspyHF, HackRF) do not apply a ppm correction at all.
+func (d *Daemon) sdrPPM(serial string) (int, bool) {
+	if d.pool == nil {
+		return 0, false
+	}
+	e := d.pool.FindBySerial(serial)
+	if e == nil {
+		return 0, false
+	}
+	return e.Hint.PPM, true
+}
+
+// sdrDriver is the driver name of a pooled SDR ("" for a serial the pool
+// does not hold), for the composer's clock-error warning (issue #1438).
+func (d *Daemon) sdrDriver(serial string) string {
+	if d.pool == nil {
+		return ""
+	}
+	e := d.pool.FindBySerial(serial)
+	if e == nil {
+		return ""
+	}
+	return e.Info.Driver
 }
 
 // buildPeripheralReceivers constructs the auxiliary (non-trunking) protocol

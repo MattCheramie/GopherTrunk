@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"math"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MattCheramie/GopherTrunk/internal/sdr"
@@ -25,6 +26,8 @@ import (
 //   - grant:   what the control channel asked for (frequency, timeslot, NAC, …)
 //   - tap:     what the IQ source delivered to the chain (chunks, samples,
 //     level, dropped chunks, the DDC geometry when the source is a tap)
+//   - sdr:     the physical SDR the IQ came from, its configured ppm, and
+//     how far off frequency the chain's receiver found the carrier
 //   - decode:  the chain's own end-of-call counters, under the same names its
 //     log line uses
 //   - outcome: why and when the call ended, and when voice was first and
@@ -68,6 +71,7 @@ type VoiceDiagRecord struct {
 
 	Grant   VoiceDiagGrant   `json:"grant"`
 	Tap     VoiceDiagTap     `json:"tap"`
+	SDR     VoiceDiagSDR     `json:"sdr"`
 	Decode  map[string]any   `json:"decode"`
 	Outcome VoiceDiagOutcome `json:"outcome"`
 
@@ -138,6 +142,26 @@ type VoiceDiagTap struct {
 	MaxGapMs     int64  `json:"max_gap_ms"`
 }
 
+// VoiceDiagSDR is the physical SDR a call's IQ came from and how far off
+// frequency the voice chain found the carrier (issue #1438). An SDR whose clock
+// is a few ppm off moves every channel it receives by the same ppm, and a
+// carrier loop removes it before anything is logged, so this is the one place
+// it shows.
+type VoiceDiagSDR struct {
+	// Serial is the physical SDR: the parent of a wideband voice tap, else
+	// the voice source itself.
+	Serial string `json:"serial"`
+	// PPMConfigured is the sdr.ppm configured for it; nil when unknown.
+	PPMConfigured *int `json:"ppm_configured"`
+	// CarrierOffsetHz is the received carrier's offset from the grant
+	// frequency as the chain's receiver measured it, positive above; nil
+	// when the chain measured none (it never found a carrier, or its
+	// receiver does not report one). CarrierOffsetPPM is the same in ppm
+	// of the grant frequency.
+	CarrierOffsetHz  *float64 `json:"carrier_offset_hz"`
+	CarrierOffsetPPM *float64 `json:"carrier_offset_ppm"`
+}
+
 // VoiceDiagOutcome is how the call ended.
 type VoiceDiagOutcome struct {
 	// Reason is the engine's end reason (normal, timeout, preempted, …).
@@ -181,11 +205,21 @@ type callDiag struct {
 	firstVoice, lastVoice time.Time
 	voiceFrames           uint64
 	endedBy               string
+
+	// The chain's latest carrier offset measurement (noteCarrierOffset),
+	// stored per chunk, so atomic rather than under mu.
+	carrierHzBits atomic.Uint64
+	haveCarrier   atomic.Bool
 }
 
 // newCallDiag starts the record for a call bound at start.
-func newCallDiag(cs trunking.CallStart, rateHz float64, noVoiceWindow time.Duration, start time.Time) *callDiag {
+func newCallDiag(cs trunking.CallStart, rateHz float64, noVoiceWindow time.Duration, start time.Time, carrier callCarrier) *callDiag {
 	g := cs.Grant
+	var ppm *int
+	if carrier.havePPM {
+		v := carrier.ppm
+		ppm = &v
+	}
 	return &callDiag{
 		started: start,
 		rec: VoiceDiagRecord{
@@ -214,6 +248,10 @@ func newCallDiag(cs trunking.CallStart, rateHz float64, noVoiceWindow time.Durat
 			Tap: VoiceDiagTap{
 				Serial: cs.DeviceSerial,
 				RateHz: rateHz,
+			},
+			SDR: VoiceDiagSDR{
+				Serial:        carrier.sdrSerial,
+				PPMConfigured: ppm,
 			},
 			Outcome: VoiceDiagOutcome{
 				NoVoiceWindowMs: noVoiceWindow.Milliseconds(),
@@ -262,6 +300,15 @@ func (d *callDiag) observeIQ(iq []complex64, now time.Time) {
 		d.peakSq = peak
 	}
 	d.mu.Unlock()
+}
+
+// setCarrierOffset records the chain's latest carrier offset measurement.
+func (d *callDiag) setCarrierOffset(hz float64) {
+	if d == nil {
+		return
+	}
+	d.carrierHzBits.Store(math.Float64bits(hz))
+	d.haveCarrier.Store(true)
 }
 
 // noteVoice records a decoded voice frame of this call.
@@ -393,6 +440,14 @@ func (d *callDiag) finish(ce trunking.CallEnd, lost func() uint64, now time.Time
 		t.DroppedChunks = &n
 	}
 
+	if d.haveCarrier.Load() {
+		hz := math.Round(math.Float64frombits(d.carrierHzBits.Load()))
+		r.SDR.CarrierOffsetHz = &hz
+		if ppm, ok := carrierPPM(hz, r.Grant.FrequencyHz); ok {
+			r.SDR.CarrierOffsetPPM = &ppm
+		}
+	}
+
 	o := &r.Outcome
 	o.Reason = ce.Reason.String()
 	o.EndedBy = d.endedBy
@@ -472,6 +527,18 @@ func (r VoiceDiagRecord) logAttrs() []any {
 		"first_chunk_ms", opt(r.Tap.FirstChunkMs),
 		"last_chunk_ms", opt(r.Tap.LastChunkMs),
 		"max_gap_ms", r.Tap.MaxGapMs)
+	optI := func(p *int) any {
+		if p == nil {
+			return "unknown"
+		}
+		return *p
+	}
+	sdrAttrs := []any{
+		"serial", r.SDR.Serial,
+		"ppm_configured", optI(r.SDR.PPMConfigured),
+		"carrier_offset_hz", optF(r.SDR.CarrierOffsetHz),
+		"carrier_offset_ppm", optF(r.SDR.CarrierOffsetPPM),
+	}
 	outcome := []any{
 		"reason", r.Outcome.Reason,
 		"ended_by", r.Outcome.EndedBy,
@@ -490,6 +557,7 @@ func (r VoiceDiagRecord) logAttrs() []any {
 		"serial", r.Serial,
 		slog.Group("grant", grant...),
 		slog.Group("tap", tap...),
+		slog.Group("sdr", sdrAttrs...),
 		slog.Group("decode", r.decodeAttrs...),
 		slog.Group("outcome", outcome...),
 	}
@@ -571,11 +639,11 @@ func (c *Composer) VoiceDiagnostic(callID uint64) (VoiceDiagRecord, bool) {
 
 // startCallDiag opens the record for a call, when diagnostics are on, and
 // registers it for the call's boundary tracker to find.
-func (c *Composer) startCallDiag(cs trunking.CallStart, src IQSource, rateHz float64, shared bool) *callDiag {
+func (c *Composer) startCallDiag(cs trunking.CallStart, src IQSource, rateHz float64, shared bool, carrier callCarrier) *callDiag {
 	if !c.voiceDiagOn.Load() {
 		return nil
 	}
-	d := newCallDiag(cs, rateHz, c.hangtime*noVoiceStartupFactor, time.Now())
+	d := newCallDiag(cs, rateHz, c.hangtime*noVoiceStartupFactor, time.Now(), carrier)
 	var geom *sdr.TapGeometry
 	if ts, ok := src.(tapGeometrySource); ok {
 		g := ts.TapGeometry()
@@ -616,8 +684,10 @@ func (c *Composer) finishCallDiag(d *callDiag, ce trunking.CallEnd, lost func() 
 	}
 	c.mu.Unlock()
 	rec := d.finish(ce, lost, time.Now())
-	c.voiceDiags.add(rec)
+	// The line first, then the record: whoever sees the record through the
+	// API (or a test waiting on it) can rely on the line being written.
 	c.log.Info("composer: voice call diagnostics", rec.logAttrs()...)
+	c.voiceDiags.add(rec)
 }
 
 // tapGeometrySource is the optional capability of a voice IQ source that is a

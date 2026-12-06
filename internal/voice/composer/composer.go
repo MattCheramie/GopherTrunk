@@ -317,6 +317,14 @@ type Options struct {
 	// decode counters and how the call ended, also kept for
 	// GET /api/v1/diag/voice. SetVoiceDiagnostics changes it at run time.
 	VoiceDiagnostics bool
+	// SDRPPM returns the frequency correction (sdr.ppm) configured for a
+	// physical SDR, by serial, so a call's carrier offset can be read
+	// against it (issue #1438). Nil, or ok false, leaves it out.
+	SDRPPM func(serial string) (ppm int, ok bool)
+	// SDRDriver returns the driver name of an SDR by serial ("" when
+	// unknown), so the clock-error warning names a remedy that works on
+	// it: some drivers ignore sdr.ppm (issue #1438).
+	SDRDriver func(serial string) string
 }
 
 // DeEmphasisConfig holds runtime knobs for the post-FM-demod
@@ -410,6 +418,11 @@ type Composer struct {
 	voiceDiagOn atomic.Bool
 	voiceDiags  voiceDiagStore
 	diags       map[string]*callDiag
+	sdrPPM      func(serial string) (int, bool)
+	// sdrDriver names an SDR's driver for the clock-error warning, and
+	// clock keeps each SDR's recent carrier measurements (clock_error.go).
+	sdrDriver func(serial string) string
+	clock     clockWatch
 	// squelch is the optional conventional-scanner squelch feed for the
 	// FM chain (issue #1090). Guarded by mu: the daemon sets it after
 	// construction (SetSquelchState) and each chain reads it once at
@@ -461,6 +474,12 @@ type chain struct {
 	// diag is the call's voice diagnostic record (nil when off, issue
 	// #1438), finished by handleEnd once the chain has drained.
 	diag *callDiag
+	// carrier is what the call's boundary tracker needs to put a measured
+	// carrier offset in context: the grant frequency and the physical SDR.
+	// reading is where the tracker leaves the chain's latest measurement,
+	// read by handleEnd for the SDR clock-error warning.
+	carrier callCarrier
+	reading *carrierReading
 }
 
 // New validates options and constructs a Composer. The bus subscription
@@ -549,6 +568,8 @@ func New(opts Options) (*Composer, error) {
 		chains:        make(map[string]*chain),
 		tetraDemuxes:  make(map[string]*tetraSlotDemux),
 		diags:         make(map[string]*callDiag),
+		sdrPPM:        opts.SDRPPM,
+		sdrDriver:     opts.SDRDriver,
 		runDone:       make(chan struct{}),
 	}
 	c.voiceDiagOn.Store(opts.VoiceDiagnostics)
@@ -805,9 +826,10 @@ func (c *Composer) handleStart(parent context.Context, cs trunking.CallStart) {
 	if c.voiceIQDebug.Enabled {
 		iqCh, iqDebug = c.teeVoiceIQ(chainCtx, iqCh, cs, rateHzF)
 	}
-	ch := &chain{cancel: cancel, done: make(chan struct{}), iqDebug: iqDebug, lost: lost}
+	ch := &chain{cancel: cancel, done: make(chan struct{}), iqDebug: iqDebug, lost: lost,
+		carrier: c.callCarrierFor(cs, src), reading: &carrierReading{}}
 	// Opened before the chain starts so its boundary tracker finds it.
-	ch.diag = c.startCallDiag(cs, src, rateHzF, false)
+	ch.diag = c.startCallDiag(cs, src, rateHzF, false, ch.carrier)
 	if lt, ok := c.sink.(iqLossTrackerSink); ok && lost != nil {
 		lt.TrackIQLoss(cs.DeviceSerial, cs.Grant.CallID, lost)
 	}
@@ -890,6 +912,12 @@ func (c *Composer) handleEnd(ce trunking.CallEnd) {
 				}
 			}
 		}
+		// The chain has drained, so its last carrier measurement is final:
+		// one more call for the SDR's clock-error verdict. A scan-list
+		// call has no voice-pool call id and may be one handheld.
+		if hz, ok := ch.reading.load(); ok {
+			c.noteCallClock(ch.carrier, hz, ce.Grant.CallID != 0)
+		}
 		c.finishCallDiag(ch.diag, ce, ch.lost)
 	}
 	// Tell the recorder the drain is complete so it can finalize the recording.
@@ -942,10 +970,10 @@ func (c *Composer) followTETRASameCarrier(parent context.Context, src IQSource, 
 		return
 	}
 	chainCtx, cancel := context.WithCancel(parent)
-	ch := &chain{cancel: cancel, done: make(chan struct{})}
+	ch := &chain{cancel: cancel, done: make(chan struct{}), carrier: c.callCarrierFor(cs, src), reading: &carrierReading{}}
 	// The call's IQ is the carrier's shared stream: its record meters that
 	// stream for as long as the call lasts.
-	ch.diag = c.startCallDiag(cs, src, sourceRateHz(src, c.iqHz), true)
+	ch.diag = c.startCallDiag(cs, src, sourceRateHz(src, c.iqHz), true, ch.carrier)
 	// The call has no stream of its own, so its IQ loss is the shared demux
 	// stream's loss since the call began (issue #1363).
 	if demuxLost := d.lost; demuxLost != nil {

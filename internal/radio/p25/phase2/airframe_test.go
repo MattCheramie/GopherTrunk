@@ -284,3 +284,52 @@ func TestAirVoiceNeedsTheRightSeed(t *testing.T) {
 		t.Fatal("wrong seed recovered the frame")
 	}
 }
+
+// OnGrid follows the carrier, where Locked rides out a fade: on a clean
+// stream every packet's ISCH is recognised; once the stream turns to noise
+// the next packet cut drops OnGrid, while the flywheel keeps Locked (and
+// keeps cutting packets) for two superframes more. The voice chain reads
+// its carrier offset only while OnGrid, so that the call's last reading is
+// not one the carrier loop made on noise (issue #1438).
+func TestAirFramerOnGridFollowsTheCarrier(t *testing.T) {
+	masks := NewAirMasks(framing.PN44SeedFromIdentity(0xBEE00, 0x164, 0x164))
+	frames := func(burst int) [][]byte {
+		return [][]byte{testFrame(burst, 0), testFrame(burst, 1), testFrame(burst, 2), testFrame(burst, 3)}
+	}
+	stream := buildAirStream(t, masks, 3, 1, frames)
+	f := NewAirFramer()
+	if f.OnGrid() {
+		t.Fatal("on grid before any dibit")
+	}
+	for i := 0; i < len(stream); i += AirPacketDibits {
+		f.Process(stream[i:i+AirPacketDibits], i)
+		// The grid is found at the first S-ISCH, in the third packet.
+		if i >= 3*AirPacketDibits && !f.OnGrid() {
+			t.Fatalf("off grid at packet %d of a clean stream", i/AirPacketDibits)
+		}
+	}
+	r := rand.New(rand.NewSource(1438))
+	noise := make([]uint8, 6*AirSlotsPerSuperframe*AirPacketDibits)
+	for i := range noise {
+		noise[i] = uint8(r.Intn(4))
+	}
+	base := len(stream)
+	onGrid, lockedFor := 0, 0
+	for i := 0; i < len(noise); i += AirPacketDibits {
+		f.Process(noise[i:i+AirPacketDibits], base+i)
+		if f.OnGrid() {
+			onGrid++
+		}
+		if f.Locked() {
+			lockedFor = i/AirPacketDibits + 1
+		}
+	}
+	// 40 random bits within the ISCH decoders' reach of a codeword are
+	// rare: none of these 72 packets is.
+	if onGrid != 0 {
+		t.Errorf("on grid for %d of %d noise packets", onGrid, len(noise)/AirPacketDibits)
+	}
+	if lockedFor < 2*AirSlotsPerSuperframe-2 {
+		t.Errorf("the lock was dropped %d packets into the noise; the flywheel holds two superframes", lockedFor)
+	}
+}
