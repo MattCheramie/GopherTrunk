@@ -188,6 +188,28 @@ func (v *VirtualTuner) SampleRateExactHz() float64 {
 	return v.actualOutHz
 }
 
+// TapGeometry reports where the tap sits for the frequency SetCenterFreq last
+// stored: the wideband SDR it reads, the target, the offset the DDC mixes by,
+// and the rates in and out of it. The composer's per-call voice diagnostic
+// record carries it (issue #1438). Before SetCenterFreq the target and offset
+// read 0.
+func (v *VirtualTuner) TapGeometry() sdr.TapGeometry {
+	v.tunerMu.Lock()
+	target, outHz := v.targetHz, v.actualOutHz
+	v.tunerMu.Unlock()
+	g := sdr.TapGeometry{
+		PhysicalSerial:   v.broker.Info().Serial,
+		PhysicalCenterHz: v.widebandHz,
+		TargetHz:         target,
+		InRateHz:         float64(v.inRateHz),
+		OutRateHz:        outHz,
+	}
+	if target != 0 {
+		g.OffsetHz = float64(target) - float64(v.widebandHz)
+	}
+	return g
+}
+
 // ddcBankFor builds the span-aware single-tap DDC arguments for a target
 // offset. SetCenterFreq (to report the exact rate) and StreamIQ (to build the
 // live stream) both call this so the reported rate is exactly the rate the

@@ -18,6 +18,7 @@ import (
 	"io"
 	"math"
 	"math/cmplx"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -175,6 +176,16 @@ type Source interface {
 	Capture(ctx context.Context, n int) ([]complex64, error)
 }
 
+// SameGainTuner is a Source whose Tune also lets the tuner choose a new gain
+// (an AGC handed back for every hop). TuneSameGain retunes and leaves the
+// gain where the hop's Tune put it, so a second look at the hop
+// (Integration.CheckDC) is measured at the level of the first. A Source
+// without it is retuned with Tune; the second look then takes its level
+// from the bins the two measurements share.
+type SameGainTuner interface {
+	TuneSameGain(centerHz uint32) error
+}
+
 // Row is one hop's averaged power, in rtl_power's CSV fields.
 type Row struct {
 	Time    time.Time
@@ -223,6 +234,32 @@ func (f DCFinding) String() string {
 	return "clean"
 }
 
+// DCSecond is what a second look at a hop's centre bins, taken with the
+// tuner moved (Integration.CheckDC), found there.
+type DCSecond int
+
+const (
+	// DCSecondNone: no second look was taken (not asked for, nothing at the
+	// centre to look at again, or the FFT is too small to have room).
+	DCSecondNone DCSecond = iota
+	// DCSecondOnAir: the centre bin stands over the bins beside it at the
+	// same frequency in the second look too. What is there is on the air.
+	DCSecondOnAir
+	// DCSecondTuner: nothing stands there in the second look. What the
+	// first one showed at its centre moved with the tuner: it made it.
+	DCSecondTuner
+)
+
+func (s DCSecond) String() string {
+	switch s {
+	case DCSecondOnAir:
+		return "on the air"
+	case DCSecondTuner:
+		return "the tuner's"
+	}
+	return "not looked at again"
+}
+
 // DCLine is the tuner's DC line as one hop saw it. See accumulator.
 type DCLine struct {
 	// Measured is false when the hop could not look (the line was kept, the
@@ -252,6 +289,16 @@ type DCLine struct {
 	// Filled is set when the three centre bins were filled in from the
 	// bins two either side (Finding is DCLineLeft and FillDC was asked).
 	Filled bool
+	// Second is what a second look found (Integration.CheckDC). When it is
+	// not DCSecondNone, the row's three centre bins are the second look's
+	// (see Integration.CheckDC for the one case they are not), SecondShiftHz is how far the tuner was moved for it (positive: up),
+	// SecondOverDB how far the centre bin stood over the bins around it
+	// there (the median of those three to ten bins either side) and
+	// SecondSamples what it integrated.
+	Second        DCSecond
+	SecondShiftHz float64
+	SecondOverDB  float64
+	SecondSamples int
 }
 
 // captureBlock bounds how many samples one Capture call asks for, so a long
@@ -283,6 +330,35 @@ type Integration struct {
 	// centre, which looks the same; without it such a line is only
 	// reported.
 	FillDC bool
+	// CheckDC settles what the first measurement cannot: whether something
+	// at a hop's centre is on the air or the tuner's own. Wherever a hop
+	// found something at its centre (left there after the removal, or
+	// standing still and removed with the line, which an unmodulated
+	// carrier exactly on the centre is too), the hop is measured a second
+	// time with the tuner moved a quarter of a hop. A signal on the air
+	// stays at its frequency; the tuner's line moves with the tuner.
+	// Row.DC says which it was, and the row's three centre bins are then
+	// the second look's, where they are ordinary bins away from the
+	// centre (unless the first look left them clean and the second found
+	// nothing on the air: the line removed was the tuner's, and the first
+	// look's longer measurement stands).
+	// The second look integrates a quarter of Samples (and of Budget) and
+	// costs one more retune. It needs a hop of secondLookMinBins bins or
+	// more; below that FillDC applies as without it. KeepDC switches it
+	// off with the removal.
+	CheckDC bool
+}
+
+// CanCheckDC reports whether p's hops are wide enough for
+// Integration.CheckDC's second look.
+func (p Plan) CanCheckDC() bool {
+	return p.HopBins >= secondLookMinBins
+}
+
+// SecondLookShiftHz is how far Integration.CheckDC moves the tuner for a
+// hop's second look.
+func (p Plan) SecondLookShiftHz() float64 {
+	return float64(p.HopBins/4) * p.BinHz
 }
 
 // Sweep runs one pass of p over src, integrating each hop as in says. stamp
@@ -290,7 +366,14 @@ type Integration struct {
 func Sweep(ctx context.Context, src Source, p Plan, in Integration, stamp time.Time) ([]Row, error) {
 	acc := newAccumulator(p.FFTSize)
 	acc.keepDC = in.KeepDC
-	acc.fill = in.FillDC
+	// A second look, where there is room for one, answers what fill guesses.
+	check := in.CheckDC && !in.KeepDC && p.CanCheckDC()
+	acc.fill = in.FillDC && !check
+	var second *accumulator
+	if check {
+		second = newAccumulator(p.FFTSize)
+		second.keepDC = true // its own centre is not looked at
+	}
 	frames := (in.Samples + p.FFTSize - 1) / p.FFTSize
 	if frames < 1 {
 		frames = 1
@@ -299,30 +382,36 @@ func Sweep(ctx context.Context, src Source, p Plan, in Integration, stamp time.T
 	if now == nil {
 		now = time.Now
 	}
-	perBlock := max(1, captureBlock/p.FFTSize)
+	// integrate fills a from src until it holds want frames or budget ends.
+	integrate := func(a *accumulator, want int, budget time.Duration) error {
+		perBlock := max(1, captureBlock/p.FFTSize)
+		var deadline time.Time
+		if budget > 0 {
+			deadline = now().Add(budget)
+		}
+		for a.frames < want {
+			iq, err := src.Capture(ctx, min(perBlock, want-a.frames)*p.FFTSize)
+			if err != nil {
+				return err
+			}
+			if len(iq) < p.FFTSize {
+				return io.ErrUnexpectedEOF
+			}
+			a.add(iq)
+			if !deadline.IsZero() && !now().Before(deadline) {
+				break
+			}
+		}
+		return nil
+	}
 	rows := make([]Row, 0, len(p.Hops))
 	for _, h := range p.Hops {
 		if err := src.Tune(h.CenterHz); err != nil {
 			return rows, fmt.Errorf("tune %d Hz: %w", h.CenterHz, err)
 		}
 		acc.reset()
-		var deadline time.Time
-		if in.Budget > 0 {
-			deadline = now().Add(in.Budget)
-		}
-		for acc.frames < frames {
-			want := min(perBlock, frames-acc.frames) * p.FFTSize
-			iq, err := src.Capture(ctx, want)
-			if err != nil {
-				return rows, err
-			}
-			if len(iq) < p.FFTSize {
-				return rows, io.ErrUnexpectedEOF
-			}
-			acc.add(iq)
-			if !deadline.IsZero() && !now().Before(deadline) {
-				break
-			}
+		if err := integrate(acc, frames, in.Budget); err != nil {
+			return rows, err
 		}
 		row := Row{
 			Time:    stamp,
@@ -336,6 +425,44 @@ func Sweep(ctx context.Context, src Source, p Plan, in Integration, stamp time.T
 		// hop may end before them.
 		if p.FirstBin+h.Bins > p.FFTSize/2+1 {
 			row.DC = acc.line
+			if check && acc.wantsSecondLook() {
+				// Up a quarter of a hop, or down when that is past the
+				// top of what a tuning can name.
+				off := p.HopBins / 4
+				to := float64(h.CenterHz) + float64(off)*p.BinHz
+				if to > math.MaxUint32 {
+					off = -off
+					to = float64(h.CenterHz) + float64(off)*p.BinHz
+				}
+				var err error
+				if sg, ok := src.(SameGainTuner); ok {
+					err = sg.TuneSameGain(uint32(math.Round(to)))
+				} else {
+					err = src.Tune(uint32(math.Round(to)))
+				}
+				if err != nil {
+					return rows, fmt.Errorf("tune %.0f Hz for a second look: %w", to, err)
+				}
+				second.reset()
+				want := min(frames, max(frames/secondLookShare, secondLookMinFrames))
+				if err := integrate(second, want, in.Budget/secondLookShare); err != nil {
+					return rows, err
+				}
+				trio, look := acc.secondLook(second, off)
+				look.SecondShiftHz = float64(off) * p.BinHz
+				keep := row.DC
+				keep.Second, keep.SecondShiftHz = look.Second, look.SecondShiftHz
+				keep.SecondOverDB, keep.SecondSamples = look.SecondOverDB, second.frames*p.FFTSize
+				row.DC = keep
+				// Where the first look left its centre clean and the
+				// second finds nothing on the air, the line taken out
+				// was the tuner's and the longer measurement stands.
+				if keep.Finding != DCClean || keep.Second == DCSecondOnAir {
+					for k, v := range trio {
+						row.DB[p.FFTSize/2-1+k-p.FirstBin] = float32(10 * math.Log10(math.Max(v, 1e-30)))
+					}
+				}
+			}
 		}
 		rows = append(rows, row)
 	}
@@ -438,8 +565,11 @@ type accumulator struct {
 	lagSq  float64
 	lagN   int
 
-	// line is the last dB call's report on the hop's DC line.
-	line DCLine
+	// line is the last dB call's report on the hop's DC line. stoodOver is
+	// set with it: what stood still and was removed would have shown over
+	// the bins beside the centre (see wantsSecondLook).
+	line      DCLine
+	stoodOver bool
 }
 
 // dcBlock is how many FFT frames the DC line is taken to stand still for.
@@ -510,7 +640,7 @@ func (a *accumulator) reset() {
 	a.dcSum, a.dcPow, a.dcN = [3]complex128{}, [3]float64{}, 0
 	a.dcOut, a.dcFrames = [3]float64{}, 0
 	a.lagSum, a.lagSq, a.lagN = 0, 0, 0
-	a.line = DCLine{}
+	a.line, a.stoodOver = DCLine{}, false
 }
 
 // closeDCBlock folds the current block of the centre bins into dcOut,
@@ -630,6 +760,7 @@ func (a *accumulator) settleCentre(centre [3]float64) ([3]float64, DCLine) {
 	}
 	line.LeftDB = 10 * math.Log10(math.Max(centre[1], 1e-30)/beside)
 	scatter := 1 / math.Sqrt(float64(a.dcFrames))
+	a.stoodOver = a.sum[half]/frames-centre[1] > beside*math.Max(dcLeftMin, dcLeftSigmas*scatter)
 	left := centre[1] - beside
 	if left <= beside*math.Max(dcLeftMin, dcLeftSigmas*scatter) {
 		return centre, line
@@ -670,12 +801,116 @@ func (a *accumulator) turns() bool {
 	return math.Abs(im) > dcTurnSigmas*sigma && math.Abs(cmplx.Phase(a.lagSum)) > dcTurnMinRad
 }
 
+// The second look (Integration.CheckDC).
+//
+// Three bins cannot say whether what sits on a hop's centre is on the air:
+// a narrowband signal there and a tuner's offset that moved look the same
+// (see "When the line does not stand still"), and an unmodulated carrier
+// exactly on the centre stands still like the line and goes with it. What
+// tells them apart is not in the hop at all. The #1230 reporter checked
+// the hops `power` had called "a signal" by ear on another receiver and
+// heard no station on three of them. His own two sweeps, two minutes
+// apart at 4.8 and 2.4 MS/s, settled it: their hop centres differ, and at
+// each doubted frequency the hop that had it away from its centre showed
+// the same thing (96.1 MHz: 7.9 and 8.0 dB over the bins around it; 101.5:
+// 4.5 and 5.0; 103.3: 1.7 and 2.1). They were weak stations. The same
+// comparison also showed that the one hop reported as "a line like the
+// tuner's is left" (103.3 MHz) held a signal, which FillDC would have
+// filled in.
+//
+// So the sweep makes that comparison itself. The tuner is moved a quarter
+// of a hop and the hop's centre is measured again, where it is an ordinary
+// frequency secondLookShift bins from the new centre. A signal on the air
+// is still there; anything the tuner made went with the tuner.
+//
+// The second look's level is set against the first by the bins they share
+// around the old centre (secondLookRef of them either side, clear of the
+// line and of what a jumping offset spreads): bin for bin the two measured
+// the same frequencies, so the median of their ratios is the difference in
+// gain and in the tuner's response between the two positions, whatever is
+// on the air there. An AGC that picked another gain for the second tuning
+// is taken out the same way.
+const (
+	// secondLookMinBins is the narrowest hop with room for a second look:
+	// a quarter of it must clear the reference bins and the new centre's
+	// own line by a few bins.
+	secondLookMinBins = 64
+	// secondLookRefFrom / secondLookRefTo: the bins either side of the old
+	// centre, counted from it, that set the second look's level.
+	secondLookRefFrom = 3
+	secondLookRefTo   = 10
+	// secondLookShare: the second look integrates 1/secondLookShare of the
+	// hop's frames (three bins need less averaging than a row is worth),
+	// but at least secondLookMinFrames.
+	secondLookShare     = 4
+	secondLookMinFrames = 2 * dcBlock
+)
+
+// wantsSecondLook reports whether the hop's centre held something a second
+// look can settle: anything left there after the removal, or something
+// standing still that was removed and would have shown (the tuner's line,
+// and with it an unmodulated carrier exactly on the centre). It reads the
+// last dB call's findings.
+func (a *accumulator) wantsSecondLook() bool {
+	return a.line.Measured && (a.line.Finding != DCClean || a.stoodOver)
+}
+
+// secondLook returns the hop's three centre bins as b measured them, with
+// the tuner off bins higher, at a's level, and what b found there (Second
+// and SecondOverDB of the result).
+//
+// "Found there" is the centre bin against the bins secondLookRefFrom to
+// secondLookRefTo either side of it, not against the pair two bins away
+// that the first look uses: there is no line to step around here, and a
+// station is wider than that pair. The weak FM stations of #1230 fall off
+// over three or four 9.4 kHz bins, so 103.3 MHz stood 1.0 dB over the bins
+// two away and 1.5 dB over those around it.
+func (a *accumulator) secondLook(b *accumulator, off int) ([3]float64, DCLine) {
+	half := a.n / 2
+	at := half - off // the old centre in b
+	fa, fb := float64(max(a.frames, 1)), float64(max(b.frames, 1))
+	var ratios, around []float64
+	for k := secondLookRefFrom; k <= secondLookRefTo; k++ {
+		for _, d := range [2]int{-k, k} {
+			pa, pb := a.sum[half+d]/fa, b.sum[at+d]/fb
+			around = append(around, pb)
+			if pa > 0 && pb > 0 {
+				ratios = append(ratios, pa/pb)
+			}
+		}
+	}
+	level := 1.0
+	if len(ratios) > 0 {
+		level = median(ratios)
+	}
+	var trio [3]float64
+	for k := range trio {
+		trio[k] = level * b.sum[at-1+k] / fb
+	}
+	floor := level * median(around)
+	look := DCLine{Second: DCSecondTuner, SecondOverDB: math.Inf(-1)}
+	if floor > 0 {
+		look.SecondOverDB = 10 * math.Log10(math.Max(trio[1], 1e-30)/floor)
+		// One bin of fb frames scatters by 1/√fb of itself.
+		if trio[1]-floor > floor*math.Max(dcLeftMin, dcLeftSigmas/math.Sqrt(fb)) {
+			look.Second = DCSecondOnAir
+		}
+	}
+	return trio, look
+}
+
+// median returns the median of v, which it sorts.
+func median(v []float64) float64 {
+	sort.Float64s(v)
+	return (v[(len(v)-1)/2] + v[len(v)/2]) / 2
+}
+
 // dB returns the averaged power of FFT-shifted bins [first, first+n) in dBFS.
 func (a *accumulator) dB(first, n int) []float32 {
 	out := make([]float32, n)
 	var centre [3]float64
 	haveCentre := false
-	a.line = DCLine{}
+	a.line, a.stoodOver = DCLine{}, false
 	if !a.keepDC {
 		if centre, haveCentre = a.centrePower(); haveCentre {
 			centre, a.line = a.settleCentre(centre)

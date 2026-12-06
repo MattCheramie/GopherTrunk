@@ -36,6 +36,7 @@ export interface LogConfig {
   PowerLog: PowerLogConfig;
   EventLog: EventLogConfig;
   File: LogFileConfig;
+  VoiceDiagnostics?: boolean;
 }
 
 export interface DiagnosticsConfig {

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
 import { writes } from "../api/write";
@@ -25,6 +25,8 @@ const HISTORY_POLL_MS = 30_000;
 // HISTORY_REFRESH_DELAY_MS is how long after a call.end the refetch waits, so
 // the recorder's call.complete (has_recording) has landed on the row first.
 const HISTORY_REFRESH_DELAY_MS = 1_500;
+// Auto-play-next is remembered per browser, like the recording speed.
+const AUTOPLAY_NEXT_KEY = "gt.history.autoplayNext";
 
 type HistoryFilter = {
   limit?: number;
@@ -146,6 +148,27 @@ export function History() {
   });
 
   const [selected, setSelected] = useState<CallRow | null>(null);
+  // The table's current filtered + sorted rows, so previous/next follows the
+  // same view the operator is looking at (including the table search box).
+  const [navRows, setNavRows] = useState<CallRow[]>([]);
+  const [autoPlayNext, setAutoPlayNext] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(AUTOPLAY_NEXT_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+  // Set only for a call reached by previous/next while auto-play is on, so a
+  // plain row click never starts audio by surprise.
+  const [autoPlayId, setAutoPlayId] = useState<number | null>(null);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(AUTOPLAY_NEXT_KEY, autoPlayNext ? "1" : "0");
+    } catch {
+      // private mode: the toggle stays per-mount
+    }
+  }, [autoPlayNext]);
 
   // A refetch with the SAME filter (live refresh / poll) is silent: the
   // rows stay on screen and the header's "loading…" doesn't flash every
@@ -398,6 +421,61 @@ export function History() {
     [],
   );
 
+  const searchAccessor = useCallback(
+    (r: CallRow) =>
+      [r.group_id, r.talkgroup_alpha, r.system, ...callRadios(r)]
+        .filter(Boolean)
+        .join(" "),
+    [],
+  );
+
+  // Previous/next follow call TIME, not the table's display order: Next is
+  // the immediate future call and Previous the immediate past call, no matter
+  // whether the table is sorted ascending or descending. The table's filtered
+  // set is still the source, so the table search box narrows the run.
+  const chronoRows = useMemo(() => {
+    const list = navRows.length > 0 ? navRows : rows;
+    return [...list].sort((a, b) => {
+      const ta = Date.parse(a.started_at);
+      const tb = Date.parse(b.started_at);
+      if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return ta - tb;
+      return a.id - b.id;
+    });
+  }, [navRows, rows]);
+  const selectedIndex = selected
+    ? chronoRows.findIndex((r) => r.id === selected.id)
+    : -1;
+  const prevRow = selectedIndex > 0 ? chronoRows[selectedIndex - 1] : null;
+  const nextRow =
+    selectedIndex >= 0 && selectedIndex < chronoRows.length - 1
+      ? chronoRows[selectedIndex + 1]
+      : null;
+
+  function selectCall(row: CallRow, autoplay: boolean) {
+    setSelected(row);
+    setAutoPlayId(autoplay ? row.id : null);
+  }
+
+  function goPrev() {
+    if (prevRow) selectCall(prevRow, autoPlayNext);
+  }
+
+  function goNext() {
+    if (nextRow) selectCall(nextRow, autoPlayNext);
+  }
+
+  // Auto-play-next skips calls without a recording: there is nothing to play
+  // on those, so stopping there would end the run.
+  function goNextPlayable() {
+    if (selectedIndex < 0) return;
+    for (let i = selectedIndex + 1; i < chronoRows.length; i++) {
+      if (chronoRows[i].has_recording) {
+        selectCall(chronoRows[i], true);
+        return;
+      }
+    }
+  }
+
   return (
     <div className="space-y-3">
       <PageHeader
@@ -551,13 +629,13 @@ export function History() {
         loading={loading}
         pageSize={50}
         searchable
-        searchAccessor={(r) =>
-          [r.group_id, r.talkgroup_alpha, r.system, ...callRadios(r)]
-            .filter(Boolean)
-            .join(" ")
-        }
+        searchAccessor={searchAccessor}
         searchPlaceholder="Search loaded calls…"
-        onRowClick={(r) => setSelected(r)}
+        onSortedRowsChange={setNavRows}
+        onRowClick={(r) => {
+          setSelected(r);
+          setAutoPlayId(null);
+        }}
         emptyMessage="No calls in the daemon's call log for this filter."
       />
 
@@ -565,8 +643,47 @@ export function History() {
         <DetailModal
           title={selected.talkgroup_alpha || `TG ${selected.group_id}`}
           subtitle={`${selected.system} · ${selected.protocol}`}
-          onClose={() => setSelected(null)}
+          onClose={() => {
+            setSelected(null);
+            setAutoPlayId(null);
+          }}
         >
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              className="btn-ghost !min-h-0 !py-1 text-xs"
+              onClick={goPrev}
+              disabled={!prevRow}
+              title="Previous call in the current filter"
+            >
+              ← Previous
+            </button>
+            <button
+              type="button"
+              className="btn-ghost !min-h-0 !py-1 text-xs"
+              onClick={goNext}
+              disabled={!nextRow}
+              title="Next call in the current filter"
+            >
+              Next →
+            </button>
+            <span
+              className="text-xs text-muted"
+              title="Chronological position in the current filter"
+            >
+              {selectedIndex >= 0
+                ? `${selectedIndex + 1} / ${chronoRows.length}`
+                : `${chronoRows.length} call${chronoRows.length === 1 ? "" : "s"}`}
+            </span>
+            <label className="ml-auto flex items-center gap-1 text-xs text-muted">
+              <input
+                type="checkbox"
+                checked={autoPlayNext}
+                onChange={(e) => setAutoPlayNext(e.target.checked)}
+              />
+              Auto-play next
+            </label>
+          </div>
           <div className="grid grid-cols-2 gap-3">
             <DetailField label="Row ID" mono value={selected.id} />
             <DetailField label="TGID" mono value={selected.group_id} />
@@ -666,7 +783,12 @@ export function History() {
               <p className="text-xs uppercase tracking-wider text-muted mb-1">
                 Recording
               </p>
-              <RecordingPlayer cfg={cfg} callId={selected.id} />
+              <RecordingPlayer
+                cfg={cfg}
+                callId={selected.id}
+                autoPlay={autoPlayId === selected.id}
+                onEnded={autoPlayNext ? goNextPlayable : undefined}
+              />
             </div>
           )}
         </DetailModal>

@@ -79,6 +79,7 @@ var fieldMetas = map[string]FieldMeta{
 	"PowerLogConfig.Path":        {Help: "File the power log is written to. Empty disables it."},
 	"PowerLogConfig.MaxSizeMB":   {Help: "Rotate the power log at this size in MB. Default 16."},
 	"PowerLogConfig.AllWindows":  {Help: "Log every decode-active window instead of only low-power windows. Off by default."},
+	"LogConfig.VoiceDiagnostics": {Help: "End every voice call with one diagnostic line: the grant, what the IQ source delivered to the voice chain (chunks, level, dropped chunks, the tap's offset and rates), the decode counters and how the call ended. Also served by GET /api/v1/diag/voice. Off by default; a config reload switches it."},
 	"LogConfig.EventLog":         {Help: "Optional full event log: every bus event written as one JSON line (JSONL/NDJSON), in the same envelope the web UI consumes. Records a whole session for offline inspection."},
 	"EventLogConfig.Enabled":     {Help: "Turn the JSONL event log on. Needs a Path to write to."},
 	"EventLogConfig.Path":        {Help: "File the JSONL event log is written to. Empty disables it."},

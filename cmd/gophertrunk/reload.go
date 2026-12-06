@@ -81,6 +81,14 @@ func (d *Daemon) reloadFrom(path string) (applied, restartRequired []string, err
 			restartRequired = append(restartRequired, "log.level")
 		}
 	}
+	if newCfg.Log.VoiceDiagnostics != old.Log.VoiceDiagnostics {
+		// Takes effect from the next voice call (issue #1438). A daemon
+		// with no voice composer has no voice calls to diagnose.
+		if d.composer != nil {
+			d.composer.SetVoiceDiagnostics(newCfg.Log.VoiceDiagnostics)
+		}
+		applied = append(applied, "log.voice_diagnostics")
+	}
 	if newCfg.Audio.Volume != old.Audio.Volume {
 		app.SetAudioVolume(newCfg.Audio.Volume)
 		applied = append(applied, "audio.volume")
