@@ -311,6 +311,20 @@ type Options struct {
 	// chains ungated; a trunked analog call still gets its own carrier
 	// squelch (TrunkSquelchOff).
 	Squelch SquelchState
+	// VoiceDiagnostics turns on the per-call voice diagnostic record
+	// (log.voice_diagnostics, issue #1438): one line at the end of every
+	// voice call with the grant, what the IQ source delivered, the chain's
+	// decode counters and how the call ended, also kept for
+	// GET /api/v1/diag/voice. SetVoiceDiagnostics changes it at run time.
+	VoiceDiagnostics bool
+	// SDRPPM returns the frequency correction (sdr.ppm) configured for a
+	// physical SDR, by serial, so a call's carrier offset can be read
+	// against it (issue #1438). Nil, or ok false, leaves it out.
+	SDRPPM func(serial string) (ppm int, ok bool)
+	// SDRDriver returns the driver name of an SDR by serial ("" when
+	// unknown), so the clock-error warning names a remedy that works on
+	// it: some drivers ignore sdr.ppm (issue #1438).
+	SDRDriver func(serial string) string
 }
 
 // DeEmphasisConfig holds runtime knobs for the post-FM-demod
@@ -397,6 +411,18 @@ type Composer struct {
 	autotune      *autotune.Registry
 	cryptoSink    cryptocap.Sink
 	keyResolver   KeyResolver
+	// voiceDiagOn gates the per-call voice diagnostic record (issue
+	// #1438); voiceDiags keeps the finished records for the API, and diags
+	// holds the running ones by device serial (guarded by mu) so a call's
+	// boundary tracker can find its own.
+	voiceDiagOn atomic.Bool
+	voiceDiags  voiceDiagStore
+	diags       map[string]*callDiag
+	sdrPPM      func(serial string) (int, bool)
+	// sdrDriver names an SDR's driver for the clock-error warning, and
+	// clock keeps each SDR's recent carrier measurements (clock_error.go).
+	sdrDriver func(serial string) string
+	clock     clockWatch
 	// squelch is the optional conventional-scanner squelch feed for the
 	// FM chain (issue #1090). Guarded by mu: the daemon sets it after
 	// construction (SetSquelchState) and each chain reads it once at
@@ -445,6 +471,15 @@ type chain struct {
 	// iqDebug is the call's voice_iq_debug capture (nil when off), so
 	// publishCallSource can carry decoded radio IDs into its sidecar.
 	iqDebug *voiceIQDebugWriter
+	// diag is the call's voice diagnostic record (nil when off, issue
+	// #1438), finished by handleEnd once the chain has drained.
+	diag *callDiag
+	// carrier is what the call's boundary tracker needs to put a measured
+	// carrier offset in context: the grant frequency and the physical SDR.
+	// reading is where the tracker leaves the chain's latest measurement,
+	// read by handleEnd for the SDR clock-error warning.
+	carrier callCarrier
+	reading *carrierReading
 }
 
 // New validates options and constructs a Composer. The bus subscription
@@ -532,8 +567,12 @@ func New(opts Options) (*Composer, error) {
 		squelch:       opts.Squelch,
 		chains:        make(map[string]*chain),
 		tetraDemuxes:  make(map[string]*tetraSlotDemux),
+		diags:         make(map[string]*callDiag),
+		sdrPPM:        opts.SDRPPM,
+		sdrDriver:     opts.SDRDriver,
 		runDone:       make(chan struct{}),
 	}
+	c.voiceDiagOn.Store(opts.VoiceDiagnostics)
 	// Enable drain coordination when the sink (the recorder) supports it: the
 	// composer will signal NotifyDrainComplete once each call's chain has
 	// drained, and the recorder defers finalize until that signal (or a safety
@@ -730,6 +769,8 @@ func (c *Composer) handleStart(parent context.Context, cs trunking.CallStart) {
 		existing.cancel()
 		<-existing.done
 		delete(c.chains, cs.DeviceSerial)
+		// No CallEnd will finish the replaced call's record.
+		delete(c.diags, cs.DeviceSerial)
 	}
 	c.mu.Unlock()
 
@@ -785,7 +826,10 @@ func (c *Composer) handleStart(parent context.Context, cs trunking.CallStart) {
 	if c.voiceIQDebug.Enabled {
 		iqCh, iqDebug = c.teeVoiceIQ(chainCtx, iqCh, cs, rateHzF)
 	}
-	ch := &chain{cancel: cancel, done: make(chan struct{}), iqDebug: iqDebug, lost: lost}
+	ch := &chain{cancel: cancel, done: make(chan struct{}), iqDebug: iqDebug, lost: lost,
+		carrier: c.callCarrierFor(cs, src), reading: &carrierReading{}}
+	// Opened before the chain starts so its boundary tracker finds it.
+	ch.diag = c.startCallDiag(cs, src, rateHzF, false, ch.carrier)
 	if lt, ok := c.sink.(iqLossTrackerSink); ok && lost != nil {
 		lt.TrackIQLoss(cs.DeviceSerial, cs.Grant.CallID, lost)
 	}
@@ -868,6 +912,13 @@ func (c *Composer) handleEnd(ce trunking.CallEnd) {
 				}
 			}
 		}
+		// The chain has drained, so its last carrier measurement is final:
+		// one more call for the SDR's clock-error verdict. A scan-list
+		// call has no voice-pool call id and may be one handheld.
+		if hz, ok := ch.reading.load(); ok {
+			c.noteCallClock(ch.carrier, hz, ce.Grant.CallID != 0)
+		}
+		c.finishCallDiag(ch.diag, ce, ch.lost)
 	}
 	// Tell the recorder the drain is complete so it can finalize the recording.
 	// Fired for EVERY CallEnd — including calls with no chain — so a
@@ -891,6 +942,7 @@ func (c *Composer) cancelAll() {
 	c.mu.Lock()
 	chains := c.chains
 	c.chains = make(map[string]*chain)
+	c.diags = make(map[string]*callDiag)
 	demuxes := c.tetraDemuxes
 	c.tetraDemuxes = make(map[string]*tetraSlotDemux)
 	c.mu.Unlock()
@@ -918,7 +970,10 @@ func (c *Composer) followTETRASameCarrier(parent context.Context, src IQSource, 
 		return
 	}
 	chainCtx, cancel := context.WithCancel(parent)
-	ch := &chain{cancel: cancel, done: make(chan struct{})}
+	ch := &chain{cancel: cancel, done: make(chan struct{}), carrier: c.callCarrierFor(cs, src), reading: &carrierReading{}}
+	// The call's IQ is the carrier's shared stream: its record meters that
+	// stream for as long as the call lasts.
+	ch.diag = c.startCallDiag(cs, src, sourceRateHz(src, c.iqHz), true, ch.carrier)
 	// The call has no stream of its own, so its IQ loss is the shared demux
 	// stream's loss since the call began (issue #1363).
 	if demuxLost := d.lost; demuxLost != nil {
@@ -932,6 +987,20 @@ func (c *Composer) followTETRASameCarrier(parent context.Context, src IQSource, 
 	c.chains[cs.DeviceSerial] = ch
 	c.mu.Unlock()
 	go c.runTETRASameCarrierChain(chainCtx, d, cs.DeviceSerial, cs.Grant.GroupID, cs.Grant.Timeslot, cs.Grant.TETRAUsageMarker, ch.done)
+}
+
+// sourceRateHz is the rate src delivers, exact when it can say, else its
+// integer rate, else the daemon-wide rate.
+func sourceRateHz(src IQSource, fallback uint32) float64 {
+	if exact, ok := src.(exactRateSource); ok {
+		if r := exact.SampleRateExactHz(); r > 0 {
+			return r
+		}
+	}
+	if r := src.SampleRateHz(); r != 0 {
+		return float64(r)
+	}
+	return float64(fallback)
 }
 
 // ensureTETRADemux returns the shared voice demux for a control carrier, creating
@@ -1093,6 +1162,7 @@ func (c *Composer) runFMChain(ctx context.Context, serial string, iqCh <-chan []
 					"level_dbfs", math.Round(peakLevelDbFS*10)/10)
 			}
 			c.log.Log(ctx, lvl, msg, attrs...)
+			bt.recordDecode(attrs)
 		}()
 	}
 

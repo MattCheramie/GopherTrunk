@@ -79,14 +79,17 @@ func (c *Composer) runTETRADMOVoiceChain(ctx context.Context, serial string, iqC
 		ext.Flush() // emit any tail burst still inside the extractor window
 		dec.flush() // decode any DNBs still buffered awaiting the seed
 		seed, known := dec.seeds.Seed()
-		c.log.Info("composer: tetra DMO voice follow ended",
+		attrs := []any{
 			"serial", serial, "dnb_bursts", dec.dnb.Load(),
 			"speech_frames", dec.speech.Load(), "bfi_count", dec.bfi.Load(),
 			"seed", fmt.Sprintf("%#010x", seed), "seed_known", known,
 			"seed_verified", dec.seeds.Verified(),
 			"seed_from_pipeline", dec.colourFromPipeline,
 			"bursts_solved", dec.seeds.Solved, "solve_rejects", dec.seeds.SolveRejects,
-			"exact_adopts", dec.seeds.ExactAdopts, "hint_adopts", dec.seeds.HintAdopts)
+			"exact_adopts", dec.seeds.ExactAdopts, "hint_adopts", dec.seeds.HintAdopts,
+		}
+		c.log.Info("composer: tetra DMO voice follow ended", attrs...)
+		bt.recordDecode(attrs)
 	}()
 
 	// feBuf is the reused front-end output scratch: fe.Process(nil, …) allocated

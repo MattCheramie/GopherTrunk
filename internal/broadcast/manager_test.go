@@ -100,13 +100,16 @@ func TestManagerStreamsCompletedCall(t *testing.T) {
 	m := newTestManager(t, bus, Options{Backends: []Backend{be}})
 
 	bus.Publish(completeEvent("Metro", 100, writeWAV(t, 0.4), 2*time.Second, nil))
-	waitFor(t, func() bool { return be.delivered() == 1 })
+	// The Manager counts a call as sent after the backend's Send returns,
+	// so wait for the counter itself: waiting for the backend to have the
+	// call and then reading the counter loses that race now and then.
+	waitFor(t, func() bool { return m.Stats().Sent["fake"] == 1 })
 
+	if be.delivered() != 1 {
+		t.Fatalf("backend holds %d calls, want 1", be.delivered())
+	}
 	if got := be.got[0]; got.System != "Metro" || got.Talkgroup != 100 {
 		t.Fatalf("delivered wrong call: %+v", got)
-	}
-	if s := m.Stats(); s.Sent["fake"] != 1 {
-		t.Fatalf("stats Sent[fake] = %d, want 1", s.Sent["fake"])
 	}
 }
 
@@ -161,12 +164,13 @@ func TestManagerRetriesTransientFailure(t *testing.T) {
 	m := newTestManager(t, bus, Options{Backends: []Backend{be}, MaxRetries: 3})
 
 	bus.Publish(completeEvent("Metro", 500, writeWAV(t, 0.4), 2*time.Second, nil))
-	waitFor(t, func() bool { return be.delivered() == 1 })
+	// The counter, not the backend: see TestManagerStreamsCompletedCall.
+	waitFor(t, func() bool { return m.Stats().Sent["flaky"] == 1 })
 	if be.tries() != 3 {
 		t.Fatalf("attempts = %d, want 3 (2 failures + 1 success)", be.tries())
 	}
-	if s := m.Stats(); s.Sent["flaky"] != 1 || s.Failed["flaky"] != 0 {
-		t.Fatalf("stats wrong after eventual success: %+v", s)
+	if s := m.Stats(); be.delivered() != 1 || s.Failed["flaky"] != 0 {
+		t.Fatalf("after eventual success: backend holds %d calls, stats %+v", be.delivered(), s)
 	}
 }
 
