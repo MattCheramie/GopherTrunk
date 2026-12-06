@@ -32,8 +32,8 @@ afterwards, without a restart.
 ## Where the record appears
 
 **The log.** One INFO line per call at its end,
-`composer: voice call diagnostics`. In the text format the record's four
-parts are prefixed `grant.`, `tap.`, `decode.` and `outcome.`; in the JSON
+`composer: voice call diagnostics`. In the text format the record's five
+parts are prefixed `grant.`, `tap.`, `sdr.`, `decode.` and `outcome.`; in the JSON
 format (`log.format: json`) they are nested objects. Like the other
 `composer:` lines, it goes to stderr and `log.file`, not to `message_log`
 or `event_log`.
@@ -90,6 +90,26 @@ when it named one), `serial` (the voice source the call was bound to),
 | `first_chunk_ms`, `last_chunk_ms` | when the first and last chunk arrived, from the call's start |
 | `max_gap_ms` | the longest wait between two chunks: a stalled stream shows here even when the totals look plausible |
 
+### `sdr`: the SDR and how far off frequency the carrier was
+
+An SDR whose clock is a few ppm off moves every channel it receives by the
+same few ppm. The receivers' carrier loops remove it before anything is
+logged, so it does not show anywhere else, and past a limit a voice chain
+stops decoding while the control channel still locks (issue
+[#1438](https://github.com/MattCheramie/GopherTrunk/issues/1438)).
+
+| Field | Meaning |
+|---|---|
+| `serial` | the physical SDR the call's IQ came from: the parent SDR of a wideband voice tap, otherwise the voice source |
+| `ppm_configured` | the `sdr.ppm` that SDR was opened with; `unknown` / null when the daemon does not hold it (a same-carrier TETRA tap) |
+| `carrier_offset_hz` | the received carrier's offset from the grant frequency, positive above it, as the voice chain's receiver measured it; null when it measured none |
+| `carrier_offset_ppm` | the same in ppm of the grant frequency |
+
+The offset is measured by the P25 Phase 1, P25 Phase 2, NXDN and dPMR
+voice chains. P25 Phase 1 reports the autotune correction already applied
+plus what its demodulator tracks (the C4FM AFC, or the CQPSK carrier loop).
+The other voice chains leave it null.
+
 ### `decode`: the voice chain's own counters
 
 This is the chain's existing end-of-call line, copied into the record (the
@@ -101,7 +121,13 @@ them). Which counters appear depends on the protocol:
   `voice_bursts_by_lch` (voice bursts on logical channels 0 and 1, for
   example `0/115`), `grant_timeslot`, `logical_channel`,
   `descramble_seed_known`, `mac_bursts`, `mac_pdus`, `iq_seconds`,
-  `dibits`, `first_burst_ms`, `last_burst_ms` and the per-DUID counts.
+  `dibits`, `first_burst_ms`, `last_burst_ms`, the carrier measurement and
+  the per-DUID counts. The carrier measurement is `carrier_seed`:
+  `measured` (with `carrier_seed_hz`, the coarse estimate, `carrier_seed_ms`,
+  when in the call it was made, and `carrier_offset_hz`, where the receiver
+  ended up), `none` (no window in the first 3 s held a carrier, so the
+  receiver had only its fine loop, which pulls in ±750 Hz), or `measuring`
+  (the call ended first).
 - **P25 Phase 1**: `ldus`, `uncorrectable_ldus`, `gated_ldus`,
   `corrected_bit_errs`, `short_ldus`, `missing_symbols` and the RS
   failure counts.
@@ -123,7 +149,60 @@ them). Which counters appear depends on the protocol:
 
 A call ended by the no-voice window also logs, whether diagnostics are on
 or not, `composer: no voice decoded within the no-voice startup window;
-ending the call` with the window and the elapsed time.
+ending the call` with the window, the elapsed time, and the `sdr` fields
+above: `sdr`, `ppm_configured`, and `carrier_offset_hz` with
+`carrier_offset_ppm`, or `carrier_offset="not measured"`.
+
+The P25 `control channel locked` line also prints `carrier_offset_hz` and
+`carrier_offset_ppm`, the offset the control channel locked with, on both
+the single-channel and the wideband decoders.
+
+## The SDR clock warning
+
+An SDR whose reference clock is off receives every carrier off frequency by
+the same parts per million. The daemon says so on its own, with
+`log.voice_diagnostics` on or off, once the evidence is in:
+
+```
+level=WARN msg="composer: this SDR's clock looks off: its recent calls' carriers all sat about the same ppm off frequency, past what the receivers' fine carrier loops pull in, so decoding depends on each call's coarse acquisition"
+  sdr=0123456789ABCDEF calls=3 carrier_offset_ppm=4.4 carrier_offset_hz=3397
+  freqs_mhz=771.20625,771.50625,771.95625 ppm_configured=0 driver=airspy
+  remedy="sdr.ppm has no effect on this driver: write the correction into the unit with airspy_calibrate (about 4400 ppb, sign opposite to the offset), power-cycle it, and check that the offset reads near 0"
+```
+
+It is written when all of these hold for one physical SDR (the parent of a
+wideband tap, as in the `sdr` part above):
+
+- at least three of its last five voice calls measured a carrier offset;
+- they agree: each is within 1 ppm of their median (or within 300 Hz of it,
+  where that is more, as on VHF);
+- the median is 1 kHz or more. Below that every receiver's fine carrier loop
+  pulls the carrier in by itself;
+- the calls were granted by a control channel, or they span two frequencies.
+  A site's repeaters are held far tighter than any SDR, so trunked calls that
+  agree are the SDR's clock. Calls of one scan-list channel may all be one
+  handheld that is itself off frequency, so those count only across two
+  channels.
+
+`remedy` follows the driver. `sdr.ppm` is applied by the RTL-SDR, rtl_tcp and
+SoapyRemote drivers; for those the line gives the size of the value to set
+(the sign that brings the offset to 0 is the right one). Airspy, HydraSDR,
+Airspy HF+, HackRF, ka9q-radio and the sidecar driver ignore `sdr.ppm`, and
+the line says what works instead.
+
+One other fault reads the same way: grants that resolve to the wrong
+frequency (a band plan with the wrong base or spacing) put every voice call
+the same distance off. If the control channel's own `carrier_offset_hz` on
+its lock line is near 0 while the voice calls all sit kilohertz off, look
+at the band plan before the clock.
+
+The warning is given once per SDR. It is repeated after six hours if nothing
+changed, sooner if the error moved by more than the agreement tolerance, and
+again if the SDR came back on frequency and then went off. It is fed by the
+voice chains that measure a carrier (P25 Phase 1 and Phase 2, NXDN, dPMR),
+so an SDR that only ever carries DMR or TETRA voice gets none, and neither
+does an SDR so far off that no call's receiver finds its carrier: the
+no-voice line's `carrier_offset="not measured"` is the sign of that.
 
 ## Reading a record
 
@@ -148,6 +227,53 @@ Some patterns:
 - **`ended_by` `no_voice_window` with voice-like decode counters.** Voice
   arrived, but none of it was accepted in time. Compare
   `first_voice_ms` (if any) with `no_voice_window_ms`.
+- **`sdr.carrier_offset_ppm` of several ppm, on every call through one
+  SDR.** That SDR's clock is off, and from 1 kHz up the
+  [clock warning](#the-sdr-clock-warning) says so by itself. One
+  transmitter can be off frequency itself, so look for the same ppm across
+  calls and on the control channel's lock line before correcting anything
+  the warning has not named. The correction is
+  roughly `ppm_configured` minus `carrier_offset_ppm`, set as `sdr.ppm`.
+  `sdr.ppm` is applied by the RTL-SDR, rtl_tcp and SoapyRemote drivers
+  only: Airspy, Airspy HF+, HackRF, ka9q-radio and the sidecar driver ignore
+  it, and on a PlutoSDR (iio) it logs a warning and does nothing. An Airspy
+  keeps its correction in its own flash, written with `airspy_calibrate`
+  from the Airspy host tools. In issue #1438 a Mini whose calibration had
+  never been written was +4.4 ppm off, and after `airspy_calibrate -w -4300`
+  and a power cycle it decoded the Phase 2 calls it had been missing.
+- **P25 Phase 2, `carrier_seed` `none`.** No window in the first 3 s of
+  the call held a carrier. Either the transmitter never keyed up on this
+  frequency, or the signal was too weak to measure, and the receiver could
+  only pull in ±750 Hz.
+
+## Replaying a voice-channel capture
+
+A narrow IQ recording of a P25 Phase 2 voice channel can be run through the
+voice chain's receiver offline, which answers "would this call have decoded"
+without waiting for live traffic. It needs a source checkout and Go:
+
+```sh
+GT_P25P2_IQ=before-voice.cs16 GT_P25P2_RATE=25000 GT_P25P2_FREQ_HZ=771956250 \
+GT_P25P2_WACN=BEE00 GT_P25P2_SYSID=164 GT_P25P2_NAC=164 \
+  go test ./internal/radio/p25/phase2/receiver -run TestP25Phase2SliceReplay -v
+```
+
+`GT_P25P2_IQ` takes one file or a comma list; `.cs16` is 16-bit interleaved
+I/Q and `.cfile` / `.cf32` / `.f32` are 32-bit float. `GT_P25P2_RATE` is the
+file's sample rate (default 25000), and the file should be centred on the
+channel. The three identity values are hexadecimal, as the `p25 site
+configuration` log line prints them; without them the scrambled MAC bursts cannot be
+checked, and the rest still runs.
+
+For each file it prints the level and the share of samples at the ADC rail,
+the carrier the receiver measured (in Hz, and in ppm when
+`GT_P25P2_FREQ_HZ` is given) and when in the file it found it, the S-ISCH
+sync words, the bursts framed (voice and signalling), and the MAC PDUs that
+passed their CRC. A `VERDICT` line then says which case it is: voice bursts
+were framed; the carrier was found but it held no voice (an idle channel);
+no carrier was found in the first 3 s; or a carrier was measured and no
+sync word followed. The recording should start before the key-up, as a
+voice chain does, and not more than 3 s before it.
 
 ## Not built
 
@@ -160,3 +286,13 @@ Some patterns:
 - The control channel's grant handling (grants dropped as data, encrypted,
   or for a talkgroup that is not scanned) is not part of the record, which
   starts when a call is bound to a voice source.
+- The carrier offset is reported by the P25, NXDN and dPMR voice chains
+  only, and on the control channel only by the P25 Phase 1 lock line.
+- The clock warning counts voice calls only. A control channel's lock
+  offset does not feed it, so an SDR that only ever hosts a control channel
+  is not judged.
+- In testing a P25 Phase 2 voice chain decoded with the carrier 3.4 kHz off
+  and not at 4 kHz. An SDR that far off decodes nothing, measures nothing,
+  and so gets no clock warning either.
+- The residual after the receiver's carrier loop, a symbol-timing error in
+  ppm, and a frequency error per slot or per burst are not reported.

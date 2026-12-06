@@ -964,8 +964,19 @@ func (c *ControlChannel) parseFrame(buf []uint8, nidStart int, fswRot uint8, req
 			Kind:    events.KindCCLocked,
 			Payload: LockState{FrequencyHz: c.freqHz, NAC: best.nid.NAC, DUID: best.nid.DUID},
 		})
-		c.log.Info("control channel locked", "nac", best.nid.NAC, "freq", c.freqHz,
-			"rot", best.rot, "delta", best.delta)
+		attrs := []any{"nac", best.nid.NAC, "freq", c.freqHz, "rot", best.rot, "delta", best.delta}
+		// The carrier offset at lock (issue #1438): an SDR a few ppm off
+		// moves every channel it receives, the voice channels too, so the
+		// offset the control channel locked with is the first sign of it.
+		if c.carrierOffsetHz != nil {
+			if hz := c.carrierOffsetHz(); !math.IsNaN(hz) && !math.IsInf(hz, 0) {
+				attrs = append(attrs, "carrier_offset_hz", int(math.Round(hz)))
+				if c.freqHz != 0 {
+					attrs = append(attrs, "carrier_offset_ppm", math.Round(hz/float64(c.freqHz)*1e8)/100)
+				}
+			}
+		}
+		c.log.Info("control channel locked", attrs...)
 	}
 
 	// Decode the data unit's TSBK blocks (issue #402: a TSDU packs up to
