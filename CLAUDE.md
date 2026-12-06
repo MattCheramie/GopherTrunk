@@ -250,6 +250,21 @@ confirmation before any close-as-completed.
   and dPMR voice chains publish their measured offset (`bt.noteCarrierOffset`) into the record's `sdr` group
   (physical serial, `sdr.ppm`, Hz and ppm) and the no-voice line. `sdr.ppm` is a no-op on Airspy, AirspyHF,
   HackRF, ka9q-radio and sidecar (iio warns): don't tell an operator to set it there.
+- **The Phase 2 frame sync now supervises the carrier (#1438, `receiver.Options.SyncFramer`), because the
+  gated seed is blind two ways: no window passes its gate on a weak carrier, and the 4th-power Costas loop
+  locks every 1500 Hz (a quarter turn per symbol), where every dibit comes out turned.** The framer finds the
+  S-ISCH under that rotation (with its rotated-sync table right: a physical quarter turn is 0→1→3→2 in
+  canonical dibits, `rotDibit`). A grid confirmed under rotation r (`AirFramer.Rotation`, two recognized
+  ISCHs) steps the NCO r·1500 Hz modulo 6000, the alias picked by the running window estimate, and
+  `CarrierStepped` turns the framer's late dibits back; while the framer is not `Locked`, two agreeing windows
+  re-seed the NCO (CV ≤ 0.42 and ≤ 0.9× the CV of the tuning in use: a two-ray channel's biased estimate
+  passes the CV but not the comparison). Every NCO move fences the rotation evidence for 4 packets: without it
+  a late gated seed read a stale rotation and stepped a quarter turn the wrong way, then back (2 of 9 real
+  calls at roll-off 1.0, and `TestSyncCarrierFenceHoldsAfterTheSeed`). The NCO only moves at fixed 48-symbol
+  boundaries, so steps do not depend on the caller's chunking. All four production receiver+framer pairs are
+  wired (voice chain, sigfollow, ccdecoder, widebandt2); symbolscope and sigref have no framer. A rotated
+  lock's offset reading is a quarter turn off, so the voice chain publishes its offset only at rotation 0.
+  Synthetic + the nine Phase 2 call captures only (#764/#771).
 - **A Phase 2 traffic channel repeats GROUP_VOICE_CHANNEL_USER on every FACCH / SACCH burst (~60 ms), and
   the chain published each one** (same report: 79 `call source update` INFO lines in 4 s over three calls,
   one `call.source` bus event each). Invisible until MAC decoded on air (v1.3.1). `callSourceFilter`

@@ -1100,6 +1100,9 @@ func buildChannel(sys trunking.System, ch ChannelConfig, outRateHz float64, bus 
 		rx := p25phase2rx.New(p25phase2rx.Options{
 			SampleRateHz: outRateHz,
 			SoftDecision: true,
+			// As in the ccdecoder pipeline: the framer's S-ISCH steps a
+			// quarter-turn carrier lock back (issue #1438).
+			SyncFramer: cc.AirFramer(),
 			SoftSink: p25phase2.SoftDibitSink(func(d []uint8, soft []complex64, b int) {
 				rel = p25phase2.SoftReliability(soft, rel)
 				cc.ProcessAirSoft(d, rel, b)

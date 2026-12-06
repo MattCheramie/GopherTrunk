@@ -123,11 +123,16 @@ them). Which counters appear depends on the protocol:
   `descramble_seed_known`, `mac_bursts`, `mac_pdus`, `iq_seconds`,
   `dibits`, `first_burst_ms`, `last_burst_ms`, the carrier measurement and
   the per-DUID counts. The carrier measurement is `carrier_seed`:
-  `measured` (with `carrier_seed_hz`, the coarse estimate, `carrier_seed_ms`,
-  when in the call it was made, and `carrier_offset_hz`, where the receiver
-  ended up), `none` (no window in the first 3 s held a carrier, so the
-  receiver had only its fine loop, which pulls in ±750 Hz), or `measuring`
-  (the call ended first).
+  `measured` (with `carrier_seed_hz`, where the coarse tuning ended,
+  `carrier_seed_ms`, when in the call it was last set, and
+  `carrier_offset_hz`, where the receiver ended up), `none` (no window in
+  the first 3 s passed the seed's gate), or `measuring` (the call ended
+  first). `carrier_steps` counts the times the frame sync showed the fine
+  loop locked a quarter turn (1500 Hz) off the carrier and the receiver
+  stepped its tuning back; `carrier_reseeds` the times it re-tuned from its
+  running carrier estimate while it had no frame sync. A call with
+  `carrier_seed` `none` and a step still prints `carrier_seed_hz` and
+  `carrier_offset_hz`.
 - **P25 Phase 1**: `ldus`, `uncorrectable_ldus`, `gated_ldus`,
   `corrected_bit_errs`, `short_ldus`, `missing_symbols` and the RS
   failure counts.
@@ -242,9 +247,11 @@ Some patterns:
   never been written was +4.4 ppm off, and after `airspy_calibrate -w -4300`
   and a power cycle it decoded the Phase 2 calls it had been missing.
 - **P25 Phase 2, `carrier_seed` `none`.** No window in the first 3 s of
-  the call held a carrier. Either the transmitter never keyed up on this
-  frequency, or the signal was too weak to measure, and the receiver could
-  only pull in ±750 Hz.
+  the call passed the seed's gate. Either the transmitter never keyed up on
+  this frequency, or the signal was too weak to measure there. The receiver
+  still re-tunes from its running estimate (`carrier_reseeds`) and steps a
+  quarter-turn lock back from the frame sync (`carrier_steps`); with both at
+  0 it had only its fine loop, which pulls in ±750 Hz.
 
 ## Replaying a voice-channel capture
 

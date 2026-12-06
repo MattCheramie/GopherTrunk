@@ -8,6 +8,17 @@ for tagged releases.
 ## [Unreleased]
 
 ### Added
+- **P25 Phase 2: the frame sync now corrects the carrier** (#1438). An SDR
+  1.5, 3 or 4.5 kHz off a Phase 2 voice channel, with no carrier measurement
+  passing the receiver's start-up check (a weak signal, or a transmitter that
+  keyed up late), locked its fine carrier loop a quarter turn off and decoded
+  nothing. The receiver now steps its tuning back when the frame sync shows
+  that, and re-tunes from its running carrier estimate while it has no frame
+  sync. The voice chain, the signaling follow and both control-channel paths
+  use it. The call census line adds `carrier_steps` and `carrier_reseeds`. On
+  the nine Phase 2 call captures attached to #1438 with noise added, no call
+  loses more than one CRC-valid signaling burst, and at the weakest level
+  tested those bursts go from 2479 to 4170.
 - **History: Previous / Next and auto-play next in the call window** (#1446,
   patch by @mmiller7). Following an incident used to mean closing the call,
   finding the next row and opening it. The call window now has **Previous**
