@@ -137,6 +137,15 @@ for tagged releases.
   webhook either way, and emergency grants are always followed.
 
 ### Fixed
+- **P25 Phase 2 Motorola talker aliases sent with a non-zero sequence
+  number now decode** (#773, #1438). The alias header's 4-bit sequence
+  sits in the high nibble of its ninth octet (SDRTrunk bit 64); GT read it
+  from the octet before, which is always zero, so every header looked like
+  sequence 0 and the data blocks of any other sequence were dropped. Sites
+  step the sequence with each alias they send, so most aliases never
+  completed; the #376 capture GT was pinned on happens to be sequence 0.
+  On nine live Phase 2 call slices attached to #1438: 2 alias events from
+  72 alias headers before, 68 now, all CRC-valid, from 12 radios.
 - **P25 Phase 2 voice decodes on an SDR whose clock is a few ppm off**
   (#1438). On an uncalibrated Airspy Mini (+4.4 ppm, +3.4 kHz at 770 MHz)
   the control channel locked but no Phase 2 call decoded, while every call
