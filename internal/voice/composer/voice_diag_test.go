@@ -3,9 +3,11 @@ package composer
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"math"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -50,10 +52,10 @@ func (e *endingEngine) EndCall(serial string, reason trunking.EndReason) bool {
 
 // diagComposer builds a running composer with voice diagnostics on and its
 // log captured.
-func diagComposer(t *testing.T, src IQSource, eng EngineHooks, bus *events.Bus, hangtime time.Duration, rateHz uint32) (*Composer, *syncBuffer, func()) {
+func diagComposer(t *testing.T, src IQSource, eng EngineHooks, bus *events.Bus, hangtime time.Duration, rateHz uint32, opts ...func(*Options)) (*Composer, *syncBuffer, func()) {
 	t.Helper()
 	logs := &syncBuffer{}
-	c, err := New(Options{
+	o := Options{
 		Bus:              bus,
 		Devices:          &fakeDevices{src: map[string]IQSource{"VOICE-1": src}},
 		Sink:             &recordingSink{},
@@ -64,7 +66,11 @@ func diagComposer(t *testing.T, src IQSource, eng EngineHooks, bus *events.Bus, 
 		VoiceHangtime:    hangtime,
 		VoiceDiagnostics: true,
 		Log:              slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo})),
-	})
+	}
+	for _, f := range opts {
+		f(&o)
+	}
+	c, err := New(o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,10 +236,119 @@ func TestVoiceDiagnosticsNoVoiceWindow(t *testing.T) {
 	if rec.Decode["ldus"] != uint64(0) {
 		t.Errorf("decode = %v, want ldus 0", rec.Decode)
 	}
+	// Nothing arrived, so no carrier was measured, and the composer was
+	// given no ppm lookup.
+	if rec.SDR.Serial != "VOICE-1" || rec.SDR.PPMConfigured != nil || rec.SDR.CarrierOffsetHz != nil ||
+		rec.SDR.CarrierOffsetPPM != nil {
+		t.Errorf("sdr = %+v, want serial VOICE-1 and nothing else", rec.SDR)
+	}
 	out := logs.String()
 	if !strings.Contains(out, "composer: no voice decoded within the no-voice startup window") ||
 		!strings.Contains(out, "window_ms=200") {
 		t.Errorf("no no-voice-window line with the window:\n%s", out)
+	}
+	if !strings.Contains(out, `sdr=VOICE-1 carrier_offset="not measured"`) {
+		t.Errorf("no-voice-window line does not say the carrier was not measured:\n%s", out)
+	}
+}
+
+// TestVoiceDiagnosticsReportCarrierOffset is the issue #1438 field case in
+// the record: a Phase 2 call through a wideband Airspy tap whose clock is
+// +4.4 ppm off (+3.4 kHz at 772 MHz), keyed up 300 ms after the grant, with
+// no voice on the granted slot, so the no-voice window ends it. The no-voice
+// line and the record must name the physical SDR, its configured ppm, and the
+// offset the receiver measured, in Hz and in ppm, so a ppm error shows up as
+// a ppm error.
+func TestVoiceDiagnosticsReportCarrierOffset(t *testing.T) {
+	const (
+		rateHz = 48_000
+		offHz  = 3400
+	)
+	dibits, _ := buildP25P2AirVoiceStream(8, [2]int{-1, 900_000})
+	iq := keyUpIQ(demod.ModulateHDQPSKSpec(dibits, 8, 8, 0.20), rateHz, 300, offHz, 20)
+	const chunk = 4096
+	var chunks [][]complex64
+	for i := 0; i < len(iq); i += chunk {
+		chunks = append(chunks, iq[i:min(i+chunk, len(iq))])
+	}
+	geom := sdr.TapGeometry{PhysicalSerial: "AIRSPY-1", PhysicalCenterHz: 771_850_000,
+		TargetHz: 771_956_250, OffsetHz: 106_250, InRateHz: 6_000_000, OutRateHz: rateHz}
+	src := geomSource{fakeSource: newFakeSource(), g: geom}
+	src.chBuf = len(chunks) + 1
+	bus := events.NewBus(8)
+	g := p25p2DiagGrant()
+	eng := &endingEngine{bus: bus, grant: g}
+	var asked []string
+	var askedMu sync.Mutex
+	c, logs, stop := diagComposer(t, src, eng, bus, 1500*time.Millisecond, rateHz, func(o *Options) {
+		o.SDRPPM = func(serial string) (int, bool) {
+			askedMu.Lock()
+			asked = append(asked, serial)
+			askedMu.Unlock()
+			return 0, serial == "AIRSPY-1"
+		}
+	})
+	defer stop()
+
+	bus.Publish(events.Event{Kind: events.KindCallStart, Payload: trunking.CallStart{
+		Grant: g, DeviceSerial: "VOICE-1", StartedAt: time.Now()}})
+	waitFor(t, 2*time.Second, func() bool { return len(c.ActiveChains()) == 1 })
+	for _, ch := range chunks {
+		src.SendIQ(ch)
+	}
+	var rec VoiceDiagRecord
+	waitFor(t, 20*time.Second, func() bool {
+		var ok bool
+		rec, ok = c.VoiceDiagnostic(77)
+		return ok
+	})
+
+	askedMu.Lock()
+	if len(asked) == 0 || asked[0] != "AIRSPY-1" {
+		t.Errorf("ppm looked up for %v, want the tap's physical SDR AIRSPY-1", asked)
+	}
+	askedMu.Unlock()
+	if rec.Outcome.EndedBy != voiceDiagEndedByNoVoice {
+		t.Fatalf("outcome = %+v, want ended by the no-voice window", rec.Outcome)
+	}
+	sd := rec.SDR
+	if sd.Serial != "AIRSPY-1" || sd.PPMConfigured == nil || *sd.PPMConfigured != 0 {
+		t.Errorf("sdr = %+v, want AIRSPY-1 with ppm_configured 0", sd)
+	}
+	// The receiver's measurement of the offset, and the same in ppm of the
+	// grant frequency.
+	if sd.CarrierOffsetHz == nil || math.Abs(*sd.CarrierOffsetHz-offHz) > 100 {
+		t.Fatalf("carrier_offset_hz = %v, want %d ± 100", sd.CarrierOffsetHz, offHz)
+	}
+	wantPPM := *sd.CarrierOffsetHz / float64(g.FrequencyHz) * 1e6
+	if sd.CarrierOffsetPPM == nil || math.Abs(*sd.CarrierOffsetPPM-wantPPM) > 0.01 {
+		t.Errorf("carrier_offset_ppm = %v, want %.2f", sd.CarrierOffsetPPM, wantPPM)
+	}
+	if rec.Decode["carrier_seed"] != "measured" {
+		t.Errorf("decode carrier_seed = %v, want measured", rec.Decode["carrier_seed"])
+	}
+
+	hz := int(math.Round(*sd.CarrierOffsetHz))
+	var noVoice, diagLine string
+	for _, l := range strings.Split(logs.String(), "\n") {
+		switch {
+		case strings.Contains(l, "no voice decoded within the no-voice startup window"):
+			noVoice = l
+		case strings.Contains(l, "composer: voice call diagnostics"):
+			diagLine = l
+		}
+	}
+	for _, want := range []string{"sdr=AIRSPY-1", "ppm_configured=0",
+		fmt.Sprintf("carrier_offset_hz=%d", hz), "carrier_offset_ppm=4."} {
+		if !strings.Contains(noVoice, want) {
+			t.Errorf("no-voice line is missing %q:\n%s", want, noVoice)
+		}
+	}
+	for _, want := range []string{"sdr.serial=AIRSPY-1", "sdr.ppm_configured=0", "sdr.carrier_offset_hz=",
+		"sdr.carrier_offset_ppm=4.", "decode.carrier_seed=measured"} {
+		if !strings.Contains(diagLine, want) {
+			t.Errorf("diagnostics line is missing %q:\n%s", want, diagLine)
+		}
 	}
 }
 
@@ -297,7 +412,7 @@ func TestBoundaryTrackerEndedByFollowsTheEngine(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		d := newCallDiag(trunking.CallStart{DeviceSerial: "V"}, 48_000, time.Second, time.Now())
+		d := newCallDiag(trunking.CallStart{DeviceSerial: "V"}, 48_000, time.Second, time.Now(), callCarrier{})
 		c.diags["V"] = d
 		bt := c.newBoundaryTracker("V", 0, nil)
 		if bt.diag != d {
@@ -409,7 +524,7 @@ func TestCallDiagCountsVoiceAndTimesTheTap(t *testing.T) {
 		Grant:        trunking.Grant{CallID: 5, System: "s", Protocol: "p25", GroupID: 42},
 		DeviceSerial: "tap-1",
 	}
-	d := newCallDiag(cs, 48_000, 7*time.Second, t0)
+	d := newCallDiag(cs, 48_000, 7*time.Second, t0, callCarrier{})
 	at := func(ms int) time.Time { return t0.Add(time.Duration(ms) * time.Millisecond) }
 
 	full := make([]complex64, 4800) // 0.1 s at full scale on I

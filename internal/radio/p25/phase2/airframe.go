@@ -419,6 +419,12 @@ func NewAirFramer() *AirFramer {
 // Locked reports whether the framer is on a timeslot grid.
 func (f *AirFramer) Locked() bool { return f.locked }
 
+// OnGrid reports whether the last packet the framer cut carried an ISCH it
+// recognised: the carrier is there now. Locked stays true for two
+// superframes after a carrier drops (the flywheel that rides out a fade),
+// and the packets cut in that time are noise.
+func (f *AirFramer) OnGrid() bool { return f.locked && f.misses == 0 }
+
 // Process consumes dibits whose first one has absolute index baseIdx
 // (monotonic across calls) and returns the bursts completed by them, in
 // stream order.

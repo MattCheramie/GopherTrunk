@@ -19,9 +19,15 @@ const SPEED_KEY = "gt.recordingPlayer.speed";
 export function RecordingPlayer({
   cfg,
   callId,
+  autoPlay = false,
+  onEnded,
 }: {
   cfg: ClientConfig;
   callId: number;
+  /** Start playing as soon as the blob is loaded (History auto-play-next). */
+  autoPlay?: boolean;
+  /** Fired when the recording finishes (History auto-play-next). */
+  onEnded?: () => void;
 }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   // Playback speed is remembered across recordings in this tab: skimming a
@@ -48,11 +54,19 @@ export function RecordingPlayer({
   // Track the current object URL so the cleanup revokes exactly what is live,
   // even across a callId change that starts a second fetch.
   const urlRef = useRef<string | null>(null);
+  // Which call the object URL on screen belongs to. Previous/next changes
+  // callId on a mounted player, and for one render the old call's audio is
+  // still there with its URL already revoked: auto-play must not start that.
+  const [loadedFor, setLoadedFor] = useState<number | null>(null);
+  // The browser refused a play() that no click started (Safari; Chrome on a
+  // tab the operator has not touched yet).
+  const [autoBlocked, setAutoBlocked] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setError(null);
+    setAutoBlocked(false);
     const controller = new AbortController();
     const headers: Record<string, string> = {};
     if (cfg.token) headers["Authorization"] = `Bearer ${cfg.token}`;
@@ -97,6 +111,7 @@ export function RecordingPlayer({
               : "wav",
         );
         setObjURL(url);
+        setLoadedFor(callId);
         setLoading(false);
       })
       .catch((e: unknown) => {
@@ -115,6 +130,28 @@ export function RecordingPlayer({
       }
     };
   }, [cfg, callId]);
+
+  // Auto-play the next call in a History run, once THIS call's recording is
+  // loaded. The run starts from the operator's click, so the browser normally
+  // allows the play(); when it refuses, the controls stay and a note says why
+  // nothing is playing.
+  useEffect(() => {
+    if (!autoPlay || !objURL || loading || loadedFor !== callId) return;
+    const a = audioRef.current;
+    if (!a) return;
+    let stale = false;
+    const p = a.play();
+    if (p && typeof p.catch === "function") {
+      p.catch((e: unknown) => {
+        if (stale) return;
+        if (e instanceof DOMException && e.name === "NotAllowedError")
+          setAutoBlocked(true);
+      });
+    }
+    return () => {
+      stale = true;
+    };
+  }, [autoPlay, objURL, loading, loadedFor, callId]);
 
   if (error) {
     return (
@@ -137,7 +174,15 @@ export function RecordingPlayer({
         onLoadedMetadata={(e) => {
           e.currentTarget.playbackRate = speed;
         }}
+        onPlay={() => setAutoBlocked(false)}
+        onEnded={onEnded}
       />
+      {autoBlocked && (
+        <p className="text-xs text-warn mt-1" role="status">
+          The browser blocked automatic playback. Press play to start this
+          recording.
+        </p>
+      )}
       <div className="flex items-center gap-3 mt-1 text-xs">
         <a
           className="inline-block text-accent hover:underline"

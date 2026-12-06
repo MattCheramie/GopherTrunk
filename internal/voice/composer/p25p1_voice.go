@@ -359,6 +359,11 @@ func (c *Composer) runP25Phase1VoiceChain(ctx context.Context, serial, system st
 			preLDU := counters()
 			// Count LDU delivery for the decode-quality telemetry.
 			frames.Add(1)
+			// The carrier offset the receiver is tracking: the autotune
+			// correction already mixed out plus the residual the demodulator
+			// tracks, the C4FM AFC's or the CQPSK carrier loop's (each reads
+			// 0 in the other mode) (issue #1438).
+			bt.noteCarrierOffset(float64(atApplied) + rx.AFCOffsetHz() + rx.CQPSKCarrierOffsetHz())
 
 			var blocks [phase1.LDULCESBlockCount][]byte
 			haveBlocks := false
