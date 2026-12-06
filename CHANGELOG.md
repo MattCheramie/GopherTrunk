@@ -7,6 +7,8 @@ for tagged releases.
 
 ## [Unreleased]
 
+## [v1.4.9] — 2026-12-06
+
 ### Added
 - **History: Previous / Next and auto-play next in the call window** (#1446,
   patch by @mmiller7). Following an incident used to mean closing the call,
