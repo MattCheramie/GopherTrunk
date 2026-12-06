@@ -839,8 +839,13 @@ func TestComposerP25Phase2VoiceChainSurvivesAdjacentChannel(t *testing.T) {
 // (or the wait expires).
 func runP25P2Grant(t *testing.T, dibits []uint8, timeslot uint8, min int) [][]byte {
 	t.Helper()
+	return runP25P2GrantIQ(t, demod.ModulateHDQPSKSpec(dibits, 8, 8, 0.20), timeslot, min)
+}
+
+// runP25P2GrantIQ is runP25P2Grant on a 48 kHz IQ stream the caller built.
+func runP25P2GrantIQ(t *testing.T, iq []complex64, timeslot uint8, min int) [][]byte {
+	t.Helper()
 	const sampleRate = 48_000.0
-	iq := demod.ModulateHDQPSKSpec(dibits, 8, 8, 0.20)
 	src := newFakeSource()
 	bus := events.NewBus(8)
 	sink := &recordingSink{}

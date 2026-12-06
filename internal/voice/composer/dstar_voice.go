@@ -99,16 +99,21 @@ func (c *Composer) runDStarVoiceChain(ctx context.Context, serial, system string
 	touchTicker := time.NewTicker(c.touchEvery)
 	defer touchTicker.Stop()
 
+	ended := func(msg string) {
+		attrs := []any{"serial", serial, "voice_frames", voiceFrames.Load(), "lane_switches", rx.switches}
+		c.log.Info(msg, attrs...)
+		bt.recordDecode(attrs)
+	}
 	for {
 		select {
 		case <-ctx.Done():
-			c.log.Info("composer: dstar voice chain ended", "serial", serial, "voice_frames", voiceFrames.Load(), "lane_switches", rx.switches)
+			ended("composer: dstar voice chain ended")
 			return
 		case <-touchTicker.C:
 			// Touch + hangtime end-of-call handled by the boundary tracker.
 		case iq, ok := <-iqCh:
 			if !ok {
-				c.log.Info("composer: dstar voice chain ended (iq closed)", "serial", serial, "voice_frames", voiceFrames.Load(), "lane_switches", rx.switches)
+				ended("composer: dstar voice chain ended (iq closed)")
 				return
 			}
 			bt.observe(iq)

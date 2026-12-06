@@ -359,6 +359,11 @@ func (c *Composer) runP25Phase1VoiceChain(ctx context.Context, serial, system st
 			preLDU := counters()
 			// Count LDU delivery for the decode-quality telemetry.
 			frames.Add(1)
+			// The carrier offset the receiver is tracking: the autotune
+			// correction already mixed out plus the residual the demodulator
+			// tracks, the C4FM AFC's or the CQPSK carrier loop's (each reads
+			// 0 in the other mode) (issue #1438).
+			bt.noteCarrierOffset(float64(atApplied) + rx.AFCOffsetHz() + rx.CQPSKCarrierOffsetHz())
 
 			var blocks [phase1.LDULCESBlockCount][]byte
 			haveBlocks := false
@@ -567,6 +572,20 @@ func (c *Composer) runP25Phase1VoiceChain(ctx context.Context, serial, system st
 	// 180 ms per LDU) so it does not spam the log every touch tick.
 	var lastQualityLogLDUs uint64
 	const qualityLogEveryLDUs = 25
+	// decodeAttrs is the decode-quality line's counters, also the call's
+	// diagnostic record's decode half (issue #1438).
+	decodeAttrs := func() []any {
+		shortLDUs, missing := rx.FrameSlips()
+		return []any{
+			"serial", serial, "demod_mode", mode,
+			"ldus", frames.Load(), "uncorrectable_ldus", uncorrectableLDUs.Load(),
+			"gated_ldus", gatedLDUs.Load(),
+			"corrected_bit_errs", corrErrBits.Load(),
+			"lc_rs_uncorrectable", lcRSUncorrectable.Load(),
+			"ess_rs_uncorrectable", essRSUncorrectable.Load(),
+			"short_ldus", shortLDUs, "missing_symbols", missing,
+		}
+	}
 	logDecodeQuality := func(final bool) {
 		n := frames.Load()
 		if n == 0 || (!final && n-lastQualityLogLDUs < qualityLogEveryLDUs) {
@@ -578,14 +597,7 @@ func (c *Composer) runP25Phase1VoiceChain(ctx context.Context, serial, system st
 			txq.end(counters(), rx.AFCOffsetHz())
 		}
 		shortLDUs, missing := rx.FrameSlips()
-		c.log.Info("composer: p25p1 decode quality",
-			"serial", serial, "demod_mode", mode,
-			"ldus", n, "uncorrectable_ldus", uncorrectableLDUs.Load(),
-			"gated_ldus", gatedLDUs.Load(),
-			"corrected_bit_errs", corrErrBits.Load(),
-			"lc_rs_uncorrectable", lcRSUncorrectable.Load(),
-			"ess_rs_uncorrectable", essRSUncorrectable.Load(),
-			"short_ldus", shortLDUs, "missing_symbols", missing)
+		c.log.Info("composer: p25p1 decode quality", decodeAttrs()...)
 		if final && shortLDUs > 0 {
 			// An LDU is always 864 symbols; one whose successor's frame
 			// sync arrived early lost IQ before this chain saw it. That
@@ -600,6 +612,9 @@ func (c *Composer) runP25Phase1VoiceChain(ctx context.Context, serial, system st
 		}
 	}
 
+	// The record takes the counters even for a call that decoded no LDU,
+	// which logs no quality line.
+	defer func() { bt.recordDecode(decodeAttrs()) }()
 	for {
 		select {
 		case <-ctx.Done():
