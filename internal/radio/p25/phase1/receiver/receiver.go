@@ -342,6 +342,12 @@ type Receiver struct {
 	eyeSPS       int       // integer samples/symbol for the eye fold (C4FM)
 	eyeBuf       []float32 // scratch for the AGC-scaled oversampled eye output
 	dibitBase    int
+	// clkSamples and clkSymbols are the matched-filter samples the C4FM
+	// timing loop has consumed and the symbols it has emitted since New or
+	// the last Reset (SymbolClock). spsExact is the symbol period in
+	// samples at the configured rate.
+	clkSamples, clkSymbols int64
+	spsExact               float64
 
 	// Reusable scratch slices so Process doesn't allocate per call
 	// on the C4FM path.
@@ -392,6 +398,7 @@ func New(opts Options) *Receiver {
 	}
 
 	r := &Receiver{
+		spsExact:   sps,
 		demodMode:  opts.DemodMode,
 		dibitSink:  opts.DibitSink,
 		softSink:   opts.SoftSink,
@@ -580,6 +587,8 @@ func (r *Receiver) Process(iq []complex64) {
 			r.dda.Apply(r.matched)
 		}
 		r.symbols = r.clock.Process(r.symbols, r.matched)
+		r.clkSamples += int64(len(r.matched))
+		r.clkSymbols += int64(len(r.symbols))
 		if len(r.symbols) == 0 {
 			return
 		}
@@ -877,6 +886,28 @@ func (r *Receiver) MMClockSPS() float64 {
 	return r.clock.SPS()
 }
 
+// SymbolClock reports where the Mueller-Müller timing loop stands, for a
+// measurement of the received symbol rate (sync.ClockRate, issue #1438):
+// symbols, how many it has emitted since New or the last Reset, and pos,
+// the sample position of its next symbol instant. The pair is only a line
+// on one locked stretch: a caller must start a new stretch when symbols
+// goes backwards (Reset) and whenever the carrier was not there.
+//
+// ok is false on the CQPSK path. Its Gardner loop feeds a fractionally
+// spaced equalizer that takes up timing drift in its own taps, so the
+// loop's bookkeeping does not have to follow the symbol rate: on a C4FM
+// stream 30 ppm off rate, demodulated in CQPSK mode, it read 0.
+func (r *Receiver) SymbolClock() (symbols int64, pos float64, ok bool) {
+	if r.cq != nil || r.clock == nil {
+		return 0, 0, false
+	}
+	return r.clkSymbols, float64(r.clkSamples) + r.clock.Mu(), true
+}
+
+// SamplesPerSymbol is the nominal symbol period in samples at the configured
+// sample rate, not rounded; the symbol-rate measurement is taken against it.
+func (r *Receiver) SamplesPerSymbol() float64 { return r.spsExact }
+
 // GardnerMu returns the CQPSK Gardner timing loop's current sub-sample
 // phase accumulator. It is the CQPSK analogue of MMClockMu (the C4FM
 // path uses Mueller-Müller; CQPSK uses Gardner), so a replay diagnostic
@@ -945,6 +976,7 @@ func (r *Receiver) Reset() {
 		r.assembler.Reset()
 	}
 	r.dibitBase = 0
+	r.clkSamples, r.clkSymbols = 0, 0
 	if r.cq != nil {
 		r.cq.reset()
 	}

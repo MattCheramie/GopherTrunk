@@ -317,6 +317,11 @@ type Receiver struct {
 
 	clockMode ClockMode
 	gardner   *sync.Gardner
+	// symCount is how many symbols the Gardner loop has emitted since New
+	// or the last Reset (SymbolClock). spsExact is the symbol period in
+	// samples at the configured rate; the loop is built for it rounded.
+	symCount int64
+	spsExact float64
 	// eq is the optional blind CMA equalizer applied to the post-Costas
 	// symbol stream before the differential decode (ClockGardner only; nil
 	// when Options.Equalizer is unset). See Options.Equalizer and issue #915.
@@ -406,6 +411,7 @@ func New(opts Options) *Receiver {
 	r := &Receiver{
 		dq:           demod.NewPiOver4DQPSK(int(sps+0.5), span, alpha, Rotation),
 		sps:          int(sps + 0.5),
+		spsExact:     sps,
 		span:         span,
 		alpha:        alpha,
 		dibitSink:    opts.DibitSink,
@@ -494,6 +500,7 @@ func (r *Receiver) Process(iq []complex64) {
 		} else {
 			r.symbols = r.gardner.Process(r.symbols, r.matched)
 		}
+		r.symCount += int64(len(r.symbols))
 		// Fine carrier tracking: de-rotate each symbol so the residual
 		// per-symbol rotation the coarse seed left behind is removed before
 		// the differential decode. The loop locks the phase steps onto the
@@ -690,7 +697,30 @@ func (r *Receiver) Reset() {
 	r.acqBuf = r.acqBuf[:0]
 	r.acqHaveCand = false
 	r.sampleBase = 0
+	r.symCount = 0
 }
+
+// SymbolClock reports where the timing loop stands, for a measurement of the
+// received symbol rate (sync.ClockRate, issue #1438): symbols, how many it
+// has emitted since New or the last Reset, and pos, the matched-filter
+// sample position of its next symbol instant. ok is false without a timing
+// loop (ClockNaive). The pair is only a line on one locked stretch: a
+// caller must start a new stretch when TimingSeeds changes (the loop was
+// re-seeded), when symbols goes backwards (Reset), and whenever the
+// carrier was not there.
+func (r *Receiver) SymbolClock() (symbols int64, pos float64, ok bool) {
+	if r.gardner == nil {
+		return 0, 0, false
+	}
+	return r.symCount, float64(r.sampleBase) + r.gardner.Mu(), true
+}
+
+// SamplesPerSymbol is the nominal symbol period in samples at the configured
+// sample rate. It is not rounded: a source whose rate is a fraction of a
+// percent off 48 kHz (a DDC ratio that could not be hit exactly) has a
+// period that is not a whole number of samples, and the symbol-rate
+// measurement is taken against this, not against the loop's rounded one.
+func (r *Receiver) SamplesPerSymbol() float64 { return r.spsExact }
 
 // Feed-forward symbol-timing acquisition, the DMR (#836) and YSF (#1261)
 // receivers' on the Phase 2 H-DQPSK stream (issue #1364). The Gardner loop

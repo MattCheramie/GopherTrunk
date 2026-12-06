@@ -3,6 +3,8 @@ package widebandt2
 import (
 	"sync"
 	"time"
+
+	dsync "github.com/MattCheramie/GopherTrunk/internal/dsp/sync"
 )
 
 // Decode-health reporting for the web console's "decode:" chip.
@@ -82,6 +84,96 @@ type ChannelHealth struct {
 	// the reading is older than healthSignalFresh.
 	SignalDbFS float64
 	HasSignal  bool
+	// CarrierOffsetHz is how far the received carrier sits from FreqHz, as
+	// the channel's receiver tracks it (positive: above). HasCarrier is
+	// false for receivers that do not report one and while the channel is
+	// not decoding. The tap is centred on the configured frequency and
+	// nothing corrects it ahead of the receiver, so this is the whole
+	// offset (issue #1438).
+	CarrierOffsetHz float64
+	HasCarrier      bool
+	// SymbolTimingPPM is the received symbol rate against the nominal one
+	// (positive: symbols arrive faster than the SDR's sample clock says
+	// they should) over the latest SymbolTimingSpanS seconds of decoding.
+	// An SDR whose reference is off shows the same ppm here as in the
+	// carrier; a channel configured off frequency shows it in the carrier
+	// alone. SymbolTimingErrPPM is the reading's own error estimate
+	// (dsync.ClockReading.ErrPPM). HasSymbolTiming is false until a long
+	// enough stretch has been fitted (P25 Phase 1 C4FM and Phase 2 only).
+	SymbolTimingPPM    float64
+	SymbolTimingSpanS  float64
+	SymbolTimingErrPPM float64
+	HasSymbolTiming    bool
+}
+
+// wbSymbolWindowSeconds is the stretch a decoding control channel's symbol
+// rate is fitted over (ccdecoder's controlSymbolWindowSeconds).
+const wbSymbolWindowSeconds = 30
+
+// channelClock fits a channel receiver's recovered symbol rate from its
+// timing loop, sampled after every block the receiver processes. The tap's
+// sink and the pump's health update never run at once for one channel, so
+// it needs no lock.
+type channelClock struct {
+	tr   *dsync.ClockRateTracker
+	read func() (symbols int64, pos float64, ok bool)
+	// breaks counts what puts a step in the loop's phase (a feed-forward
+	// timing seed, a slot grid laid down again); nil when nothing does.
+	breaks    func() int
+	onCarrier func(pos float64) bool // is the loop on the carrier after this block?
+	lastBreak int
+	lastLost  uint64
+}
+
+func newChannelClock(rateHz, sps float64, read func() (int64, float64, bool), breaks func() int, onCarrier func(float64) bool) *channelClock {
+	if rateHz <= 0 || sps <= 0 {
+		return nil
+	}
+	return &channelClock{tr: dsync.NewClockRateTracker(rateHz, sps, wbSymbolWindowSeconds),
+		read: read, breaks: breaks, onCarrier: onCarrier}
+}
+
+// sample hands the loop's bookkeeping to the tracker. lost is the SDR's
+// cumulative count of dropped IQ chunks: a lost chunk shortens the stream
+// by no whole number of symbols, which puts a step in the line being
+// fitted, so a change ends the stretch (the hole is at most the driver's
+// queue ahead of this block, inside the new stretch's settling time).
+// Nil-safe.
+func (c *channelClock) sample(lost uint64) {
+	if c == nil {
+		return
+	}
+	n, pos, ok := c.read()
+	if !ok {
+		return
+	}
+	if c.breaks != nil {
+		if b := c.breaks(); b != c.lastBreak {
+			c.lastBreak = b
+			c.tr.Break()
+		}
+	}
+	if lost != c.lastLost {
+		c.lastLost = lost
+		c.tr.Break()
+	}
+	c.tr.Observe(n, pos, c.onCarrier(pos))
+}
+
+// reading is the tracker's reading. Nil-safe.
+func (c *channelClock) reading() (dsync.ClockReading, bool) {
+	if c == nil {
+		return dsync.ClockReading{}, false
+	}
+	return c.tr.Reading()
+}
+
+// forget drops every reading: the channel stopped decoding, and what it
+// measured before says nothing about the carrier it finds next.
+func (c *channelClock) forget() {
+	if c != nil {
+		c.tr.Reset()
+	}
 }
 
 // frameTally is a cumulative (decoded, failed) frame count at one window.
@@ -98,6 +190,10 @@ type channelHealthState struct {
 	hasQuality   bool
 	dbfs         float64
 	measuredAt   time.Time
+	carrierHz    float64
+	hasCarrier   bool
+	sym          dsync.ClockReading
+	hasSym       bool
 }
 
 // healthTracker holds the engine's per-channel health records and the
@@ -194,6 +290,18 @@ func (e *Engine) updateHealth(i int, ec *engineChannel, now time.Time, dbfs floa
 	st.recent = dOK
 	st.quality, st.hasQuality = quality, hasQuality
 	st.dbfs, st.measuredAt = dbfs, now
+	// The carrier readings, while the channel is decoding: a receiver's
+	// loops wander on an empty channel.
+	decoding := !ec.lastDecodeAt.IsZero() && now.Sub(ec.lastDecodeAt) <= lowPowerDecodeGrace
+	st.hasCarrier, st.hasSym = false, false
+	if !decoding {
+		ec.clock.forget()
+		return
+	}
+	if ec.carrier != nil {
+		st.carrierHz, st.hasCarrier = ec.carrier(), true
+	}
+	st.sym, st.hasSym = ec.clock.reading()
 }
 
 // ChannelHealth reports every control channel on this engine: its system,
@@ -238,6 +346,9 @@ func (e *Engine) ChannelHealth() []ChannelHealth {
 			h.DecodingSince = st.since
 			h.RecentDecodes = st.recent
 			h.DecodeQuality, h.HasDecodeHealth = st.quality, st.hasQuality
+			h.CarrierOffsetHz, h.HasCarrier = st.carrierHz, st.hasCarrier
+			h.SymbolTimingPPM, h.SymbolTimingSpanS, h.SymbolTimingErrPPM = st.sym.PPM, st.sym.SpanSeconds, st.sym.ErrPPM
+			h.HasSymbolTiming = st.hasSym
 		}
 		if now.Sub(st.measuredAt) <= healthSignalFresh {
 			h.SignalDbFS, h.HasSignal = st.dbfs, true
