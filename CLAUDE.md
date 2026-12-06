@@ -236,6 +236,20 @@ confirmation before any close-as-completed.
   on-air questions: `voice_errs_by_frame` / `voice_errs_by_timeslot` (the call with ~2 corrections per
   voice frame beside clean MAC) and `iq_seconds` / `dibits` / `first_burst_ms` (the tap with
   `air_bursts=0`). All of this is reference-pinned; a live Phase 2 call is still the gate (#764/#771).
+- **A voice chain starts at the GRANT, before the transmitter keys up, so a one-shot acquisition on its first
+  samples measures noise (#1438).** The P25 Phase 2 receiver's coarse carrier seed (first 4096 samples, 85 ms)
+  and its timing acquisition (4 windows, 64 ms) both did: on an Airspy Mini +4.4 ppm off (+3.4 kHz at 770 MHz,
+  calibration block never written) the CC locked and 0/10 Phase 2 calls decoded, 5/5 after `airspy_calibrate`.
+  The seed now re-measures until a window passes the modulus-CV gate (up to 3 s, then 0 Hz; `CarrierSeed()`
+  says which), and windows with no eye no longer spend the timing budget. Pinned on the MMR fixture with 200 ms
+  of noise ahead (`carrier_seed_test.go`: 0-1 of 17 S-ISCH before, 16 after). Same pass: `CarrierOffsetHz` read
+  SymbolRate/16 = 375 Hz HIGH ON REAL AIR (MMR fixture: +43.9 Hz, read +419). The Costas lockPhase is
+  4·Rotation, so the loop runs π/8 per symbol past the carrier and `Decode` takes it back out: decoding was
+  never affected, every Phase 2 offset report was. The x⁴ line tells the two models apart (4f + f_sym/2 for
+  ±π/4, ±3π/4 steps, 4f + f_sym/4 for a π/8-rotating carrier); the x⁸ line alone cannot. The P25 P1/P2, NXDN
+  and dPMR voice chains publish their measured offset (`bt.noteCarrierOffset`) into the record's `sdr` group
+  (physical serial, `sdr.ppm`, Hz and ppm) and the no-voice line. `sdr.ppm` is a no-op on Airspy, AirspyHF,
+  HackRF, ka9q-radio and sidecar (iio warns): don't tell an operator to set it there.
 - **A Phase 2 traffic channel repeats GROUP_VOICE_CHANNEL_USER on every FACCH / SACCH burst (~60 ms), and
   the chain published each one** (same report: 79 `call source update` INFO lines in 4 s over three calls,
   one `call.source` bus event each). Invisible until MAC decoded on air (v1.3.1). `callSourceFilter`
@@ -2925,6 +2939,25 @@ confirmation before any close-as-completed.
   nil check. Last 256 in memory → `GET /api/v1/diag/voice[/{call_id}]`; call_id is the voice
   pool's, 0 for scan-list calls (synthetic, no pool), so 0 is not addressable. DDC geometry comes
   from the optional `tapGeometrySource` (only `wbvoice.VirtualTuner` implements it).
+- **The SDR clock warning (#1438, 5 Dec) is `composer/clock_error.go`, fed at `handleEnd` from the
+  chain's last carrier reading** (`chain.reading`, which `bt.noteCarrierOffset` writes; it works with
+  `log.voice_diagnostics` off). One WARN per SDR when at least 3 of its last 5 measured calls agree
+  within 1 ppm (or 300 Hz, on VHF) on a median of 1 kHz or more, and the calls are trunked or span
+  two frequencies (one scan-list channel may be one handheld). The remedy text follows the driver
+  (`Options.SDRDriver`): never tell an Airspy / HackRF / ka9q owner to set `sdr.ppm`. A new chain
+  that measures a carrier only has to call `noteCarrierOffset`, and must stop calling it when the
+  carrier is gone: a chain outlives its transmission by the hangtime, and the P25 Phase 2 Costas
+  loop walks on noise (MMR fixture + noise: up to 430 Hz in 4 s; the call's LAST reading is what
+  the record and the verdict take). That chain now publishes only while `AirFramer.OnGrid()` (the
+  last packet cut had a recognised ISCH; 0 of 72 noise packets do). `Locked()` is not that signal:
+  it flywheels two superframes (0.72 s) of noise packets. Same PR: `finishCallDiag` writes its log line BEFORE it
+  publishes the record, because a test (or an API reader) that waits for the record then reads the
+  log lost the race under load (`TestVoiceDiagnosticsReportCarrierOffset`, one failure in a full
+  `make test` run beside another suite). The reporter's before/after 25 kHz captures are a GitHub
+  attachment the proxy refuses, so they have NOT been replayed: `TestP25Phase2SliceReplay`
+  (`GT_P25P2_IQ` / `_RATE` / `_FREQ_HZ` / `_WACN` / `_SYSID` / `_NAC`, in
+  `phase2/receiver/slice_replay_test.go`) is the instrument, pinned on the MMR fixture cut to a
+  25 kHz slice with 1.5 s of noise ahead and the carrier 3.4 kHz off either way.
 - **A static GOOS=linux binary is NOT an Android binary — the Termux builds are GOOS=android
   (#1230).** v1.2.3 shipped static `GOOS=linux` Termux tarballs (`-tags nolibasound` to drop
   purego's libdl, which a Linux build links even with cgo off) and they died before `main` with
@@ -2998,6 +3031,30 @@ confirmation before any close-as-completed.
   "turning" on an incoherent line at 44k frames until corrected). A strong
   jumping line also spreads 1–3.5 % of itself to bins ±2 (`dcSkirtMax`). If `-gain` confirms
   the AGC, the real fix is holding the gain per hop in the iio driver. Not run on a PlutoSky.
+- **`power` (#1230, 4 Dec): the "a signal on the centre" verdicts the reporter doubted were RIGHT,
+  and `-dc-check` now measures what three bins cannot.** He checked the flagged hop centres by ear on
+  another receiver and heard a station on one of four. His own two sweeps (4.8 and 2.4 MS/s, two
+  minutes apart, different hop centres) settled it without a capture: 96.1 / 101.5 / 103.3 MHz stand
+  7.9 / 4.5 / 1.7 dB over the bins around them as 2.4 MS/s hop centres and 8.0 / 5.0 / 2.1 dB in the
+  4.8 MS/s sweep, where they are ordinary bins, with the same bump shape in both (about ±3 bins, on
+  the 100 kHz raster, like the band's stations): signals at fixed radio frequencies, 1 to 10 dB
+  UNDER the noise of a 200 kHz channel (the station he could hear is 12 dB over), so inaudible on
+  any receiver while a 30 s sweep shows them plainly. That rules out the tuner's line, not
+  a front-end mixing product of strong stations (fixed in frequency too); "on the air" means only
+  the former. The one hop a later sweep called "a line like the tuner's is left" (103.3 MHz) was
+  the same, and the maintainer reply had offered `-fill-dc`, which erases it. (Every 2.4 MS/s hop
+  centre is 0.9 MHz from a 4.8 MS/s one by construction, so do not read symmetry about a hop edge
+  as intermodulation.) So: when a reporter posts two sweeps with
+  different `-rate`, compare them at the doubted frequency BEFORE any theory, and never recommend
+  `-fill-dc` for a hop without that comparison. `Integration.CheckDC` (`-dc-check`) makes it: a hop
+  with anything at its centre (left, or standing still and removed) is measured again with the tuner
+  a quarter of a hop higher (`SameGainTuner` keeps a held AGC gain), levelled to the first look by
+  the median ratio of the bins 3..10 either side that both measured, and judged against the median
+  of those bins, not the pair two bins away (an FM station is wider than that pair: 103.3 MHz is
+  1.0 dB over ±2 and 1.5 dB over the surround). The row's three centre bins become the second
+  look's, except clean + nothing on the air (the first look's longer measurement stays). Pinned by
+  `dcsecond_test.go` (incl. the `samples/mmr` channel on the centre: found again and kept, where
+  fill erases it). Not run on a PlutoSky (#764/#771).
 - **A detector threshold in radians-per-sample is a SAMPLE-RATE trap (#1184 CTCSS).** The
   conventional scanner's CTCSS gate never opened on air: its Goertzel threshold was calibrated
   on 48 kHz unit tests, but the scanner feeds 2.4 MS/s, where the same deviation is 50x smaller

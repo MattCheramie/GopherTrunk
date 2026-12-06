@@ -145,6 +145,7 @@ func (c *Composer) runNXDNVoiceChain(ctx context.Context, serial, system string,
 			packed := framing.PackBitsMSB(vf.Payload)
 			voiceFrames.Add(1)
 			voiceOffHz = rx.CarrierOffsetHz()
+			bt.noteCarrierOffset(voiceOffHz)
 			bt.onVoice(0)
 			var werr error
 			switch {
