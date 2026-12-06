@@ -8,6 +8,71 @@ for tagged releases.
 ## [Unreleased]
 
 ### Added
+- **History: Previous / Next and auto-play next in the call window** (#1446,
+  patch by @mmiller7). Following an incident used to mean closing the call,
+  finding the next row and opening it. The call window now has **Previous**
+  and **Next**, which step through the calls of the current filter (the
+  table's search box included) in time order whatever the table's sort, with
+  the position shown as `n / total`. With **Auto-play next** ticked, Previous
+  and Next start the recording, and a recording that ends hands over to the
+  next call in time that has one. A plain row click still never starts audio.
+  The setting is remembered per browser. If the browser refuses to start a
+  recording on its own, the player says so instead of sitting silent.
+- **Per-call voice diagnostics** (#1438, requested by @mmiller7).
+  `log.voice_diagnostics: true` writes one record per voice call at its end:
+  the grant (frequency, channel id and number, timeslot, NAC, descramble
+  seed), the IQ the voice chain received (chunks, samples, dropped chunks,
+  RMS and peak dBFS, first and last chunk, the longest gap, and for a
+  wideband voice tap the SDR, centre, DDC offset and rates), the chain's own
+  decode counters, and what ended the call (`voice_hangtime`,
+  `no_voice_window`, `foreign_talkgroup` or `engine`). It is one INFO line,
+  `composer: voice call diagnostics`, and the last 256 records are served at
+  `GET /api/v1/diag/voice` and `GET /api/v1/diag/voice/{call_id}`. Off by
+  default (no record is built and nothing extra is logged), and it applies
+  on reload from the next call. Two smaller changes are always on: the
+  P25 Phase 2 call census now prints the voice bursts per logical channel
+  (`voice_bursts_by_lch`) beside the grant's timeslot, so voice on the other
+  slot is visible on its own, plus `last_burst_ms`; and a call ended by the
+  no-voice startup window logs that window and the elapsed time (the engine
+  logged it as a plain `timeout`). New page:
+  [Per-call voice diagnostics](docs/voice-diagnostics.md).
+- **Voice calls and P25 control channels report the carrier offset they
+  measure** (#1438). The `log.voice_diagnostics` record has a new `sdr`
+  part: the physical SDR the call's IQ came from (the parent of a wideband
+  tap), its configured `sdr.ppm`, and the offset of the received carrier
+  from the grant frequency in Hz and in ppm, from the P25 Phase 1 and
+  Phase 2, NXDN and dPMR voice chains. The no-voice-window line carries the
+  same fields (`carrier_offset="not measured"` when the chain never found a
+  carrier), the P25 Phase 2 call census prints the carrier measurement
+  (`carrier_seed`, `carrier_seed_hz`, `carrier_seed_ms`,
+  `carrier_offset_hz`), and the P25 `control channel locked` line prints
+  `carrier_offset_hz` / `carrier_offset_ppm`. The wideband engine's P25
+  control channels now fill `control_channel_carrier_offset_hz` on
+  `/api/v1/sites`, which only the single-channel decoder did before.
+- **The daemon warns when an SDR's clock is off** (#1438). An SDR whose
+  reference is a few ppm out receives every carrier off frequency by the
+  same ppm; on the reporter's uncalibrated Airspy Minis (+4.4 ppm, +3.4 kHz
+  at 770 MHz) the control channel locked, P25 Phase 2 voice decoded nothing,
+  and it took raw IQ and an FFT to find out why. Now, when at least three of
+  an SDR's last five voice calls measured a carrier offset, the readings
+  agree within 1 ppm, and their median is 1 kHz or more, one WARN names the
+  SDR, the error in ppm and Hz, the frequencies it was seen on, and a remedy
+  that works on its driver (`sdr.ppm` for RTL-SDR, rtl_tcp and SoapyRemote;
+  `airspy_calibrate` for an Airspy; and so on for the drivers that ignore
+  `sdr.ppm`). It needs no setting, is given once per SDR until the error
+  changes, and is fed by the P25 Phase 1 and Phase 2, NXDN and dPMR voice
+  chains. Scan-list calls count only across two frequencies, since one
+  channel may be one handheld that is itself off. A P25 Phase 2 call's
+  `carrier_offset_hz` is now the last reading made on the carrier: the chain
+  kept updating it through the hangtime after the transmitter unkeyed, when
+  the carrier loop runs on noise (up to 430 Hz of drift in 4 s on the test
+  capture). Also new: a skip-guarded
+  harness that replays a narrow IQ recording of a P25 Phase 2 voice channel
+  through the voice chain's receiver and reports the carrier it measured,
+  the sync words and the bursts
+  ([Replaying a voice-channel capture](docs/voice-diagnostics.md#replaying-a-voice-channel-capture)).
+  Not yet seen on a real SDR: the warning is pinned on synthetic calls
+  3.4 kHz off.
 - **A Pluto / PlutoSky that cannot deliver its sample rate now says so**
   (#1230). iiod returns one whole buffer per request while the board keeps
   filling its own, so a link that carries less than the rate (32 bits a
@@ -20,6 +85,24 @@ for tagged releases.
   of blaming "a USB link or driver", says the levels are unaffected, and
   names the `-rate` that fits with the same bins. The reporter's PlutoSky
   delivered about 2.3 MS/s of 4.8 in every run.
+- **`power -dc-check`: a second measurement that tells a signal on a hop's
+  centre from the tuner's own DC line** (#1230). One tuning cannot tell
+  them apart: a leftover of the tuner's line and a narrowband signal exactly
+  on a hop's centre look the same in the three centre bins, and an
+  unmodulated carrier exactly there is removed with the line. With
+  `-dc-check`, every hop that has something at its centre is measured again
+  with the tuner a quarter of a hop higher, where a signal on the air is
+  still at its frequency and the tuner's line is not. `power` prints which
+  hop centres hold something on the air (and how far it stands out) and
+  which held only the tuner's line, `-dc-report` adds the result to each
+  hop's line, and the CSV's three centre bins for those hops are the second
+  measurement's, levelled to the first: a signal stays in at its own level
+  and a leftover line is gone. It takes a fifth of each hop's integration
+  time, needs hops of 64 bins or more, and keeps the gain held for the hop
+  on a Pluto / PlutoSky at `-gain auto`. The note about a line left at a
+  hop's centre now offers it beside `-fill-dc`. Checked on synthetic scenes
+  and on a recording in the repository whose centre holds a real narrowband
+  channel; not yet run on a PlutoSky.
 - **The daemon says when an SDR is open but nothing will decode with it**
   (#1329). A role: voice SDR is used only by trunking.systems (call grants)
   and scanner.conventional (the scan list); with neither configured it was
@@ -54,6 +137,29 @@ for tagged releases.
   webhook either way, and emergency grants are always followed.
 
 ### Fixed
+- **P25 Phase 2 voice decodes on an SDR whose clock is a few ppm off**
+  (#1438). On an uncalibrated Airspy Mini (+4.4 ppm, +3.4 kHz at 770 MHz)
+  the control channel locked but no Phase 2 call decoded, while every call
+  decoded once the dongle was calibrated. The voice chain starts at the
+  grant, before the radio keys up, and its receiver measured the carrier
+  once, on the first 85 ms of IQ: that was noise, so it settled on 0 Hz for
+  the rest of the call, and the fine carrier loop only pulls in ±750 Hz. It
+  now keeps measuring until a window holds a carrier (for up to 3 s), and
+  the symbol-timing acquisition likewise ignores windows with no signal in
+  them. Measured on the real MMR Phase 2 carrier with the key-up 200 ms
+  after the grant and the carrier 3.4 kHz off either way: at most 1 of its
+  17 sync words before, 16 now. At 4 kHz off it still loses the carrier,
+  so a tuner that far off needs `sdr.ppm` (on drivers that apply it) or a
+  calibration.
+- **The P25 Phase 2 carrier offset read 375 Hz high** (#1438). The
+  receiver's carrier loop locks the constellation onto GT's π/8-rotated
+  grid, which the decoder then takes back out, and the reported offset
+  included that rotation (symbol rate / 16). On the real MMR carrier, at
+  +43.9 Hz by its 4th- and 8th-power lines, it read +419 Hz; it now reads
+  +44.2 Hz. This is the Phase 2 control channel's offset in the
+  control-carrier-offset WARN and the scanner status, the symbol scope's
+  carrier readout on a Phase 2 carrier, and the new voice diagnostics.
+  Decoding was not affected.
 - **DMR embedded Link Control now decodes on weaker signals, without
   accepting more noise.** The embedded LC (talkgroup and radio ID carried
   across voice bursts B-E) is a product code of seven Hamming rows and a
@@ -71,6 +177,7 @@ for tagged releases.
   700 with no limit). Verified by Monte Carlo and by literal vectors built
   from a real-air embedded LC; not yet measured on a live weak-signal
   capture.
+
 - **Trunked analog recordings no longer end with seconds of static**
   (#1408). On a Motorola Type II / SmartNet system (and LTR, MPT 1327,
   analog EDACS) nothing on the control channel says when the transmitter

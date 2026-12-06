@@ -164,6 +164,23 @@ A fixed gain outside `1200`–`1350` is still applied as written, but logs a
 startup WARN naming the LNA / MIX / VGA split it produces (#1431), so a
 receiver that opens and never locks says why.
 
+**Frequency correction (Airspy R2 / Mini, Airspy HF+, HackRF).** These
+drivers ignore `ppm`: the frequency error has to be corrected in the radio.
+An Airspy R2 or Mini keeps a correction in its own flash, written with
+`airspy_calibrate` from the Airspy host tools (power-cycle afterwards). A
+board whose correction was never written can sit several ppm off: in issue
+#1438 two Minis were +4.4 and +4.5 ppm off (+3.4 kHz at 770 MHz): the
+control channel locked, and P25 Phase 2 voice decoded nothing until the
+receiver was changed to measure the carrier after the key-up. It now copes
+with that much, but not with 4 kHz. The daemon now warns by itself when an
+SDR's voice calls all sit the same ppm off, 1 kHz or more, and names the
+remedy for its driver: see
+[The SDR clock warning](voice-diagnostics.md#the-sdr-clock-warning). To see
+how far off a radio is before that, turn on
+[`log.voice_diagnostics`](voice-diagnostics.md): each call's record gives
+the carrier offset in Hz and ppm, and the P25 `control channel locked`
+line gives the control channel's.
+
 **Per-stage gain (Airspy R2 / Mini / HydraSDR).** `gain_elements` sets the
 tuner stages by name after `gain` is applied, as SoapyAirspy does: `LNA`, `MIX`
 and `VGA`, each 0–15 (the HydraSDR's LNA is capped at 14). A stage left out

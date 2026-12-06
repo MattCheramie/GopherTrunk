@@ -22,6 +22,14 @@ log:
   # clip%) for diagnosing robotic/over-driven audio. Output clipping is
   # surfaced as a WARN even at `info`.
   format: text      # text | json
+  # Per-call voice diagnostics: at each voice call's end, one INFO line
+  # "composer: voice call diagnostics" with the grant (frequency, timeslot,
+  # NAC), the IQ tap (chunks, samples, drops, RMS/peak, DDC offset and
+  # rates), the decode counters (per-slot voice bursts on P25 Phase 2) and
+  # what ended the call. The last 256 records are also served at
+  # GET /api/v1/diag/voice. Off by default; applies on reload, from the
+  # next call. See docs/voice-diagnostics.md.
+  # voice_diagnostics: true
   # Diagnostic log file: a copy of what the daemon prints to stderr (the
   # composer/recorder decode-quality lines and every WARN). These never
   # reach message_log or event_log, and stderr is easy to lose on Windows

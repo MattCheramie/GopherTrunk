@@ -66,6 +66,12 @@ export function LogSection() {
           { value: "json", label: "json" },
         ]}
       />
+      <BoolField
+        label="Voice call diagnostics"
+        value={!!cfg.VoiceDiagnostics}
+        onChange={(x) => set({ ...cfg, VoiceDiagnostics: x })}
+        help="End every voice call with one diagnostic line: the grant, what the IQ source delivered to the voice chain, the decode counters and how the call ended. Also served by GET /api/v1/diag/voice. A config reload switches it."
+      />
       <Fieldset legend="Diagnostic log file">
         <BoolField
           label="Enabled"

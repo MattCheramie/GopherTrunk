@@ -28,7 +28,7 @@ browser-only panels (e.g. Radio IDs, Import):
 | ----------- | --------------------------------------------------------------- |
 | Dashboard   | Live WebSocket event feed, audio cockpit with PCM-over-WAV playback |
 | Active      | Active-call list with live elapsed ticker + end-call mutation   |
-| History     | Filterable call-log explorer + retention-sweep mutation         |
+| History     | Filterable call-log explorer with previous / next and auto-play-next playback + retention-sweep mutation |
 | Systems     | Trunked-system browser with detail modal                        |
 | Talkgroups  | Sortable / filterable list with scan / lockout / priority edits |
 | Radio IDs   | Per-RID browser merging the operator alias catalogue with the live affiliation tracker; detail modal with last 50 calls per radio; alias / watch / lockout / priority edits |
