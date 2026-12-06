@@ -271,7 +271,8 @@ type ControlChannel struct {
 	lastActivityNano atomic.Int64
 
 	// lastPayloadNano is the Unix-nanos timestamp of the most recent CRC-clean
-	// SCH payload block (SCH/F or SCH/HD, including the sync burst's BNCH) — a
+	// SCH payload block (SCH/F or SCH/HD, including the sync burst's BNCH when
+	// it decodes at rotation 0, the only rotation the SCH path decodes at) — a
 	// SECOND, stricter heartbeat alongside lastActivityNano. The distinction
 	// matters because the two decode chains fail independently: the SB burst's
 	// BSCH survives a wrong AFC alias latch (4-rotation search + heavy FEC)

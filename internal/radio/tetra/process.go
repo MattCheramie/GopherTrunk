@@ -378,10 +378,18 @@ func (c *ControlChannel) decodeSB(p *processState, L int) {
 			continue
 		}
 		// Payload heartbeat: the BNCH is SCH/HD-coded, so a CRC-clean decode
-		// here proves the SCH chain exactly like an NDB-slot block does — and
-		// fails with it under a wrong AFC alias latch (the differential residual
-		// that BSCH's heavier FEC survives).
-		c.notePayloadActivity()
+		// proves the SCH chain exactly like an NDB-slot block does, but only at
+		// rotation 0. This loop searches all four rotations; the SCH/F and
+		// SCH/HD of normal bursts are decoded at rotation 0 only
+		// (decodeDownlinkSlot). With the AFC latched one f_sym/4 alias bucket
+		// off, every differential symbol is turned 90°: BSCH and BNCH keep
+		// decoding here at rotation 1 or 3 while every SCH fails. Stamping the
+		// payload heartbeat from those decodes kept the payload-drought escape
+		// (the 19 Aug "locked but deaf" fix) from ever firing. The BSCH above
+		// already stamped the ordinary activity heartbeat for this burst.
+		if rot == 0 {
+			c.notePayloadActivity()
+		}
 		if pdu, err := ParsePDU(framing.PackBitsMSB(recovered)); err == nil {
 			if sb, ok := pdu.AsSystemBroadcast(); ok {
 				ls.LocationArea = sb.LocationArea

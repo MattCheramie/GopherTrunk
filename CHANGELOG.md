@@ -137,6 +137,18 @@ for tagged releases.
   webhook either way, and emergency grants are always followed.
 
 ### Fixed
+- **The TETRA "locked but deaf" escape fires when the AFC sits one alias
+  bucket off.** With the carrier estimate 4500 Hz (a quarter of the symbol
+  rate) wrong, every symbol is turned 90°: the sync burst still decodes,
+  because it is searched under all four rotations, and every signaling
+  block fails. The 12 s no-signaling watchdog added for that state (#1111)
+  also counted the sync burst's own SYSINFO block, which kept decoding at
+  the turned rotation, so the watchdog never started and the lock looked
+  healthy forever. That block now counts only when it decodes unturned.
+  On the committed marginal capture with a synthetic tone holding the AFC
+  in the wrong bucket, the first resync now fires 12 s after the last
+  signaling block, and the third, 36 s after, drops the lock for a
+  re-hunt; before, nothing fired in 180 s.
 - **P25 Phase 2 voice decodes on an SDR whose clock is a few ppm off**
   (#1438). On an uncalibrated Airspy Mini (+4.4 ppm, +3.4 kHz at 770 MHz)
   the control channel locked but no Phase 2 call decoded, while every call
