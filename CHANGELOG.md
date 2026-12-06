@@ -137,6 +137,19 @@ for tagged releases.
   webhook either way, and emergency grants are always followed.
 
 ### Fixed
+- **P25 Phase 2 framer finds and de-rotates a carrier a quarter turn off**
+  (#1438, #915). A carrier error of a multiple of 1500 Hz (the symbol rate
+  / 4) turns every differential symbol by whole quarter turns, which the
+  fine carrier loop cannot see, so the framer searches its sync word under
+  four rotations. Its table was (d + r) mod 4, but the receiver hands it
+  canonical TIA dibits, where a quarter turn is the cycle 0 → 1 → 3 → 2 → 0
+  and a half turn is 3 − d. A carrier 1500 Hz from the loop's lock was
+  never framed; at 3000 Hz the sync word (dibits 1 and 3 only) matched
+  under the wrong rotation and every packet was de-rotated into garbage
+  while the framer reported itself on grid. On the real MMR Phase 2 carrier
+  with the coarse seed held off and the carrier moved ±1500 Hz: 0 of 33
+  bursts framed before, 33 of 33 now, with all 6 signalling bursts
+  CRC-valid.
 - **P25 Phase 2 voice decodes on an SDR whose clock is a few ppm off**
   (#1438). On an uncalibrated Airspy Mini (+4.4 ppm, +3.4 kHz at 770 MHz)
   the control channel locked but no Phase 2 call decoded, while every call
