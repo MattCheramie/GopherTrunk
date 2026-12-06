@@ -151,6 +151,19 @@ for tagged releases.
   17 sync words before, 16 now. At 4 kHz off it still loses the carrier,
   so a tuner that far off needs `sdr.ppm` (on drivers that apply it) or a
   calibration.
+- **A P25 Phase 2 call whose carrier is late or weak no longer stays at
+  0 Hz for good** (#1438). The receiver measured windows for a carrier for
+  3 s and then settled on 0 Hz for the rest of the stream, so a talker who
+  keyed up more than 3 s after the grant, or a start too weak for the
+  measurement, on an SDR more than a few hundred Hz off decoded nothing
+  however strong the carrier became. After 3 s it now keeps measuring one
+  window every 0.25 s and seeds on the first that holds a carrier. On the
+  real MMR carrier with 3.5 s of noise ahead of it: 0 of 33 sync words
+  before at +3.4 kHz, -3.4 kHz, +1.2 kHz and +300 Hz, 18 to 32 now. On nine
+  live call captures from the issue with white noise added 4 dB under the
+  carrier, 8 of 36 runs decoded nothing before and none do now. Pure noise
+  is never taken for a carrier, and the extra measuring costs at most about
+  0.6 ms of CPU per second of stream.
 - **The P25 Phase 2 carrier offset read 375 Hz high** (#1438). The
   receiver's carrier loop locks the constellation onto GT's π/8-rotated
   grid, which the decoder then takes back out, and the reported offset

@@ -240,8 +240,8 @@ confirmation before any close-as-completed.
   samples measures noise (#1438).** The P25 Phase 2 receiver's coarse carrier seed (first 4096 samples, 85 ms)
   and its timing acquisition (4 windows, 64 ms) both did: on an Airspy Mini +4.4 ppm off (+3.4 kHz at 770 MHz,
   calibration block never written) the CC locked and 0/10 Phase 2 calls decoded, 5/5 after `airspy_calibrate`.
-  The seed now re-measures until a window passes the modulus-CV gate (up to 3 s, then 0 Hz; `CarrierSeed()`
-  says which), and windows with no eye no longer spend the timing budget. Pinned on the MMR fixture with 200 ms
+  The seed now re-measures until a window passes the modulus-CV gate (every window for 3 s, then one every
+  0.25 s for the life of the stream with the NCO at 0 Hz meanwhile; `CarrierSeed()` says which), and windows with no eye no longer spend the timing budget. Pinned on the MMR fixture with 200 ms
   of noise ahead (`carrier_seed_test.go`: 0-1 of 17 S-ISCH before, 16 after). Same pass: `CarrierOffsetHz` read
   SymbolRate/16 = 375 Hz HIGH ON REAL AIR (MMR fixture: +43.9 Hz, read +419). The Costas lockPhase is
   4·Rotation, so the loop runs π/8 per symbol past the carrier and `Decode` takes it back out: decoding was
