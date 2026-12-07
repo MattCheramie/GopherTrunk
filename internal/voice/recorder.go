@@ -350,12 +350,15 @@ type RecorderOptions struct {
 	// SkipEncrypted, when true, makes the recorder refuse to write files
 	// for calls flagged encrypted that no configured key decrypts
 	// (KeyConfigured; a decryptable call records its clear audio as usual,
-	// #1261). A grant that already signals such encryption
-	// never opens a session; a call whose encryption is only discovered
-	// mid-stream (P25 Phase 1 LDU2 Encryption Sync, or a Phase 2 compressed
-	// grant resolved in-call) has its in-progress WAV/raw files closed and
-	// deleted, and no CallComplete is published so downstream upload feeds
-	// never see the partial.
+	// #1261). A grant that already signals such encryption opens no file;
+	// a call whose encryption is only discovered mid-stream (P25 Phase 1
+	// LDU2 Encryption Sync, or a Phase 2 compressed grant resolved in-call)
+	// has its in-progress WAV/raw files closed and deleted, and no
+	// CallComplete is published so downstream upload feeds never see the
+	// partial — unless the file already holds audio known to be clear,
+	// which is kept. Frames are dropped while the call stays encrypted; a
+	// clear Encryption Sync (ALGID 0x80) later in the call resumes
+	// recording into a new file.
 	SkipEncrypted bool
 
 	// MuteEncrypted, when true, writes SILENCE to the recording and the live
@@ -366,7 +369,8 @@ type RecorderOptions struct {
 	// the ciphertext frames (they are the material a later key decrypts), the
 	// call's duration / metadata / CallComplete are unchanged, and a call
 	// whose encryption is only discovered mid-stream mutes from that frame
-	// on. KeyConfigured decides "decrypts": nil means no keys anywhere.
+	// on, until a clear Encryption Sync (ALGID 0x80) says the call is clear
+	// again. KeyConfigured decides "decrypts": nil means no keys anywhere.
 	MuteEncrypted bool
 	// KeyConfigured reports whether the operator holds a key for (system,
 	// algorithm, key id) — the daemon builds it from encryption_keys.
@@ -705,8 +709,15 @@ func (r *Recorder) Run(ctx context.Context) error {
 				// AlgorithmID 0x80 is CLEAR; anything else is encrypted.
 				if ce, ok := ev.Payload.(trunking.CallEncryption); ok {
 					enc := ce.AlgorithmID != algorithmClear
-					r.backfillSessionGrant(ce.DeviceSerial, enc, ce.AlgorithmID, ce.KeyID, 0)
-					r.handleEncryptionUpdate(ce.DeviceSerial, enc)
+					if enc {
+						r.backfillSessionGrant(ce.DeviceSerial, true, ce.AlgorithmID, ce.KeyID, 0)
+						r.handleEncryptionUpdate(ce.DeviceSerial, true)
+					} else {
+						// The call is clear again (a clear over after an
+						// encrypted one). Only this event clears: a source
+						// update's Encrypted=false means "not known".
+						r.handleClearUpdate(ce.DeviceSerial)
+					}
 				}
 			case events.KindCallSourceUpdate:
 				// In-call source/encryption resolved on the traffic channel
@@ -764,6 +775,11 @@ func (r *Recorder) sessionForWrite(serial string, callID uint64) *recordingSessi
 		return nil
 	}
 	if callID != 0 && s.callID != 0 && callID != s.callID {
+		return nil
+	}
+	// skip_encrypted: the call is encrypted with no key — drop the frame
+	// and open nothing (handleEncryptionUpdate / handleClearUpdate).
+	if s.dropping {
 		return nil
 	}
 	// Decode-only: no files are ever opened. The session already carries its
@@ -858,6 +874,12 @@ func (r *Recorder) writeRawFrame(deviceSerial string, callID uint64, frame []byt
 		return nil
 	}
 	s.rawFrames++
+	// Clear audio only once an update has SAID clear for this file: frames
+	// before the first update are unknown (an encrypted over's first
+	// superframe lands before its Encryption Sync is published).
+	if s.clearSeen && !s.cs.Grant.Encrypted {
+		s.clearFrames++
+	}
 	if s.raw != nil {
 		if _, err := s.raw.Write(frame); err != nil {
 			s.mu.Unlock()
@@ -988,18 +1010,20 @@ func (r *Recorder) handleStart(cs trunking.CallStart) {
 		// call here or the talkgroup would be silent live too.
 		return
 	}
-	if r.skipEncrypted && cs.Grant.Encrypted && !r.decryptable(cs.Grant) {
+	skipEnc := r.skipEncrypted && cs.Grant.Encrypted && !r.decryptable(cs.Grant)
+	if skipEnc {
 		// Operator opted out of recording encrypted calls and the grant
-		// already signals encryption no configured key covers — never
-		// open a file. A call a key decrypts is clear audio and records
-		// (#1261). Calls whose encryption only surfaces mid-stream are
-		// handled by handleEncryptionUpdate.
+		// already signals encryption no configured key covers — open no
+		// file. A dormant, dropping session is kept so a clear over later
+		// in the call is still recorded (handleClearUpdate). A call a key
+		// decrypts is clear audio and records (#1261). Calls whose
+		// encryption only surfaces mid-stream are handled by
+		// handleEncryptionUpdate.
 		r.log.Debug("recorder: skipping encrypted call",
 			"device", cs.DeviceSerial, "tg", cs.Grant.GroupID,
 			"alg", cs.Grant.AlgorithmID, "key", cs.Grant.KeyID)
-		return
 	}
-	if !r.decodeOnly && r.dedupSuppress(cs, time.Now()) {
+	if !skipEnc && !r.decodeOnly && r.dedupSuppress(cs, time.Now()) {
 		// Cross-site duplicate: this exact call (talkgroup + source) is already
 		// being recorded from another monitored system. Skip the file write so a
 		// call heard on several networked/simulcast sites is saved once. Live
@@ -1018,6 +1042,15 @@ func (r *Recorder) handleStart(cs trunking.CallStart) {
 			"device", cs.DeviceSerial)
 		_ = r.sessions[cs.DeviceSerial].close()
 		delete(r.sessions, cs.DeviceSerial)
+	}
+	if skipEnc {
+		r.sessions[cs.DeviceSerial] = &recordingSession{cs: cs, callID: cs.Grant.CallID, startEncrypted: true, dropping: true}
+		if cs.Grant.SourceID != 0 {
+			r.callTalkers[cs.DeviceSerial] = []srcEvent{{src: cs.Grant.SourceID, at: cs.StartedAt, emergency: cs.Grant.Emergency}}
+		} else {
+			delete(r.callTalkers, cs.DeviceSerial)
+		}
+		return
 	}
 	s := r.buildSession(cs, cs.StartedAt)
 	if s == nil {
@@ -1086,10 +1119,12 @@ const algorithmClear uint8 = 0x80
 // grant-time snapshot, so a call whose encryption only resolves on the traffic
 // channel broadcasts as encrypted=false even though the call log — fed from the
 // engine-backfilled CallEnd grant — correctly shows it encrypted (issue #897).
-// Encryption is sticky-true and never cleared here; alg/key are recorded only
-// for an encrypted call; a zero source is ignored so a later clear-source update
-// can't erase a known RID. No-op when no session is open for the device. Caller
-// must not hold r.mu.
+// Only the encrypted direction is applied here (a source update's
+// Encrypted=false means "not known"); a clear Encryption Sync goes through
+// handleClearUpdate. alg/key are recorded only for an encrypted call; a
+// zero source is ignored so a later clear-source update can't erase a
+// known RID. No-op when no session is open for the device. Caller must
+// not hold r.mu.
 // decryptable reports whether an operator key covers g's encryption: the
 // composer decrypts in-process when one does, so the vocoder output is real
 // speech and must not be muted. A grant whose key id is still unknown (0)
@@ -1110,13 +1145,17 @@ func (r *Recorder) backfillSessionGrant(deviceSerial string, encrypted bool, alg
 		return
 	}
 	if encrypted {
+		// s.mu as well: the frame path reads the state under it.
+		s.mu.Lock()
 		s.cs.Grant.Encrypted = true
+		s.encSeen = true
 		if algID != 0 {
 			s.cs.Grant.AlgorithmID = algID
 		}
 		if keyID != 0 {
 			s.cs.Grant.KeyID = keyID
 		}
+		s.mu.Unlock()
 	}
 	if sourceID != 0 {
 		s.cs.Grant.SourceID = sourceID
@@ -1135,12 +1174,14 @@ func (r *Recorder) backfillSessionGrant(deviceSerial string, encrypted bool, alg
 	}
 }
 
-// handleEncryptionUpdate aborts an in-flight recording when SkipEncrypted
+// handleEncryptionUpdate stops recording encrypted audio when SkipEncrypted
 // is set and a call is discovered to be encrypted mid-stream — e.g. a P25
 // Phase 1 LDU2 Encryption Sync or a Phase 2 compressed grant whose
-// encryption flag only resolves on the traffic channel. The open WAV/raw
-// files are closed and removed and the session dropped without publishing
-// a CallComplete, so the partial never reaches the upload feeds. No-op
+// encryption flag only resolves on the traffic channel. A file holding
+// only encrypted audio is closed and removed without a CallComplete, so the
+// partial never reaches the upload feeds; a file that already holds clear
+// audio is kept. Either way the session stays, dropping frames, so a clear
+// over later in the same call (handleClearUpdate) is still recorded. No-op
 // when SkipEncrypted is off, the call is clear, no session is open, or a
 // configured key decrypts the call: the composer then records clear audio,
 // and aborting threw away every decrypted call (#1261). Runs after
@@ -1153,14 +1194,26 @@ func (r *Recorder) handleEncryptionUpdate(deviceSerial string, encrypted bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	s, ok := r.sessions[deviceSerial]
-	if !ok {
+	if !ok || s.dropping {
 		return
 	}
 	if r.decryptable(s.cs.Grant) {
 		return
 	}
-	delete(r.sessions, deviceSerial)
-	delete(r.callTalkers, deviceSerial) // call aborted — drop its talker history
+	s.mu.Lock()
+	keep := s.wav != nil && s.clearFrames > 0
+	if keep {
+		s.dropping = true
+	}
+	s.mu.Unlock()
+	if keep {
+		r.log.Info("recorder: call turned encrypted — keeping the clear audio already recorded, not recording the rest",
+			"device", deviceSerial, "wav", s.wavPath)
+		return
+	}
+	// Park a dormant, dropping session in its place: same call, same file
+	// index (the removed file was never announced).
+	r.sessions[deviceSerial] = &recordingSession{cs: s.cs, callID: s.callID, segment: s.segment, startEncrypted: true, dropping: true}
 	// A dormant post-segment session (parked between overs) has no open
 	// files; only close when a WAV is actually open, mirroring handleEnd.
 	if s.wav == nil {
@@ -1184,6 +1237,38 @@ func (r *Recorder) handleEncryptionUpdate(deviceSerial string, encrypted bool) {
 		"device", deviceSerial, "wav", s.wavPath)
 }
 
+// handleClearUpdate applies a clear Encryption Sync (ALGID 0x80): the call
+// is clear from here on, so muting and skip_encrypted's dropping stop, and
+// the file records that it saw a clear over. The last encrypted alg/key are
+// kept on the grant for a file that also holds encrypted audio (fileGrant
+// drops them when the file is clear).
+func (r *Recorder) handleClearUpdate(deviceSerial string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s, ok := r.sessions[deviceSerial]
+	if !ok {
+		return
+	}
+	s.mu.Lock()
+	s.cs.Grant.Encrypted = false
+	s.clearSeen = true
+	s.dropping = false
+	s.mu.Unlock()
+}
+
+// fileGrant is the grant this file's CallComplete and sidecar carry: the
+// call's, with Encrypted saying whether THIS file's audio was encrypted —
+// an encrypted update arrived while it was open, or it opened encrypted and
+// no clear update said otherwise. Caller holds s.mu.
+func (s *recordingSession) fileGrant() trunking.Grant {
+	g := s.cs.Grant
+	g.Encrypted = s.encSeen || (s.startEncrypted && !s.clearSeen)
+	if !g.Encrypted && g.AlgorithmID != algorithmClear && g.AlgorithmID != 0 {
+		g.AlgorithmID, g.KeyID = 0, 0
+	}
+	return g
+}
+
 // buildSession prepares a recording session for a call: it makes the output
 // directory, instantiates the vocoder, picks the WAV sample rate, and
 // resolves the .wav / .raw paths (named from cs but timestamped at startedAt,
@@ -1202,7 +1287,7 @@ func (r *Recorder) buildSession(cs trunking.CallStart, startedAt time.Time) *rec
 	nameCS := cs
 	nameCS.StartedAt = startedAt
 	base := r.ensureUniqueBase(dir, r.basenameFor(nameCS))
-	s := &recordingSession{startedAt: startedAt, cs: cs, callID: cs.Grant.CallID}
+	s := &recordingSession{startedAt: startedAt, cs: cs, callID: cs.Grant.CallID, startEncrypted: cs.Grant.Encrypted}
 	// Seed the trunk-recorder freqList / srcList accumulators. The frequency is
 	// always known; the source may not be yet (a call that opens before the
 	// calling party resolves), in which case the first talker is recorded when
@@ -1363,7 +1448,9 @@ func (r *Recorder) handleSegment(seg trunking.CallSegment) {
 	// Park a dormant session: keeps the call's identity so the next write
 	// opens the next segment file, without creating an empty trailing
 	// file if no further audio arrives before the call ends.
-	r.sessions[seg.DeviceSerial] = &recordingSession{cs: s.cs, callID: s.callID, segment: s.segment + 1}
+	// The next file opens in the call's current encryption state; that
+	// over's own first Encryption Sync update corrects it.
+	r.sessions[seg.DeviceSerial] = &recordingSession{cs: s.cs, callID: s.callID, segment: s.segment + 1, startEncrypted: s.cs.Grant.Encrypted, dropping: s.dropping}
 	r.mu.Unlock()
 	if cc != nil {
 		r.reportPartial(seg.DeviceSerial, cc)
@@ -1523,8 +1610,10 @@ func (r *Recorder) finalizeLocked(s *recordingSession, serial string, endedAt ti
 			return nil, nil
 		}
 	}
+	fileCS := s.cs
+	fileCS.Grant = s.fileGrant()
 	cc := &trunking.CallComplete{
-		Grant:        s.cs.Grant,
+		Grant:        fileCS.Grant,
 		Talkgroup:    s.cs.Talkgroup,
 		DeviceSerial: serial,
 		StartedAt:    s.startedAt,
@@ -1552,7 +1641,7 @@ func (r *Recorder) finalizeLocked(s *recordingSession, serial string, endedAt ti
 		if s.sampleRate > 0 {
 			audioSec = float64(s.wav.DataBytes()) / (float64(s.sampleRate) * 2)
 		}
-		meta = buildCallMeta(s.cs, s.startedAt, endedAt, int(r.callNum.Add(1)), s.vocoder != nil, srcs, s.freqs, audioSec)
+		meta = buildCallMeta(fileCS, s.startedAt, endedAt, int(r.callNum.Add(1)), s.vocoder != nil, srcs, s.freqs, audioSec)
 		// Label the vocoder + .raw frame size so the flat raw sidecar is
 		// self-describing (GT extension fields; trunk-recorder parsers
 		// ignore unknown keys).
@@ -2242,6 +2331,22 @@ type recordingSession struct {
 	// MuteEncrypted) — surfaced in the call-ended log so a silent recording
 	// of an encrypted call reads as intended, not as a vocoder fault.
 	mutedFrames int
+	// Per-file encryption state. cs.Grant.Encrypted is the call's state as
+	// of now (it drives muting and dropping); these record what this file
+	// saw, so its CallComplete says whether ITS audio was encrypted.
+	// startEncrypted is the state the file opened in (the grant's, or the
+	// previous file's); encSeen / clearSeen are in-call updates received
+	// while this file was the session's: an encrypted one, or a clear one
+	// (ALGID 0x80). clearFrames counts frames written after a clear update
+	// while the state was still clear, so skip_encrypted never deletes a
+	// file holding audio known to be clear.
+	// dropping, set by skip_encrypted, discards frames (and opens no file)
+	// while the call is encrypted and no key covers it.
+	startEncrypted bool
+	encSeen        bool
+	clearSeen      bool
+	clearFrames    int
+	dropping       bool
 	// iqLostChunks counts IQ chunks the call's stream lost (NotifyIQLoss):
 	// non-zero marks the finished recording partial (issue #1288).
 	iqLostChunks uint64

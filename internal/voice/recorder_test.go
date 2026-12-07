@@ -1306,13 +1306,17 @@ func TestRecorderSkipsEncryptedCallAtStart(t *testing.T) {
 	}
 	bus.Publish(events.Event{Kind: events.KindCallStart, Payload: cs})
 
-	// The recorder should (correctly) drop the CallStart — no session ever.
+	// The recorder must not record the call: at most a dormant session that
+	// drops frames (kept so a clear over later in the call can record).
 	deadline := time.Now().Add(300 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if r.HasSession("VOICE-1") {
-			t.Fatal("recorder opened a session for an encrypted call")
+		if isRecording(r, "VOICE-1") {
+			t.Fatal("recorder is recording an encrypted call")
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+	if err := r.WriteRawFrame("VOICE-1", make([]byte, 11)); err != nil {
+		t.Fatal(err)
 	}
 	assertNoWav(t, dir)
 }
@@ -1355,7 +1359,7 @@ func TestRecorderAbortsMidCallEncryptedSourceUpdate(t *testing.T) {
 	bus.Publish(events.Event{Kind: events.KindCallSourceUpdate, Payload: trunking.CallSourceUpdate{
 		DeviceSerial: "VOICE-1", SourceID: 42, Encrypted: true, At: time.Now(),
 	}})
-	waitSession(t, r, "VOICE-1", false)
+	waitNotRecording(t, r, "VOICE-1")
 
 	assertNoWav(t, dir)
 
@@ -1410,7 +1414,7 @@ func TestRecorderAbortsOnEncryptionSync(t *testing.T) {
 	bus.Publish(events.Event{Kind: events.KindCallEncryption, Payload: trunking.CallEncryption{
 		DeviceSerial: "VOICE-1", AlgorithmID: 0x84, At: time.Now(),
 	}})
-	waitSession(t, r, "VOICE-1", false)
+	waitNotRecording(t, r, "VOICE-1")
 	assertNoWav(t, dir)
 }
 
