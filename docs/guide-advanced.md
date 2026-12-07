@@ -130,6 +130,41 @@ depends on the path:
   walks, `GET /api/v1/scanner` reports the system as `hunting` with
   `attempted_freq_hz`, `attempt_index` and `total_candidates`, as for a hunted
   system; once it parks, `locked`.
+
+- **Two or more such systems on one wideband SDR.** `control_hunt` follows one
+  system. `control_hunts:` is a list, one entry per system, and gives **each**
+  system its own retunable control tap (#1467). Each tap walks only its own
+  system's `control_channels`, and each parks, loses its channel and moves on
+  by itself: when one site rotates, the other system's tap stays where it is.
+
+  ```yaml
+  sdr:
+    devices:
+      - serial: "00000009"
+        role: wideband
+        sample_rate: 10_000_000
+        center_freq_hz: 771_875_000   # every candidate of both systems inside the IQ window
+        voice_taps: 4
+        control_hunts:
+          - system: "County North"
+          - system: "County South"
+            dwell_ms: 3000            # optional, per system; 0 or absent = 5000
+  ```
+
+  - Use one form or the other on a device: `control_hunts:` is refused beside
+    `control_hunt` / `control_system` / `control_dwell_ms`.
+  - A listed system has no `channels:` entry on that device, and two listed
+    systems may not share a control channel frequency: a control tap parks on
+    whatever control channel decodes there, so it could not tell them apart.
+  - The voice taps are one pool for every system on the device.
+  - Each hunt is one more tap that runs all the time, the same cost as the
+    fixed `channels:` tap it replaces. If the log shows
+    `sdr: dropping live IQ chunks`, the host cannot keep up at this sample
+    rate with this many taps: lower `voice_taps` or the sample rate.
+  - `GET /api/v1/scanner` has one row per system, each `hunting` or `locked`
+    with its own candidate count, and the log lines
+    (`widebandt2: control hunt tuned` / `locked` / `lost the control channel`)
+    name the system.
 - **Many conventional channels on one wideband SDR, all at once.** List them
   under the device's `conventional:` key (the same fields as a
   `scanner.conventional` channel, and every scan-list mode: `fm`, `nfm`, `am`,

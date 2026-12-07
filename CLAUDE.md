@@ -3098,3 +3098,17 @@ confirmation before any close-as-completed.
   neither. Same PR: a system's talkgroup CSV + sites CSV are joined into one system
   (`pairRRNativeCSVs`: same id in `trs_(tg|sites)_<sid>`, or exactly one of each), and both upload
   handlers preview a whole upload through `api.BatchImporter`, not file by file.
+- **`control_hunts:` (#1467) is one retunable P25 control tap PER SYSTEM on one `role: wideband`
+  SDR; the hunts share nothing but the IQ stream.** Each walks its own system's `control_channels`,
+  locks and re-hunts alone (`Engine.hunts`, stepped on the pump goroutine; taps 0..N-1). Exclusive
+  with `control_hunt` / `control_system` / `control_dwell_ms`. A P25 wideband control tap does NOT
+  check NAC or system identity, it parks on whatever P25 CC is on its frequency, so config rejects a
+  frequency two hunted systems share, and a fixed `channels:` tap on a hunt candidate. Real-air pin:
+  `TestControlHuntsAreIndependentOnRealAir` (the RMR fixture with one site filtered out mid-stream:
+  that hunt loses and re-locks, the other never retunes). The reporter ran his own patch on air
+  (two systems, 6 MS/s Airspy Mini); THIS build has not been run on a radio (#764/#771).
+  Same PR, found on main: **the config TUI panicked opening ANY `sdr.devices` entry**. `kindOf` gave
+  every `Hz: true` field the MHz widget, which reads `Value.Uint()`, and `DCAvoidOffsetHz` is an
+  `int` (four `EnhanceConfig` float64 fields and LoRa's int32 `OffsetHz` too). The widget is now for
+  unsigned fields only; `TestEveryRowRendersAndCommits` renders and commits every row of every
+  config struct, which `TestEveryLeafEditable` (kinds only) never did.
