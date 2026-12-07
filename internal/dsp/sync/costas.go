@@ -25,15 +25,33 @@ import "math"
 // Using the wrong lockPhase leaves a constant per-symbol bias that eats
 // the differential decision margin (a π/8 bias halves it for H-DQPSK).
 //
-// It is a second-order loop: a proportional path corrects phase quickly
-// and an integrator accumulates the frequency estimate (reported in Hz
-// via OffsetHz). Its unambiguous pull-in is only ±baud/8 (±π/4 per
-// symbol), so a coarse acquisition — e.g. dsp.EstimateCarrierOffsetHz on
-// the matched-filter output — must bring the residual inside that range
-// before this loop is engaged.
+// Despite the name it is a first-order FREQUENCY loop, not a phase-locked
+// loop: each symbol's error e adds ki·e to the frequency estimate
+// (reported in Hz via OffsetHz), and the de-rotation phase advances by that
+// estimate alone. The estimate's time constant is 1/ki symbols: about 414
+// symbols at the ~2.5 %-of-baud bandwidth both callers use, i.e. ~69 ms for
+// P25 Phase 2 (150 Hz at 6000 baud) and ~86 ms for the Phase 1 CQPSK path
+// (120 Hz at 4800 baud).
+//
+// There is deliberately no proportional phase step. Every consumer decodes
+// differentially (y[n]·conj(y[n−1])), which cancels any constant phase, and
+// the optional CMA equalizer the Phase 2 receiver runs in between is
+// rotation-invariant, so nothing needs the absolute carrier phase tracked.
+// A phase step of kp·e at symbol n lands in exactly one differential, the
+// next one, and e is made of the noise on symbols n and n−1, which that
+// differential shares. So the step adds to the differential's noise
+// variance (about kp to first order; measured +4.7 % at Es/N0 9 dB with
+// kp ≈ 0.068, the gain the second-order design gave both callers) and does
+// nothing for a constant frequency error.
+// TestQPSKCostasAddsNoDifferentialNoise pins this.
+//
+// Its unambiguous pull-in is only ±baud/8 (±π/4 per symbol), so a coarse
+// acquisition — e.g. dsp.EstimateCarrierOffsetHz on the matched-filter
+// output — must bring the residual inside that range before this loop is
+// engaged.
 type QPSKCostas struct {
 	baud      float64 // symbol rate (Hz), for the Hz <-> rad/symbol conversion
-	kp, ki    float64 // proportional / integral loop-filter gains
+	ki        float64 // frequency-estimate gain per symbol (time constant 1/ki symbols)
 	freq      float64 // integrator state: estimated offset, rad/symbol
 	phase     float64 // running de-rotation phase, rad
 	maxFreq   float64 // clamp on |freq| (rad/symbol) — keeps a noisy start bounded
@@ -52,12 +70,12 @@ type QPSKCostas struct {
 // well under this, so a converging loop is never disturbed.
 const costasRailReacquire = 256
 
-// NewQPSKCostas builds a loop tuned to loopBWHz (the loop's noise
-// bandwidth) at the given symbol rate, with the supplied damping
-// (≈0.707 critically). Non-positive baud panics; non-positive loopBWHz
-// or damping fall back to sane defaults. The discrete proportional /
-// integral gains follow the standard second-order PLL design from the
-// normalised loop bandwidth θ = loopBWHz / baudHz.
+// NewQPSKCostas builds a loop at the given symbol rate. loopBWHz and damping
+// are the parameters of the second-order loop this used to be; only its
+// integral gain survives, ki = 4θ²/(1 + 2ζθ + θ²) with θ = loopBWHz / baudHz,
+// so existing callers keep the same frequency-estimate time constant (1/ki
+// symbols). Non-positive baud panics; non-positive loopBWHz or damping fall
+// back to sane defaults.
 func NewQPSKCostas(baudHz, loopBWHz, damping float64) *QPSKCostas {
 	// Default lock phase π = 4×(π/4): the π/4-DQPSK / LSM constellation.
 	return NewQPSKCostasForRotation(baudHz, loopBWHz, damping, math.Pi/4)
@@ -80,22 +98,21 @@ func NewQPSKCostasForRotation(baudHz, loopBWHz, damping, rotation float64) *QPSK
 	}
 	theta := loopBWHz / baudHz
 	denom := 1 + 2*damping*theta + theta*theta
-	kp := 4 * damping * theta / denom
 	ki := 4 * theta * theta / denom
 	return &QPSKCostas{
 		baud:      baudHz,
-		kp:        kp,
 		ki:        ki,
 		maxFreq:   math.Pi / 4, // the detector's unambiguous half-range
 		lockPhase: wrapPi(4 * rotation),
 	}
 }
 
-// Update consumes one recovered symbol, de-rotates it by the loop's
-// current carrier-phase estimate, advances the loop, and returns the
-// de-rotated symbol. Feed the returned symbols straight to the
-// differential decoder — the carrier rotation has been removed, so the
-// differential phases land back on their nominal {±π/4, ±3π/4} grid.
+// Update consumes one recovered symbol, de-rotates it by the loop's running
+// phase (the integral of the frequency estimate), advances the loop, and
+// returns the de-rotated symbol. Feed the returned symbols straight to the
+// differential decoder — the per-symbol carrier rotation has been removed,
+// so the differential phases land back on their nominal grid. The absolute
+// phase of the returned symbols is not tracked and is arbitrary.
 func (c *QPSKCostas) Update(y complex64) complex64 {
 	si, co := math.Sincos(-c.phase)
 	rot := complex(float32(co), float32(si))
@@ -134,10 +151,9 @@ func (c *QPSKCostas) Update(y complex64) complex64 {
 		} else {
 			c.rail = 0
 		}
-		c.phase += c.freq + c.kp*e
-	} else {
-		c.phase += c.freq
 	}
+	// Frequency only: no proportional phase step (see the type comment).
+	c.phase += c.freq
 	c.phase = wrapPi(c.phase)
 	c.prev = yd
 	c.have = true
