@@ -54,7 +54,7 @@ alerts:
 | `cc.locked` / `cc.lost` | a control channel locks / drops | system, frequency |
 | `affiliation` / `registration` | a radio joins a talkgroup / registers | source, talkgroup |
 | `patch` | a patch / supergroup is announced | supergroup, members |
-| `call.encryption` | a call's algorithm / key id is decoded mid-call | algorithm, key id |
+| `call.encryption` | a call's algorithm / key id is decoded mid-call, or the call goes clear (algorithm 128); `encrypted: only` skips the clear ones | algorithm, key id |
 | `talker.alias` | an over-the-air alias decodes | alias |
 | `location` | a subscriber GPS fix decodes | latitude, longitude |
 

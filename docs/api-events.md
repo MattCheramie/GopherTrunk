@@ -287,7 +287,21 @@ SDR path; their delivery counters are on `/metrics` as
 
 ### `call.encryption`
 
-Emitted when a call is observed to be encrypted.
+Emitted when a call's encryption state is decoded or changes. A clear
+state is sent too, with `algorithm_id` 128 (`0x80`, unencrypted), so a
+consumer that reacts to encryption must check the algorithm: anything
+other than 128 is encrypted.
+
+Each state reaches the stream twice: the voice chain's own event, with
+only `device_serial` set, and the engine's copy with `system`, `protocol`
+and `group_id` filled in. The engine's copy is sent for a call's first
+state and for each change of algorithm or key. The chain's event can
+repeat a state: P25 Phase 1 sends it for the first state, for each change
+and, when recordings are split per transmission
+(`trunking.voice_call_grouping: transmission`, the default), for the first
+state of every transmission; a change in the middle of a transmission is
+sent only after two agreeing Encryption Syncs. Phase 2 sends one per change
+of algorithm or key. DMR and NXDN send encrypted states only.
 
 | field | type | notes |
 |---|---|---|
