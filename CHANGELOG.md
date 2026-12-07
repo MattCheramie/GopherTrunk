@@ -137,6 +137,15 @@ for tagged releases.
   webhook either way, and emergency grants are always followed.
 
 ### Fixed
+- **P25 Phase 1 link control and encryption sync: wrong Hamming(10,6,3)
+  parity table.** Each symbol of the LDU1 link control and the LDU2
+  encryption sync is protected by a (10,6,3) Hamming word, and the parity
+  table used for it matched no reference. It now follows TIA-102.BAAA-B
+  §4.8 Table 4, which is what transmitters send: in recordings of real
+  voice channels 98.8 % of the words are codewords of Table 4, against
+  52 % under the old table. Clean words decoded either way, so this went
+  unseen, but a single bit error was put right in only about a third of
+  cases and the rest handed the outer Reed-Solomon code a wrong symbol.
 - **P25 Phase 2 voice decodes on an SDR whose clock is a few ppm off**
   (#1438). On an uncalibrated Airspy Mini (+4.4 ppm, +3.4 kHz at 770 MHz)
   the control channel locked but no Phase 2 call decoded, while every call
