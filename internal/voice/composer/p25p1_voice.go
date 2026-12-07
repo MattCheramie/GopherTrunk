@@ -155,14 +155,10 @@ func (c *Composer) runP25Phase1VoiceChain(ctx context.Context, serial, system st
 	// CallID so the recorder fences stale frames from a previous call on a
 	// reused tap serial (voice-tap mix-up). Preferred over ers when present.
 	cas, _ := c.sink.(callAwareRawSink)
-	// lastES is the last Encryption Sync this chain published on the
-	// bus. The voice frame stream carries one ES per LDU2 (every ~180
-	// ms), but ALGID/KID rarely change inside a single call — gate the
-	// publish so we don't fan out the same event a dozen times.
-	var (
-		lastES    phase1.EncryptionSync
-		hasLastES bool
-	)
+	// encTrack decides each transmission's encryption state from its LDU2
+	// Encryption Syncs (first ES after a terminator trusted, a mid-over
+	// change only on two agreeing ES) and gates the bus publish.
+	encTrack := newP25p1EncTracker(c.splitTx)
 	// aliasBuf reassembles the per-call Motorola voice-channel
 	// talker alias (LCO 0x15 header + N × LCO 0x17 data blocks).
 	// Distinct from the Motorola vendor TSBK form on the control
@@ -349,7 +345,11 @@ func (c *Composer) runP25Phase1VoiceChain(ctx context.Context, serial, system st
 				}
 				if adp != nil {
 					adp.flushHeld(writeFrame)
+					adp.reset()
 				}
+				// The next transmission's encryption is its own: decided by
+				// its first decoded ES, not carried over from this one.
+				encTrack.reset()
 				bt.onTransmissionEnd()
 				txq.end(counters(), rx.AFCOffsetHz())
 				return
@@ -412,8 +412,16 @@ func (c *Composer) runP25Phase1VoiceChain(ctx context.Context, serial, system st
 				es, _, esErr = phase1.ParseEncryptionSync(blocks)
 				esParsed = true
 			}
+			// An ES counts only when its outer RS decoded and its ALGID is in
+			// the TIA-102 set (#924); anything else neither confirms nor
+			// breaks a pending state change.
+			esValid := esParsed && esErr == nil && p25.AlgorithmKnown(es.AlgorithmID)
+			publishES := false
+			if esValid {
+				publishES = encTrack.observe(p25p1EncStateOf(es))
+			}
 			if adp != nil && duid == phase1.DUIDLogicalLink2 {
-				adp.onES(es, esParsed && esErr == nil, writeFrame)
+				adp.onES(es, esValid, encTrack.current(), writeFrame)
 			}
 
 			if write && rs != nil {
@@ -505,24 +513,22 @@ func (c *Composer) runP25Phase1VoiceChain(ctx context.Context, serial, system st
 					if c.cryptoSink != nil {
 						c.captureCryptoFrame(serial, system, callID, grantTG, es, ldu)
 					}
-					// Publish on the bus so the trunking engine
-					// backfills the active call's Grant. Skip when
-					// neither ALGID nor KID has changed since the
-					// last publish.
-					if !hasLastES || es.AlgorithmID != lastES.AlgorithmID || es.KeyID != lastES.KeyID || es.MessageIndicator != lastES.MessageIndicator {
-						c.bus.Publish(events.Event{
-							Kind: events.KindCallEncryption,
-							Payload: trunking.CallEncryption{
-								DeviceSerial:     serial,
-								AlgorithmID:      es.AlgorithmID,
-								KeyID:            es.KeyID,
-								MessageIndicator: es.MessageIndicator,
-								At:               time.Now(),
-							},
-						})
-						lastES = es
-						hasLastES = true
-					}
+				}
+				// Publish on the bus so the engine and the recorder follow the
+				// call's encryption state, ALGID 0x80 included: the call's first
+				// state, each change, and with per-transmission files the first
+				// state of every transmission — not every LDU2.
+				if publishES {
+					c.bus.Publish(events.Event{
+						Kind: events.KindCallEncryption,
+						Payload: trunking.CallEncryption{
+							DeviceSerial:     serial,
+							AlgorithmID:      es.AlgorithmID,
+							KeyID:            es.KeyID,
+							MessageIndicator: es.MessageIndicator,
+							At:               time.Now(),
+						},
+					})
 				}
 			}
 		},
