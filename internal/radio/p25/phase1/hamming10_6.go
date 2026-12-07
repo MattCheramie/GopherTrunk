@@ -29,8 +29,13 @@ package phase1
 // positions) all ten columns are distinct and nonzero, which makes
 // single-error correction a syndrome → bit-position lookup. The other
 // five nonzero syndromes (0x5, 0x6, 0x9, 0xA, 0xF) name no single-bit
-// error: such a word has at least two bit errors.
+// error: such a word has at least two bit errors and is reported
+// uncorrectable.
 var hamming10_6ParityCols = [6]uint8{0xE, 0xD, 0xB, 0x7, 0x3, 0xC}
+
+// hamming10_6Uncorrectable is decodeHamming10_6's error count for a word
+// whose syndrome matches no column.
+const hamming10_6Uncorrectable = -1
 
 // hamming10_6Parity computes the 4 parity bits over data[0:6] (0/1 per
 // byte) as a 4-bit value.
@@ -58,9 +63,11 @@ func encodeHamming10_6(data []byte) []byte {
 }
 
 // decodeHamming10_6 corrects up to one bit error in a 10-bit codeword
-// and returns the 6 data bits plus the count of corrected errors. A word
-// whose syndrome names no single bit is returned as received, with a
-// count of 0.
+// and returns the 6 data bits plus the count of corrected errors: 0 for
+// a codeword, 1 for a corrected single-bit error, and
+// hamming10_6Uncorrectable (-1) when the syndrome names no single bit.
+// An uncorrectable word's data bits are returned as received; the LC/ES
+// decoder treats that symbol as an erasure.
 func decodeHamming10_6(cw []byte) ([]byte, int) {
 	c := make([]byte, 10)
 	copy(c, cw)
@@ -86,6 +93,8 @@ func decodeHamming10_6(cw []byte) ([]byte, int) {
 		if pos >= 0 {
 			c[pos] ^= 1
 			errs = 1
+		} else {
+			errs = hamming10_6Uncorrectable
 		}
 	}
 	out := make([]byte, 6)

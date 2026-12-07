@@ -293,6 +293,34 @@ func DecodeRS24_16(cw []byte) ([16]byte, int, error) {
 	return info, nErr, nil
 }
 
+// DecodeRS24_12Erasures is DecodeRS24_12 with erasures: erasures names
+// codeword indexes known to be unreliable (0 = cw[0]), and the decode
+// succeeds when 2·errors + erasures ≤ maxWeight (at most n−k = 12). A
+// maxWeight below 12 keeps parity in reserve against accepting a wrong
+// codeword. The count is the non-erased symbols corrected, as for
+// DecodeRS63_35.
+func DecodeRS24_12Erasures(cw []byte, erasures []int, maxWeight int) ([12]byte, int, error) {
+	var info [12]byte
+	corrected, nErr, err := decodeRSGF64Erasures(cw, 24, 12, erasures, maxWeight)
+	if err != nil {
+		return info, 0, err
+	}
+	copy(info[:], corrected[:12])
+	return info, nErr, nil
+}
+
+// DecodeRS24_16Erasures is DecodeRS24_16 with erasures, under the same
+// rules as DecodeRS24_12Erasures (n−k = 8).
+func DecodeRS24_16Erasures(cw []byte, erasures []int, maxWeight int) ([16]byte, int, error) {
+	var info [16]byte
+	corrected, nErr, err := decodeRSGF64Erasures(cw, 24, 16, erasures, maxWeight)
+	if err != nil {
+		return info, 0, err
+	}
+	copy(info[:], corrected[:16])
+	return info, nErr, nil
+}
+
 // DecodeRS36_20 corrects up to t=8 symbol errors in a received
 // RS(36,20,17) codeword and returns the 20 recovered information
 // symbols. This protects the P25 Header Data Unit.
