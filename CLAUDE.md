@@ -2017,6 +2017,12 @@ confirmation before any close-as-completed.
   the next release run: the preflight job itself, and `target_commitish: ${{ github.sha }}` on
   the publish step (without it a dispatched run tags the default branch's head at publish time).
   docs/release.md says never to delete a tag or release that went public; nothing here did.
+- **A red `version-refs` on a PR right after a release is the tag, not the PR (v1.4.8, v1.4.9).**
+  A release tagged without the bump leaves CHANGELOG / README / the docs fallback one version
+  behind, and `make version-refs-check` (not part of `make vet test`: run it before opening a PR)
+  fails on every PR. The release workflow pushes the bump to `release/refs-vX.Y.Z`, often with no
+  PR. Merge that branch into the PR branch, then check the CHANGELOG by hand: git puts the PR's own
+  entries UNDER the new version heading without a conflict, and they belong under `[Unreleased]`.
 - **A graceful-shutdown window is a lie unless something tells the handlers to leave.**
   Ctrl-C took a fixed 30 s. `Daemon.Close` stops the HTTP server FIRST, and
   `http.Server.Shutdown` waits for active non-hijacked requests without cancelling their
