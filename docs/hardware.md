@@ -837,7 +837,8 @@ A network entry (`sdr.soapy_remote`, `sdr.rtl_tcp`, `sdr.iio`,
 *does* is said by an `sdr.devices` entry with the **same serial**, which then
 becomes that radio's plan (#1404). The plan takes everything `sdr.devices`
 supports: `role: wideband` with `center_freq_hz`, `channels:`,
-`conventional:`, `voice_taps`, `tuner_strategy` and `control_hunt`; an
+`conventional:`, `voice_taps`, `tuner_strategy`, `control_hunt` and
+`control_hunts`; an
 `sdr.groups` membership; `sample_rate`; and `dc_avoid`, `iq_correct` and
 `iq_invert` on a control SDR. A LimeSDR Mini covering a P25 site's
 2.35 MHz with two voice taps:

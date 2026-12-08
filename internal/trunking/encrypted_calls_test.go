@@ -155,6 +155,196 @@ func TestEngineIgnoreEndsCallOnMidCallEncryption(t *testing.T) {
 	if end.Reason != EndReasonEncrypted {
 		t.Errorf("CallEnd.Reason = %v, want EndReasonEncrypted", end.Reason)
 	}
+	// The CallEnd grant is what the call log, the API and the UI store. It
+	// has to carry the encryption the sync revealed, or the row reads
+	// end_reason=encrypted with encrypted=0 (issue #1475).
+	if !end.Grant.Encrypted {
+		t.Error("CallEnd.Grant.Encrypted = false on a call ended as encrypted")
+	}
+	if end.Grant.AlgorithmID != 0x84 || end.Grant.KeyID != 0x10 {
+		t.Errorf("CallEnd.Grant alg/key = 0x%02X/0x%04X, want 0x84/0x0010",
+			end.Grant.AlgorithmID, end.Grant.KeyID)
+	}
+}
+
+// TestEngineMetadataEndsMidCallEncryptionAsEncrypted is the metadata-mode
+// half of issue #1475: a clear-looking grant, an in-call encryption sync
+// that arms the release, and a watchdog that ends the call as encrypted.
+// That CallEnd has to say the call was encrypted too.
+func TestEngineMetadataEndsMidCallEncryptionAsEncrypted(t *testing.T) {
+	e, _, bus, clock := mkEncEngine(t, EncryptedMetadata, time.Second, nil)
+	defer bus.Close()
+	sub := bus.Subscribe()
+	defer sub.Close()
+
+	e.HandleGrant(Grant{System: "X", Protocol: "p25", GroupID: 100, FrequencyHz: 851_000_000})
+	dev := e.ActiveCalls()[0].Device.Serial
+	e.handleCallEncryption(CallEncryption{DeviceSerial: dev, AlgorithmID: 0x84, KeyID: 0x10})
+
+	clock.t = clock.t.Add(2 * time.Second)
+	e.runWatchdog()
+	end := drainCallEnd(t, sub, 500*time.Millisecond)
+	if end.Reason != EndReasonEncrypted {
+		t.Fatalf("CallEnd.Reason = %v, want EndReasonEncrypted", end.Reason)
+	}
+	if !end.Grant.Encrypted {
+		t.Error("CallEnd.Grant.Encrypted = false on a call ended as encrypted")
+	}
+}
+
+// TestEngineEncryptedEndSurvivesHandoff covers a second way to the same
+// row. A grant that moves the call to another channel replaces the active
+// call's grant with the control channel's, which knows nothing of what the
+// traffic channel showed. In metadata mode the release armed by the sync
+// then ends the call as encrypted. Whatever the grant says by then, a call
+// ended as encrypted is an encrypted call.
+func TestEngineEncryptedEndSurvivesHandoff(t *testing.T) {
+	e, _, bus, clock := mkEncEngine(t, EncryptedMetadata, 5*time.Second, nil)
+	defer bus.Close()
+	sub := bus.Subscribe()
+	defer sub.Close()
+
+	e.HandleGrant(Grant{System: "X", Protocol: "p25", GroupID: 100, FrequencyHz: 851_000_000})
+	dev := e.ActiveCalls()[0].Device.Serial
+	e.handleCallEncryption(CallEncryption{DeviceSerial: dev, AlgorithmID: 0x84, KeyID: 0x10})
+
+	// The same talkgroup is granted another channel inside the follow window.
+	clock.t = clock.t.Add(time.Second)
+	e.HandleGrant(Grant{System: "X", Protocol: "p25", GroupID: 100, FrequencyHz: 852_000_000})
+	actives := e.ActiveCalls()
+	if len(actives) != 1 || actives[0].Grant.FrequencyHz != 852_000_000 {
+		t.Fatalf("the call should have followed the grant to 852 MHz; %d active", len(actives))
+	}
+
+	clock.t = clock.t.Add(10 * time.Second)
+	e.runWatchdog()
+	end := drainCallEnd(t, sub, 500*time.Millisecond)
+	if end.Reason != EndReasonEncrypted {
+		t.Fatalf("CallEnd.Reason = %v, want EndReasonEncrypted", end.Reason)
+	}
+	if !end.Grant.Encrypted {
+		t.Error("CallEnd.Grant.Encrypted = false on a call ended as encrypted")
+	}
+}
+
+// TestEngineFollowMarksMidCallEncryption covers follow mode, where the
+// policy leaves the call running: the active call the API and the TUI
+// list has to show the encryption the sync revealed, and so does the
+// CallEnd when the call ends in the ordinary way.
+func TestEngineFollowMarksMidCallEncryption(t *testing.T) {
+	e, _, bus, _ := mkEncEngine(t, EncryptedFollow, 0, nil)
+	defer bus.Close()
+	sub := bus.Subscribe()
+	defer sub.Close()
+
+	e.HandleGrant(Grant{System: "X", Protocol: "p25", GroupID: 100, FrequencyHz: 851_000_000})
+	dev := e.ActiveCalls()[0].Device.Serial
+	e.handleCallEncryption(CallEncryption{DeviceSerial: dev, AlgorithmID: 0x84, KeyID: 0x10})
+
+	actives := e.ActiveCalls()
+	if len(actives) != 1 {
+		t.Fatalf("follow mode must keep the call; active = %+v", actives)
+	}
+	if !actives[0].Grant.Encrypted {
+		t.Error("active call's Grant.Encrypted = false after an encryption sync named ALGID 0x84")
+	}
+
+	if !e.EndCall(dev, EndReasonNormal) {
+		t.Fatal("EndCall found no call to end")
+	}
+	end := drainCallEnd(t, sub, 500*time.Millisecond)
+	if end.Reason != EndReasonNormal {
+		t.Errorf("CallEnd.Reason = %v, want EndReasonNormal", end.Reason)
+	}
+	if !end.Grant.Encrypted {
+		t.Error("CallEnd.Grant.Encrypted = false on a call whose encryption sync named ALGID 0x84")
+	}
+}
+
+// TestEngineSyntheticCallMarksMidCallEncryption covers a scan-list call
+// (a conventional P25, DMR or NXDN channel), which lives on the engine and
+// not in the voice pool: its encryption surfaces the same way.
+func TestEngineSyntheticCallMarksMidCallEncryption(t *testing.T) {
+	e, _, bus, _ := mkEncEngine(t, EncryptedFollow, 0, nil)
+	defer bus.Close()
+	sub := bus.Subscribe()
+	defer sub.Close()
+
+	const dev = "scanner-0"
+	e.HandleSyntheticCall(Grant{System: "scanner", Protocol: "p25", GroupID: 1, FrequencyHz: 155_752_500}, dev)
+	e.handleCallEncryption(CallEncryption{DeviceSerial: dev, AlgorithmID: 0xAA, KeyID: 0x01})
+
+	var got *ActiveCall
+	for _, ac := range e.ActiveCalls() {
+		if ac.Device.Serial == dev {
+			got = ac
+		}
+	}
+	if got == nil {
+		t.Fatal("synthetic call is gone after an encryption sync")
+	}
+	if !got.Grant.Encrypted {
+		t.Error("synthetic call's Grant.Encrypted = false after an encryption sync named ALGID 0xAA")
+	}
+
+	if !e.EndSyntheticCall(dev, EndReasonNormal) {
+		t.Fatal("EndSyntheticCall found no call to end")
+	}
+	if end := drainCallEnd(t, sub, 500*time.Millisecond); !end.Grant.Encrypted {
+		t.Error("CallEnd.Grant.Encrypted = false on a synthetic call whose encryption sync named ALGID 0xAA")
+	}
+}
+
+// TestEngineClearEncryptionSyncLeavesCallClear is the guard on the other
+// side. A P25 Phase 2 traffic channel publishes its encryption sync for a
+// clear call too, with ALGID 0x80 (unencrypted). That must neither mark
+// the call encrypted nor end it.
+func TestEngineClearEncryptionSyncLeavesCallClear(t *testing.T) {
+	e, _, bus, _ := mkEncEngine(t, EncryptedIgnore, 0, nil)
+	defer bus.Close()
+	sub := bus.Subscribe()
+	defer sub.Close()
+
+	e.HandleGrant(Grant{System: "X", Protocol: "p25-phase2", GroupID: 100, FrequencyHz: 851_000_000})
+	dev := e.ActiveCalls()[0].Device.Serial
+	e.handleCallEncryption(CallEncryption{DeviceSerial: dev, AlgorithmID: algorithmClear})
+
+	actives := e.ActiveCalls()
+	if len(actives) != 1 {
+		t.Fatalf("a clear encryption sync ended the call; active = %+v", actives)
+	}
+	if actives[0].Grant.Encrypted {
+		t.Error("a clear (0x80) encryption sync marked the call encrypted")
+	}
+	if !e.EndCall(dev, EndReasonNormal) {
+		t.Fatal("EndCall found no call to end")
+	}
+	end := drainCallEnd(t, sub, 500*time.Millisecond)
+	if end.Reason != EndReasonNormal || end.Grant.Encrypted {
+		t.Errorf("CallEnd = reason %v, encrypted %v; want normal, clear", end.Reason, end.Grant.Encrypted)
+	}
+}
+
+// TestEngineClearSyncAfterEncryptedKeepsCallEncrypted pins the merge rule:
+// once a sync has named a cipher, a later clear sync on the same call (the
+// next radio keys up in the clear) does not take the mark back. The call
+// held encrypted traffic, and that is what the row has to say.
+func TestEngineClearSyncAfterEncryptedKeepsCallEncrypted(t *testing.T) {
+	e, _, bus, _ := mkEncEngine(t, EncryptedFollow, 0, nil)
+	defer bus.Close()
+
+	e.HandleGrant(Grant{System: "X", Protocol: "p25-phase2", GroupID: 100, FrequencyHz: 851_000_000})
+	dev := e.ActiveCalls()[0].Device.Serial
+	e.handleCallEncryption(CallEncryption{DeviceSerial: dev, AlgorithmID: 0x84, KeyID: 0x10})
+	e.handleCallEncryption(CallEncryption{DeviceSerial: dev, AlgorithmID: algorithmClear})
+
+	actives := e.ActiveCalls()
+	if len(actives) != 1 {
+		t.Fatalf("follow mode must keep the call; %d active", len(actives))
+	}
+	if !actives[0].Grant.Encrypted {
+		t.Error("a later clear sync took back the call's encrypted mark")
+	}
 }
 
 // TestEngineMetadataArmsOnMidCallSourceUpdate covers a Phase 2 compressed

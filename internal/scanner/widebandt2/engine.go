@@ -217,6 +217,14 @@ type IQPowerObserver interface {
 	ClearWidebandInput(serial string)
 }
 
+// ControlHuntSpec is one system's independent retunable control tap on a
+// multi-hunt wideband device. Dwell <= 0 falls back to the legacy
+// ControlHuntDwell, then the engine default.
+type ControlHuntSpec struct {
+	System string
+	Dwell  time.Duration
+}
+
 // Options bundles the inputs Engine needs at construction time.
 type Options struct {
 	Log *slog.Logger
@@ -285,6 +293,12 @@ type Options struct {
 	ControlHuntDwell       time.Duration
 	ControlHuntLossTimeout time.Duration
 
+	// ControlHunts is the multi-system form of ControlHunt: one
+	// independent retunable control tap per entry, all on this device.
+	// Each tap walks only its system's control_channels. Mutually
+	// exclusive with ControlHunt/ControlHuntSystem/ControlHuntDwell.
+	ControlHunts []ControlHuntSpec
+
 	// Channels is the list of per-repeater carriers to monitor.
 	// All FrequencyHz values must fall inside the dongle's IQ
 	// band (CenterFreqHz ± SampleRateHz/2 minus guardFrac).
@@ -324,8 +338,9 @@ type Engine struct {
 	// nowOpt is Options.Now verbatim (may be nil), for channels the control
 	// hunt builds after New.
 	nowOpt func() time.Time
-	// hunt is the control hunt (#1412), nil when the engine has none.
-	hunt *controlHunt
+	// hunts are the control hunts (#1412), one per hunted system, nil
+	// when the engine has none.
+	hunts []*controlHunt
 	// chanMu guards the channel fields API goroutines read (Channels,
 	// ChannelProtocolTags, channel, ChannelHealth) against the control
 	// hunt's in-place channel rebuild. The pump reads them without it: it
@@ -618,7 +633,7 @@ func New(opts Options) (*Engine, error) {
 	if opts.CenterFreqHz == 0 {
 		return nil, errors.New("widebandt2: CenterFreqHz is required")
 	}
-	if len(opts.Channels) == 0 && !opts.AllowNoChannels && !opts.ControlHunt {
+	if len(opts.Channels) == 0 && !opts.AllowNoChannels && !opts.ControlHunt && len(opts.ControlHunts) == 0 {
 		return nil, errors.New("widebandt2: at least one channel is required")
 	}
 	if len(opts.Systems) == 0 && !allConventional(opts.Channels) {
@@ -633,22 +648,37 @@ func New(opts Options) (*Engine, error) {
 		log = slog.Default()
 	}
 
-	// Control hunt (#1412): one tap for the hunted system, first in the plan
-	// (so it is tap 0 of the bank), starting on the first candidate.
-	var huntSys trunking.System
-	if opts.ControlHunt {
-		var err error
-		if huntSys, err = controlHuntSystem(opts, systemsByName); err != nil {
-			return nil, err
-		}
+	// Control hunts (#1412, multi-system): each hunt gets its own tap, first
+	// in the plan (taps 0..N-1), starting on that system's first candidate.
+	specs, err := controlHuntSpecs(opts)
+	if err != nil {
+		return nil, err
+	}
+	var huntSystems []trunking.System
+	var huntDwells []time.Duration
+	if len(specs) > 0 {
 		switch opts.TunerStrategy {
 		case "", "auto", "ddc":
 		default:
-			return nil, fmt.Errorf("widebandt2: control hunt needs tuner_strategy ddc (it retunes one DDC tap), not %q", opts.TunerStrategy)
+			return nil, fmt.Errorf("widebandt2: control hunt needs tuner_strategy ddc (it retunes one DDC tap per hunt), not %q", opts.TunerStrategy)
 		}
 		opts.TunerStrategy = "ddc"
-		opts.Channels = append([]ChannelConfig{{FrequencyHz: huntSys.ControlChannels[0], SystemName: huntSys.Name}},
-			opts.Channels...)
+		seen := make(map[string]bool, len(specs))
+		huntChannels := make([]ChannelConfig, 0, len(specs))
+		for _, spec := range specs {
+			sys, err := controlHuntSystem(spec.System, opts, systemsByName)
+			if err != nil {
+				return nil, err
+			}
+			if seen[sys.Name] {
+				return nil, fmt.Errorf("widebandt2: control hunt system %q is listed more than once", sys.Name)
+			}
+			seen[sys.Name] = true
+			huntSystems = append(huntSystems, sys)
+			huntDwells = append(huntDwells, spec.Dwell)
+			huntChannels = append(huntChannels, ChannelConfig{FrequencyHz: sys.ControlChannels[0], SystemName: sys.Name})
+		}
+		opts.Channels = append(huntChannels, opts.Channels...)
 	}
 
 	// Pre-compute every channel's offset from the dongle centre so the
@@ -664,10 +694,12 @@ func New(opts Options) (*Engine, error) {
 		}
 	}
 	// The shared decimator must keep every hunt candidate in band, not only
-	// the one the tap starts on.
-	for _, cc := range huntSys.ControlChannels {
-		if a := math.Abs(float64(cc) - float64(opts.CenterFreqHz)); a > maxAbsOffset {
-			maxAbsOffset = a
+	// the one each tap starts on.
+	for _, sys := range huntSystems {
+		for _, cc := range sys.ControlChannels {
+			if a := math.Abs(float64(cc) - float64(opts.CenterFreqHz)); a > maxAbsOffset {
+				maxAbsOffset = a
+			}
 		}
 	}
 
@@ -749,12 +781,14 @@ func New(opts Options) (*Engine, error) {
 		return nil, fmt.Errorf("widebandt2: unknown tuner strategy %q", strategy)
 	}
 
-	if opts.ControlHunt {
+	if len(huntSystems) > 0 {
 		ddc := bank.(*tuner.DDCBank) // forced above
-		for _, cc := range huntSys.ControlChannels {
-			if off := float64(cc) - float64(opts.CenterFreqHz); !ddc.OffsetInBand(off) {
-				return nil, fmt.Errorf("widebandt2: control hunt candidate %d Hz (offset %.0f Hz) is outside this dongle's IQ window",
-					cc, off)
+		for _, sys := range huntSystems {
+			for _, cc := range sys.ControlChannels {
+				if off := float64(cc) - float64(opts.CenterFreqHz); !ddc.OffsetInBand(off) {
+					return nil, fmt.Errorf("widebandt2: control hunt candidate %d Hz of %q (offset %.0f Hz) is outside this dongle's IQ window",
+						cc, sys.Name, off)
+				}
 			}
 		}
 	}
@@ -846,23 +880,28 @@ func New(opts Options) (*Engine, error) {
 		engine.channels = append(engine.channels, ec)
 	}
 
-	if opts.ControlHunt {
-		dwellIn, lossIn := controlHuntDurations(opts)
-		engine.hunt = &controlHunt{
-			sys:        huntSys,
-			candidates: append([]uint32(nil), huntSys.ControlChannels...),
-			dwellIn:    dwellIn,
-			lossIn:     lossIn,
-			state:      ControlHuntHunting,
-			status: ControlHuntStatus{
-				System:     huntSys.Name,
-				Candidates: append([]uint32(nil), huntSys.ControlChannels...),
-			},
+	if len(huntSystems) > 0 {
+		engine.hunts = make([]*controlHunt, 0, len(huntSystems))
+		for i, sys := range huntSystems {
+			dwellIn, lossIn := controlHuntDurations(opts, huntDwells[i])
+			h := &controlHunt{
+				sys:        sys,
+				candidates: append([]uint32(nil), sys.ControlChannels...),
+				tapIndex:   i,
+				dwellIn:    dwellIn,
+				lossIn:     lossIn,
+				state:      ControlHuntHunting,
+				status: ControlHuntStatus{
+					System:     sys.Name,
+					Candidates: append([]uint32(nil), sys.ControlChannels...),
+				},
+			}
+			h.publish()
+			engine.hunts = append(engine.hunts, h)
+			log.Info("widebandt2: control hunt: one retunable control tap for the system's control channels",
+				"system", sys.Name, "candidates", len(sys.ControlChannels),
+				"dwell", dwellOf(opts, huntDwells[i]), "serial", opts.Serial)
 		}
-		engine.hunt.publish()
-		log.Info("widebandt2: control hunt: one retunable control tap for the system's control channels",
-			"system", huntSys.Name, "candidates", len(huntSys.ControlChannels),
-			"dwell", dwellOf(opts), "serial", opts.Serial)
 	}
 
 	if cb, ok := bank.(*tuner.ChannelizerBank); ok {
@@ -1448,7 +1487,7 @@ func (e *Engine) Run(ctx context.Context) error {
 				continue
 			}
 			e.bank.Process(chunk)
-			e.stepControlHunt(len(chunk))
+			e.stepControlHunts(len(chunk))
 			e.maybeLogDiagnostics(e.now())
 		}
 	}

@@ -1055,14 +1055,21 @@ func (e *Engine) handleCallEncryption(c CallEncryption) {
 	if c.System != "" {
 		return
 	}
+	// A P25 Phase 2 traffic channel publishes its sync for a clear call
+	// too (ALGID 0x80), so the algorithm decides, once, for the grant and
+	// for the policy below.
+	encrypted := c.AlgorithmID != algorithmClear
 	// Trunked calls are bound through the voice pool; synthetic calls
 	// (conventional FM scanner) live on the engine. Try both, pool first.
-	g, ok := e.pool.UpdateEncryption(c.DeviceSerial, c.AlgorithmID, c.KeyID)
+	g, ok := e.pool.UpdateEncryption(c.DeviceSerial, c.AlgorithmID, c.KeyID, encrypted)
 	if !ok {
 		e.mu.Lock()
 		if ac, sok := e.synthetic[c.DeviceSerial]; sok {
 			ac.Grant.AlgorithmID = c.AlgorithmID
 			ac.Grant.KeyID = c.KeyID
+			if encrypted {
+				ac.Grant.Encrypted = true
+			}
 			g = ac.Grant
 			ok = true
 		}
@@ -1092,7 +1099,7 @@ func (e *Engine) handleCallEncryption(c CallEncryption) {
 		"system", enriched.System,
 		"tg", enriched.GroupID,
 		"alg", c.AlgorithmID, "key", c.KeyID)
-	e.applyEncryptedPolicy(c.DeviceSerial, g, c.AlgorithmID != algorithmClear)
+	e.applyEncryptedPolicy(c.DeviceSerial, g, encrypted)
 }
 
 // handleCallSourceUpdate backfills SourceID + Encrypted on the bound
@@ -1509,10 +1516,19 @@ func (e *Engine) endCall(ac *ActiveCall, reason EndReason) {
 	e.mu.Lock()
 	delete(e.calls, ac.Device.Serial)
 	e.mu.Unlock()
+	// EndReasonEncrypted is used only by the encrypted-call policy, on a
+	// call it knows to be encrypted. The grant can have lost that since:
+	// a grant that moves the call to another channel replaces it with the
+	// control channel's (Retune). The call log stores this grant, and a
+	// row ended as encrypted but marked clear is wrong (issue #1475).
+	g := released.Grant
+	if reason == EndReasonEncrypted {
+		g.Encrypted = true
+	}
 	e.bus.Publish(events.Event{
 		Kind: events.KindCallEnd,
 		Payload: CallEnd{
-			Grant:        released.Grant,
+			Grant:        g,
 			Talkgroup:    released.Talkgroup,
 			DeviceSerial: ac.Device.Serial,
 			StartedAt:    released.StartedAt,
@@ -1525,7 +1541,7 @@ func (e *Engine) endCall(ac *ActiveCall, reason EndReason) {
 	})
 	e.log.Info("call ended",
 		"device", ac.Device.Serial,
-		"grant", released.Grant.String(),
+		"grant", g.String(),
 		"reason", reason.String())
 }
 

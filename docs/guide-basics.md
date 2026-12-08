@@ -43,7 +43,11 @@ ways to listen:
   tablet you tap once to enable audio — a browser rule, not a GopherTrunk one.)
 - **From history.** Open any past call in the **History** panel and play it back.
   Every recording is saved with its talkgroup and timestamp, so you can always
-  go back and re-listen.
+  go back and re-listen. **Previous** and **Next** in the call's window step
+  through the calls of the current filter in time order (Next is the later
+  call, however the table is sorted). Tick **Auto-play next** to hear a run of
+  calls back to back: when a recording ends, the next call that has one starts
+  on its own.
 
 ## Tidy up your talkgroups
 
