@@ -46,6 +46,27 @@ for tagged releases.
   of 4871 before, 4871 now. With no neighbor the decode is unchanged
   (including the five calls whose carrier is 3.3 kHz off, and with white
   noise added). The wideband-tap path is unchanged.
+- **P25 Phase 2 voice recorded little or nothing on a dedicated voice SDR at
+  most sample rates** (#1438). The Phase 2 receiver was built for a whole
+  number of samples per symbol (8 at 48 kHz), and the voice chain of a
+  dedicated voice SDR divides the SDR rate by a whole number, so it got
+  48 kHz only at rates 48 kHz divides (2.4, 1.92, 2.88, 6 MS/s). At 3 MS/s
+  it got 48387 Hz and at 2.048 MS/s 48762 Hz: no burst was framed and a call
+  recorded nothing. At 2.5 and 10 MS/s (48077 Hz) most of each call was
+  lost. The control channel has its own down-converter and stayed locked, so
+  the site looked healthy. A wideband voice tap whose resampling ratio is
+  approximate (a 6.25 MS/s polyphase tap is 594 ppm off 48 kHz) lost part of
+  every call the same way. The receiver now resamples such a stream to a
+  whole number of samples per symbol itself, which covers every place one is
+  built: the voice chain, the Phase 2 control channel, the signalling
+  follower and the web symbol panels. A stream already at 48 kHz is
+  processed exactly as before. The `composer: p25p2 call census` line gains
+  `channel_rate_hz`, and `demod_rate_hz` when the stream was resampled.
+  Measured on a real Phase 2 carrier resampled to each rate, bursts framed
+  of 33: 3 MS/s and 2.048 MS/s 0 before and 33 now, 2.5 / 10 MS/s 9 and 33,
+  the 6.25 MS/s tap 26 and 33. A synthetic call modulated at 3 MS/s through
+  the voice chain recorded 0 of 110 voice frames before and 108 now. Not
+  yet run on an SDR.
 - **Config TUI: opening an SDR device crashed the editor.** `sdr.devices[]`
   has a signed field the editor treated as a carrier frequency
   (`dc_avoid_offset_hz`), and drawing it panicked, so no device could be
@@ -54,6 +75,22 @@ for tagged releases.
   are now plain numbers in Hz, which is also what they are: an offset can be
   negative, and 300 Hz is not a carrier. Found while adding `control_hunts`
   (#1467). A new test draws and commits every row of every config struct.
+- **A call whose encryption only showed on the voice channel was logged as
+  clear** (#1475, report and patch by @mmiller7). On some P25 systems the
+  grant does not say a call is encrypted; the voice channel's encryption
+  sync does. The engine took the algorithm and key id from that sync but
+  never marked the call encrypted. With `encrypted_calls: {mode: ignore}`
+  it then ended the call as encrypted, and the History row read
+  `end_reason: encrypted` beside `encrypted: false`, so encrypted traffic
+  could not be filtered or counted. The reporter counted 28,846 such rows
+  in 24 hours on one system. The call is now marked encrypted when the sync
+  names a cipher, in every mode: the Active calls list shows it while the
+  call runs, and `call.end`, the call log and History carry it. That covers
+  `metadata` mode's timed release, a followed call that ends normally, and
+  scan-list calls. A clear sync (P25 Phase 2 sends one for clear calls)
+  marks nothing. A call ended as encrypted is also marked encrypted when a
+  grant moved it to another channel first, which used to drop the mark.
+  Rows already in the database are not changed.
 
 ## [v1.4.9] — 2026-12-06
 

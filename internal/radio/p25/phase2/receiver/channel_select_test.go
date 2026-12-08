@@ -13,12 +13,17 @@ import (
 // countMMRMAC runs the voice chain's receiver over iq (48 kHz) with the
 // given channel select and counts the CRC-valid signaling bursts.
 func countMMRMAC(iq []complex64, selectHz float64) int {
+	return countMMRMACAtRate(iq, 48_000, selectHz)
+}
+
+// countMMRMACAtRate is countMMRMAC for a stream sampled at rateHz.
+func countMMRMACAtRate(iq []complex64, rateHz, selectHz float64) int {
 	masks := phase2.NewAirMasks(framing.PN44SeedFromIdentity(0xBEE00, 0x164, 0x164))
 	fr := phase2.NewAirFramer()
 	var rel []float32
 	n := 0
 	rx := New(Options{
-		SampleRateHz: 48_000, ClockMode: ClockGardner, GardnerGain: 0.005,
+		SampleRateHz: rateHz, ClockMode: ClockGardner, GardnerGain: 0.005,
 		ChannelSelectHz: selectHz,
 		SoftDecision:    true,
 		SoftSink: func(d []uint8, s []complex64, base int) {
@@ -140,6 +145,29 @@ func TestChannelSelectCostsNothing(t *testing.T) {
 		t.Logf("carrier %+5.0f Hz: no select %d, select %d", off, without, with)
 		if with < without-2 {
 			t.Errorf("carrier %+.0f Hz off: the select decoded %d signaling bursts, the receiver without it %d", off, with, without)
+		}
+	}
+}
+
+// TestChannelSelectOnAnOffRateStream: a dedicated SDR at 3, 2.048 or 2.5 MS/s
+// hands the receiver 48387, 48762 or 48077 Hz, which it resamples to 48 kHz
+// first (issue #1438). The select runs on the resampled stream, so with a
+// neighbor 12.5 kHz away at +10 dB, already up for 0.5 s, each rate decodes
+// what the 48 kHz scene without the neighbor decodes without the select.
+func TestChannelSelectOnAnOffRateStream(t *testing.T) {
+	iq := loadCS16(t, mmrPhase2Fixture)
+	for _, rate := range []float64{3_000_000.0 / 62, 2_048_000.0 / 42, 2_500_000.0 / 52} {
+		for _, off := range []float64{0, 3300} {
+			for _, nb := range []float64{12_500, -12_500} {
+				ref := countMMRMAC(adjacentScene(iq, 500, off, 0, math.NaN()), 0)
+				x := atRate(adjacentScene(iq, 500, off, nb, 10), rate)
+				without, with := countMMRMACAtRate(x, rate, 0), countMMRMACAtRate(x, rate, 6250)
+				t.Logf("%.1f Hz, carrier %+5.0f Hz, neighbor %+6.0f Hz: reference %d, no select %d, select %d", rate, off, nb, ref, without, with)
+				if with < ref-2 {
+					t.Errorf("%.1f Hz, carrier %+.0f Hz, neighbor %+.0f Hz: the select decoded %d signaling bursts, the 48 kHz scene without the neighbor %d",
+						rate, off, nb, with, ref)
+				}
+			}
 		}
 	}
 }

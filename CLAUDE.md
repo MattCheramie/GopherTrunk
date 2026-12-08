@@ -3104,6 +3104,26 @@ confirmation before any close-as-completed.
   neither. Same PR: a system's talkgroup CSV + sites CSV are joined into one system
   (`pairRRNativeCSVs`: same id in `trs_(tg|sites)_<sid>`, or exactly one of each), and both upload
   handlers preview a whole upload through `api.BatchImporter`, not file by file.
+- **The P25 Phase 2 receiver resamples a stream that is not a whole number of samples per symbol
+  (#1438, 8 Dec).** Its matched filter, timing acquisition and the seed's modulus gate are built on
+  `int(sps+0.5)`, and it was handed off-rate streams: the voice front end (`newVoiceFrontEnd`) divides
+  the SDR rate by a WHOLE number (3 MS/s → 48387 Hz, 2.048 → 48762, 2.5 / 10 → 48077; only rates 48 kHz
+  divides give 48 kHz), and an approximated wideband tap is ~600 ppm off (#550). Real MMR carrier at
+  those rates, bursts framed of 33: 0 / 0 / 9 / 26 before, 33 after; a call modulated at 3 MS/s through
+  the voice chain 0 of 110 frames before, 108 after. `receiver.New` resamples past 200 ppm (`nearRatio`,
+  exact for a whole-number SDR rate) and gives the Gardner loop the exact period under it;
+  `DemodRateHz()`, census `channel_rate_hz` / `demod_rate_hz`. It is in the receiver, not the front
+  end, because five callers build one (voice chain, both CC pipelines, sigfollow, symbol scope).
+  Fixture rule: resample a fixture with something that shares nothing with the class under test
+  (`atRate` / `sampledAt` are windowed-sinc; `modulateHDQPSKAt` modulates at 500 samples per symbol,
+  3 MS/s, directly), or a rate error cancels between fixture and receiver. `TestP25Phase2SliceReplay`
+  takes `GT_P25P2_CHAIN_RATE` (the rate the receiver is handed, e.g. 48387.1) to replay a capture as a
+  voice SDR's chain hears it. Separate limit found, NOT
+  fixed: the Phase 2 timing loop (first order, gain 0.005) holds an UNREPORTED clock error to 40 ppm
+  and slips at 60 (clean synthetic 14 s call: 772 of 880 frames), which a non-TCXO RTL-SDR without
+  `ppm` reaches. NOT checked at off rates: the DMR, NXDN, YSF, D-STAR, dPMR and TETRA voice chains,
+  which share the whole-number front end (Phase 1 takes a fractional period). Not run on an SDR
+  (#764/#771).
 - **`control_hunts:` (#1467) is one retunable P25 control tap PER SYSTEM on one `role: wideband`
   SDR; the hunts share nothing but the IQ stream.** Each walks its own system's `control_channels`,
   locks and re-hunts alone (`Engine.hunts`, stepped on the pump goroutine; taps 0..N-1). Exclusive
