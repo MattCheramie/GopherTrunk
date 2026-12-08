@@ -98,7 +98,7 @@ func TestRecorderSkipEncryptedStillAbortsUndecryptable(t *testing.T) {
 	bus.Publish(events.Event{Kind: events.KindCallEncryption, Payload: trunking.CallEncryption{
 		DeviceSerial: "VOICE-1", AlgorithmID: 0x84, KeyID: 7, At: time.Now(),
 	}})
-	waitSession(t, r, "VOICE-1", false)
+	waitNotRecording(t, r, "VOICE-1")
 	assertNoWav(t, dir)
 }
 
@@ -130,7 +130,7 @@ func TestRecorderSkipEncryptedRecordsDecryptableGrant(t *testing.T) {
 
 	start("UNKEYED", 9)
 	time.Sleep(100 * time.Millisecond)
-	if r.HasSession("UNKEYED") {
-		t.Fatal("skip_encrypted opened a session for an undecryptable call")
+	if isRecording(r, "UNKEYED") {
+		t.Fatal("skip_encrypted is recording an undecryptable call")
 	}
 }

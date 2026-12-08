@@ -1047,20 +1047,22 @@ func (e *Engine) HandleGrant(g Grant) {
 // handleCallEncryption updates the bound ActiveCall's Grant with the
 // recovered ALGID/KID from an in-call Encryption Sync, then republishes
 // the event with the call's system / protocol / group context so SSE +
-// TUI consumers can patch their live view. Skipped when System is
-// already populated — that's the engine's own re-publish coming back
-// through the subscription. Logged-and-dropped when no active call
-// matches the device serial (e.g. the call already ended).
+// TUI consumers can patch their live view. Only a change is republished:
+// a repeat of the ALGID/KID the call already holds is dropped. Skipped
+// when System is already populated — that's the engine's own re-publish
+// coming back through the subscription. Logged-and-dropped when no active
+// call matches the device serial (e.g. the call already ended).
 func (e *Engine) handleCallEncryption(c CallEncryption) {
 	if c.System != "" {
 		return
 	}
 	// Trunked calls are bound through the voice pool; synthetic calls
 	// (conventional FM scanner) live on the engine. Try both, pool first.
-	g, ok := e.pool.UpdateEncryption(c.DeviceSerial, c.AlgorithmID, c.KeyID)
+	g, prev, ok := e.pool.UpdateEncryption(c.DeviceSerial, c.AlgorithmID, c.KeyID)
 	if !ok {
 		e.mu.Lock()
 		if ac, sok := e.synthetic[c.DeviceSerial]; sok {
+			prev = ac.Grant
 			ac.Grant.AlgorithmID = c.AlgorithmID
 			ac.Grant.KeyID = c.KeyID
 			g = ac.Grant
@@ -1071,6 +1073,13 @@ func (e *Engine) handleCallEncryption(c CallEncryption) {
 	if !ok {
 		e.log.Debug("call encryption update for unknown call",
 			"device", c.DeviceSerial)
+		return
+	}
+	if prev.AlgorithmID == c.AlgorithmID && prev.KeyID == c.KeyID {
+		// The state the call already holds. A voice chain repeats it (P25
+		// Phase 1 at each transmission, for the recorder's per-file
+		// state); the recorder takes that from the chain's own event, and
+		// there is nothing new for the bus, the log or the policy.
 		return
 	}
 	enriched := CallEncryption{
@@ -1087,7 +1096,13 @@ func (e *Engine) handleCallEncryption(c CallEncryption) {
 		Kind:    events.KindCallEncryption,
 		Payload: enriched,
 	})
-	e.log.Info("call encryption update",
+	// A call's first clear state (ALGID 0x80) is not news; a call that
+	// was encrypted going clear is.
+	logf := e.log.Info
+	if c.AlgorithmID == algorithmClear && (prev.AlgorithmID == 0 || prev.AlgorithmID == algorithmClear) {
+		logf = e.log.Debug
+	}
+	logf("call encryption update",
 		"device", c.DeviceSerial,
 		"system", enriched.System,
 		"tg", enriched.GroupID,

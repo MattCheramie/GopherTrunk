@@ -477,19 +477,22 @@ func (p *VoicePool) ArmedCallBySource(system string, sourceID uint32) *ActiveCal
 // UpdateEncryption backfills ALGID/KID on the active call bound to
 // serial — used by the engine when an in-call Encryption Sync arrives
 // after the original grant (P25 Phase 1 LDU2). Returns a copy of the
-// updated Grant for the caller to publish in an enriched event, plus
-// ok=true when a matching call was found. The mutation runs under the
-// pool's mutex so it stays consistent with concurrent Touch / Release.
-func (p *VoicePool) UpdateEncryption(serial string, algID uint8, keyID uint16) (Grant, bool) {
+// updated Grant for the caller to publish in an enriched event, the
+// Grant as it stood before (so the caller can tell a change from a
+// repeat), plus ok=true when a matching call was found. The mutation
+// runs under the pool's mutex so it stays consistent with concurrent
+// Touch / Release.
+func (p *VoicePool) UpdateEncryption(serial string, algID uint8, keyID uint16) (g, prev Grant, ok bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	ac, ok := p.active[serial]
 	if !ok {
-		return Grant{}, false
+		return Grant{}, Grant{}, false
 	}
+	prev = ac.Grant
 	ac.Grant.AlgorithmID = algID
 	ac.Grant.KeyID = keyID
-	return ac.Grant, true
+	return ac.Grant, prev, true
 }
 
 // UpdateSource backfills SourceID + Encrypted on the active call

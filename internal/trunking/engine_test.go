@@ -1099,6 +1099,63 @@ func TestEngineHandleCallEncryptionBackfillsActiveCall(t *testing.T) {
 	}
 }
 
+// TestEngineRepublishesCallEncryptionOnlyOnChange: a voice chain repeats
+// a call's encryption state (P25 Phase 1 at each transmission, so each
+// recording file learns its own). The engine republishes the first state
+// and each change, not the repeats.
+func TestEngineRepublishesCallEncryptionOnlyOnChange(t *testing.T) {
+	bus := events.NewBus(16)
+	defer bus.Close()
+	pool, _ := mkPool(1)
+	e, _ := NewEngine(EngineOptions{
+		Bus:         bus,
+		VoicePool:   pool,
+		Talkgroups:  NewTalkgroupDB(),
+		CallTimeout: 5 * time.Second,
+	})
+	e.HandleGrant(Grant{System: "S", Protocol: "p25", GroupID: 100, FrequencyHz: 851_000_000})
+	dev := e.ActiveCalls()[0].Device.Serial
+
+	sub := bus.Subscribe()
+	defer sub.Close()
+	republished := func() []uint8 {
+		var algs []uint8
+		for {
+			select {
+			case ev := <-sub.C:
+				if ce, ok := ev.Payload.(CallEncryption); ok && ev.Kind == events.KindCallEncryption {
+					algs = append(algs, ce.AlgorithmID)
+				}
+			default:
+				return algs
+			}
+		}
+	}
+	steps := []struct {
+		alg  uint8
+		key  uint16
+		want int
+	}{
+		{0x80, 0, 1}, // the call's first state
+		{0x80, 0, 0}, // the next clear transmission
+		{0x80, 0, 0},
+		{0xAA, 1, 1}, // an encrypted reply
+		{0xAA, 1, 0},
+		{0xAA, 2, 1}, // another key
+		{0x80, 0, 1}, // clear again
+	}
+	for i, st := range steps {
+		e.handleCallEncryption(CallEncryption{DeviceSerial: dev, AlgorithmID: st.alg, KeyID: st.key})
+		got := republished()
+		if len(got) != st.want || (st.want == 1 && got[0] != st.alg) {
+			t.Fatalf("step %d (alg 0x%02X key %d): republished %v, want %d event(s)", i, st.alg, st.key, got, st.want)
+		}
+		if g := e.ActiveCalls()[0].Grant; g.AlgorithmID != st.alg || g.KeyID != st.key {
+			t.Fatalf("step %d: grant alg/key = 0x%02X/%d", i, g.AlgorithmID, g.KeyID)
+		}
+	}
+}
+
 func TestEngineHandleCallEncryptionUnknownDeviceDoesNotPanic(t *testing.T) {
 	bus := events.NewBus(8)
 	defer bus.Close()

@@ -42,6 +42,7 @@ type p25ADPState struct {
 	group  uint32 // the grant's talkgroup, for talkgroup-scoped keys
 
 	haveES    bool
+	sawES     bool // an encrypted ES was acted on at some point in the call
 	algID     uint8
 	keyID     uint16
 	key       []byte
@@ -84,15 +85,27 @@ func newP25ADPState(c *Composer, serial, system string, group uint32) *p25ADPSta
 }
 
 // onES is called for every LDU2 BEFORE its voice frames are handled, with
-// that LDU2's Encryption Sync when it decoded (ok) — RS-uncorrectable or
-// missing blocks arrive as ok=false. It establishes the current superframe's
-// MI on the first decode, records the next one, and flushes any held
+// that LDU2's Encryption Sync when it decoded with an in-set ALGID (ok) and
+// the transmission's confirmed encryption state after it (cur, from the
+// chain's p25p1EncTracker). The state decides whether frames are
+// descrambled at all: a clear transmission stops the decrypt, and an ES
+// that disagrees with cur (one stray ES, not yet confirmed) is not used
+// for the MI. It establishes the current superframe's MI on the first ES
+// of an encrypted state, records the next one, and flushes any held
 // first-superframe frames now that their fate is known.
-func (s *p25ADPState) onES(es phase1.EncryptionSync, ok bool, write p25FrameWriter) {
+func (s *p25ADPState) onES(es phase1.EncryptionSync, ok bool, cur p25p1EncState, write p25FrameWriter) {
 	s.ldu2Seen = true
-	if ok && es.Encrypted() && p25.AlgorithmKnown(es.AlgorithmID) {
+	if !cur.encrypted {
+		// Clear: nothing to descramble, and a later encrypted state starts
+		// its own MI chain from its own ES.
+		s.haveES, s.haveCur, s.haveNext = false, false, false
+	} else if ok && p25p1EncStateOf(es).same(cur) {
 		if !s.haveES || es.AlgorithmID != s.algID || es.KeyID != s.keyID {
-			s.haveES, s.algID, s.keyID = true, es.AlgorithmID, es.KeyID
+			if s.haveES {
+				// A confirmed key change: the MI chain restarts from this ES.
+				s.haveCur, s.haveNext = false, false
+			}
+			s.haveES, s.sawES, s.algID, s.keyID = true, true, es.AlgorithmID, es.KeyID
 			s.resolveKey()
 		}
 		if phase1.VoiceDecryptSupported(s.algID) {
@@ -108,6 +121,16 @@ func (s *p25ADPState) onES(es phase1.EncryptionSync, ok bool, write p25FrameWrit
 		}
 	}
 	s.flushHeld(write)
+}
+
+// reset is called at a terminator, after flushHeld: the next transmission
+// may be clear, or encrypted under a fresh MI, so its first superframe is
+// held again until its own first ES decides. The resolved key is kept.
+func (s *p25ADPState) reset() {
+	s.haveES, s.haveCur, s.haveNext, s.haveKS = false, false, false, false
+	s.pending = nil
+	s.holding = true
+	s.ldu2Seen = false
 }
 
 // p25KeyAlgorithmName maps a P25 ALGID onto the normalised algorithm name
@@ -291,7 +314,7 @@ func (s *p25ADPState) flushHeld(write p25FrameWriter) {
 // Debug otherwise.
 func (s *p25ADPState) finish(write p25FrameWriter) {
 	s.flushHeld(write)
-	if !s.haveES {
+	if !s.sawES {
 		return
 	}
 	logf := s.c.log.Debug

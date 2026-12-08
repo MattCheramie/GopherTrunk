@@ -600,7 +600,10 @@ scanner, SDRTrunk, trunk-recorder and DSD-FME), while the `.raw` / `.imb` /
 `.amb` sidecars keep the ciphertext frames and the call is logged, shown and
 uploaded exactly as before. A call whose key id matches an `encryption_keys`
 entry is decrypted in-process and never muted; encryption discovered
-mid-call (a P25 LDU2 Encryption Sync) mutes from that frame on. The
+mid-call (a P25 LDU2 Encryption Sync) mutes from that frame on. On P25
+Phase 1 the state is per transmission: a clear reply after an encrypted
+over is recorded as clear, and with `skip_encrypted` a file whose clear
+audio is already written is kept when the call turns encrypted. The
 call-ended log line carries `muted_frames` so a silent recording of an
 encrypted call reads as intended. `skip_encrypted` remains the stronger
 option (no file at all); like the mute, it spares a call a configured key
