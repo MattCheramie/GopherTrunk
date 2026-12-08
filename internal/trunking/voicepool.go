@@ -279,11 +279,12 @@ func (p *VoicePool) Bind(d *VoiceDevice, g Grant, tg *TalkGroup, now time.Time) 
 // Retune follows an already-bound call to a new frequency without ending it:
 // it retunes the device to g.FrequencyHz and replaces the stored Grant and
 // LastHeardAt, preserving StartedAt so the call's duration and identity stay
-// continuous. The engine calls this when a control channel moves an
-// in-progress call to a new channel (a real handoff, or a P25 band-plan
-// IdentifierUpdate re-mapping the channel) — the call is matched by
-// (System, GroupID, Timeslot), so following it here is what stops a second
-// tuner being bound for the same talkgroup.
+// continuous. The CallID and the encryption state the voice channel has
+// shown are carried into the new Grant. The engine calls this when a
+// control channel moves an in-progress call to a new channel (a real
+// handoff, or a P25 band-plan IdentifierUpdate re-mapping the channel) —
+// the call is matched by (System, GroupID, Timeslot), so following it here
+// is what stops a second tuner being bound for the same talkgroup.
 //
 // The SetReacquire retry applies exactly as in Bind. Returns an error if the
 // device isn't currently bound or the tune fails after the retry; on error the
@@ -318,6 +319,25 @@ func (p *VoicePool) Retune(serial string, g Grant, now time.Time) error {
 	// grant replacement (the new grant from the control channel carries no
 	// CallID of its own).
 	g.CallID = ac.Grant.CallID
+	// The same goes for what the voice channel has shown about the call's
+	// encryption (UpdateEncryption, UpdateSource). The control channel's
+	// grant often does not say, and a voice chain that has reported an
+	// algorithm and key does not report the same pair again. Replacing the
+	// grant wholesale logged an encrypted call as clear, and it took the
+	// key id away, so the encrypted-call policy no longer saw that the
+	// operator holds the key (issue #1475). Encrypted is OR-merged, as
+	// everywhere else; the algorithm and key carry over only when the new
+	// grant names neither. A clear algorithm is not carried into a grant
+	// that itself says the call is encrypted: the two would contradict.
+	grantSaysEncrypted := g.Encrypted
+	if ac.Grant.Encrypted {
+		g.Encrypted = true
+	}
+	if g.AlgorithmID == 0 && g.KeyID == 0 &&
+		!(grantSaysEncrypted && ac.Grant.AlgorithmID == algorithmClear) {
+		g.AlgorithmID = ac.Grant.AlgorithmID
+		g.KeyID = ac.Grant.KeyID
+	}
 	ac.Grant = g
 	ac.LastHeardAt = now
 	ac.LastGrantAt = now

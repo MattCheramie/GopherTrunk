@@ -456,3 +456,155 @@ func TestEngineFollowIgnoresTalkerAlias(t *testing.T) {
 		t.Fatalf("follow mode must keep the call despite a completed alias; active = %+v", got)
 	}
 }
+
+// TestEngineHandoffKeepsMidCallEncryption covers a followed call that moves
+// to another channel after its voice channel showed it to be encrypted
+// (issue #1475). The control channel's grant for the new channel says
+// nothing about encryption, and a voice chain that has already reported an
+// algorithm and key does not report the same pair again (the P25 Phase 2
+// chain filters repeats). The call must still be listed, and end, as
+// encrypted with the algorithm and key the sync named.
+func TestEngineHandoffKeepsMidCallEncryption(t *testing.T) {
+	e, _, bus, _ := mkEncEngine(t, EncryptedFollow, 0, nil)
+	defer bus.Close()
+	sub := bus.Subscribe()
+	defer sub.Close()
+
+	e.HandleGrant(Grant{System: "X", Protocol: "p25-phase2", GroupID: 100, FrequencyHz: 851_000_000})
+	dev := e.ActiveCalls()[0].Device.Serial
+	e.handleCallEncryption(CallEncryption{DeviceSerial: dev, AlgorithmID: 0x84, KeyID: 0x10})
+
+	e.HandleGrant(Grant{System: "X", Protocol: "p25-phase2", GroupID: 100, FrequencyHz: 852_000_000})
+	actives := e.ActiveCalls()
+	if len(actives) != 1 || actives[0].Grant.FrequencyHz != 852_000_000 {
+		t.Fatalf("the call should have followed the grant to 852 MHz; %d active", len(actives))
+	}
+	g := actives[0].Grant
+	if !g.Encrypted || g.AlgorithmID != 0x84 || g.KeyID != 0x10 {
+		t.Errorf("after the handoff the active call reads encrypted=%v alg=0x%02X key=0x%04X, want true/0x84/0x0010",
+			g.Encrypted, g.AlgorithmID, g.KeyID)
+	}
+
+	if !e.EndCall(dev, EndReasonNormal) {
+		t.Fatal("EndCall found no call to end")
+	}
+	end := drainCallEnd(t, sub, 500*time.Millisecond)
+	if !end.Grant.Encrypted || end.Grant.AlgorithmID != 0x84 || end.Grant.KeyID != 0x10 {
+		t.Errorf("CallEnd reads encrypted=%v alg=0x%02X key=0x%04X, want true/0x84/0x0010",
+			end.Grant.Encrypted, end.Grant.AlgorithmID, end.Grant.KeyID)
+	}
+}
+
+// TestEngineHandoffKeepsDecryptableCallExempt covers the key id a handoff
+// used to take away. The operator holds the key the sync named, so the
+// call is exempt from mode ignore. After the call moved to another
+// channel the engine no longer knew the key id, and the next in-call
+// update that said "encrypted" ended a call the operator can decrypt.
+func TestEngineHandoffKeepsDecryptableCallExempt(t *testing.T) {
+	keys := map[string]map[uint16]bool{"X": {0x10: true}}
+	e, _, bus, _ := mkEncEngine(t, EncryptedIgnore, 0, keys)
+	defer bus.Close()
+
+	e.HandleGrant(Grant{System: "X", Protocol: "p25-phase2", GroupID: 100, FrequencyHz: 851_000_000})
+	dev := e.ActiveCalls()[0].Device.Serial
+	e.handleCallEncryption(CallEncryption{DeviceSerial: dev, AlgorithmID: 0xAA, KeyID: 0x10})
+	if n := len(e.ActiveCalls()); n != 1 {
+		t.Fatalf("a call with a configured key must be followed under ignore; %d active", n)
+	}
+
+	e.HandleGrant(Grant{System: "X", Protocol: "p25-phase2", GroupID: 100, FrequencyHz: 852_000_000})
+	// The traffic channel names the talker and repeats that the call is
+	// encrypted; it does not repeat the key id.
+	e.handleCallSourceUpdate(CallSourceUpdate{DeviceSerial: dev, SourceID: 555, Encrypted: true})
+
+	actives := e.ActiveCalls()
+	if len(actives) != 1 {
+		t.Fatalf("a handoff must not cost a decryptable call its exemption; %d active", len(actives))
+	}
+	if actives[0].Grant.KeyID != 0x10 {
+		t.Errorf("key id after the handoff = 0x%04X, want 0x0010", actives[0].Grant.KeyID)
+	}
+}
+
+// TestEngineHandoffGrantNamingAKeyWins is the guard for the other
+// direction: a grant that names its own algorithm or key is the newer
+// word, and what the earlier channel showed does not replace it.
+func TestEngineHandoffGrantNamingAKeyWins(t *testing.T) {
+	e, _, bus, _ := mkEncEngine(t, EncryptedFollow, 0, nil)
+	defer bus.Close()
+
+	e.HandleGrant(Grant{System: "X", Protocol: "dmr", GroupID: 100, FrequencyHz: 460_000_000})
+	dev := e.ActiveCalls()[0].Device.Serial
+	e.handleCallEncryption(CallEncryption{DeviceSerial: dev, AlgorithmID: 0xAA, KeyID: 0x10})
+
+	e.HandleGrant(Grant{System: "X", Protocol: "dmr", GroupID: 100, FrequencyHz: 461_000_000, Encrypted: true, KeyID: 0x2B})
+	actives := e.ActiveCalls()
+	if len(actives) != 1 {
+		t.Fatalf("the call should have followed the grant; %d active", len(actives))
+	}
+	g := actives[0].Grant
+	if !g.Encrypted || g.KeyID != 0x2B || g.AlgorithmID != 0 {
+		t.Errorf("grant after the handoff reads encrypted=%v alg=0x%02X key=0x%04X, want true/0x00/0x002B",
+			g.Encrypted, g.AlgorithmID, g.KeyID)
+	}
+}
+
+// TestEngineHandoffLeavesClearCallClear: a handoff of a call nothing has
+// shown to be encrypted stays clear.
+func TestEngineHandoffLeavesClearCallClear(t *testing.T) {
+	e, _, bus, _ := mkEncEngine(t, EncryptedFollow, 0, nil)
+	defer bus.Close()
+
+	e.HandleGrant(Grant{System: "X", Protocol: "p25", GroupID: 100, FrequencyHz: 851_000_000})
+	e.HandleGrant(Grant{System: "X", Protocol: "p25", GroupID: 100, FrequencyHz: 852_000_000})
+	actives := e.ActiveCalls()
+	if len(actives) != 1 {
+		t.Fatalf("the call should have followed the grant; %d active", len(actives))
+	}
+	if g := actives[0].Grant; g.Encrypted || g.AlgorithmID != 0 || g.KeyID != 0 {
+		t.Errorf("a clear call reads encrypted=%v alg=0x%02X key=0x%04X after a handoff", g.Encrypted, g.AlgorithmID, g.KeyID)
+	}
+}
+
+// TestEngineHandoffDoesNotCarryClearIntoEncryptedGrant: the voice channel
+// said clear (a P25 Phase 2 channel sends ALGID 0x80 for a clear call),
+// then the call is granted another channel by a grant that says it is
+// encrypted. The call is encrypted with an algorithm not yet known, not
+// "encrypted with the clear algorithm".
+func TestEngineHandoffDoesNotCarryClearIntoEncryptedGrant(t *testing.T) {
+	e, _, bus, _ := mkEncEngine(t, EncryptedFollow, 0, nil)
+	defer bus.Close()
+
+	e.HandleGrant(Grant{System: "X", Protocol: "p25-phase2", GroupID: 100, FrequencyHz: 851_000_000})
+	dev := e.ActiveCalls()[0].Device.Serial
+	e.handleCallEncryption(CallEncryption{DeviceSerial: dev, AlgorithmID: algorithmClear})
+
+	e.HandleGrant(Grant{System: "X", Protocol: "p25-phase2", GroupID: 100, FrequencyHz: 852_000_000, Encrypted: true})
+	actives := e.ActiveCalls()
+	if len(actives) != 1 {
+		t.Fatalf("the call should have followed the grant; %d active", len(actives))
+	}
+	if g := actives[0].Grant; !g.Encrypted || g.AlgorithmID != 0 {
+		t.Errorf("grant after the handoff reads encrypted=%v alg=0x%02X, want true/0x00", g.Encrypted, g.AlgorithmID)
+	}
+}
+
+// TestEngineHandoffKeepsClearAlgorithm: a clear call that changes channel
+// keeps the clear algorithm its voice channel reported.
+func TestEngineHandoffKeepsClearAlgorithm(t *testing.T) {
+	e, _, bus, _ := mkEncEngine(t, EncryptedFollow, 0, nil)
+	defer bus.Close()
+
+	e.HandleGrant(Grant{System: "X", Protocol: "p25-phase2", GroupID: 100, FrequencyHz: 851_000_000})
+	dev := e.ActiveCalls()[0].Device.Serial
+	e.handleCallEncryption(CallEncryption{DeviceSerial: dev, AlgorithmID: algorithmClear})
+
+	e.HandleGrant(Grant{System: "X", Protocol: "p25-phase2", GroupID: 100, FrequencyHz: 852_000_000})
+	actives := e.ActiveCalls()
+	if len(actives) != 1 {
+		t.Fatalf("the call should have followed the grant; %d active", len(actives))
+	}
+	if g := actives[0].Grant; g.Encrypted || g.AlgorithmID != algorithmClear {
+		t.Errorf("grant after the handoff reads encrypted=%v alg=0x%02X, want false/0x80", g.Encrypted, g.AlgorithmID)
+	}
+}

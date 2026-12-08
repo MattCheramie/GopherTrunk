@@ -74,6 +74,16 @@ for tagged releases.
   marks nothing. A call ended as encrypted is also marked encrypted when a
   grant moved it to another channel first, which used to drop the mark.
   Rows already in the database are not changed.
+- **A call that changed channel lost what its voice channel had shown about
+  its encryption** (#1475 follow-up). When a followed call was granted
+  another channel, the engine replaced everything it knew about the call
+  with that grant, which usually does not say whether the call is
+  encrypted. History then listed an encrypted call as clear. The key id
+  went too, so on a system with `encryption_keys` the engine no longer saw
+  that the operator holds the key, and `encrypted_calls` mode `ignore` or
+  `metadata` could end a call it is meant to keep. The call now keeps its
+  encrypted mark, algorithm and key id across the move, unless the new
+  grant names its own.
 
 ## [v1.4.9] — 2026-12-06
 
