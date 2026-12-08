@@ -27,6 +27,20 @@ for tagged releases.
   from the air, its hunt leaves and returns, the other tap never moves.
   Reported working on the reporter's two systems with the patch as posted;
   not yet run on air from this build.
+
+### Fixed
+- **Config TUI: opening an SDR device crashed the editor.** `sdr.devices[]`
+  has a signed field the editor treated as a carrier frequency
+  (`dc_avoid_offset_hz`), and drawing it panicked, so no device could be
+  opened at all. The same fault crashed `recordings.enhance` (its four audio
+  corner frequencies) and a LoRa sub-channel (`offset_hz`). Those six fields
+  are now plain numbers in Hz, which is also what they are: an offset can be
+  negative, and 300 Hz is not a carrier. Found while adding `control_hunts`
+  (#1467). A new test draws and commits every row of every config struct.
+
+## [v1.4.9] — 2026-12-06
+
+### Added
 - **History: Previous / Next and auto-play next in the call window** (#1446,
   patch by @mmiller7). Following an incident used to mean closing the call,
   finding the next row and opening it. The call window now has **Previous**
@@ -156,14 +170,6 @@ for tagged releases.
   webhook either way, and emergency grants are always followed.
 
 ### Fixed
-- **Config TUI: opening an SDR device crashed the editor.** `sdr.devices[]`
-  has a signed field the editor treated as a carrier frequency
-  (`dc_avoid_offset_hz`), and drawing it panicked, so no device could be
-  opened at all. The same fault crashed `recordings.enhance` (its four audio
-  corner frequencies) and a LoRa sub-channel (`offset_hz`). Those six fields
-  are now plain numbers in Hz, which is also what they are: an offset can be
-  negative, and 300 Hz is not a carrier. Found while adding `control_hunts`
-  (#1467). A new test draws and commits every row of every config struct.
 - **P25 Phase 2 voice decodes on an SDR whose clock is a few ppm off**
   (#1438). On an uncalibrated Airspy Mini (+4.4 ppm, +3.4 kHz at 770 MHz)
   the control channel locked but no Phase 2 call decoded, while every call
