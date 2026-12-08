@@ -2024,9 +2024,12 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 				Group:           devCfg.Group,
 				// One retunable control tap walks the system's control
 				// channels instead of a tap per candidate (#1412).
+				// ControlHunts is the multi-system form: one tap per
+				// listed system.
 				ControlHunt:       devCfg.ControlHunt,
 				ControlHuntSystem: devCfg.ControlSystem,
 				ControlHuntDwell:  time.Duration(devCfg.ControlDwellMs) * time.Millisecond,
+				ControlHunts:      widebandControlHuntSpecs(devCfg.ControlHunts),
 			})
 			if err != nil {
 				return nil, fmt.Errorf("daemon: widebandt2 %q: %w", devCfg.Serial, err)
@@ -4757,6 +4760,20 @@ func widebandChannelsForSystem(devices []config.DeviceConfig, system string) []u
 // whose control channels are ALL wideband-hosted is dropped entirely — passing
 // it with an empty ControlChannels slice would fail trunking.System.Validate in
 // the per-round Hunter and mark the system failed forever.
+func widebandControlHuntSpecs(hunts []config.ControlHuntConfig) []widebandt2.ControlHuntSpec {
+	if len(hunts) == 0 {
+		return nil
+	}
+	out := make([]widebandt2.ControlHuntSpec, 0, len(hunts))
+	for _, h := range hunts {
+		out = append(out, widebandt2.ControlHuntSpec{
+			System: h.System,
+			Dwell:  time.Duration(h.DwellMs) * time.Millisecond,
+		})
+	}
+	return out
+}
+
 func cchuntSystems(systems []trunking.System, devices []config.DeviceConfig) []trunking.System {
 	// Wideband-hosted (system, frequency) pairs. Pairing by system name (not
 	// frequency alone) avoids filtering a coincidentally-equal frequency that
@@ -4774,12 +4791,23 @@ func cchuntSystems(systems []trunking.System, devices []config.DeviceConfig) []t
 			wb[ch.System][ch.FrequencyHz] = true
 		}
 		// A control_hunt device (#1412) hosts every control channel of its
-		// system: its one tap walks them all.
+		// system; control_hunts hosts one such tap per listed system.
+		var hunted []string
 		if dev.ControlHunt {
 			name := dev.ControlSystem
 			if name == "" && len(systems) == 1 {
 				name = systems[0].Name
 			}
+			if name != "" {
+				hunted = append(hunted, name)
+			}
+		}
+		for _, h := range dev.ControlHunts {
+			if name := strings.TrimSpace(h.System); name != "" {
+				hunted = append(hunted, name)
+			}
+		}
+		for _, name := range hunted {
 			for _, sys := range systems {
 				if sys.Name != name {
 					continue

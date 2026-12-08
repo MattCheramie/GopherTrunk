@@ -8,6 +8,39 @@ for tagged releases.
 ## [Unreleased]
 
 ### Added
+- **Wideband: one control hunt per system on one SDR** (#1467, patch by
+  @mmiller7). `control_hunt` gave ONE P25 system a retunable control tap, so
+  a second system on the same wideband SDR needed a fixed `channels:` tap and
+  was lost when its site rotated its control channel. `control_hunts:` is a
+  list, one entry per system (`system`, optional `dwell_ms`), and gives each
+  listed system its own tap that walks only that system's `control_channels`.
+  The hunts are independent: when one site goes quiet only its tap moves on,
+  and the other stays parked. Use it instead of `control_hunt` /
+  `control_system` / `control_dwell_ms` (both on one device is refused); the
+  single form is unchanged. A listed system has no `channels:` entry on the
+  device, two listed systems may not share a control channel frequency, and
+  every candidate must be inside the device's IQ window. Each hunt is one
+  always-on tap, the cost of the fixed tap it replaces, and the voice taps
+  stay one pool for all systems. `GET /api/v1/scanner` reports each system's
+  own hunt state. The web Config Builder has an editor for the list, under
+  the wideband device. Pinned on a real two-site capture: one site removed
+  from the air, its hunt leaves and returns, the other tap never moves.
+  Reported working on the reporter's two systems with the patch as posted;
+  not yet run on air from this build.
+
+### Fixed
+- **Config TUI: opening an SDR device crashed the editor.** `sdr.devices[]`
+  has a signed field the editor treated as a carrier frequency
+  (`dc_avoid_offset_hz`), and drawing it panicked, so no device could be
+  opened at all. The same fault crashed `recordings.enhance` (its four audio
+  corner frequencies) and a LoRa sub-channel (`offset_hz`). Those six fields
+  are now plain numbers in Hz, which is also what they are: an offset can be
+  negative, and 300 Hz is not a carrier. Found while adding `control_hunts`
+  (#1467). A new test draws and commits every row of every config struct.
+
+## [v1.4.9] — 2026-12-06
+
+### Added
 - **History: Previous / Next and auto-play next in the call window** (#1446,
   patch by @mmiller7). Following an incident used to mean closing the call,
   finding the next row and opening it. The call window now has **Previous**

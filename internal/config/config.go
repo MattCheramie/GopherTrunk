@@ -1461,6 +1461,17 @@ type DeviceConfig struct {
 	// milliseconds of signal. 0 = 5000.
 	ControlDwellMs int `yaml:"control_dwell_ms"`
 
+	// ControlHunts is the multi-system form of ControlHunt: one
+	// independent retunable control tap per listed trunking system on
+	// this same wideband device. Each entry walks only that system's
+	// control_channels, so two systems on one dongle each get their own
+	// hunt instead of one hunting and the other needing a fixed tap.
+	// Every system must be P25 Phase 1 / Phase 2, every candidate must
+	// sit inside this device's IQ window, and no listed system may also
+	// have a fixed channels: entry. Mutually exclusive with
+	// control_hunt/control_system/control_dwell_ms.
+	ControlHunts []ControlHuntConfig `yaml:"control_hunts"`
+
 	// IQCorrect enables blind I/Q-imbalance correction on this device's
 	// raw IQ before decimation (issue #402). Off by default. An
 	// uncorrected RTL-SDR I/Q imbalance distorts the demodulated symbol
@@ -1506,6 +1517,14 @@ type DeviceConfig struct {
 	// at/below the channel rate (no room to offset). Applies to control and
 	// voice roles alike.
 	DCAvoidOffsetHz int `yaml:"dc_avoid_offset_hz"`
+}
+
+// ControlHuntConfig is one system's independent control hunt on a
+// multi-hunt wideband device. DwellMs is per-hunt; 0 means 5000 ms. The
+// list form has no separate global control_dwell_ms.
+type ControlHuntConfig struct {
+	System  string `yaml:"system"`
+	DwellMs int    `yaml:"dwell_ms,omitempty"`
 }
 
 // DeviceChannelConfig is one repeater carrier carried by a
