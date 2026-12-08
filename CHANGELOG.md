@@ -84,6 +84,11 @@ for tagged releases.
   `metadata` could end a call it is meant to keep. The call now keeps its
   encrypted mark, algorithm and key id across the move, unless the new
   grant names its own.
+- **`recordings.skip_encrypted` left a vocoder open** when a call's
+  encryption showed before any audio was written, as it does at key-up on
+  a P25 Phase 2 channel (#1475, found by @mmiller7). The built-in decoders
+  hold nothing, so this only mattered on a build with the DVSI hardware
+  vocoder, where the dongle's transport stayed open.
 
 ## [v1.4.9] — 2026-12-06
 
