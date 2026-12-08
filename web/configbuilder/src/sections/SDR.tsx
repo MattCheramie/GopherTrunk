@@ -13,6 +13,7 @@ import { NOISE_SQUELCH_OPTIONS, isAnalogFM, noiseSquelchValue, parseNoiseSquelch
 import { useStore } from "../store/shared";
 import { formatCommaList, parseCommaList } from "../lib/csvList";
 import type {
+  ControlHuntConfig,
   ConvChannelConfig,
   DeviceChannelConfig,
   DeviceConfig,
@@ -367,6 +368,10 @@ function DeviceEditor(props: {
   const isWideband = d.Role === "wideband";
   // A group member takes its channels, taps and strategy from its group.
   const inGroup = (d.Group ?? "").trim() !== "";
+  // The two control hunt forms exclude each other (config validation refuses
+  // both), so each editor is offered only while the other is unused.
+  const hasControlHunts = (d.ControlHunts?.length ?? 0) > 0;
+  const singleHunt = (d.ControlHunt ?? false) || (d.ControlSystem ?? "") !== "" || (d.ControlDwellMs ?? 0) !== 0;
   return (
     <div className="space-y-3">
       <div className="grid gap-3 sm:grid-cols-2">
@@ -405,7 +410,7 @@ function DeviceEditor(props: {
             />
             <NumberField label="Voice taps" value={d.VoiceTaps ?? 0} onChange={(x) => onChange({ ...d, VoiceTaps: x })} />
             <NumberField label="Signalling taps (P25 P2 alias)" value={d.SignallingTaps ?? 0} onChange={(x) => onChange({ ...d, SignallingTaps: x })} />
-            {!inGroup ? (
+            {!inGroup && !hasControlHunts ? (
               <>
                 <BoolField
                   label="Control hunt (one retunable control tap, P25)"
@@ -446,6 +451,14 @@ function DeviceEditor(props: {
 
       {isWideband && !inGroup ? (
         <WidebandConventionalList items={d.Conventional} onChange={(x) => onChange({ ...d, Conventional: x })} />
+      ) : null}
+
+      {isWideband && !inGroup && !singleHunt ? (
+        <ControlHuntsList
+          items={d.ControlHunts}
+          systemNames={systemNames}
+          onChange={(x) => onChange({ ...d, ControlHunts: x })}
+        />
       ) : null}
 
       <AdvancedJSON<DeviceConfig>
@@ -501,6 +514,54 @@ function WidebandChannelsList(props: {
               ]}
               help="Override the system's demod path for this site only. Use when one P25 system genuinely mixes CQPSK/linear (LSM) sites and C4FM sites — decided empirically (a strong signal won't lock in C4FM), NOT just because a site is simulcast (most simulcast is C4FM). Issue #935. P25 Phase 1 only."
             />
+          </div>
+        )}
+      />
+    </Fieldset>
+  );
+}
+
+// ControlHuntsList edits a wideband device's control_hunts (#1467): one
+// retunable control tap per listed P25 system, each walking that system's own
+// control channels. A system listed here has no entry under Wideband channels.
+function ControlHuntsList(props: {
+  items: ControlHuntConfig[] | null | undefined;
+  systemNames: string[];
+  onChange: (next: ControlHuntConfig[]) => void;
+}) {
+  const { items, systemNames, onChange } = props;
+  // A new entry starts on the first system no other entry hunts yet.
+  const taken = new Set((items ?? []).map((h) => h.System));
+  const nextSystem = systemNames.find((n) => !taken.has(n)) ?? "";
+  return (
+    <Fieldset legend="Control hunts (one retunable control tap per P25 system)">
+      <ListEditor<ControlHuntConfig>
+        label="Control hunts"
+        items={items}
+        onChange={onChange}
+        makeNew={() => ({ System: nextSystem, DwellMs: 0 })}
+        itemTitle={(h) => h.System || "control hunt"}
+        emptyHint="For two or more P25 systems on this one SDR whose sites rotate their control channel: each system listed here gets its own tap that walks that system's control_channels, parks on the one that decodes and moves on when it goes quiet. Every candidate must sit inside this device's IQ band. Leave a hunted system out of Wideband channels. For a single system, the Control hunt switch above does the same with one tap."
+        renderItem={(h, set) => (
+          <div className="grid gap-3 sm:grid-cols-2">
+            {systemNames.length > 0 ? (
+              <SelectField
+                label="System"
+                value={h.System}
+                onChange={(v) => set({ ...h, System: v })}
+                options={[
+                  // An entry with no system yet (every system already hunted)
+                  // must not display the first system as if it were chosen.
+                  ...(h.System === "" ? [{ value: "", label: "(choose a system)" }] : []),
+                  // Keep a name that is no longer a system visible, so it can be corrected.
+                  ...(h.System !== "" && !systemNames.includes(h.System) ? [{ value: h.System, label: `${h.System} (not a system)` }] : []),
+                  ...systemNames.map((n) => ({ value: n, label: n })),
+                ]}
+              />
+            ) : (
+              <TextField label="System" value={h.System} onChange={(v) => set({ ...h, System: v })} help="Must match a trunking system name." />
+            )}
+            <NumberField label="Dwell per candidate (ms; 0 = 5000)" value={h.DwellMs ?? 0} onChange={(v) => set({ ...h, DwellMs: v })} />
           </div>
         )}
       />

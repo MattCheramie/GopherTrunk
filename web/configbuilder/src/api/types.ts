@@ -82,6 +82,13 @@ export interface DeviceChannelConfig {
   P25Phase1DemodMode?: string;
 }
 
+// One system's own retunable control tap on a wideband device (#1467).
+export interface ControlHuntConfig {
+  System: string;
+  // Per-candidate dwell in ms; 0 = 5000.
+  DwellMs?: number;
+}
+
 export interface DeviceConfig {
   Serial: string;
   Role: string;
@@ -103,6 +110,9 @@ export interface DeviceConfig {
   ControlHunt?: boolean;
   ControlSystem?: string;
   ControlDwellMs?: number;
+  // One retunable control tap PER listed P25 system (#1467). Not together
+  // with ControlHunt / ControlSystem / ControlDwellMs.
+  ControlHunts?: ControlHuntConfig[] | null;
   // Member of the named sdr.groups entry: the group supplies channels, taps
   // and strategy and plans CenterFreqHz unless it is set (a pin).
   Group?: string;

@@ -476,11 +476,17 @@ func (p *VoicePool) ArmedCallBySource(system string, sourceID uint32) *ActiveCal
 
 // UpdateEncryption backfills ALGID/KID on the active call bound to
 // serial — used by the engine when an in-call Encryption Sync arrives
-// after the original grant (P25 Phase 1 LDU2). Returns a copy of the
-// updated Grant for the caller to publish in an enriched event, plus
-// ok=true when a matching call was found. The mutation runs under the
-// pool's mutex so it stays consistent with concurrent Touch / Release.
-func (p *VoicePool) UpdateEncryption(serial string, algID uint8, keyID uint16) (Grant, bool) {
+// after the original grant (P25 Phase 1 LDU2). encrypted is the
+// caller's reading of that sync (the algorithm is not the clear one)
+// and is OR-merged into Grant.Encrypted, as UpdateSource does: the
+// grant is what the CallEnd carries into the call log, so a call the
+// sync showed to be encrypted must not end still marked clear (issue
+// #1475). A clear sync never takes the mark back. Returns a copy of
+// the updated Grant for the caller to publish in an enriched event,
+// plus ok=true when a matching call was found. The mutation runs under
+// the pool's mutex so it stays consistent with concurrent Touch /
+// Release.
+func (p *VoicePool) UpdateEncryption(serial string, algID uint8, keyID uint16, encrypted bool) (Grant, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	ac, ok := p.active[serial]
@@ -489,6 +495,9 @@ func (p *VoicePool) UpdateEncryption(serial string, algID uint8, keyID uint16) (
 	}
 	ac.Grant.AlgorithmID = algID
 	ac.Grant.KeyID = keyID
+	if encrypted {
+		ac.Grant.Encrypted = true
+	}
 	return ac.Grant, true
 }
 

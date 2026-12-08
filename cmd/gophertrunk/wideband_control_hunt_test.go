@@ -80,4 +80,68 @@ func TestCCHuntSystemsLeavesOtherSystems(t *testing.T) {
 	if len(left) != 1 || left[0].Name != "B" {
 		t.Errorf("cchuntSystems = %v, want only B", left)
 	}
+
+	devs = []config.DeviceConfig{{Role: "wideband",
+		ControlHunts: []config.ControlHuntConfig{{System: "A"}, {System: "B"}}}}
+	left = cchuntSystems(systems, devs)
+	if len(left) != 0 {
+		t.Errorf("cchuntSystems with control_hunts = %v, want none", left)
+	}
+}
+
+// TestWidebandControlHuntsDaemon wires control_hunts through config →
+// daemon → wideband engine: two systems on one dongle must build two
+// independent hunt taps and remove both systems from the single-tuner
+// hunter.
+func TestWidebandControlHuntsDaemon(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "wb2.cfile")
+	if err := os.WriteFile(p, make([]byte, 4096), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sdr.Register(&sdr.MockDriver{Files: []string{p}})
+
+	cfg := config.Default()
+	cfg.SDR.SampleRate = 10_000_000
+	cfg.SDR.Devices = []config.DeviceConfig{{Serial: "mock-00", Role: "wideband",
+		CenterFreqHz: 855_368_750, VoiceTaps: 4,
+		ControlHunts: []config.ControlHuntConfig{{System: "A"}, {System: "B"}}}}
+	cfg.Trunking.Systems = []config.SystemConfig{
+		{Name: "A", Protocol: "p25", ControlChannels: []uint32{851_250_000, 852_000_000}},
+		{Name: "B", Protocol: "p25", ControlChannels: []uint32{855_000_000, 856_137_500}},
+	}
+	cfg.Recordings.Dir = t.TempDir()
+	cfg.Storage.Path = ""
+	cfg.Storage.CCCacheFile = ""
+	cfg.API.HTTPAddr = ""
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("config rejected: %v", err)
+	}
+	d, err := NewDaemon(cfg, "test-control-hunts", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("NewDaemon: %v", err)
+	}
+	t.Cleanup(d.Close)
+
+	if len(d.widebandT2) != 1 {
+		t.Fatalf("wideband engines = %d, want 1", len(d.widebandT2))
+	}
+	eng := d.widebandT2[0]
+	if got := eng.Channels(); len(got) != 2 {
+		t.Errorf("engine channels = %v, want two hunt taps", got)
+	}
+	sts := eng.ControlHunts()
+	if len(sts) != 2 || sts[0].System != "A" || sts[1].System != "B" {
+		t.Fatalf("ControlHunts() = %+v, want A then B", sts)
+	}
+	if left := cchuntSystems(d.systems, cfg.SDR.Devices); len(left) != 0 {
+		t.Errorf("cchuntSystems = %v, want none: both systems are wideband-hunted", left)
+	}
+	rows := mergeWidebandSystems(nil, eng.ChannelHealth())
+	if len(rows) != 2 {
+		t.Fatalf("scanner rows = %+v, want one per hunted system", rows)
+	}
+	got := map[string]bool{rows[0].Name: true, rows[1].Name: true}
+	if !got["A"] || !got["B"] {
+		t.Errorf("scanner rows = %+v, want A and B", rows)
+	}
 }
