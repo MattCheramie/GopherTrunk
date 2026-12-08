@@ -73,7 +73,6 @@ for tagged releases.
   scan-list calls. A clear sync (P25 Phase 2 sends one for clear calls)
   marks nothing. A call ended as encrypted is also marked encrypted when a
   grant moved it to another channel first, which used to drop the mark.
-  Rows already in the database are not changed.
 - **A call that changed channel lost what its voice channel had shown about
   its encryption** (#1475 follow-up). When a followed call was granted
   another channel, the engine replaced everything it knew about the call
@@ -89,6 +88,13 @@ for tagged releases.
   a P25 Phase 2 channel (#1475, found by @mmiller7). The built-in decoders
   hold nothing, so this only mattered on a build with the DVSI hardware
   vocoder, where the dongle's transport stayed open.
+- **History rows that ended as encrypted but were stored as clear are
+  repaired** (#1475 follow-up). A row with `end_reason: encrypted` beside
+  `encrypted: false` is marked encrypted the first time this version opens
+  the database, and the daemon logs how many rows it changed. Only the
+  encrypted-call policy writes that end reason, so every such row was an
+  encrypted call. The repair runs once per database. If the database is
+  locked, it is skipped with a warning and tried again at the next start.
 
 ## [v1.4.9] — 2026-12-06
 
