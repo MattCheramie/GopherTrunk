@@ -213,8 +213,11 @@ func (e *Engine) ChannelHealth() []ChannelHealth {
 		if !ok {
 			continue
 		}
-		if e.hunt != nil && i == e.hunt.tapIndex {
-			st, _ := e.ControlHunt()
+		for _, hunt := range e.hunts {
+			if i != hunt.tapIndex {
+				continue
+			}
+			st := hunt.snapshot()
 			h.Hunting = st.State == ControlHuntHunting
 			h.HuntTotal = len(st.Candidates)
 			for j, c := range st.Candidates {
@@ -222,6 +225,7 @@ func (e *Engine) ChannelHealth() []ChannelHealth {
 					h.HuntIndex = j + 1
 				}
 			}
+			break
 		}
 		if i >= len(e.health.states) {
 			out = append(out, h)

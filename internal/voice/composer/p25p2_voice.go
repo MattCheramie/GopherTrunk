@@ -446,9 +446,16 @@ func (c *Composer) runP25Phase2VoiceChain(ctx context.Context, serial string, sy
 			"voice_errs_by_frame", p25p2CensusCounts(errsByFrame[:]),
 			"voice_errs_by_timeslot", p25p2CensusCounts(errsBySlot[:]),
 			"iq_seconds", math.Round(float64(iqSamples.Load())/iqHz*100) / 100,
+			// The rate the front end hands the receiver. demod_rate_hz
+			// follows when that is not a whole number of samples per
+			// symbol and the receiver resampled it (issue #1438).
+			"channel_rate_hz", math.Round(symbolHz*10) / 10,
 			"dibits", dibitsSeen.Load(),
 			"first_burst_ms", p25p2FirstBurstMs(firstBurst.Load()),
 			"last_burst_ms", p25p2FirstBurstMs(lastBurst.Load()),
+		}
+		if d := rx.DemodRateHz(); d != symbolHz {
+			attrs = append(attrs, "demod_rate_hz", math.Round(d*10)/10)
 		}
 		// The receiver's carrier measurement (issue #1438): the coarse
 		// seed, measured once a window held a carrier, and the total offset

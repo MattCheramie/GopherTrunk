@@ -21,12 +21,17 @@ type syncRun struct {
 }
 
 func runSync(iq []complex64, wired bool, chunk int, setup func(*Receiver)) syncRun {
+	return runSyncAtRate(iq, 48_000, wired, chunk, setup)
+}
+
+// runSyncAtRate is runSync for a stream sampled at rateHz.
+func runSyncAtRate(iq []complex64, rateHz float64, wired bool, chunk int, setup func(*Receiver)) syncRun {
 	masks := phase2.NewAirMasks(framing.PN44SeedFromIdentity(0xBEE00, 0x164, 0x164))
 	fr := phase2.NewAirFramer()
 	var out syncRun
 	var rel []float32
 	o := Options{
-		SampleRateHz: 48_000, ClockMode: ClockGardner, GardnerGain: 0.005, SoftDecision: true,
+		SampleRateHz: rateHz, ClockMode: ClockGardner, GardnerGain: 0.005, SoftDecision: true,
 		SoftSink: func(d []uint8, s []complex64, base int) {
 			out.dibits = append(out.dibits, d...)
 			rel = phase2.SoftReliability(s, rel)
@@ -274,5 +279,39 @@ func TestSyncCarrierEarlyStepTakesTheCarriersSide(t *testing.T) {
 	}
 	if stepped == 0 {
 		t.Error("no run stepped before its seed; the fixture no longer shows the case")
+	}
+}
+
+// TestSyncCarrierStepsOnAnOffRateStream: a stream that is not a whole number
+// of samples per symbol (a dedicated SDR at 3 or 2.048 MS/s) is resampled
+// before the receiver does anything else (issue #1438). The sync step's
+// blocks are counted on the resampled stream, so the quarter-turn lock is
+// recovered there as at 48 kHz, and the steps do not depend on how the
+// caller cuts its IQ.
+func TestSyncCarrierStepsOnAnOffRateStream(t *testing.T) {
+	iq := loadCS16(t, mmrPhase2Fixture)
+	gaveUp := func(r *Receiver) { r.seeded = true }
+	for _, rate := range []float64{3_000_000.0 / 62, 2_048_000.0 / 42} {
+		for _, off := range []float64{-3000, 1500, 3000} {
+			ref := runSync(shiftCarrier(iq, off, 48_000), true, 655, gaveUp)
+			in := atRate(shiftCarrier(iq, off, 48_000), rate)
+			var first syncRun
+			for i, chunk := range []int{655, 327, 4096} {
+				got := runSyncAtRate(in, rate, true, chunk, gaveUp)
+				t.Logf("%.1f Hz, carrier %+5.0f Hz, chunk %4d: crc %d (48 kHz: %d), steps %d, reseeds %d", rate, off, chunk, got.crc, ref.crc, got.steps, got.reseeds)
+				if got.crc < ref.crc-1 {
+					t.Errorf("%.1f Hz, carrier %+.0f Hz, chunk %d: %d CRC-valid signaling bursts, %d at 48 kHz", rate, off, chunk, got.crc, ref.crc)
+				}
+				if got.steps != ref.steps || got.reseeds != ref.reseeds {
+					t.Errorf("%.1f Hz, carrier %+.0f Hz, chunk %d: %d steps and %d reseeds, %d and %d at 48 kHz", rate, off, chunk, got.steps, got.reseeds, ref.steps, ref.reseeds)
+				}
+				if i == 0 {
+					first = got
+				} else if got.steps != first.steps || got.reseeds != first.reseeds || got.crc != first.crc {
+					t.Errorf("%.1f Hz, carrier %+.0f Hz: chunk %d gave crc %d, %d steps, %d reseeds; chunk 655 gave %d, %d, %d",
+						rate, off, chunk, got.crc, got.steps, got.reseeds, first.crc, first.steps, first.reseeds)
+				}
+			}
+		}
 	}
 }

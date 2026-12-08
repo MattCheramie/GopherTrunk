@@ -19,6 +19,94 @@ for tagged releases.
   the nine Phase 2 call captures attached to #1438 with noise added, no call
   loses more than one CRC-valid signaling burst, and at the weakest level
   tested those bursts go from 2479 to 4170.
+- **Wideband: one control hunt per system on one SDR** (#1467, patch by
+  @mmiller7). `control_hunt` gave ONE P25 system a retunable control tap, so
+  a second system on the same wideband SDR needed a fixed `channels:` tap and
+  was lost when its site rotated its control channel. `control_hunts:` is a
+  list, one entry per system (`system`, optional `dwell_ms`), and gives each
+  listed system its own tap that walks only that system's `control_channels`.
+  The hunts are independent: when one site goes quiet only its tap moves on,
+  and the other stays parked. Use it instead of `control_hunt` /
+  `control_system` / `control_dwell_ms` (both on one device is refused); the
+  single form is unchanged. A listed system has no `channels:` entry on the
+  device, two listed systems may not share a control channel frequency, and
+  every candidate must be inside the device's IQ window. Each hunt is one
+  always-on tap, the cost of the fixed tap it replaces, and the voice taps
+  stay one pool for all systems. `GET /api/v1/scanner` reports each system's
+  own hunt state. The web Config Builder has an editor for the list, under
+  the wideband device. Pinned on a real two-site capture: one site removed
+  from the air, its hunt leaves and returns, the other tap never moves.
+  Reported working on the reporter's two systems with the patch as posted;
+  not yet run on air from this build.
+
+### Fixed
+- **P25 Phase 2 framer and Phase 1 CQPSK sync find a carrier a quarter turn off**
+  (#1438, #915). A carrier error of a multiple of 1500 Hz (the symbol rate
+  / 4) turns every differential symbol by whole quarter turns, which the
+  fine carrier loop cannot see, so the framer searches its sync word under
+  four rotations. Its table was (d + r) mod 4, but the receiver hands it
+  canonical TIA dibits, where a quarter turn is the cycle 0 → 1 → 3 → 2 → 0
+  and a half turn is 3 − d. A carrier 1500 Hz from the loop's lock was
+  never framed; at 3000 Hz the sync word (dibits 1 and 3 only) matched
+  under the wrong rotation and every packet was de-rotated into garbage
+  while the framer reported itself on grid. On the real MMR Phase 2 carrier
+  with the coarse seed held off and the carrier moved ±1500 Hz: 0 of 33
+  bursts framed before, 33 of 33 now, with all 6 signaling bursts
+  CRC-valid. The P25 Phase 1 control channel's sync search on the CQPSK /
+  LSM path had the same table (there a quarter turn is 1200 Hz): on a
+  synthetic LSM control channel through the real receiver with its coarse
+  seed held off and the carrier ±1200 Hz off, 0 of 40 TSBKs decoded before,
+  40 of 40 now. The C4FM path's rotations (identity and the discriminator
+  polarity flip) are unchanged.
+- **P25 Phase 2 voice recorded little or nothing on a dedicated voice SDR at
+  most sample rates** (#1438). The Phase 2 receiver was built for a whole
+  number of samples per symbol (8 at 48 kHz), and the voice chain of a
+  dedicated voice SDR divides the SDR rate by a whole number, so it got
+  48 kHz only at rates 48 kHz divides (2.4, 1.92, 2.88, 6 MS/s). At 3 MS/s
+  it got 48387 Hz and at 2.048 MS/s 48762 Hz: no burst was framed and a call
+  recorded nothing. At 2.5 and 10 MS/s (48077 Hz) most of each call was
+  lost. The control channel has its own down-converter and stayed locked, so
+  the site looked healthy. A wideband voice tap whose resampling ratio is
+  approximate (a 6.25 MS/s polyphase tap is 594 ppm off 48 kHz) lost part of
+  every call the same way. The receiver now resamples such a stream to a
+  whole number of samples per symbol itself, which covers every place one is
+  built: the voice chain, the Phase 2 control channel, the signalling
+  follower and the web symbol panels. A stream already at 48 kHz is
+  processed exactly as before. The `composer: p25p2 call census` line gains
+  `channel_rate_hz`, and `demod_rate_hz` when the stream was resampled.
+  Measured on a real Phase 2 carrier resampled to each rate, bursts framed
+  of 33: 3 MS/s and 2.048 MS/s 0 before and 33 now, 2.5 / 10 MS/s 9 and 33,
+  the 6.25 MS/s tap 26 and 33. A synthetic call modulated at 3 MS/s through
+  the voice chain recorded 0 of 110 voice frames before and 108 now. Not
+  yet run on an SDR.
+- **Config TUI: opening an SDR device crashed the editor.** `sdr.devices[]`
+  has a signed field the editor treated as a carrier frequency
+  (`dc_avoid_offset_hz`), and drawing it panicked, so no device could be
+  opened at all. The same fault crashed `recordings.enhance` (its four audio
+  corner frequencies) and a LoRa sub-channel (`offset_hz`). Those six fields
+  are now plain numbers in Hz, which is also what they are: an offset can be
+  negative, and 300 Hz is not a carrier. Found while adding `control_hunts`
+  (#1467). A new test draws and commits every row of every config struct.
+- **A call whose encryption only showed on the voice channel was logged as
+  clear** (#1475, report and patch by @mmiller7). On some P25 systems the
+  grant does not say a call is encrypted; the voice channel's encryption
+  sync does. The engine took the algorithm and key id from that sync but
+  never marked the call encrypted. With `encrypted_calls: {mode: ignore}`
+  it then ended the call as encrypted, and the History row read
+  `end_reason: encrypted` beside `encrypted: false`, so encrypted traffic
+  could not be filtered or counted. The reporter counted 28,846 such rows
+  in 24 hours on one system. The call is now marked encrypted when the sync
+  names a cipher, in every mode: the Active calls list shows it while the
+  call runs, and `call.end`, the call log and History carry it. That covers
+  `metadata` mode's timed release, a followed call that ends normally, and
+  scan-list calls. A clear sync (P25 Phase 2 sends one for clear calls)
+  marks nothing. A call ended as encrypted is also marked encrypted when a
+  grant moved it to another channel first, which used to drop the mark.
+  Rows already in the database are not changed.
+
+## [v1.4.9] — 2026-12-06
+
+### Added
 - **History: Previous / Next and auto-play next in the call window** (#1446,
   patch by @mmiller7). Following an incident used to mean closing the call,
   finding the next row and opening it. The call window now has **Previous**
@@ -148,24 +236,6 @@ for tagged releases.
   webhook either way, and emergency grants are always followed.
 
 ### Fixed
-- **P25 Phase 2 framer and Phase 1 CQPSK sync find a carrier a quarter turn off**
-  (#1438, #915). A carrier error of a multiple of 1500 Hz (the symbol rate
-  / 4) turns every differential symbol by whole quarter turns, which the
-  fine carrier loop cannot see, so the framer searches its sync word under
-  four rotations. Its table was (d + r) mod 4, but the receiver hands it
-  canonical TIA dibits, where a quarter turn is the cycle 0 → 1 → 3 → 2 → 0
-  and a half turn is 3 − d. A carrier 1500 Hz from the loop's lock was
-  never framed; at 3000 Hz the sync word (dibits 1 and 3 only) matched
-  under the wrong rotation and every packet was de-rotated into garbage
-  while the framer reported itself on grid. On the real MMR Phase 2 carrier
-  with the coarse seed held off and the carrier moved ±1500 Hz: 0 of 33
-  bursts framed before, 33 of 33 now, with all 6 signaling bursts
-  CRC-valid. The P25 Phase 1 control channel's sync search on the CQPSK /
-  LSM path had the same table (there a quarter turn is 1200 Hz): on a
-  synthetic LSM control channel through the real receiver with its coarse
-  seed held off and the carrier ±1200 Hz off, 0 of 40 TSBKs decoded before,
-  40 of 40 now. The C4FM path's rotations (identity and the discriminator
-  polarity flip) are unchanged.
 - **P25 Phase 2 voice decodes on an SDR whose clock is a few ppm off**
   (#1438). On an uncalibrated Airspy Mini (+4.4 ppm, +3.4 kHz at 770 MHz)
   the control channel locked but no Phase 2 call decoded, while every call
