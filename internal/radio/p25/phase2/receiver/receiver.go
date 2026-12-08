@@ -715,7 +715,8 @@ func (r *Receiver) feedCarrierSeed(iq []complex64) {
 //   - stepFromSync: an S-ISCH grid confirmed under rotation r says the
 //     carrier is r·SymbolRate/4 above the loop's lock, modulo SymbolRate.
 //     The NCO steps by the candidate nearest the running window estimate
-//     (which needs to be within ±SymbolRate/2 of the carrier), the Costas
+//     (which needs to be within ±SymbolRate/2 of the carrier; before the
+//     first window ends, an estimate of the samples so far), the Costas
 //     loop is left alone (its frequency state is right modulo the step), and
 //     the framer stops turning the stream. A step fences off rotation
 //     evidence for stepFenceDibits, so bursts decoded before it took effect
@@ -812,11 +813,19 @@ func (r *Receiver) stepFromSync() {
 		return
 	}
 	// The rotation gives the carrier modulo SymbolRate; the window estimate
-	// (0 Hz before any window held one) picks which.
+	// picks which. A step can come before the first tracked window ends (a
+	// carrier already up when the stream starts gives the framer its second
+	// S-ISCH about 80 ms in, the window ends at 85 ms), and at rotation 2
+	// the candidates are ±3000 Hz: with no estimate, the one that leaves the
+	// tuning nearer 0 Hz is the wrong one for any carrier more than 3 kHz
+	// off. So with no window yet, measure the last half window of raw IQ:
+	// the framer has just seen two packets on its grid there.
 	lock := r.CarrierOffsetHz()
 	coarse := 0.0
 	if r.estHave {
 		coarse = r.estHz
+	} else if hz, ok := estimateCarrierSeed(r.estBuf[max(0, len(r.estBuf)-seedMinSamples/2):], r.fs, seedMaxLag); ok {
+		coarse = max(-seedClampHz, min(seedClampHz, hz))
 	}
 	step := float64(rot) * SymbolRate / 4
 	if alt := step - SymbolRate; math.Abs(lock+alt-coarse) < math.Abs(lock+step-coarse) {

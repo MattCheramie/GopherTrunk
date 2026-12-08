@@ -55,6 +55,9 @@ func runSync(iq []complex64, wired bool, chunk int, setup func(*Receiver)) syncR
 	return out
 }
 
+// syncSettleDibits is the timing acquisition's budget in dibits.
+const syncSettleDibits = timingAcqSkipSymbols + timingAcqMaxWindows*timingAcqSymbols
+
 // shiftCarrier moves iq by offHz.
 func shiftCarrier(iq []complex64, offHz, fs float64) []complex64 {
 	out := make([]complex64, len(iq))
@@ -71,8 +74,10 @@ func shiftCarrier(iq []complex64, offHz, fs float64) []complex64 {
 // tuner is off by a multiple of a quarter turn of the symbol rate. The
 // Costas loop locks k·1500 Hz off the carrier and every dibit comes out
 // turned. Without the framer the receiver decodes nothing at ±3000 and
-// ±4500 Hz (the matched filter sits off the carrier; at ±1500 Hz the rotated
-// framer alone decodes part of it). With it, the window estimate re-seeds
+// ±4500 Hz through the 0.20 roll-off receive filter (the matched filter sits
+// off the carrier; at ±1500 Hz the rotated framer alone decodes part of it;
+// a wider receive filter passes enough of this clean carrier for the rotated
+// framer to decode it uncentered). With it, the window estimate re-seeds
 // the NCO while the framer has no grid, or the rotated S-ISCH steps it, and
 // the fixture decodes (measured: 6 of 6 after a step at ±1500 and ±3000,
 // 4 of 6 after a re-seed at ±4500).
@@ -93,8 +98,8 @@ func TestSyncCarrierRecoversQuarterTurnLock(t *testing.T) {
 		if got.crc*2 < ref {
 			t.Errorf("%+.0f Hz: %d CRC-valid signaling bursts, want at least half the %d centered", off, got.crc, ref)
 		}
-		if math.Abs(off) > 1500 && without.crc != 0 {
-			t.Errorf("%+.0f Hz: %d bursts decoded without the framer; the fixture no longer shows the defect", off, without.crc)
+		if got.crc < without.crc {
+			t.Errorf("%+.0f Hz: %d CRC-valid signaling bursts, %d without the framer", off, got.crc, without.crc)
 		}
 	}
 }
@@ -123,7 +128,10 @@ func TestSyncCarrierStepsOnceAtAnyChunkSize(t *testing.T) {
 				t.Logf("%+5.0f Hz: crc %d", off, got.crc)
 				continue
 			}
-			if string(got.dibits) != string(first.dibits) {
+			// From the end of the timing acquisition on: before it, a
+			// symbol decided on the edge can fall either way with the
+			// chunking. The step comes after it.
+			if string(got.dibits[syncSettleDibits:]) != string(first.dibits[syncSettleDibits:]) {
 				t.Errorf("%+.0f Hz: chunk %d gives other dibits than chunk 192", off, chunk)
 			}
 		}
@@ -231,5 +239,40 @@ func TestSyncCarrierFenceHoldsAfterTheSeed(t *testing.T) {
 			t.Errorf("%+.0f Hz, noise %+.0f dB (draw %d): seed %.0f Hz measured %v, %d steps; want the seed's tuning and no step",
 				c.off, c.db, c.seed, hz, measured, got.steps)
 		}
+	}
+}
+
+// A step can come before the first tracked window ends: a carrier already up
+// when the stream starts (a call joined in progress) gives the framer its
+// second S-ISCH about 80 ms in, and the first window ends at 85 ms. The
+// rotation names the carrier modulo the symbol rate, so at rotation 2 the
+// step is +3000 or -3000 Hz, and with no window estimate the choice fell to
+// whichever left the tuning nearer 0 Hz: the wrong one for any carrier more
+// than 3 kHz off. The NCO then sat 6 kHz from the carrier with the framer
+// still on its grid, and this fixture, 3.3 kHz low and started 800 or 1200
+// samples in, decoded nothing (4 CRC-valid bursts without the framer). With
+// no window yet, the step now measures the samples so far.
+func TestSyncCarrierEarlyStepTakesTheCarriersSide(t *testing.T) {
+	iq := loadCS16(t, mmrPhase2Fixture)
+	stepped := 0
+	for _, off := range []float64{-3300, 3300, -2700, 2700} {
+		for _, skip := range []int{0, 400, 800, 1200, 1600, 2000, 2400} {
+			in := shiftCarrier(iq[skip:], off, 48_000)
+			got := runSync(in, true, 327, nil)
+			without := runSync(in, false, 327, nil)
+			hz, measured, _ := got.rx.CarrierSeed()
+			if got.steps > 0 && !measured {
+				stepped++
+			}
+			if math.Abs(hz-off) > 1000 {
+				t.Errorf("%+.0f Hz, started %d samples in: NCO at %.0f Hz (steps %d, re-seeds %d)", off, skip, hz, got.steps, got.reseeds)
+			}
+			if got.crc < without.crc {
+				t.Errorf("%+.0f Hz, started %d samples in: %d CRC-valid signaling bursts, %d without the framer", off, skip, got.crc, without.crc)
+			}
+		}
+	}
+	if stepped == 0 {
+		t.Error("no run stepped before its seed; the fixture no longer shows the case")
 	}
 }
