@@ -58,6 +58,22 @@ for tagged releases.
   are now plain numbers in Hz, which is also what they are: an offset can be
   negative, and 300 Hz is not a carrier. Found while adding `control_hunts`
   (#1467). A new test draws and commits every row of every config struct.
+- **A call whose encryption only showed on the voice channel was logged as
+  clear** (#1475, report and patch by @mmiller7). On some P25 systems the
+  grant does not say a call is encrypted; the voice channel's encryption
+  sync does. The engine took the algorithm and key id from that sync but
+  never marked the call encrypted. With `encrypted_calls: {mode: ignore}`
+  it then ended the call as encrypted, and the History row read
+  `end_reason: encrypted` beside `encrypted: false`, so encrypted traffic
+  could not be filtered or counted. The reporter counted 28,846 such rows
+  in 24 hours on one system. The call is now marked encrypted when the sync
+  names a cipher, in every mode: the Active calls list shows it while the
+  call runs, and `call.end`, the call log and History carry it. That covers
+  `metadata` mode's timed release, a followed call that ends normally, and
+  scan-list calls. A clear sync (P25 Phase 2 sends one for clear calls)
+  marks nothing. A call ended as encrypted is also marked encrypted when a
+  grant moved it to another channel first, which used to drop the mark.
+  Rows already in the database are not changed.
 
 ## [v1.4.9] — 2026-12-06
 
