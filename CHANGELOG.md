@@ -29,6 +29,27 @@ for tagged releases.
   not yet run on air from this build.
 
 ### Fixed
+- **P25 Phase 2 voice recorded little or nothing on a dedicated voice SDR at
+  most sample rates** (#1438). The Phase 2 receiver was built for a whole
+  number of samples per symbol (8 at 48 kHz), and the voice chain of a
+  dedicated voice SDR divides the SDR rate by a whole number, so it got
+  48 kHz only at rates 48 kHz divides (2.4, 1.92, 2.88, 6 MS/s). At 3 MS/s
+  it got 48387 Hz and at 2.048 MS/s 48762 Hz: no burst was framed and a call
+  recorded nothing. At 2.5 and 10 MS/s (48077 Hz) most of each call was
+  lost. The control channel has its own down-converter and stayed locked, so
+  the site looked healthy. A wideband voice tap whose resampling ratio is
+  approximate (a 6.25 MS/s polyphase tap is 594 ppm off 48 kHz) lost part of
+  every call the same way. The receiver now resamples such a stream to a
+  whole number of samples per symbol itself, which covers every place one is
+  built: the voice chain, the Phase 2 control channel, the signalling
+  follower and the web symbol panels. A stream already at 48 kHz is
+  processed exactly as before. The `composer: p25p2 call census` line gains
+  `channel_rate_hz`, and `demod_rate_hz` when the stream was resampled.
+  Measured on a real Phase 2 carrier resampled to each rate, bursts framed
+  of 33: 3 MS/s and 2.048 MS/s 0 before and 33 now, 2.5 / 10 MS/s 9 and 33,
+  the 6.25 MS/s tap 26 and 33. A synthetic call modulated at 3 MS/s through
+  the voice chain recorded 0 of 110 voice frames before and 108 now. Not
+  yet run on an SDR.
 - **Config TUI: opening an SDR device crashed the editor.** `sdr.devices[]`
   has a signed field the editor treated as a carrier frequency
   (`dc_avoid_offset_hz`), and drawing it panicked, so no device could be

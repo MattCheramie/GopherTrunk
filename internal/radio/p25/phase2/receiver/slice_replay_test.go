@@ -20,6 +20,9 @@ import (
 type sliceReport struct {
 	seconds          float64
 	rmsDBFS, railPct float64
+	// chainHz is the rate the receiver was handed, demodHz the rate it
+	// demodulated at (they differ when it resampled).
+	chainHz, demodHz float64
 
 	// The coarse carrier seed: what it measured, whether a window held a
 	// carrier at all, and when in the slice it was decided.
@@ -39,10 +42,11 @@ type sliceReport struct {
 }
 
 // replaySlice runs iq (rateHz complex samples a second, the channel at its
-// centre) through the Phase 2 voice chain's receiver. masks, when not nil,
-// descrambles the signalling bursts so their CRCs can be counted.
-func replaySlice(iq []complex64, rateHz float64, masks *phase2.AirMasks) sliceReport {
-	rep := sliceReport{seconds: float64(len(iq)) / rateHz, firstSISCH: -1}
+// centre) through the Phase 2 voice chain's receiver, handed the stream at
+// chainHz. masks, when not nil, descrambles the signalling bursts so their
+// CRCs can be counted.
+func replaySlice(iq []complex64, rateHz, chainHz float64, masks *phase2.AirMasks) sliceReport {
+	rep := sliceReport{seconds: float64(len(iq)) / rateHz, chainHz: chainHz, firstSISCH: -1}
 	var p float64
 	rail := 0
 	for _, s := range iq {
@@ -57,13 +61,19 @@ func replaySlice(iq []complex64, rateHz float64, masks *phase2.AirMasks) sliceRe
 		rep.railPct = 100 * float64(rail) / float64(len(iq))
 	}
 
-	// The voice chain hands its receiver 48 kHz.
-	const chainRate = 48_000
+	// A wideband tap hands the receiver 48 kHz. A dedicated voice SDR whose
+	// rate 48 kHz does not divide hands it a rate a little off that
+	// (issue #1438): the 48 kHz stream is then interpolated to chainHz by
+	// atRate, which shares nothing with the resampler the receiver runs.
+	const tapRate = 48_000
 	in := iq
-	if int(math.Round(rateHz)) != chainRate {
-		l, m := chainRate, int(math.Round(rateHz))
+	if int(math.Round(rateHz)) != tapRate {
+		l, m := tapRate, int(math.Round(rateHz))
 		g := gcd(l, m)
 		in = dsp.NewResampler(l/g, m/g, 16, 7).Process(nil, iq)
+	}
+	if chainHz != tapRate {
+		in = atRate(in, chainHz)
 	}
 
 	fr := phase2.NewAirFramer()
@@ -71,7 +81,7 @@ func replaySlice(iq []complex64, rateHz float64, masks *phase2.AirMasks) sliceRe
 	var w uint64
 	n := 0
 	rx := New(Options{
-		SampleRateHz: chainRate, ClockMode: ClockGardner, GardnerGain: 0.005,
+		SampleRateHz: chainHz, ClockMode: ClockGardner, GardnerGain: 0.005,
 		SoftDecision: true,
 		SoftSink: func(d []uint8, s []complex64, base int) {
 			for _, x := range d {
@@ -106,8 +116,9 @@ func replaySlice(iq []complex64, rateHz float64, masks *phase2.AirMasks) sliceRe
 		rx.Process(in[i:min(i+655, len(in))])
 	}
 	rep.seedHz, rep.seedMeasured, rep.seedDecided = rx.CarrierSeed()
-	rep.seedAtSeconds = float64(rx.CarrierSeedAtSample()) / chainRate
+	rep.seedAtSeconds = float64(rx.CarrierSeedAtSample()) / chainHz
 	rep.carrierHz = rx.CarrierOffsetHz()
+	rep.demodHz = rx.DemodRateHz()
 	return rep
 }
 
@@ -128,7 +139,7 @@ func gcd(a, b int) int {
 func TestSliceReplayReadsANarrowSliceOfAnOffCarrier(t *testing.T) {
 	iq := loadCS16(t, mmrPhase2Fixture)
 	masks := phase2.NewAirMasks(framing.PN44SeedFromIdentity(0xBEE00, 0x164, 0x164))
-	ref := replaySlice(iq, 48_000, masks)
+	ref := replaySlice(iq, 48_000, 48_000, masks)
 	if ref.sisch < 10 || ref.macOK == 0 {
 		t.Fatalf("the fixture as captured: %d S-ISCH, %d CRC-valid MAC PDUs; the test needs a decodable carrier", ref.sisch, ref.macOK)
 	}
@@ -136,18 +147,23 @@ func TestSliceReplayReadsANarrowSliceOfAnOffCarrier(t *testing.T) {
 	for _, offHz := range []float64{3400, -3400} {
 		keyed := keyUp(iq, 48_000, 1500, offHz, 25)
 		slice := dsp.NewResampler(25, 48, 16, 7).Process(nil, keyed)
-		got := replaySlice(slice, 25_000, masks)
-		t.Logf("offset %+.0f Hz in a 25 kHz slice: %s", offHz, got.line(0))
-		if got.sisch < ref.sisch-2 || got.macOK < ref.macOK-2 {
-			t.Errorf("offset %+.0f Hz: %d S-ISCH and %d CRC-valid MAC PDUs, the 48 kHz fixture gives %d and %d",
-				offHz, got.sisch, got.macOK, ref.sisch, ref.macOK)
-		}
-		if !got.seedMeasured || math.Abs(got.carrierHz-(fixtureHz+offHz)) > 60 {
-			t.Errorf("offset %+.0f Hz: carrier read %.0f Hz (seed measured %v), want %.0f",
-				offHz, got.carrierHz, got.seedMeasured, fixtureHz+offHz)
-		}
-		if got.seedAtSeconds < 1.5 || got.seedAtSeconds > 1.8 {
-			t.Errorf("offset %+.0f Hz: carrier seed decided at %.2f s, want just after the key-up at 1.5 s", offHz, got.seedAtSeconds)
+		// As a wideband tap hears it (48 kHz), and as the voice chain of a
+		// dedicated voice SDR at 3 MS/s does (GT_P25P2_CHAIN_RATE).
+		for _, chainHz := range []float64{48_000, 3_000_000.0 / 62} {
+			got := replaySlice(slice, 25_000, chainHz, masks)
+			t.Logf("offset %+.0f Hz in a 25 kHz slice: %s", offHz, got.line(0))
+			if got.sisch < ref.sisch-2 || got.macOK < ref.macOK-2 {
+				t.Errorf("offset %+.0f Hz at %.1f Hz: %d S-ISCH and %d CRC-valid MAC PDUs, the 48 kHz fixture gives %d and %d",
+					offHz, chainHz, got.sisch, got.macOK, ref.sisch, ref.macOK)
+			}
+			if !got.seedMeasured || math.Abs(got.carrierHz-(fixtureHz+offHz)) > 60 {
+				t.Errorf("offset %+.0f Hz at %.1f Hz: carrier read %.0f Hz (seed measured %v), want %.0f",
+					offHz, chainHz, got.carrierHz, got.seedMeasured, fixtureHz+offHz)
+			}
+			if got.seedAtSeconds < 1.5 || got.seedAtSeconds > 1.8 {
+				t.Errorf("offset %+.0f Hz at %.1f Hz: carrier seed decided at %.2f s, want just after the key-up at 1.5 s",
+					offHz, chainHz, got.seedAtSeconds)
+			}
 		}
 	}
 }
@@ -169,9 +185,13 @@ func (r sliceReport) line(freqHz float64) string {
 	if r.firstSISCH >= 0 {
 		first = fmt.Sprintf("%.2f s", r.firstSISCH)
 	}
+	chain := ""
+	if r.chainHz != r.demodHz {
+		chain = fmt.Sprintf("; receiver handed %.1f Hz, demodulated at %.1f Hz", r.chainHz, r.demodHz)
+	}
 	return fmt.Sprintf("%.1f s at %.1f dBFS (%.2f %% at the rail); carrier seed %s; carrier offset %s; "+
-		"%d S-ISCH (first at %s); %d bursts: %d voice, %d signalling, %d CRC-valid MAC PDUs",
-		r.seconds, r.rmsDBFS, r.railPct, seed, carrier, r.sisch, first, r.bursts, r.voice, r.signalling, r.macOK)
+		"%d S-ISCH (first at %s); %d bursts: %d voice, %d signalling, %d CRC-valid MAC PDUs%s",
+		r.seconds, r.rmsDBFS, r.railPct, seed, carrier, r.sisch, first, r.bursts, r.voice, r.signalling, r.macOK, chain)
 }
 
 // TestP25Phase2SliceReplay replays a narrowband IQ slice of a P25 Phase 2
@@ -194,6 +214,13 @@ func (r sliceReport) line(freqHz float64) string {
 // control channel, descramble the signalling so CRC-valid MAC PDUs are
 // counted; without them the sync words and the framed bursts still tell
 // whether the receiver found the carrier.
+//
+// GT_P25P2_CHAIN_RATE is the rate the receiver is handed (default 48000,
+// what a wideband tap gives). The voice chain of a dedicated voice SDR
+// divides the SDR rate by a whole number, so set it to replay the slice as
+// such an SDR's chain hears it: 48387.1 for 3 MS/s, 48761.9 for 2.048 MS/s,
+// 48076.9 for 2.5, 5 or 10 MS/s, 50000 for 1 MS/s. The counts should match
+// the 48000 run's.
 func TestP25Phase2SliceReplay(t *testing.T) {
 	paths := os.Getenv("GT_P25P2_IQ")
 	if paths == "" {
@@ -206,6 +233,14 @@ func TestP25Phase2SliceReplay(t *testing.T) {
 			t.Fatalf("GT_P25P2_RATE=%q: want the slice's sample rate in Hz, 12000 or more", s)
 		}
 		rate = v
+	}
+	chainHz := 48_000.0
+	if s := os.Getenv("GT_P25P2_CHAIN_RATE"); s != "" {
+		v, err := strconv.ParseFloat(s, 64)
+		if err != nil || v < 12_000 {
+			t.Fatalf("GT_P25P2_CHAIN_RATE=%q: want the rate the receiver is handed in Hz, 12000 or more", s)
+		}
+		chainHz = v
 	}
 	var freq float64
 	if s := os.Getenv("GT_P25P2_FREQ_HZ"); s != "" {
@@ -236,7 +271,7 @@ func TestP25Phase2SliceReplay(t *testing.T) {
 		if len(iq) < int(rate)/2 {
 			t.Fatalf("%s: %d samples, under half a second at %.0f S/s", path, len(iq), rate)
 		}
-		rep := replaySlice(iq, rate, masks)
+		rep := replaySlice(iq, rate, chainHz, masks)
 		t.Logf("%s: %s", path, rep.line(freq))
 		switch {
 		case rep.sisch >= 4 && rep.voice > 0:
