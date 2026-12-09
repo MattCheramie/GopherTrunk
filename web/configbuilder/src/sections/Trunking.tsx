@@ -170,7 +170,8 @@ function DataCallsField(props: {
 
 // EncryptedCallsField edits a system's encrypted_calls policy (issue
 // #711): how scarce voice SDRs are allocated to encrypted calls on this
-// system. The metadata-follow window is only relevant in "metadata" mode.
+// system. The metadata-follow window is only relevant in "metadata" mode;
+// the recheck time applies to "metadata" and "ignore" (issue #1475).
 function EncryptedCallsField(props: {
   value: EncryptedCallsConfig | undefined;
   onChange: (next: EncryptedCallsConfig) => void;
@@ -198,6 +199,15 @@ function EncryptedCallsField(props: {
           onChange={(x) => set({ MetadataFollowMs: x })}
           placeholder="1500"
           help="How long to follow an encrypted call (capturing talker alias / RID) before releasing the voice SDR — or until the talker alias completes, whichever comes first. 0 = default (1500 ms)."
+        />
+      ) : null}
+      {mode === "metadata" || mode === "ignore" ? (
+        <NumberField
+          label="Recheck (ms)"
+          value={enc.RecheckMs ?? 0}
+          onChange={(x) => set({ RecheckMs: x })}
+          placeholder="4000"
+          help="P25: how long a transmission found encrypted is remembered, so the control channel's repeats of its grant are not followed again. When the time is up the next grant is followed, which picks up a clear reply nothing announced. 0 = default (4000 ms); -1 = off (every repeat is followed again)."
         />
       ) : null}
     </div>

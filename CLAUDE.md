@@ -987,6 +987,29 @@ confirmation before any close-as-completed.
   - **Hold / avoid** (`trunking/holdavoid.go`) sit in `HandleGrant` after Lockout and
     before the scan-list gate; emergency bypasses both; a held TG bypasses list mode;
     neither persists (a restart clears them like a scanner power cycle — deliberate).
+  - **A P25 transmission the encrypted-call policy turned away is remembered for a few seconds
+    (#1475, `trunking/encrypted_memory.go`).** A P25 control channel repeats a call's grant while
+    the call is up, mostly in the update form (P1 0x02, P2 0x42), which carries NO service options:
+    `Encrypted == false` there means "not said". The engine kept no record of a call it had ended as
+    encrypted, so each repeat started it again (engine test: a 10 s transmission with a grant each
+    second = 10 calls under `ignore`; under `metadata` the SDR was held 11.2 of 12 s). The memory is
+    keyed (system, talkgroup, timeslot) + frequency, lasts `encrypted_calls.recheck_ms` (4 s, the
+    value of OP25's `TGID_SKIP_TIME`; -1 = off), and is NOT extended by the repeats it skips: the
+    next grant after it is followed whatever it says, which is the backstop for a clear reply nothing
+    announced. Followed at once inside the window: a grant naming ANOTHER radio, a grant that says
+    "clear" with `Grant.ServiceOptionsKnown` (unless the call that was ended had itself been started
+    from such a grant, `ActiveCall.GrantSaidClear`: the control channel was wrong once), an emergency
+    grant, another frequency or timeslot. Recorded in `endCall(EndReasonEncrypted)` and at
+    `HandleGrant`'s flagged-grant drop; cleared in `startCall`. P25 ONLY (`encryptedMemoryProtocol`):
+    a protocol that grants once per over (DMR Tier II) would lose the same radio's next over. On a
+    system with `encryption_keys`, a call ended with no algorithm named is not remembered. A new
+    P25 grant form must set `serviceOptionsKnown` (P1 `voiceGrant`) / be listed in
+    `grantCarriesServiceOptions` (P2) if it carries service options. Engine-tested only; whether a
+    system sends a full grant for each new talker inside a held conversation is NOT known, and it
+    decides how often the backstop is what picks up a clear reply (#764/#771). Found on the way and
+    NOT fixed: under `ignore`, a grant flagged encrypted on a system WITH keys is started and ended
+    in the same instant (`startCall` → `applyEncryptedPolicy` with key id 0), although
+    `HandleGrant` lets it through so that the in-call handlers can decide.
   - **Scan mode is resolved per grant (#1476):** `trunking.systems[].scan_mode` (`all` / `list`,
     unset = `scanner.scan_mode`) → `Engine.scanModeFor(g.System)`, used by the scan-list gate AND
     `discoverTalkgroup`. The runtime toggle (`SetScanMode`: TUI `m`, web, PATCH) changes the GLOBAL

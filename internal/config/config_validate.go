@@ -715,6 +715,9 @@ func validateSystem(i int, s SystemConfig) error {
 	if s.EncryptedCalls.MetadataFollowMs < 0 {
 		return fmt.Errorf("trunking.systems[%d].encrypted_calls.metadata_follow_ms: %d ms must be ≥ 0", i, s.EncryptedCalls.MetadataFollowMs)
 	}
+	if s.EncryptedCalls.RecheckMs < -1 {
+		return fmt.Errorf("trunking.systems[%d].encrypted_calls.recheck_ms: %d must be ≥ 0, or -1 to follow every repeated grant again", i, s.EncryptedCalls.RecheckMs)
+	}
 	switch s.DataCalls.Mode {
 	case "", "follow", "metadata", "ignore":
 	default:

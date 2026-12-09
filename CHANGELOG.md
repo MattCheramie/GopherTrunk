@@ -197,6 +197,30 @@ for tagged releases.
   are now plain numbers in Hz, which is also what they are: an offset can be
   negative, and 300 Hz is not a carrier. Found while adding `control_hunts`
   (#1467). A new test draws and commits every row of every config struct.
+- **One encrypted P25 transmission is no longer followed again on every
+  repeat of its grant** (#1475 follow-up). A P25 control channel repeats a
+  call's grant for as long as the call is up, mostly in the update form,
+  which carries no service options and so looks clear. The engine kept no
+  record of a call the `encrypted_calls` policy had turned away, so each
+  repeat started the transmission again: under `ignore` one transmission
+  became a string of calls about 0.4 s long in History (in an engine test, a
+  10 s transmission with a grant each second was 10 calls; it is now 2), and
+  under `metadata` each repeat started another follow window, which held the
+  voice SDR for 11.2 s of a 12 s transmission (now 3.75 s). The engine
+  now remembers a transmission it found encrypted, by system, talkgroup,
+  timeslot and frequency, for `encrypted_calls.recheck_ms` (new, default
+  4000 ms, `-1` = off) and does not follow a matching grant. A grant that
+  names another radio, says the call is clear in a form that carries service
+  options, is an emergency, or is on another channel is followed at once,
+  and when the time is up the next grant is followed again whatever it says,
+  so a clear reply that nothing announced is heard at most `recheck_ms`
+  late. OP25 skips an encrypted talkgroup for 4 s in the same way. On a
+  system with `encryption_keys`, a call ended before the voice channel named
+  its key is not remembered. P25 only; other protocols are followed as
+  before. Tested in the engine only: not yet run on a radio, and how each
+  system announces a new talker inside a conversation decides how often the
+  backstop is what picks up a clear reply. See
+  [`docs/reference/encrypted-call-handling.md`](docs/reference/encrypted-call-handling.md).
 - **A call whose encryption only showed on the voice channel was logged as
   clear** (#1475, report and patch by @mmiller7). On some P25 systems the
   grant does not say a call is encrypted; the voice channel's encryption
