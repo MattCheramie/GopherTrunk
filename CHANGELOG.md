@@ -77,6 +77,23 @@ for tagged releases.
   not been run on a radio.
 
 ### Changed
+- **Windows `gophertrunk.exe` carries a version resource and an application
+  manifest** (#1460). Microsoft Defender removed the v1.4.8 portable `.zip`
+  on download while accepting the installer from the same release. The
+  builds are unsigned, and a Go program has no version information or
+  manifest unless a resource is linked in, so the binary was anonymous to
+  anything that looked: Properties → Details was empty. The release and PR
+  workflows now generate the resource (`scripts/windows-resource.sh`, a
+  pinned `go-winres`), link it into the amd64 and arm64 binaries, and fail
+  the build if either lacks it or carries another version
+  (`scripts/check-windows-resource.py`). The manifest asks for no elevation
+  and enables long paths; the program behaves as before. This is not a
+  code signature, and whether it changes Defender's verdict is NOT known:
+  the detection name was not reported, and no scanner was run. The install
+  guide now says what to do when Defender removes a download (use the
+  installer, or restore the file and check it against `SHA256SUMS`, and
+  report the detection name), and docs/release.md what to do on the
+  project's side.
 - **The clock diagnostics can now tell an SDR that is off from a frequency
   that is wrong** (#1438). An SDR has one reference, and both its tuning
   and its sample rate come from it, so an SDR that is off shows the same

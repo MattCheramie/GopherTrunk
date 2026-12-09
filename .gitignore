@@ -7,6 +7,12 @@
 *.test
 *.out
 *.prof
+# Windows resource objects (version info + manifest, issue #1460): made by
+# scripts/windows-resource.sh for a release or PR-installer build, with
+# that build's version in them. Never commit one: a stale object would be
+# linked into every Windows build from then on.
+/cmd/gophertrunk/rsrc_windows_*.syso
+__pycache__/
 # Daemon single-instance flock (created at <configdir>/.gophertrunk.lock
 # at startup, removed on clean shutdown — see CHANGELOG "Single-instance
 # lock" entry). Leaks into the working tree if a contributor runs

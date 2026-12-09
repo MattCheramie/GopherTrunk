@@ -3333,3 +3333,20 @@ confirmation before any close-as-completed.
   `int` (four `EnhanceConfig` float64 fields and LoRa's int32 `OffsetHz` too). The widget is now for
   unsigned fields only; `TestEveryRowRendersAndCommits` renders and commits every row of every
   config struct, which `TestEveryLeafEditable` (kinds only) never did.
+- **Windows `gophertrunk.exe` is linked with a version resource + manifest from a generated
+  `.syso` (#1460); nothing fails at build time when that step is skipped.** Defender removed the
+  v1.4.8 portable zip and accepted the installer (same exe inside); the detection name was never
+  reported, the builds are unsigned, and until this change the exe had no version info or manifest
+  at all (a Go binary has none unless a resource is linked in). `scripts/windows-resource.sh
+  <version>` (pinned `go-winres` through `go run pkg@version`, template
+  `installer/windows/winres.json.in`) writes `cmd/gophertrunk/rsrc_windows_{amd64,arm64}.syso`;
+  the Go toolchain links a `.syso` beside a package by its `_windows_<arch>` name, so the
+  `go build` lines are unchanged. Because a build without them succeeds silently,
+  `scripts/check-windows-resource.py <exe> <version>` (stdlib PE + VS_VERSIONINFO parser) is the
+  gate in release.yml and installer.yml. The objects are gitignored: a committed or stale one is
+  linked into every later Windows build with the old version (`make clean` removes them). The
+  script clears GOOS / GOARCH for the `go run` (the arm64 step exports them, and the tool must
+  run on the build machine) and uses relative paths only (Git Bash + native go.exe). Whether any
+  of this changes Defender's verdict is NOT known: no scanner was run. Signing is the real remedy
+  and needs a certificate the project does not have. Triage for the next report: ask for the
+  detection name and the affected file from Protection history before anything else.
