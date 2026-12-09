@@ -1819,6 +1819,7 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 					iqSrc = br
 					tuner = br
 				}
+				controlSerialForLoss := controlEntry.Info.Serial
 				d.ccDecoderOpts = ccdecoder.Options{
 					Bus:          d.bus,
 					Log:          log,
@@ -1834,6 +1835,9 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 					Autotune:     d.autotune.Get(controlEntry.Info.Serial),
 					// 0 → ccdecoder's built-in default (issue #815).
 					CarrierOffsetWarnHz: int(cfg.SDR.CarrierOffsetWarnHz),
+					// The control SDR's driver drops: a lost chunk ends the
+					// stretch the symbol-rate measurement is fitting (#1438).
+					UpstreamIQLoss: func() uint64 { return sdr.IQDropCount(controlSerialForLoss) },
 					// A baseband record entry with tap: ddc on this control
 					// serial tees the narrowband channelized stream (the DDC
 					// output the decoder sees) to WAV or FLAC — small,
@@ -3796,6 +3800,13 @@ func (d *Daemon) Run(ctx context.Context) error {
 	if d.composer != nil {
 		d.spawn(runCtx, "composer", false, func(ctx context.Context) error {
 			return d.composer.Run(ctx)
+		})
+	}
+	if d.ccDecoder != nil || len(d.widebandT2) > 0 {
+		// Log each locked control channel's carrier and feed the SDR
+		// clock warning (cc_clock.go, issue #1438).
+		d.spawn(runCtx, "control-carrier", false, func(ctx context.Context) error {
+			return d.runControlCarrierWatch(ctx)
 		})
 	}
 	if d.audioPub != nil {

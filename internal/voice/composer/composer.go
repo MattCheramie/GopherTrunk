@@ -915,10 +915,11 @@ func (c *Composer) handleEnd(ce trunking.CallEnd) {
 		// The chain has drained, so its last carrier measurement is final:
 		// one more call for the SDR's clock-error verdict. A scan-list
 		// call has no voice-pool call id and may be one handheld.
-		if hz, ok := ch.reading.load(); ok {
-			c.noteCallClock(ch.carrier, hz, ce.Grant.CallID != 0)
+		measured := ch.reading.values()
+		if measured.have {
+			c.noteCallClock(ch.carrier, measured, ce.Grant.CallID != 0)
 		}
-		c.finishCallDiag(ch.diag, ce, ch.lost)
+		c.finishCallDiag(ch.diag, ce, ch.lost, measured)
 	}
 	// Tell the recorder the drain is complete so it can finalize the recording.
 	// Fired for EVERY CallEnd — including calls with no chain — so a

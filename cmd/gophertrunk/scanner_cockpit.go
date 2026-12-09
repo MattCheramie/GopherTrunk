@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"log/slog"
+	"math"
 	"time"
 
 	"github.com/MattCheramie/GopherTrunk/internal/api"
@@ -572,6 +573,11 @@ func widebandSystemRow(ch widebandt2.ChannelHealth) api.SystemHuntStatusDTO {
 		row.LockedAt = ch.DecodingSince
 		row.DecodeQuality = ch.DecodeQuality
 		row.HasDecodeHealth = ch.HasDecodeHealth
+		if ch.HasCarrier {
+			// Only the channels whose receiver measures its carrier (P25)
+			// report one; the others leave the field out, as before.
+			row.CarrierOffsetHz = int32(math.Round(ch.CarrierOffsetHz))
+		}
 	case ch.CampsWhenIdle:
 		row.State = widebandStateCamped
 		row.AttemptedFreqHz = ch.FreqHz
