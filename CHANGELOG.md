@@ -152,10 +152,13 @@ for tagged releases.
   to it and waited for an I-ISCH to name a timeslot again: about three
   bursts (90 ms) lost at the start of the call. The framer now reads a
   missed ISCH under the other three rotations on its grid and carries on,
-  timeslot count included. On the nine real calls of #1438: 4872 to 4878
-  CRC-valid signaling bursts, 2031 to 2033 voice bursts. A carrier step is
-  also no longer counted as a break in the symbol stream (`GridChanges`).
-  Not run on an SDR.
+  timeslot count included. And when the grid itself moves before a timeslot
+  has been named (a symbol slip while the loops settle), the framer starts
+  the new grid two packets behind the sync word it found, as a first lock
+  does. On the nine real calls of #1438: 4872 to 4879 CRC-valid signaling
+  bursts, 2031 to 2035 voice bursts. A carrier step is also no longer
+  counted as a break in the symbol stream (`GridChanges`). Not run on an
+  SDR.
 - **Pluto / PlutoSky (`sdr.iio`, `-iio`): a stopped stream now hands its
   buffer back to the board, and an `OPEN` the board does not answer says
   why** (#1230). The driver ended every stream by dropping the connection

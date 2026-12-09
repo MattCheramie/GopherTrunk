@@ -399,6 +399,7 @@ type AirFramer struct {
 	lastGood int // absolute index of the last packet with a recognised ISCH
 	misses   int // consecutive packets without a recognised ISCH
 	grids    int // how many times a grid was laid down (GridChanges)
+	emitted  int // absolute index just past the last burst returned
 
 	sisch [4]uint64 // S-ISCH under each rotation
 }
@@ -472,7 +473,9 @@ func (f *AirFramer) process(dibits []uint8, rel []float32, baseIdx int) []AirBur
 		if !f.locked && !f.hunt() {
 			break
 		}
-		if f.misses >= airReanchorMisses {
+		// Not while re-cutting the packets behind a new anchor (f.next has
+		// not passed it yet): their misses say nothing about the new grid.
+		if f.misses >= airReanchorMisses && f.next > f.lastGood {
 			f.reanchor()
 		}
 		off := f.next - f.bufStart
@@ -484,6 +487,7 @@ func (f *AirFramer) process(dibits []uint8, rel []float32, baseIdx int) []AirBur
 				b.Rel = append([]float32(nil), f.rel[off:off+AirPacketDibits]...)
 			}
 			out = append(out, b)
+			f.emitted = f.next + AirPacketDibits
 		}
 		f.next += AirPacketDibits
 		if f.locked && f.next-f.lastGood > airLockLossDibits {
@@ -505,7 +509,8 @@ func (f *AirFramer) unlock() {
 // shortens the stream, so the new grid's first S-ISCH can sit inside that
 // packet (on the real MMR hole it did, 155 dibits in). Starting one dibit
 // past that packet's start keeps the bursts in stream order. The timeslot is
-// unknown until the next I-ISCH names it (at most two packets on).
+// unknown until an I-ISCH names it: one of the two packets behind the
+// S-ISCH, or the next one after its pair.
 func (f *AirFramer) reanchor() {
 	next := f.next - f.bufStart
 	for i := max(next-AirPacketDibits+1, 0); i+AirISCHDibits <= len(f.buf); i++ {
@@ -520,8 +525,20 @@ func (f *AirFramer) reanchor() {
 				limit = sischMaxErrsRotated
 			}
 			if bits.OnesCount64(w^f.sisch[r]) <= limit {
+				// As in hunt, the packets one and two before the S-ISCH
+				// may be I-ISCH ones that name their timeslot: start the
+				// new grid there, unless they were already returned on the
+				// old one, rather than lose them and the S-ISCH pair.
+				back := i
+				for k := 1; k <= 2; k++ {
+					j := i - k*AirPacketDibits
+					if j < 0 || f.bufStart+j < f.emitted {
+						break
+					}
+					back = j
+				}
 				f.rot = uint8(r)
-				f.next, f.lastGood, f.slot, f.misses = f.bufStart+i, f.bufStart+i, -1, 0
+				f.next, f.lastGood, f.slot, f.misses = f.bufStart+back, f.bufStart+i, -1, 0
 				f.grids++
 				return
 			}
@@ -649,9 +666,10 @@ func (f *AirFramer) turned(raw []uint8) (rot uint8, slot int, ok bool) {
 }
 
 // trim drops buffered dibits no longer needed. While locked it keeps the
-// last cut packet, which reanchor searches.
+// last three cut packets: reanchor searches the last one, and looks two
+// packets behind an S-ISCH it finds there.
 func (f *AirFramer) trim() {
-	keep := f.next - f.bufStart - AirPacketDibits
+	keep := f.next - f.bufStart - 3*AirPacketDibits
 	if !f.locked {
 		// Keep two packets of history for hunt's look-back.
 		keep = len(f.buf) - (2*AirPacketDibits + AirISCHDibits - 1)

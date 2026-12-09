@@ -414,3 +414,60 @@ func airSlotHasIISCH(slot int) bool {
 	}
 	return true
 }
+
+// A grid that moves before any timeslot has been named (a false first lock
+// on noise ahead of the carrier, or a symbol slip while the receiver's loops
+// settle at the start of a call) is found again at the next S-ISCH. The
+// packets one and two behind that S-ISCH may be I-ISCH ones, as they may be
+// behind the S-ISCH of a first lock, and the framer starts the new grid
+// there. It started at the S-ISCH itself and dropped its pair too, since no
+// I-ISCH had named a timeslot: four bursts a first lock would have kept.
+func TestAirFramerReanchorKeepsThePacketsBehindItsSync(t *testing.T) {
+	masks := NewAirMasks(framing.PN44SeedFromIdentity(0xBEE00, 0x164, 0x164))
+	frames := func(burst int) [][]byte {
+		return [][]byte{testFrame(burst, 0), testFrame(burst, 1), testFrame(burst, 2), testFrame(burst, 3)}
+	}
+	clean := buildAirStream(t, masks, 2, 1, frames)
+	// Ahead of the carrier: an S-ISCH by chance, 137 dibits before the
+	// first packet, so off the grid that follows.
+	const lead = 137
+	r := rand.New(rand.NewSource(1438))
+	head := make([]uint8, lead)
+	for i := range head {
+		head[i] = uint8(r.Intn(4))
+	}
+	for i := 0; i < AirISCHDibits; i++ {
+		head[i] = uint8(SISCHSync>>(2*(AirISCHDibits-1-i))) & 3
+	}
+	stream := append(head, clean...)
+	for _, chunk := range []int{AirPacketDibits, 97} {
+		f := NewAirFramer()
+		got := map[int]int{}
+		last := -1
+		for i := 0; i < len(stream); i += chunk {
+			for _, b := range f.Process(stream[i:min(i+chunk, len(stream))], i) {
+				at := b.StartDibit - lead
+				if at < 0 || at%AirPacketDibits != 0 {
+					t.Fatalf("chunk %d: a burst starts at dibit %d, off the carrier's grid", chunk, b.StartDibit)
+				}
+				p := at / AirPacketDibits
+				if p <= last {
+					t.Fatalf("chunk %d: packet %d returned after packet %d", chunk, p, last)
+				}
+				last = p
+				got[p] = b.Slot
+				if !bytes.Equal(b.Packet, clean[p*AirPacketDibits:(p+1)*AirPacketDibits]) {
+					t.Errorf("chunk %d: packet %d came back changed", chunk, p)
+				}
+			}
+		}
+		for p := 0; p < 2*AirSlotsPerSuperframe; p++ {
+			slot, ok := got[p]
+			if !ok {
+				t.Errorf("chunk %d: packet %d (timeslot %d) was not returned", chunk, p, p%AirSlotsPerSuperframe)
+			} else if slot != p%AirSlotsPerSuperframe {
+				t.Errorf("chunk %d: packet %d named timeslot %d", chunk, p, slot)
+			}
+		}
+	}
+}
