@@ -286,6 +286,7 @@ type WidebandConvChannelDTO struct {
 // ConvChannelStatusDTO mirrors api.ConvChannelStatusDTO.
 type ConvChannelStatusDTO struct {
 	Index       int       `json:"index"`
+	TalkgroupID uint32    `json:"talkgroup_id,omitempty"` // absent from a daemon older than #1479
 	Label       string    `json:"label"`
 	FrequencyHz uint32    `json:"frequency_hz"`
 	Mode        string    `json:"mode"`

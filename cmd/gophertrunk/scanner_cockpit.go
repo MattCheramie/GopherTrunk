@@ -124,6 +124,7 @@ func (c scannerCockpit) Status() api.ScannerStatus {
 			for _, ch := range snap.Channels {
 				st.Conventional.Channels = append(st.Conventional.Channels, api.ConvChannelStatusDTO{
 					Index:        offset + ch.Index,
+					TalkgroupID:  ch.TalkgroupID,
 					Label:        ch.Label,
 					FrequencyHz:  ch.FrequencyHz,
 					Mode:         ch.Mode,

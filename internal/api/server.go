@@ -381,7 +381,16 @@ const (
 
 // ConvChannelStatusDTO mirrors conventional.ChannelStatus.
 type ConvChannelStatusDTO struct {
-	Index       int       `json:"index"`
+	// Index is the channel's place in this status's list: the handle the
+	// dwell and lockout endpoints take. With the scan list split across SDRs
+	// it is NOT the channel's place in scanner.conventional.
+	Index int `json:"index"`
+	// TalkgroupID is the synthetic talkgroup ID the channel's calls carry:
+	// scanner.conventional[].talkgroup_id when set, otherwise 0x80000000 |
+	// the channel's place in scanner.conventional. It is what
+	// /api/v1/audio/stream?talkgroup=, call history and the events name the
+	// channel by, and it cannot be worked out from Index (#1479).
+	TalkgroupID uint32    `json:"talkgroup_id"`
 	Label       string    `json:"label"`
 	FrequencyHz uint32    `json:"frequency_hz"`
 	Mode        string    `json:"mode"`

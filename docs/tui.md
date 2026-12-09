@@ -272,7 +272,7 @@ route (older build), the TUI assumes mutations are off and
 | `GET` | `/api/v1/runtime` | — | Sanitized snapshot of `config.Config`. Powers the Settings panel. |
 | `GET` | `/api/v1/audio` | — | Current backend / volume / mute / recording state. |
 | `PATCH` | `/api/v1/audio` | `{"volume":0.7}` / `{"muted":true}` / `{"recording_enabled":true}` | Any combination of the three knobs. |
-| `GET` | `/api/v1/scanner` | — | Unified scanner snapshot — systems, conventional, scan_mode, scan-list counts. `system_scan_modes` (system name → `all` / `list`) lists the systems that set their own `trunking.systems[].scan_mode`; absent when none does. |
+| `GET` | `/api/v1/scanner` | — | Unified scanner snapshot — systems, conventional, scan_mode, scan-list counts. `system_scan_modes` (system name → `all` / `list`) lists the systems that set their own `trunking.systems[].scan_mode`; absent when none does. Each `conventional.channels[]` entry carries `talkgroup_id`, the ID its calls are filed and streamed under; `index` is only the handle for the dwell and lockout endpoints. |
 | `PATCH` | `/api/v1/scanner` | `{"scan_mode":"list"}` | Cycle the global scan_mode at runtime. Systems listed in `system_scan_modes` keep their own. |
 | `POST` | `/api/v1/scanner/hunt/{system}/{hold,resume,retune}` | — | Per-system CC-hunt control. |
 | `POST` | `/api/v1/scanner/conventional/{hold,resume}` | — | Conventional scanner control. |
