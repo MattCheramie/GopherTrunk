@@ -2362,12 +2362,24 @@ func (d *Daemon) buildEngine(cfg config.Config, log *slog.Logger) error {
 		return out
 	}
 
+	// trunking.systems[].scan_mode (issue #1476): a system with its own
+	// scan mode is gated by it, every other system by scanner.scan_mode.
+	// Said in the log, because "why is this talkgroup not followed" is
+	// otherwise answered by the global mode alone.
+	scanModes := scanModesBySystem(cfg.Trunking.Systems)
+	if len(scanModes) > 0 {
+		log.Info("engine: systems with their own scan_mode (the others use scanner.scan_mode)",
+			"scanner_scan_mode", trunking.ParseScanMode(cfg.Scanner.ScanMode).String(),
+			"systems", scanModeLogList(scanModes))
+	}
+
 	engine, err := trunking.NewEngine(trunking.EngineOptions{
 		Bus:              d.bus,
 		Log:              log,
 		VoicePool:        d.voicePool,
 		Talkgroups:       d.talkgroups,
 		ScanMode:         trunking.ParseScanMode(cfg.Scanner.ScanMode),
+		ScanModes:        scanModes,
 		CallTimeout:      engineCallTimeout(cfg.Trunking, log),
 		EncryptedModes:   encryptedModesBySystem(cfg.Trunking.Systems),
 		EncryptedFollows: encryptedFollowsBySystem(cfg.Trunking.Systems),

@@ -577,6 +577,13 @@ func validateSystem(i int, s SystemConfig) error {
 	if err != nil {
 		return fmt.Errorf("trunking.systems[%d]: %w", i, err)
 	}
+	// The system's own scan mode (issue #1476): the two values of
+	// scanner.scan_mode, or empty to use that one.
+	switch s.ScanMode {
+	case "", "all", "list":
+	default:
+		return fmt.Errorf("trunking.systems[%d].scan_mode: %q is not \"all\" or \"list\" (leave it out to use scanner.scan_mode)", i, s.ScanMode)
+	}
 	if s.DMRColorCode != nil {
 		if *s.DMRColorCode > 15 {
 			return fmt.Errorf("trunking.systems[%d].color_code: %d outside 0..15", i, *s.DMRColorCode)

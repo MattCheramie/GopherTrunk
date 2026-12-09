@@ -47,6 +47,12 @@ type Engine struct {
 	// the read lock to avoid blocking the bus loop.
 	modeMu   sync.RWMutex
 	scanMode ScanMode
+	// scanModes holds the systems that set their own scan mode
+	// (trunking.systems[].scan_mode, issue #1476), by system name. A
+	// system that is absent uses scanMode above. Guarded by modeMu: a
+	// config reload replaces the whole map (SetSystemScanModes), and
+	// SetScanMode never touches it.
+	scanModes map[string]ScanMode
 
 	// encModes / encFollows map a system name to its encrypted-call policy
 	// (trunking.systems[].encrypted_calls). Per-system so an operator can
@@ -188,6 +194,12 @@ type EngineOptions struct {
 	// Scan flag. Default ScanModeAll keeps every non-locked-out grant
 	// flowing through; ScanModeList enforces the talkgroup scan list.
 	ScanMode ScanMode
+	// ScanModes maps system name -> that system's own scan mode
+	// (trunking.systems[].scan_mode, issue #1476). A system absent from
+	// the map uses ScanMode above, and follows it when SetScanMode changes
+	// it at runtime; a system in the map keeps its own mode until
+	// SetSystemScanModes replaces the map. The engine copies the map.
+	ScanModes map[string]ScanMode
 	// EncryptedModes maps system name -> how encrypted calls on that
 	// system are handled. EncryptedFollow (the default for a system absent
 	// from the map) holds a voice SDR for the full call (legacy
@@ -268,6 +280,7 @@ func NewEngine(opts EngineOptions) (*Engine, error) {
 		timeout:        opts.CallTimeout,
 		now:            opts.Now,
 		scanMode:       opts.ScanMode,
+		scanModes:      copyScanModes(opts.ScanModes),
 		encModes:       opts.EncryptedModes,
 		dataModes:      opts.DataModes,
 		encFollows:     opts.EncryptedFollows,
@@ -359,16 +372,17 @@ func (e *Engine) Run(ctx context.Context) error {
 // from live traffic instead of requiring a hand-maintained CSV. The record
 // inherits the loaders' Stream/Record defaults and is tagged "Discovered" so
 // operator UIs can tell auto-learned entries from catalogued ones. Scan tracks
-// the engine's scan mode: in ScanModeList a discovered TG is catalogued but not
-// auto-scanned, so learning a new TG never silently widens a curated scan list
-// — the operator opts it in from the UI. The record lives in memory only (it is
-// gone on restart, like the rest of the in-memory TalkgroupDB).
+// the scan mode of the grant's system (scanModeFor): in ScanModeList a
+// discovered TG is catalogued but not auto-scanned, so learning a new TG never
+// silently widens a curated scan list — the operator opts it in from the UI.
+// The record lives in memory only (it is gone on restart, like the rest of the
+// in-memory TalkgroupDB).
 func (e *Engine) discoverTalkgroup(g Grant) *TalkGroup {
 	tg := &TalkGroup{
 		ID:     g.GroupID,
 		Tag:    discoveredTag,
 		Mode:   discoveredMode(g),
-		Scan:   e.ScanMode() != ScanModeList,
+		Scan:   e.scanModeFor(g.System) != ScanModeList,
 		Stream: true,
 		Record: true,
 	}
@@ -731,8 +745,10 @@ func (e *Engine) HandleGrant(g Grant) {
 	// emergency exception above). A patched super-group passes if the
 	// super-group OR any member talkgroup is scanned. In ScanModeAll
 	// the gate is a no-op. A HELD talkgroup bypasses the list too — an
-	// operator who pinned the scanner to it wants it regardless.
-	if e.ScanMode() == ScanModeList && !g.Emergency && !held {
+	// operator who pinned the scanner to it wants it regardless. The mode
+	// is the grant's system's own (trunking.systems[].scan_mode) when it
+	// has one, otherwise the global one (issue #1476).
+	if e.scanModeFor(g.System) == ScanModeList && !g.Emergency && !held {
 		scanned := tg != nil && tg.Scan
 		for _, m := range g.PatchedGroups {
 			if mt := e.talkgroups.Lookup(m); mt != nil && mt.Scan {
@@ -1728,16 +1744,62 @@ func (e *Engine) ScanMode() ScanMode {
 	return e.scanMode
 }
 
-// SetScanMode swaps the engine's scan mode at runtime — the API
+// SetScanMode swaps the engine's global scan mode at runtime — the API
 // cockpit calls this when the operator flips the global scan_mode
 // from the TUI. Returns the previous mode so the caller can log /
-// audit the change.
+// audit the change. A system with its own scan mode
+// (trunking.systems[].scan_mode) keeps it: this changes the mode only of
+// the systems that have none.
 func (e *Engine) SetScanMode(m ScanMode) ScanMode {
 	e.modeMu.Lock()
 	defer e.modeMu.Unlock()
 	prev := e.scanMode
 	e.scanMode = m
 	return prev
+}
+
+// scanModeFor is the scan mode a grant on system is gated by: the system's
+// own (trunking.systems[].scan_mode) when it has one, otherwise the global
+// mode. Issue #1476.
+func (e *Engine) scanModeFor(system string) ScanMode {
+	e.modeMu.RLock()
+	defer e.modeMu.RUnlock()
+	if m, ok := e.scanModes[system]; ok {
+		return m
+	}
+	return e.scanMode
+}
+
+// SystemScanModes returns a copy of the systems that have their own scan
+// mode, by system name; nil when none has. Safe to call from any goroutine.
+func (e *Engine) SystemScanModes() map[string]ScanMode {
+	e.modeMu.RLock()
+	defer e.modeMu.RUnlock()
+	return copyScanModes(e.scanModes)
+}
+
+// SetSystemScanModes replaces the per-system scan modes — the daemon calls
+// it when a config reload changed a trunking.systems[].scan_mode. A system
+// absent from modes goes back to the global mode. The next grant is gated by
+// the new map; a call already in progress is not ended. The engine copies
+// the map.
+func (e *Engine) SetSystemScanModes(modes map[string]ScanMode) {
+	c := copyScanModes(modes)
+	e.modeMu.Lock()
+	defer e.modeMu.Unlock()
+	e.scanModes = c
+}
+
+// copyScanModes returns a copy of m, nil for an empty map.
+func copyScanModes(m map[string]ScanMode) map[string]ScanMode {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make(map[string]ScanMode, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
 }
 
 // encModeFor returns the encrypted-call handling mode configured for

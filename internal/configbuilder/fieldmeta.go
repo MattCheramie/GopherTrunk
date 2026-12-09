@@ -227,6 +227,7 @@ var fieldMetas = map[string]FieldMeta{
 	"SystemConfig.ControlChannels": {Label: "Control channels", FreqList: true, Help: "One or more control-channel frequencies. The hunter tries each until one locks."},
 	"SystemConfig.TalkgroupFile":   {Help: "Path to this system's talkgroup CSV sidecar (edit it with [t] / the talkgroup editor)."},
 	"SystemConfig.RIDAliasFile":    {Label: "RID alias file", Help: "Optional CSV/JSON catalogue of radio-ID (subscriber) aliases for this system."},
+	"SystemConfig.ScanMode":        {Help: "This system's own scan mode: all (follow every grant on it) or list (only its talkgroups flagged Scan). Empty = use the Scanner section's scan mode. A value here is not changed by the runtime scan-mode toggle.", Options: opts("", "(use scanner.scan_mode)", "all", "all", "list", "list")},
 	"SystemConfig.P25BandPlan":     {Label: "P25 band plan", Help: "Static IDEN_UP slot seeds for P25 Phase 1 sites that route grants through an unannounced channel ID. P25 Phase 1 only."},
 	"SystemConfig.DMRBandPlan":     {Label: "DMR band plan", Help: "LCN→frequency map REQUIRED for DMR Tier III voice grants. Pick linear (grid) or table (explicit list). DMR only."},
 	"SystemConfig.NXDNBandPlan":    {Label: "NXDN band plan", Help: "Channel→frequency map REQUIRED for NXDN voice grants (VCALL_ASSGN references a channel number). Pick linear (grid) or table (explicit list). NXDN only."},

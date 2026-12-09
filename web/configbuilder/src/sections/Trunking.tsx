@@ -37,6 +37,14 @@ const PROTOCOLS = [
   "edacs", "motorola", "ltr", "mpt1327", "tetra", "ysf", "dstar",
 ];
 
+// A system's own scan mode (trunking.systems[].scan_mode, issue #1476).
+// The empty value leaves the key out, so the system uses scanner.scan_mode.
+const SYSTEM_SCAN_MODE_OPTIONS = [
+  { value: "", label: "(use the Scanner section's scan mode)" },
+  { value: "all", label: "all (follow every grant on this system)" },
+  { value: "list", label: "list (only talkgroups flagged Scan)" },
+];
+
 // Long-tail protocol decoder knobs surfaced via AdvancedJSON. None are
 // enforced by config.Validate, so a free JSON editor is lossless.
 const PROTOCOL_KNOBS: (keyof SystemConfig)[] = [
@@ -234,6 +242,13 @@ function SystemEditor(props: { sys: SystemConfig; onChange: (next: SystemConfig)
           onChange={(x) => onChange({ ...sys, RIDAliasFile: x })}
           placeholder="(optional) rids.csv"
           help="CSV/JSON of radio-ID aliases, relative to the config file."
+        />
+        <SelectField
+          label="Scan mode"
+          value={sys.ScanMode ?? ""}
+          onChange={(x) => onChange({ ...sys, ScanMode: x })}
+          options={SYSTEM_SCAN_MODE_OPTIONS}
+          help="This system's own scan mode. Leave it on the first option to use the Scanner section's. A value here is not changed by the console's scan-mode toggle."
         />
       </div>
 

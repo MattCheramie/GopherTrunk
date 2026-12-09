@@ -454,7 +454,12 @@ export interface AvoidDTO {
 }
 
 export interface ScannerStatusDTO {
+  // The global scan mode: the one the cockpit's toggle flips.
   scan_mode: string;
+  // Systems that set their own scan mode in the config
+  // (trunking.systems[].scan_mode), name -> "all" | "list". They keep it
+  // when scan_mode is flipped. Absent when no system has one.
+  system_scan_modes?: Record<string, string>;
   systems: SystemHuntStatusDTO[];
   conventional: ConvScannerStatusDTO;
   tg_scan_count: number;

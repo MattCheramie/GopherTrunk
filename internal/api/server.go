@@ -254,7 +254,15 @@ type ManualTuneRequest struct {
 // ScannerStatus is the JSON shape returned by GET /api/v1/scanner —
 // a unified view over all three scanner-subsystem read surfaces.
 type ScannerStatus struct {
-	ScanMode            string                `json:"scan_mode"`
+	// ScanMode is the global scan mode ("all" / "list"): the one PATCH
+	// /api/v1/scanner flips, and the mode of every system that is not in
+	// SystemScanModes.
+	ScanMode string `json:"scan_mode"`
+	// SystemScanModes lists the trunked systems that set their own scan
+	// mode (trunking.systems[].scan_mode, issue #1476), system name ->
+	// "all" / "list". Those systems keep that mode when ScanMode is
+	// flipped. Absent when no system has one.
+	SystemScanModes     map[string]string     `json:"system_scan_modes,omitempty"`
 	Systems             []SystemHuntStatusDTO `json:"systems"`
 	Conventional        ConvScannerStatusDTO  `json:"conventional"`
 	TalkgroupScanCount  int                   `json:"tg_scan_count"`
