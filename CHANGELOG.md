@@ -143,9 +143,11 @@ for tagged releases.
   That is one way to get what a reporter saw after changing the link speed:
   `power -iio` failed with `open RX buffer: … i/o timeout` while the board
   answered ping, until a reboot. A stream now reads the transfer in flight
-  to its end, sends `CLOSE`, waits for the answer and then closes (300 ms
-  at most), and closing the device waits for it, so `power`, `capture` and
-  the daemon leave the board with no client. The consumer's stream still
+  to its end, sends `CLOSE`, waits for the answer and then closes, and
+  closing the device waits for it, so `power`, `capture` and the daemon
+  leave the board with no client. The stop waits for as long as the board
+  is still sending, so a slow link is not cut off in the middle of a
+  buffer; it gives up when nothing arrives for 300 ms, or after 2 s. The consumer's stream still
   ends at once. An `OPEN` that times out now explains what holds the board
   and that a retry after a short wait, or a power cycle of the board,
   clears it. The cause is read from libiio v0.25's source (the board's version)

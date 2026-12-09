@@ -2,6 +2,7 @@ package iio
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -23,13 +24,29 @@ import (
 // stream that way: it closed the socket under the transfer in flight and
 // never sent CLOSE. These tests pin the orderly ending instead.
 
+// wholeBuffer is one READBUF reply in a single write: the length, the mask,
+// the samples. (writeChunk sends 7 bytes at a time to exercise reassembly;
+// for a 256 KiB buffer that is 37 000 writes, which took longer than
+// streamStopGrace on a loaded CI runner and failed these tests there.)
+func wholeBuffer(n int) []byte {
+	head := fmt.Sprintf("%d\n00000003\n", n)
+	return append([]byte(head), make([]byte, n)...)
+}
+
 // streamingBoard makes the fake serve every READBUF with one whole buffer.
 func streamingBoard(f *fakeIIOD) {
 	f.mu.Lock()
 	f.readbuf = func(w io.Writer, _ string, n int, _ int) {
-		writeChunk(w, make([]byte, n), true)
+		w.Write(wholeBuffer(n))
 	}
 	f.mu.Unlock()
+}
+
+// patientStop gives a stop far longer than any test machine needs, so a test
+// of what an orderly stop SENDS does not also measure how fast the machine
+// is. The production times are pinned by the tests that name them.
+func patientStop(d *device) {
+	d.stopGrace, d.stopMax = 5*time.Second, 10*time.Second
 }
 
 // streamCommands is what the stream's own connection sent: everything from
@@ -64,6 +81,7 @@ func TestStreamIQStopClosesTheBuffer(t *testing.T) {
 	f := newFakeIIOD(t)
 	dev := openFake(t, f, Spec{})
 	streamingBoard(f)
+	patientStop(dev)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	ch, err := dev.StreamIQ(ctx)
@@ -82,7 +100,7 @@ func TestStreamIQStopClosesTheBuffer(t *testing.T) {
 	}
 	cancel()
 	// The literal is libiio's client format (iiod-client.c, "CLOSE %s\r\n").
-	waitForCommand(t, f, "CLOSE iio:device3\r\n", 2*time.Second)
+	waitForCommand(t, f, "CLOSE iio:device3\r\n", 5*time.Second)
 
 	cmds := streamCommands(f)
 	if last := cmds[len(cmds)-1]; last != "CLOSE iio:device3\r\n" {
@@ -103,15 +121,23 @@ func TestStreamIQStopClosesTheBuffer(t *testing.T) {
 func TestStreamIQStopEndsTheChannelAtOnce(t *testing.T) {
 	f := newFakeIIOD(t)
 	dev := openFake(t, f, Spec{})
+	// The stop waits 3 s for the board here, so "at once" can be told from
+	// "after the wait" on a slow machine: the channel has to close in a
+	// third of that.
+	dev.stopGrace, dev.stopMax = 3*time.Second, 3*time.Second
 	// One READBUF is answered, the next never is, so the stop finds a
-	// transfer in flight that will not finish.
+	// transfer in flight that will not finish. The board hangs up when the
+	// test is over, which ends the stream's wait before the device closes.
+	hangUp := make(chan struct{})
+	t.Cleanup(func() { close(hangUp) })
 	f.mu.Lock()
 	f.readbuf = func(w io.Writer, _ string, n int, call int) {
 		if call == 0 {
-			writeChunk(w, make([]byte, n), true)
+			w.Write(wholeBuffer(n))
 			return
 		}
-		time.Sleep(time.Hour)
+		<-hangUp
+		w.(io.Closer).Close()
 	}
 	f.mu.Unlock()
 
@@ -133,13 +159,128 @@ func TestStreamIQStopEndsTheChannelAtOnce(t *testing.T) {
 			if ok {
 				continue
 			}
-		case <-time.After(2 * time.Second):
-			t.Fatal("channel still open 2 s after cancel")
+		case <-time.After(5 * time.Second):
+			t.Fatal("channel still open 5 s after cancel")
 		}
 		break
 	}
-	if el := time.Since(start); el > 100*time.Millisecond {
-		t.Errorf("channel closed %v after cancel; it must not wait for the board", el)
+	if el := time.Since(start); el > time.Second {
+		t.Errorf("channel closed %v after cancel; it must not wait for the board (3 s here)", el)
+	}
+}
+
+// A board that is still sending is waited for, however long the buffer takes:
+// over a slow link (WLAN, USB 2) one buffer can need longer than the grace,
+// and a fixed allowance would drop the connection in the middle of it, which
+// is the ending this driver is trying not to make. The grace is how long the
+// stop waits with NOTHING arriving.
+func TestStreamIQStopWaitsForABoardThatIsStillSending(t *testing.T) {
+	f := newFakeIIOD(t)
+	dev := openFake(t, f, Spec{})
+	// The second buffer takes 1.5 s to arrive, three times the grace, in
+	// pieces 25 ms apart.
+	dev.stopGrace, dev.stopMax = 500*time.Millisecond, 30*time.Second
+	const pieces = 60
+	slowStarted := make(chan struct{})
+	f.mu.Lock()
+	f.readbuf = func(w io.Writer, _ string, n int, call int) {
+		reply := wholeBuffer(n)
+		if call != 1 {
+			w.Write(reply)
+			return
+		}
+		close(slowStarted)
+		step := len(reply) / pieces
+		for len(reply) > 0 {
+			k := step
+			if k > len(reply) || len(reply)-k < step {
+				k = len(reply)
+			}
+			if _, err := w.Write(reply[:k]); err != nil {
+				return
+			}
+			reply = reply[k:]
+			time.Sleep(25 * time.Millisecond)
+		}
+	}
+	f.mu.Unlock()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if _, err := dev.StreamIQ(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-slowStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the second READBUF never came")
+	}
+	// Stop with the whole slow buffer still to come.
+	stopped := time.Now()
+	cancel()
+	waitForCommand(t, f, "CLOSE iio:device3\r\n", 10*time.Second)
+	if el := time.Since(stopped); el < time.Second {
+		t.Errorf("CLOSE came %v after the stop, before the 1.5 s buffer can have arrived", el)
+	}
+	if cmds := streamCommands(f); cmds[len(cmds)-1] != "CLOSE iio:device3\r\n" {
+		t.Errorf("last command on the stream's connection = %q, want the CLOSE", cmds[len(cmds)-1])
+	}
+}
+
+// The wait has an end all the same: a board that only trickles must not hold
+// a shutdown. After stopMax the connection is dropped, as on a silent board.
+func TestStreamIQStopGivesUpOnABoardThatOnlyTrickles(t *testing.T) {
+	f := newFakeIIOD(t)
+	dev := openFake(t, f, Spec{})
+	// A byte every 10 ms keeps the grace from ever running out.
+	dev.stopGrace, dev.stopMax = 2*time.Second, 600*time.Millisecond
+	trickling := make(chan struct{})
+	dropped := make(chan struct{})
+	testOver := make(chan struct{})
+	t.Cleanup(func() { close(testOver) })
+	f.mu.Lock()
+	f.readbuf = func(w io.Writer, _ string, n int, call int) {
+		if call == 0 {
+			w.Write(wholeBuffer(n))
+			return
+		}
+		fmt.Fprintf(w, "%d\n00000003\n", n)
+		close(trickling)
+		for {
+			select {
+			case <-testOver:
+				return
+			default:
+			}
+			if _, err := w.Write([]byte{0}); err != nil {
+				close(dropped)
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	f.mu.Unlock()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if _, err := dev.StreamIQ(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-trickling:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the second READBUF never came")
+	}
+	cancel()
+	select {
+	case <-dropped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream was still reading a trickling board 5 s after the stop (stopMax is 600 ms)")
+	}
+	for _, c := range streamCommands(f) {
+		if strings.HasPrefix(c, "CLOSE") {
+			t.Errorf("CLOSE sent in the middle of an unfinished READBUF: %q", streamCommands(f))
+		}
 	}
 }
 
@@ -176,6 +317,7 @@ func TestDeviceCloseReleasesARunningStream(t *testing.T) {
 	f := newFakeIIOD(t)
 	dev := openFake(t, f, Spec{})
 	streamingBoard(f)
+	patientStop(dev)
 
 	ch, err := dev.StreamIQ(context.Background())
 	if err != nil {

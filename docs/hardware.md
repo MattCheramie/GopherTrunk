@@ -1330,8 +1330,10 @@ What the driver does, all pinned to libiio v0.25 and SoapyPlutoSDR's source:
   sample data.
 - **Stopping a stream hands the buffer back.** The consumer's stream ends at
   once. Behind it the driver reads the transfer in flight to its end, sends
-  the board `CLOSE` and waits for the answer, then closes the connection
-  (300 ms at most; a board that sends nothing in that time is dropped).
+  the board `CLOSE` and waits for the answer, then closes the connection.
+  It waits for as long as the board is still sending, so a slow link is not
+  cut off in the middle of a buffer; a board that sends nothing for 300 ms,
+  or is still sending after 2 s, is dropped.
   Closing the device waits for this, so `power`, `capture` and the daemon
   leave the board with no client. Before, the connection was dropped in the
   middle of a transfer, and a board that missed that one reset went on

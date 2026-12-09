@@ -1760,12 +1760,18 @@ confirmation before any close-as-completed.
   (up to ~15 min). A second client that reads normally does NOT block: the lock is free between
   buffers and it joins (EBUSY only against a cyclic buffer). The driver ended EVERY stream by
   closing the socket under the READBUF in flight and never sent `CLOSE`: one reset packet, sent
-  once. Now a stop sets a 300 ms deadline instead (`streamStopGrace`), emit discards to the end of
+  once. Now a stop sets a deadline instead, emit discards to the end of
   the transfer, `endStream` sends `CLOSE` and reads its reply, then closes; `device.Close` waits
   for the stream goroutines (`power` / `capture` already call it through `closeSDRBounded`). The
-  consumer's channel still closes at once, under a mutex shared with the non-blocking send. A
-  READBUF that does not finish in the grace cannot be followed by a `CLOSE` (its reply is still
-  owed on that connection), so that case drops the connection as before. `explainOpenError` words
+  consumer's channel still closes at once, under a mutex shared with the non-blocking send. The
+  deadline FOLLOWS THE DATA: `client.onData` moves it `streamStopGrace` (300 ms) ahead on every read
+  that returned bytes, never past `streamStopMax` (2 s) after the stop. The first version was a
+  fixed 300 ms, and PR #1485's CI failed on it: the test's fake sent a 256 KiB buffer 7 bytes at a
+  time (`writeChunk`, 37 000 writes), which a loaded `-race` runner did not finish in 300 ms. The
+  same holds for a real buffer over a slow link, so the fix went into the driver and not only the
+  test; tests of what a stop SENDS set `device.stopGrace` / `stopMax` long (`patientStop`) so they
+  do not measure the machine. A READBUF that does not finish cannot be followed by a `CLOSE` (its
+  reply is still owed on that connection), so that case drops the connection as before. `explainOpenError` words
   the timeout and EBUSY (errno 16 as the BOARD's Linux numbers it: `syscall.EBUSY` differs on
   Windows). The reporter's event (failure after forcing the link to 1000 Mb/s, cleared by a
   reboot) fits this but was NOT reproduced: no iiod runs here, and a stop with the link down
