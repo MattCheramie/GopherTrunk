@@ -91,9 +91,14 @@ func (c *Composer) runTETRAVoiceChain(ctx context.Context, serial string, iqCh <
 	}
 	rx := tetrarx.New(rxOpts)
 
+	// rate_hz is the stream the front end hands the receiver; demod_rate_hz
+	// is what the receiver demodulates. They differ when the first is not a
+	// whole number of samples per symbol (every dedicated voice SDR, and a
+	// 48 kHz wideband tap): the receiver resamples (issue #1438).
 	c.log.Info("composer: tetra voice follow started — TCH/S decode + ACELP vocoder",
 		"serial", serial, "group", groupID, "timeslot", timeslot,
-		"usage_marker", usageMarker, "colour_code", colourExt&0x3F, "rate_hz", symbolHz)
+		"usage_marker", usageMarker, "colour_code", colourExt&0x3F,
+		"rate_hz", symbolHz, "demod_rate_hz", rx.DemodRateHz())
 
 	defer func() {
 		attrs := []any{

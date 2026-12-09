@@ -159,34 +159,9 @@ const (
 	resampleKaiserBeta    = 7.0
 )
 
-// nearRatio returns the fraction l/m nearest x among its continued-fraction
-// convergents with both terms at most limit. A ratio of two whole numbers
-// within the limit comes back exactly.
-func nearRatio(x float64, limit int) (l, m int) {
-	h0, h1 := 0, 1
-	k0, k1 := 1, 0
-	v := x
-	for range 64 {
-		a := math.Floor(v)
-		if a > float64(limit) {
-			break
-		}
-		h2, k2 := int(a)*h1+h0, int(a)*k1+k0
-		if h2 > limit || k2 > limit {
-			break
-		}
-		h0, h1, k0, k1 = h1, h2, k1, k2
-		frac := v - a
-		if frac < 1e-12 {
-			break
-		}
-		v = 1 / frac
-	}
-	if h1 < 1 || k1 < 1 {
-		return 1, 1
-	}
-	return h1, k1
-}
+// nearRatio is dsp.NearRatio, where it moved when the TETRA receiver came to
+// need it too.
+func nearRatio(x float64, limit int) (l, m int) { return dsp.NearRatio(x, limit) }
 
 // Options configures a Receiver.
 type Options struct {
