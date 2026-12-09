@@ -161,8 +161,9 @@ for tagged releases.
   buffer; it gives up when nothing arrives for 300 ms, or after 2 s. The consumer's stream still
   ends at once. An `OPEN` that times out now explains what holds the board
   and that a retry after a short wait, or a power cycle of the board,
-  clears it. The cause is read from libiio v0.25's source (the board's version)
-  and not reproduced on a board.
+  clears it. The cause is read from iiod's source (`iiod/ops.c`, the same file in
+  libiio v0.25 and v0.26, the two versions the board has reported) and not
+  reproduced on a board.
 - **TETRA voice recorded nothing on a dedicated voice SDR or a wideband
   voice tap** (#1438). The TETRA receiver had the defect fixed for P25
   Phase 2 in the next entry: it was built for a whole number of samples per
