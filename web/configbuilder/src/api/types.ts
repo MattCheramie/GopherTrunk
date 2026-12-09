@@ -457,6 +457,9 @@ export interface SystemConfig {
   ControlChannels: number[] | null;
   TalkgroupFile: string;
   RIDAliasFile?: string;
+  // This system's own scan mode: "all", "list", or "" / absent to use
+  // ScannerConfig.ScanMode (trunking.systems[].scan_mode, issue #1476).
+  ScanMode?: string;
   Sites?: SiteConfig[] | null;
   P25BandPlan?: P25BandPlanEntry[] | null;
   DMRBandPlan?: DMRBandPlan | null;
