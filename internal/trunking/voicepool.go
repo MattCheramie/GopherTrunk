@@ -52,6 +52,13 @@ type ActiveCall struct {
 	Talkgroup   *TalkGroup
 	StartedAt   time.Time
 	LastHeardAt time.Time
+	// GrantSaidClear records that the grant the call was started from said
+	// the call is clear, in a form that carries service options. Grant
+	// itself cannot keep that: its Encrypted flag is raised as soon as the
+	// voice channel shows encryption. The engine uses it when such a call
+	// ends as encrypted, so that the same statement from the control
+	// channel is not believed twice (issue #1475).
+	GrantSaidClear bool
 	// LastGrantAt is when the control channel last granted (or repeated the
 	// grant for) this call: set at Bind and Retune, refreshed by TouchGrant
 	// on every repeat grant. Unlike LastHeardAt, the voice chain's Touch never
@@ -263,12 +270,13 @@ func (p *VoicePool) Bind(d *VoiceDevice, g Grant, tg *TalkGroup, now time.Time) 
 	// the call that previously held this serial.
 	g.CallID = p.callSeq.Add(1)
 	ac := &ActiveCall{
-		Device:      d,
-		Grant:       g,
-		Talkgroup:   tg,
-		StartedAt:   now,
-		LastHeardAt: now,
-		LastGrantAt: now,
+		Device:         d,
+		Grant:          g,
+		Talkgroup:      tg,
+		StartedAt:      now,
+		LastHeardAt:    now,
+		LastGrantAt:    now,
+		GrantSaidClear: g.ServiceOptionsKnown && !g.Encrypted,
 	}
 	p.mu.Lock()
 	p.active[d.Serial] = ac

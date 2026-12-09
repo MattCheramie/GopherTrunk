@@ -62,6 +62,13 @@ type Engine struct {
 	// #711.
 	encModes   map[string]EncryptedMode
 	encFollows map[string]time.Duration
+	// encRechecks is the per-system encrypted_calls.recheck_ms, read-only
+	// after NewEngine like encModes. encSeen remembers the transmissions
+	// the encrypted-call policy has turned away in the last few seconds,
+	// so the control channel's repeats of their grants are not followed
+	// again (encrypted_memory.go, issue #1475); guarded by mu.
+	encRechecks map[string]time.Duration
+	encSeen     map[encryptedCallKey]encryptedCallMemory
 	// dataModes is the per-system data_calls policy (issue #1429),
 	// read-only after NewEngine like encModes. dataSeen remembers the data
 	// grants metadata mode logged in the last dataGrantLogWindow, so a
@@ -217,6 +224,13 @@ type EngineOptions struct {
 	// encrypted. A system absent from the map (or mapped to <= 0) uses
 	// defaultEncryptedMetadataFollow (1.5 s). Issue #711.
 	EncryptedFollows map[string]time.Duration
+	// EncryptedRechecks maps system name -> how long a P25 transmission the
+	// encrypted-call policy turned away is remembered, so that the control
+	// channel's repeats of its grant are not followed again
+	// (trunking.systems[].encrypted_calls.recheck_ms). A system absent from
+	// the map (or mapped to 0) uses defaultEncryptedRecheck (4 s); a
+	// negative value turns the memory off for that system. Issue #1475.
+	EncryptedRechecks map[string]time.Duration
 	// ConfiguredKeys maps system name -> set of configured encryption key
 	// IDs. Calls whose KeyID matches are exempt from the encrypted-call
 	// policy (always followed). nil disables the exemption. Issue #711.
@@ -284,6 +298,7 @@ func NewEngine(opts EngineOptions) (*Engine, error) {
 		encModes:       opts.EncryptedModes,
 		dataModes:      opts.DataModes,
 		encFollows:     opts.EncryptedFollows,
+		encRechecks:    opts.EncryptedRechecks,
 		configuredKeys: opts.ConfiguredKeys,
 		calls:          make(map[string]*ActiveCall),
 		synthetic:      make(map[string]*ActiveCall),
@@ -775,6 +790,17 @@ func (e *Engine) HandleGrant(g Grant) {
 		!e.keyConfigured(g.System, g.KeyID) && !e.systemHasKeys(g.System) {
 		e.log.Debug("dropping encrypted grant (encrypted_calls mode: ignore)",
 			"grant", g.String())
+		// The control channel will go on repeating this call in the update
+		// form, which carries no service options and so looks clear.
+		e.rememberEncrypted(g, false)
+		return
+	}
+	// A grant that only repeats a transmission already found to be
+	// encrypted is not followed again (issue #1475; the rules are in
+	// encrypted_memory.go).
+	if repeat, left := e.encryptedRepeat(g); repeat {
+		e.log.Debug("grant repeats a transmission already found encrypted; not followed again",
+			"grant", g.String(), "recheck_in", left)
 		return
 	}
 
@@ -1449,6 +1475,9 @@ func (e *Engine) startCall(d *VoiceDevice, g Grant, tg *TalkGroup) {
 	e.mu.Lock()
 	e.calls[d.Serial] = ac
 	e.mu.Unlock()
+	// Whatever this call shows replaces what was remembered about an
+	// earlier transmission of the talkgroup (issue #1475).
+	e.forgetEncrypted(g)
 	// A tuner is following the call now — clear any stale unfollowed-reason
 	// stamped by an earlier drop of the same call's repeat grants, so the
 	// diagnostic never outlives the condition it described. Issue #356.
@@ -1540,6 +1569,16 @@ func (e *Engine) endCall(ac *ActiveCall, reason EndReason) {
 	g := released.Grant
 	if reason == EndReasonEncrypted {
 		g.Encrypted = true
+		// Remember the transmission, so that the control channel's repeats
+		// of its grant do not start it again as a new call (issue #1475).
+		// Not on a system the operator holds keys for while the voice
+		// channel has not yet named the call's algorithm and key: the
+		// engine does not know that this call cannot be decrypted, and
+		// skipping its repeats could skip a call the operator has the key
+		// for.
+		if g.AlgorithmID != 0 || !e.systemHasKeys(g.System) {
+			e.rememberEncrypted(g, released.GrantSaidClear)
+		}
 	}
 	e.bus.Publish(events.Event{
 		Kind: events.KindCallEnd,

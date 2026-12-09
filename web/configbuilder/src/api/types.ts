@@ -482,6 +482,10 @@ export interface DataCallsConfig {
 export interface EncryptedCallsConfig {
   Mode: string;
   MetadataFollowMs: number;
+  // How long (ms) a P25 transmission found encrypted is remembered, so the
+  // control channel's repeats of its grant are not followed again. 0 = the
+  // engine default (4000), -1 = off.
+  RecheckMs?: number;
   [k: string]: unknown;
 }
 

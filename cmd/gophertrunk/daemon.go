@@ -2377,18 +2377,28 @@ func (d *Daemon) buildEngine(cfg config.Config, log *slog.Logger) error {
 			"systems", scanModeLogList(scanModes))
 	}
 
+	// encrypted_calls (issues #711, #1475): say which systems turn
+	// encrypted calls away and for how long a transmission found encrypted
+	// is left alone, because "why was this talkgroup not followed" is
+	// otherwise answered only at debug level.
+	if list := encryptedRecheckLogList(cfg.Trunking.Systems); len(list) > 0 {
+		log.Info("engine: systems that turn encrypted calls away (P25: a transmission found encrypted is not followed again until its recheck time is up)",
+			"systems", list)
+	}
+
 	engine, err := trunking.NewEngine(trunking.EngineOptions{
-		Bus:              d.bus,
-		Log:              log,
-		VoicePool:        d.voicePool,
-		Talkgroups:       d.talkgroups,
-		ScanMode:         trunking.ParseScanMode(cfg.Scanner.ScanMode),
-		ScanModes:        scanModes,
-		CallTimeout:      engineCallTimeout(cfg.Trunking, log),
-		EncryptedModes:   encryptedModesBySystem(cfg.Trunking.Systems),
-		EncryptedFollows: encryptedFollowsBySystem(cfg.Trunking.Systems),
-		DataModes:        dataModesBySystem(cfg.Trunking.Systems),
-		ConfiguredKeys:   configuredKeysBySystem(d.keySystems),
+		Bus:               d.bus,
+		Log:               log,
+		VoicePool:         d.voicePool,
+		Talkgroups:        d.talkgroups,
+		ScanMode:          trunking.ParseScanMode(cfg.Scanner.ScanMode),
+		ScanModes:         scanModes,
+		CallTimeout:       engineCallTimeout(cfg.Trunking, log),
+		EncryptedModes:    encryptedModesBySystem(cfg.Trunking.Systems),
+		EncryptedFollows:  encryptedFollowsBySystem(cfg.Trunking.Systems),
+		EncryptedRechecks: encryptedRechecksBySystem(cfg.Trunking.Systems),
+		DataModes:         dataModesBySystem(cfg.Trunking.Systems),
+		ConfiguredKeys:    configuredKeysBySystem(d.keySystems),
 		// Same per-transmission grouping the voice composer uses (below): lets the
 		// engine roll a TETRA recording on a talker change so each over is
 		// attributed to its own source.
