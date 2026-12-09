@@ -8,6 +8,17 @@ for tagged releases.
 ## [Unreleased]
 
 ### Added
+- **`talkgroup_id` on scan-list channels in `GET /api/v1/scanner`** (#1479,
+  patch by @mmiller7). Each `conventional.channels[]` entry now carries the
+  ID its calls are filed and streamed under: `scanner.conventional[].talkgroup_id`
+  when set, otherwise `0x80000000 |` the channel's place in
+  `scanner.conventional`. A client needs it for
+  `/api/v1/audio/stream?talkgroup=<id>` and to match a channel to its calls,
+  and could not work it out: `index` is the channel's place in the status
+  list, which differs from its place in the config once the scan list is
+  split across SDRs, and an explicit `talkgroup_id` was not visible at all.
+  `conventional.wideband_channels[]` already had the field. Additive; nothing
+  else in the status changes.
 - **Web consoles behind a reverse proxy under a path** (#1472, patch by
   @mmiller7). The console assumed it sat at the root of its host name, so at
   `https://host/sdr-scanner/2/` the connect screen offered `https://host`, the
