@@ -3441,6 +3441,13 @@ func (d *Daemon) buildStorage(cfg config.Config, log *slog.Logger) error {
 			return fmt.Errorf("daemon: storage: %w", err)
 		}
 		d.db = db
+		if n, err := db.EncryptedRepair(); err != nil {
+			log.Warn("storage: could not repair call history rows that ended as encrypted but are stored as clear (issue #1475); it is tried again at the next start",
+				"err", err)
+		} else if n > 0 {
+			log.Info("storage: call history rows that ended as encrypted but were stored as clear are now marked encrypted (issue #1475)",
+				"rows", n)
+		}
 		cl, err := storage.NewCallLog(db, d.bus, log)
 		if err != nil {
 			db.Close()
