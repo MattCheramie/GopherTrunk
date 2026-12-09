@@ -2002,6 +2002,24 @@ confirmation before any close-as-completed.
   workflow). Note `tsconfig.json` sets `noUnusedLocals`/`noUnusedParameters`, so an unused
   parameter needs a leading underscore (`_fn`), and test files are inside `include: ["src"]`
   and are typechecked like production code.
+- **The web consoles work under a reverse-proxy path prefix because nothing in them names the host
+  root (#1472); keep it that way.** A console's mount is the directory the browser resolved its own
+  relative assets against, `new URL("./", document.baseURI)`: a last segment with no trailing slash
+  is a PAGE (`/scanner` on a root daemon is mount `/`), never a directory. Main console:
+  `web/src/api/baseURL.ts` (`mountRoot`, `underMount`); `joinURL("", path)` falls back to the mount;
+  every WebSocket goes through `webSocketURL`, which joins BEFORE it parses, because
+  `new URL("/api/…", base)` drops the base's path (that sent every stream to the host root). The
+  server address and token are stored PER MOUNT (`gt.server.url:<encoded mount>`; plain keys at `/`):
+  storage is per origin, so three mounts on one host shared one daemon. The four sibling consoles
+  carry one `src/mount.ts` each, held identical by `web/consoles_sync_test.go`. Daemon side:
+  `http.Redirect` ALWAYS sends a path-absolute `Location`, which a prefix-stripping proxy does not
+  rewrite, so the `/config` → `config/` redirects set a relative `Location` by hand
+  (`redirectToConsoleDir`). Service worker: a `navigateFallbackDenylist` pattern must not be anchored
+  at the host root and must match a console directory with AND without its trailing slash (found in
+  a Chromium run, not by a unit test). The static bundle calls the Config Builder `configbuilder/`,
+  the daemon `config/`. Test trap: a `vi.mock("../api/client")` factory breaks when a component
+  starts importing another export from that module. Checked in Chromium behind a test proxy; NOT run
+  behind nginx, Caddy or Apache, nor with live streams (#764/#771).
 - **Release run #140 published a `v0.0.0` pre-release on the v1.4.2 commit (20 Nov, reported on
   #1321): the dispatch form pre-filled a placeholder version and nothing checked it.** Every
   recent release is cut by `workflow_dispatch`, not a tag push, so the box is typed by hand each
