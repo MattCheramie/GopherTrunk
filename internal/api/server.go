@@ -1665,9 +1665,7 @@ func (s *Server) routes() *http.ServeMux {
 		if s.siglabAssets != nil {
 			if _, err := fs.Stat(s.siglabAssets, "index.html"); err == nil {
 				mux.Handle("GET /siglab/", s.siglabSpaHandler())
-				mux.HandleFunc("GET /siglab", func(w http.ResponseWriter, r *http.Request) {
-					http.Redirect(w, r, "/siglab/", http.StatusMovedPermanently)
-				})
+				mux.HandleFunc("GET /siglab", redirectToConsoleDir("siglab"))
 				s.siglabConsole = true
 			}
 		}
@@ -1710,9 +1708,7 @@ func (s *Server) routes() *http.ServeMux {
 		if s.configBuilder.assets != nil {
 			if _, err := fs.Stat(s.configBuilder.assets, "index.html"); err == nil {
 				mux.Handle("GET /config/", s.configSpaHandler())
-				mux.HandleFunc("GET /config", func(w http.ResponseWriter, r *http.Request) {
-					http.Redirect(w, r, "/config/", http.StatusMovedPermanently)
-				})
+				mux.HandleFunc("GET /config", redirectToConsoleDir("config"))
 			}
 		}
 	}
@@ -1758,6 +1754,25 @@ func (s *Server) routes() *http.ServeMux {
 	}
 
 	return mux
+}
+
+// redirectToConsoleDir answers a sibling console's path without its trailing
+// slash ("/config") with a permanent redirect to the directory the console is
+// served from ("/config/"), where its relative asset URLs resolve.
+//
+// The Location is RELATIVE ("config/"), which the browser resolves against the
+// URL it asked for. http.Redirect would turn it into the absolute path
+// "/config/", and that is wrong whenever a reverse proxy serves the daemon
+// under a path prefix: the browser asked for /sdr-scanner/1/config, the proxy
+// stripped the prefix, and "/config/" sends it to the host root, outside the
+// proxied prefix (#1472). A proxy rewrites a Location that names its upstream
+// URL, not a bare path. With no proxy the relative form resolves to the same
+// "/config/" as before.
+func redirectToConsoleDir(name string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", name+"/")
+		w.WriteHeader(http.StatusMovedPermanently)
+	}
 }
 
 // spaHandler serves the embedded SPA, falling back to index.html

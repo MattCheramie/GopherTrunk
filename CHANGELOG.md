@@ -8,6 +8,25 @@ for tagged releases.
 ## [Unreleased]
 
 ### Added
+- **Web consoles behind a reverse proxy under a path** (#1472, patch by
+  @mmiller7). The console assumed it sat at the root of its host name, so at
+  `https://host/sdr-scanner/2/` the connect screen offered `https://host`, the
+  live event, spectrum, IQ, symbol and mixer WebSockets opened at the host
+  root (the status stayed Connecting / Offline), and every mount on one host
+  shared one stored server address, so a second mount silently used the first
+  one's daemon. The console now takes its mount from the address of its own
+  page, keeps HTTP and WebSocket traffic under it, and stores the server
+  address and token per mount. The same goes for the Config Builder, Signal
+  Lab, RF Scope and Crypto Lab, the links between the consoles, the
+  no-trailing-slash redirects (`/config` now answers with a relative
+  `Location`), and the service worker, which no longer answers another
+  console's address (with or without its trailing slash) with the main
+  console's page. Nothing is configured for this and nothing changes for a
+  console served at `/`. Both layouts are covered: the whole path forwarded
+  to the daemon, or the static bundle with only `<path>/api/` forwarded.
+  Checked in Chromium behind a prefix-stripping test proxy; not run behind
+  nginx, Caddy or Apache. Examples and limits:
+  [`docs/web.md`](docs/web.md#behind-a-reverse-proxy-under-a-path-optional).
 - **Wideband: one control hunt per system on one SDR** (#1467, patch by
   @mmiller7). `control_hunt` gave ONE P25 system a retunable control tap, so
   a second system on the same wideband SDR needed a fixed `channels:` tap and

@@ -211,6 +211,146 @@ api:
 Open `http://192.168.1.7:9000/` in any browser on the network and
 follow the connect-screen flow as above.
 
+### Behind a reverse proxy, under a path (optional)
+
+The console does not have to sit at the root of a host name. It works
+out where it is mounted from the address of its own page, so
+`https://host.example/sdr-scanner/1/` behaves like
+`https://host.example/`, and several daemons can share one host name,
+each under its own path. Nothing is set in GopherTrunk for this: there
+is no base-path option, in the daemon or in the bundle.
+
+Open the path **with its trailing slash** (`/sdr-scanner/1/`), or have
+the proxy redirect to it as the examples do. The browser loads the
+console's files relative to the page address; without the slash it
+looks for them one level up.
+
+**Layout 1: forward the whole path to the daemon.** This is the simpler
+one. The daemon serves the console itself (an embedded build, see
+[Quick path](#quick-path-gophertrunk--web)) with the API and the other
+consoles below it, and the proxy removes the prefix before forwarding.
+
+nginx:
+
+```nginx
+# In the http { } block.
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+server {
+    listen 443 ssl;
+    server_name host.example;
+    # ssl_certificate / ssl_certificate_key ...
+
+    location = /sdr-scanner/1 { return 301 /sdr-scanner/1/; }
+
+    location /sdr-scanner/1/ {
+        # The trailing slash on the address removes the prefix.
+        proxy_pass http://127.0.0.1:8080/;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        # The live event, spectrum and scope streams are WebSockets.
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        # The event stream and live audio must not be buffered or cut off.
+        proxy_buffering off;
+        proxy_read_timeout 1h;
+    }
+}
+```
+
+Caddy (`handle_path` removes the prefix; WebSockets need nothing
+extra):
+
+```
+host.example {
+    redir /sdr-scanner/1 /sdr-scanner/1/
+    handle_path /sdr-scanner/1/* {
+        reverse_proxy 127.0.0.1:8080
+    }
+}
+```
+
+A second daemon is a second block with its own path
+(`/sdr-scanner/2/`) and its own address.
+
+**Layout 2: serve the bundle as files and forward only the API.** The
+proxy serves the `gophertrunk-web/` folder under the path and forwards
+`<path>/api/` to the daemon's `/api/`. One copy of the bundle can back
+every mount. Forward `<path>/metrics` as well for the Metrics panel.
+
+Apache 2.4.47 or later (`mod_proxy`, `mod_proxy_http`):
+
+```apache
+Alias /sdr-scanner/1/ /var/www/gophertrunk-web/
+<Directory /var/www/gophertrunk-web/>
+    Require all granted
+</Directory>
+
+ProxyPass        /sdr-scanner/1/api/ http://scanner1:8080/api/ upgrade=websocket
+ProxyPassReverse /sdr-scanner/1/api/ http://scanner1:8080/api/
+ProxyPass        /sdr-scanner/1/metrics http://scanner1:8080/metrics
+```
+
+nginx, inside the same `server { }` block as above:
+
+```nginx
+location /sdr-scanner/1/ {
+    alias /var/www/gophertrunk-web/;
+    index index.html;
+}
+location /sdr-scanner/1/api/ {
+    proxy_pass http://scanner1:8080/api/;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+    proxy_buffering off;
+    proxy_read_timeout 1h;
+}
+location = /sdr-scanner/1/metrics {
+    proxy_pass http://scanner1:8080/metrics;
+}
+```
+
+In this layout a console that is a folder of the bundle opens from
+that folder and uses the same `<path>/api/`: Signal Lab from
+`siglab/`. The Config Builder link goes to `<path>/config/`, which the
+bundle does not have (its folder there is `configbuilder/`), and the
+same is true of any other console the daemon offers that your bundle
+has no folder for. Forward those paths to the daemon as well
+(`<path>/config/` to its `/config/`), or use layout 1.
+
+Things that hold for both layouts:
+
+- **First visit.** The connect screen comes up with the mount's own
+  address filled in (`https://host.example/sdr-scanner/1`). Press
+  Connect.
+- **One connection per mount.** The browser keeps the server address
+  and the token separately for each path, so `/sdr-scanner/1/` and
+  `/sdr-scanner/2/` stay on their own daemons. Theme and the other
+  display preferences are shared by every mount on the host name.
+- **Authentication.** The daemon sees a proxied request as coming from
+  the proxy. On the same machine that is loopback, which
+  `auth.mode: auto` lets through without a token, so the proxy has to
+  do the authenticating (or set `auth.mode: required`); see
+  [Hardening]({{ '/hardening.html#api-authentication' | relative_url }}).
+  Basic auth at the proxy and a daemon token cannot be combined: both
+  travel in the `Authorization` header.
+- **CORS.** Page and API share an origin, so the requests need no
+  `api.cors` entry. If `api.cors.allowed_origins` is set, add the
+  public origin (`https://host.example`) to it: the WebSocket streams
+  are checked against that list.
+- **A console started on its own** (`gophertrunk config serve`,
+  `siglab serve`, `rfscope serve`, `cryptolab serve`) can sit under a
+  path as well, with one exception: a path that ends in the console's
+  own name (`/config/`, `/configbuilder/`, `/siglab/`, `/rfscope/`,
+  `/cryptolab/`). That address is where a daemon one level up would
+  serve the console, so the console looks for the API one level up.
+  Use any other path.
+
 ## 4. Install as a phone app (optional)
 
 The SPA is a Progressive Web App. After connecting once:
@@ -363,6 +503,7 @@ PR will add the TUI's command palette + jump-to-panel hotkeys).
 | Browser console shows "CORS preflight rejected"        | The daemon hasn't allow-listed your SPA's origin. Add it under `api.cors.allowed_origins` and restart.        |
 | 401 on every request                                   | Wrong bearer token. Re-check `api.auth.token_file` contents and re-enter on the connect screen.               |
 | Connect succeeds but no events / no audio              | The WebSocket couldn't upgrade. If you're behind a reverse proxy, confirm it forwards `Upgrade` / `Connection` headers. |
+| Blank page under a reverse-proxy path                  | The address lacks its trailing slash, so the browser asks for the console's files one level up. Open `/sdr-scanner/1/`, or add the redirect from [Behind a reverse proxy, under a path](#behind-a-reverse-proxy-under-a-path-optional). |
 | Audio plays for 2 s then stops                         | iOS / Android autoplay block. Tap the "Tap to enable audio" prompt on the Dashboard.                          |
 | Mutation buttons are invisible                         | Write mode is off or the daemon rejects mutations. Open **Settings** → tick "Allow mutations".                |
 | SPA loads but tabs are stuck on a spinner              | Daemon is reachable but the API rejected the token mid-flight. Open the connect screen and re-enter creds.    |
