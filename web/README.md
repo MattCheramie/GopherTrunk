@@ -182,6 +182,16 @@ tap in the bottom nav can't fire one.
   the daemon)
 - **Media Session API** for lock-screen metadata while a call is
   active
+- **No fixed mount path.** The console may be served under a
+  reverse-proxy prefix (`https://host/sdr-scanner/1/`), so nothing
+  in it may name a path at the host root. Build API URLs with
+  `joinURL` / `webSocketURL` (`src/api/client.ts`), same-origin
+  links to the daemon with `underMount` (`src/api/baseURL.ts`), and
+  links to the other consoles with `externalHref`
+  (`src/nav/registry.ts`). The sibling consoles do the same through
+  their `src/mount.ts` (one file, copied into each;
+  `web/consoles_sync_test.go` keeps the copies identical). Operator
+  guide: `docs/web.md`, "Behind a reverse proxy, under a path".
 
 The daemon-side HTTP surface is unchanged except for two
 additions:
