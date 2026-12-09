@@ -419,7 +419,7 @@ func TestBoundaryTrackerEndedByFollowsTheEngine(t *testing.T) {
 			t.Fatal("tracker did not find the call's record")
 		}
 		bt.end(trunking.EndReasonNormal, voiceDiagEndedByHangtime)
-		rec := d.finish(trunking.CallEnd{Reason: trunking.EndReasonNormal}, nil, time.Now())
+		rec := d.finish(trunking.CallEnd{Reason: trunking.EndReasonNormal}, nil, carrierValues{}, time.Now())
 		want := voiceDiagEndedByHangtime
 		if refuse {
 			want = voiceDiagEndedByEngine
@@ -538,7 +538,7 @@ func TestCallDiagCountsVoiceAndTimesTheTap(t *testing.T) {
 		d.noteVoice(at(ms))
 	}
 	var lost uint64 = 3
-	rec := d.finish(trunking.CallEnd{Reason: trunking.EndReasonNormal}, func() uint64 { return lost }, at(900))
+	rec := d.finish(trunking.CallEnd{Reason: trunking.EndReasonNormal}, func() uint64 { return lost }, carrierValues{}, at(900))
 
 	tap := rec.Tap
 	if tap.Chunks != 3 || tap.Samples != 14_400 || tap.Seconds != 0.3 {

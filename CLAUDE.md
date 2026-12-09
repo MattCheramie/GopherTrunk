@@ -2992,6 +2992,91 @@ confirmation before any close-as-completed.
   (`GT_P25P2_IQ` / `_RATE` / `_FREQ_HZ` / `_WACN` / `_SYSID` / `_NAC`, in
   `phase2/receiver/slice_replay_test.go`) is the instrument, pinned on the MMR fixture cut to a
   25 kHz slice with 1.5 s of noise ahead and the carrier 3.4 kHz off either way.
+- **Symbol timing is the second witness to an SDR clock error (#1438, 6 Dec), and a timing loop has to
+  SETTLE before its rate can be read.** An SDR's one reference sets its tuning and its sample rate, so a
+  clock error shows the same ppm, same sign, in the carrier and in the received symbol rate (reference
+  slow: tunes low so the carrier reads high, samples slow so symbols arrive fast); a wrong band plan, a
+  channel typed off its raster or an off-frequency transmitter moves the carrier alone.
+  `dsync.ClockRate` fits a line through (symbols emitted, samples processed + `Mu()`); the slope is the
+  received symbol period. The trap: a first-order loop follows a rate offset with a standing phase lag
+  that takes ~0.5 s to build (P25 Phase 2 Gardner at gain 0.005), and a fit over that stretch reads
+  LOW: a true 30 ppm read 20.6 from 0.2-1.2 s after lock, 29.6 from 1-4 s. That is why the 1.09 s MMR
+  fixture cannot give a reading. `ClockRateTracker` leaves out the first 1.5 s, holds back the last
+  0.75 s (whatever reports carrier loss reports it late), needs a 3 s span, and treats observations
+  more than 0.4 s apart as separate stretches; residual bias is about 2 % of the offset. Voice chains
+  keep the stretch with the smallest error estimate, control channels the latest 30 s window. Facts that cost a round each:
+  (1) the P25 Phase 1 CQPSK path CANNOT report a symbol clock (its Gardner loop feeds a fractionally
+  spaced equalizer that absorbs the drift: a stream 30 ppm off read 0), so `SymbolClock()` is ok=false
+  there; (2) a loop's time constant scales with gain x amplitude squared at the detector, so a
+  unit-amplitude fixture needs gain 0.002 to settle like the real receiver (at 0.005 the settling does
+  not show and the counterfactual passes); (3) the DMR post-clock AFC follows the data mean (about
+  120 Hz, one sigma, per reading), so the record takes a running mean (`trackSmoother`); (4) the TETRA
+  AFC estimate is ambiguous by f_sym/4, so a TETRA voice chain publishes its offset only while its
+  speech-frame count advances; (5) the RTL driver's `SetPPM` corrects the sample rate AND the tuner
+  LO, so the two residuals compare directly there, while a driver that corrects tuning only leaves a
+  configured ppm visible in the symbol timing. `judgeClockCause`: tol = max(1.5 ppm, 35 % of the
+  carrier's ppm); a carrier within 2 x tol of zero settles nothing; symbol rate within tol of the
+  carrier = the SDR, within tol of zero = the frequencies (that warning carries NO ppm remedy).
+  `Composer.NoteControlCarrier` lets a control channel raise the verdict alone (needs symbol timing
+  over 10 s, so P25 Phase 1 C4FM and Phase 2 only); the daemon's `control-carrier` watcher
+  (`cmd/gophertrunk/cc_clock.go`) polls `ccdecoder.Decoder.ControlCarrier()` and the wideband
+  `ChannelHealth` every 5 s and logs `control channel carrier` (a moved offset needs two agreeing
+  polls: one poll can catch an estimator blip). `demod.OffRate` is the shared resampling fixture. All
+  synthetic: no reading has been seen on a real SDR, and the reporter's captures are still a GitHub
+  attachment the proxy refuses (#764/#771).
+- **A line through a timing loop always gives a number: a symbol-rate reading needs its own error
+  estimate, and every known discontinuity has to end the fit (#1438, 6 Dec, found in self-review,
+  not by a test).** Two things bend the line without making the reading look wrong. (1) IQ LOST
+  UPSTREAM shortens the stream by no whole number of symbols, the loop comes back a fraction of a
+  symbol away, and the slope is off by 1.5 x step / length: one hole of 16387 samples in a 9.5 s
+  stretch read a true 0 ppm as -9.97 (362 samples: +6.59; 4103: +9.85). (2) THE C4FM MUELLER-MULLER
+  LOOP WANDERS on a weak signal: 5 s readings of a true 0 ppm were 0.34 ppm rms at 37 dB C/N (12.5 kHz),
+  0.6 at 29 dB, 1.4 at 23 dB, 3.6 (worst 6.1) at 17 dB, 8-10 at 13-15 dB; 30 s windows are 0.17 rms down
+  to 17 dB. The Phase 2 Gardner loop on linear H-DQPSK does not (0.03-0.2 rms, worst 0.5, at every
+  level). So `ClockRateTracker.Reading()` returns `ClockReading{PPM, SpanSeconds, ErrPPM}`: the
+  stretch's points cut into 8 and into 4 consecutive segments, a line through the segments' mean
+  drift, the slope's standard error from their scatter (larger of the two), times 5, floor 0.2 ppm.
+  Measured: a reading's error is 1-2.5 SE where the loop holds and a mid-stretch step biases the slope
+  by 4.2 SE; at 4 sigmas an unreported-hole case sat at 0.99 of its estimate, hence 5. REJECTED
+  first: a fixed-threshold second-difference step detector over three windows (D2 = A - 2B + C). Loop
+  jitter is red, not white, so it false-alarmed constantly at moderate noise and gave no readings.
+  Explicit `Break()` signals, because the estimate only covers what nothing reported: the voice
+  stream's IQ-loss reader (`bt.iqLost`), the P25 P1 `rx.FrameSlips()` short-LDU count, the P25 P2
+  `AirFramer.GridChanges()` (`OnGrid()` cannot show a re-anchor: it happens inside one Process call),
+  timing seeds, ccdecoder `decodeDrops` + `Options.UpstreamIQLoss`, wideband
+  `sdr.IQDropCount(serial)`. A counted hole is at most a queue (0.4 s) from the block that sees the
+  count move; the next stretch's 1.5 s settling covers it. A P1 control channel has no framer check:
+  a 0.2-0.6 symbol step stops TSBKs for over 0.4 s (which ends the stretch anyway), a 0.3-symbol-EARLY
+  one does not (`TestControlCarrierSymbolTimingSurvivesLostIQ` uses 4107 samples for that reason).
+  The clock verdict uses a reading only when `ErrPPM <= clockSymTol(carrier)`
+  (`clockReading.symUsable`), so a short or weak Phase 1 call seldom names a cause, and
+  `sdrClock.alreadyWarned` re-warns once when an unknown-cause warning gains a named cause but never
+  lets two named causes alternate. Test trap: deterministic alternating jitter on a fake clock
+  aliases against the tracker's 50 ms point spacing and reads as 0.7 ppm of slope; use seeded random
+  jitter. Weak-signal figures are white noise on synthetic signals (#764/#771).
+- **FIXED 8 Dec (#1474: the receiver resamples; see "The P25 Phase 2 receiver resamples a stream"
+  below). As found on 6 Dec while sanity-checking the symbol timing at other rates: the
+  P25 Phase 2 receiver could not follow a channel rate that is not a multiple of 6 kHz, and the Phase 2
+  voice chain hands it one on most dedicated voice SDR rates.** `phase2/receiver.New` built the
+  matched filter, the timing acquisition and `sync.NewGardner(float64(r.sps), gain)` for
+  `int(sps+0.5)`, and the Gardner loop at gain 0.005 holds only about 100 ppm of rate error. The voice
+  front end (`newVoiceFrontEnd` → `decimatingFIR`) divides the SDR rate by a WHOLE number
+  (`int(round(iqHz))/48000`), so 3 MS/s gives 48387.1 Hz (8.0645 samples per symbol), 2.048 MS/s
+  48761.9, 2.5 and 10 MS/s 48076.9, 1 MS/s 50000. Measured through the production chain on a synthetic
+  12-superframe call (channel rate, voice bursts of 71): 48000 → 71, 48077 → 16, 48387 → 0, 48762 → 0
+  (`no_voice_window`, `air_bursts=0`); on the real MMR carrier resampled, bursts framed: 48000 → 33
+  (one grid), 48010 → 30 (2 grids), 48050 → 19 (7), 48077 → 9 (9), 48387 and 48762 → 0. Only rates
+  48 kHz divides work (2.4, 1.92, 2.88, 6 MS/s). NOT affected: Phase 1 (its Mueller-Muller loop takes
+  the fractional period: a 10.1587-samples-per-symbol stream read its clock error correctly), and the
+  wideband voice taps and ccdecoder control pipeline WHERE their L/M resample to 48 kHz is exact (the
+  #1438 reporter's 6 MS/s taps are 1/125). A ratio the DDC had to approximate (#550: 7/57 on 6.25 MS/s
+  polyphase bins, 0.06 % off) is in the 48050 Hz class above, not exempt. Every Phase 2 test ran at 8 samples per symbol exactly, so nothing caught it. A
+  fractional Gardner period alone would not have fixed it: the timing acquisition is
+  built on the whole-number period too. Tell-tale in a record from a build without the fix: a symbol
+  timing reading equal to (rounded / exact period - 1), e.g. +15873 ppm at 8.127. With the fix the
+  symbol clock counts the DEMODULATED stream's samples, so `SamplesPerSymbol()` is
+  `DemodRateHz()/6000` (`TestSymbolClockOnAResampledStream`; the input period there reads thousands
+  of ppm).
 - **A static GOOS=linux binary is NOT an Android binary — the Termux builds are GOOS=android
   (#1230).** v1.2.3 shipped static `GOOS=linux` Termux tarballs (`-tags nolibasound` to drop
   purego's libdl, which a Linux build links even with cgo off) and they died before `main` with
@@ -3146,12 +3231,44 @@ confirmation before any close-as-completed.
   (`atRate` / `sampledAt` are windowed-sinc; `modulateHDQPSKAt` modulates at 500 samples per symbol,
   3 MS/s, directly), or a rate error cancels between fixture and receiver. `TestP25Phase2SliceReplay`
   takes `GT_P25P2_CHAIN_RATE` (the rate the receiver is handed, e.g. 48387.1) to replay a capture as a
-  voice SDR's chain hears it. Separate limit found, NOT
-  fixed: the Phase 2 timing loop (first order, gain 0.005) holds an UNREPORTED clock error to 40 ppm
-  and slips at 60 (clean synthetic 14 s call: 772 of 880 frames), which a non-TCXO RTL-SDR without
-  `ppm` reaches. NOT checked at off rates: the DMR, NXDN, YSF, D-STAR, dPMR and TETRA voice chains,
-  which share the whole-number front end (Phase 1 takes a fractional period). Not run on an SDR
-  (#764/#771).
+  voice SDR's chain hears it. Separate limit found: the
+  Phase 2 timing loop (first order, gain 0.005) holds a clock error to 40 ppm and slips at 60 (clean
+  synthetic 14 s call: 772 of 880 frames); measured on 9 Dec not to be what gives out first (next
+  note, which also covers the other voice chains at off rates). Not run on an SDR (#764/#771).
+- **The TETRA receiver had the same whole-number defect, and TETRA voice off the control carrier
+  decoded NOTHING (#1438, 9 Dec).** `tetrarx.New` built every stage for `int(sps+0.5)`, and its AFC
+  works on blocks decimated at that whole number, so the loop cannot simply be given the exact
+  period. Only the control-channel down-converters hand it 144 kHz: a dedicated voice SDR's front
+  end gives 150 kHz at 2.4 AND 3 MS/s (146286 Hz at 2.048; 144 kHz only at 1.152 / 1.44 / 2.88 MS/s),
+  and a wideband voice tap is 48 kHz (`wbvoice.NarrowbandRateHz`, 2.67 samples per symbol). Old
+  receiver: 0 of 80 speech frames through the voice chain at 2.4 MS/s and at 48 kHz, and on the real
+  CC capture 0 BSCH at 150 kHz / 146286 Hz / 48 kHz (9 at 250 kHz) against 36 at 144 kHz. It now
+  resamples past 200 ppm to 8 samples per symbol (`dsp.NearRatio`, shared with Phase 2; 24/25 for
+  150 kHz, 3/1 for 48 kHz) and takes the exact period under it; `DemodRateHz()`, `demod_rate_hz` in
+  the `tetra voice follow started` line. Same-carrier calls (the CC's own 144 kHz stream) were never
+  affected, and the on-air TETRA voice results in these notes are same-carrier ones. Measured NOT affected, clean
+  and at 14 dB, at 48077 / 48387 / 48762 / 50000 Hz: DMR, NXDN96, NXDN48, dPMR, YSF, D-STAR (their
+  receivers hand Mueller-Müller the exact period; D-STAR at 50 kHz and 14 dB read 0.80 against 0.94
+  at 48 kHz, not looked into). **A single decode of the 2 s marginal TETRA fixture is not a
+  measurement**: with no timing seed the Gardner loop hangs for most of it from about one start in a
+  hundred AT ANY RATE (400 start offsets: 5 under 30 BSCH at 144 kHz, 5 at 150 kHz, one near zero in
+  each), which first read as "the resampled path acquires worse". Compare medians over several start
+  offsets (`medianBSCHYield`); TETRA has no feed-forward timing acquisition, unlike DMR / YSF / Phase 2,
+  and production recovers through the decode-drought resync. A fixture that resamples a capture DOWN
+  must low-pass first (144 → 48 kHz with none folded the noise: 22-25 BSCH of 36 at one start in
+  eight). **The Phase 2 timing loop was left alone, on measurement**: on frequency the voice chain
+  holds a symbol clock 35 ppm off; what gives out is the carrier, clean to 3.4 kHz and gone by
+  4.5 kHz although the seed clamps at 6 kHz, and worse with both (3.4 kHz with 26 ppm loses frames).
+  One reference moves both, so 3.4 kHz is 4.4 ppm at 770 MHz, 7.5 at 450, 22 at 155: the carrier
+  leaves first on every band (`TestComposerP25Phase2HoldsAOneReferenceClockError` carries the grid).
+  A paper version of that argument used the 6 kHz clamp, and its test decoded 0 of 660: measure an
+  envelope, don't derive it. Open PRs by others touch the Phase 2 channel select and sync step
+  (#1466, #1473); read them before changing that path. The replay harness now reads cs16 / float32
+  from the file's contents (`capture -format cs16` writes cs16 to a `.cfile`; read as float32 it
+  reported NaN levels). And a merge of a branch cut before a release puts its CHANGELOG bullets under
+  the RELEASED heading with no conflict (#1458's landed under v1.4.9), and can bring back a "known
+  defect" paragraph main has since fixed (docs/voice-diagnostics.md did): re-read both after such a
+  merge. Not run on an SDR; no real TETRA voice capture has been through the fix (#764/#771).
 - **`control_hunts:` (#1467) is one retunable P25 control tap PER SYSTEM on one `role: wideband`
   SDR; the hunts share nothing but the IQ stream.** Each walks its own system's `control_channels`,
   locks and re-hunts alone (`Engine.hunts`, stepped on the pump goroutine; taps 0..N-1). Exclusive
