@@ -1279,6 +1279,22 @@ trunking:
         - 851_000_000
         - 852_000_000
       talkgroup_file: "../config/talkgroups-p25.csv"
+      # Optional: this system's own scan mode. "all" follows every grant
+      # on this system that is not locked out; "list" follows only the
+      # talkgroups whose Scan flag is set. Leave it out to use
+      # scanner.scan_mode (below). Use it when several systems run on one
+      # rig and only some of them have a curated scan list.
+      #   * A value here is not changed by the runtime scan-mode toggle
+      #     (TUI `m`, the web console's flip, PATCH /api/v1/scanner): that
+      #     flips scanner.scan_mode, which only systems without their own
+      #     value use. Change it here and reload the config with SIGHUP
+      #     (no restart needed; on Windows, restart the daemon).
+      #   * A talkgroup heard for the first time gets Scan off on a
+      #     "list" system and Scan on on an "all" system.
+      #   * The talkgroup catalogue is one table for all systems, keyed by
+      #     talkgroup ID: an ID two systems share has one entry (the
+      #     talkgroup_file loaded last wins) and so one Scan flag for both.
+      # scan_mode: list       # all | list
       # Optional per-system radio-ID alias catalogue — the per-RID
       # equivalent of talkgroup_file. CSV (Decimal/DEC/ID column +
       # optional Alias/Description/Tag/Group/Owner/Priority/Lockout/
@@ -1643,6 +1659,8 @@ trunking:
 #   - scan_mode controls the engine's per-grant gate. "all" follows every
 #     non-locked-out grant (the original behavior). "list" only follows
 #     grants whose talkgroup carries Scan=true; Emergency grants bypass.
+#     A system can set its own with trunking.systems[].scan_mode; this
+#     one is the mode of every system that does not.
 #   - cc_hunt is the multi-system control-channel scanner. Operator can
 #     hold/resume/force-retune any system from the TUI Scanner panel.
 #   - conventional is the fixed-frequency analog FM scan list. Requires

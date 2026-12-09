@@ -27,6 +27,24 @@ for tagged releases.
   from the air, its hunt leaves and returns, the other tap never moves.
   Reported working on the reporter's two systems with the patch as posted;
   not yet run on air from this build.
+- **A scan mode per trunking system** (#1476, patch by @mmiller7).
+  `scanner.scan_mode` was one switch for the whole daemon, so a rig with a
+  curated system and an uncurated one had to pick `list` (and lose the
+  second) or `all` (and lose the list). `trunking.systems[].scan_mode` takes
+  `all` or `list` for that system alone; a system without it uses
+  `scanner.scan_mode` as before, and a config without the key behaves exactly
+  as it did. A talkgroup heard for the first time gets `Scan` off on a `list`
+  system and on on an `all` system. The runtime toggle (TUI `m`, the web
+  console's flip, `PATCH /api/v1/scanner`, `scanner_scan_mode`) changes
+  `scanner.scan_mode` only: a system with its own mode keeps it.
+  `GET /api/v1/scanner` lists those systems in a new `system_scan_modes`
+  field, and the TUI and web Scanner pages name them. A config reload
+  (`SIGHUP`) applies a changed per-system mode without a restart while the
+  list of systems is the same. The Config Builder (web and TUI) has a
+  **Scan mode** control on each system. The talkgroup catalogue is still one
+  table for all systems: a talkgroup ID two systems share has one `Scan`
+  flag. The reporter ran their patch on two systems on air; this build has
+  not been run on a radio.
 
 ### Fixed
 - **P25 Phase 2 voice recorded little or nothing on a dedicated voice SDR at

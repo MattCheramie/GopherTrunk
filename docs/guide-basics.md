@@ -85,6 +85,10 @@ GopherTrunk will hunt across them. The **scan mode** decides how much it follows
 - **List** — follow only the talkgroups you've put on your scan list, so a busy
   system doesn't drown out the channels you came for.
 
+One system can also have its own scan mode (the **Scan mode** box on the system
+in the Config Builder), for example List on the system you have curated and All
+on one you are still exploring. A system without its own uses the one above.
+
 ## Share your feed
 
 Want others to hear what you hear? From the **Settings** panel you can stream

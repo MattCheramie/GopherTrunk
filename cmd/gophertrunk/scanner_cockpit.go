@@ -76,6 +76,7 @@ func (c scannerCockpit) Status() api.ScannerStatus {
 	}
 	if c.engine != nil {
 		st.ScanMode = c.engine.ScanMode().String()
+		st.SystemScanModes = scanModeStrings(c.engine.SystemScanModes())
 		if h, ok := c.engine.Held(); ok {
 			st.Hold = &h
 		}

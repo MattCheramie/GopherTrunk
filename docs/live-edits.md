@@ -42,7 +42,8 @@ expose hot-reload surfaces.
 | `retention.files_days`         | restart     | Sweeper constructed at startup.                               |
 | `retention.interval`           | restart     | Ticker constructed at startup.                                |
 | `sdr.sample_rate`              | restart     | SDR pool opened once.                                         |
-| `scanner.scan_mode`            | yes         | Engine atomically swaps the mode.                             |
+| `scanner.scan_mode`            | yes         | Engine atomically swaps the global mode. A system with its own `trunking.systems[].scan_mode` keeps it. |
+| `trunking.systems[].scan_mode` | on reload   | Not a `PATCH /api/v1/settings` field. Edit the file and reload (see SIGHUP below): the engine swaps the per-system modes and reports `trunking.systems.scan_mode` as applied. Only while the same systems are configured; a changed system list needs a restart. |
 | `scanner.manual_tune_enabled`  | restart     | Conventional scanner decision baked at startup.               |
 | `scanner.cc_hunt.*`            | restart     | Supervisor constructed once.                                  |
 | `storage.path`                 | restart     | SQLite handle opened once.                                    |

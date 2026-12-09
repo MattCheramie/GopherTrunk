@@ -2,6 +2,7 @@ package panels
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -217,7 +218,7 @@ func (p *ScannerPanel) Update(msg tea.Msg, s *state.SharedState) (Panel, tea.Cmd
 			next = "all"
 		}
 		req := state.WriteRequest{
-			Label:       fmt.Sprintf("set scan_mode=%s", next),
+			Label:       ScanModeToggleLabel(next, s.Scanner.SystemScanModes),
 			Kind:        state.WriteKindScannerMode,
 			ScannerMode: &state.ScannerModeReq{Mode: next},
 		}
@@ -591,7 +592,46 @@ func (p *ScannerPanel) renderTGSummary(width int, s *state.SharedState) string {
 	}
 	summary := fmt.Sprintf("  mode=%s   enabled=%d / total=%d   (press 'm' to cycle)",
 		mode, s.Scanner.TalkgroupScanCount, s.Scanner.TalkgroupTotalCount)
-	return "\n" + header + "\n" + dashDim.Render(summary)
+	out := "\n" + header + "\n" + dashDim.Render(summary)
+	// Systems with their own scan_mode in the config (issue #1476): 'm'
+	// flips the mode above and leaves these alone, so name them here.
+	if own := systemScanModeList(s.Scanner.SystemScanModes); len(own) > 0 {
+		line := "  own mode (config, not changed by 'm'): " + strings.Join(own, ", ")
+		if width > 0 {
+			line = truncate(line, width)
+		}
+		out += "\n" + dashDim.Render(line)
+	}
+	return out
+}
+
+// systemScanModeList renders the systems that set their own scan mode as
+// "name=mode", in name order.
+func systemScanModeList(modes map[string]string) []string {
+	names := make([]string, 0, len(modes))
+	for name := range modes {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make([]string, 0, len(names))
+	for _, name := range names {
+		out = append(out, name+"="+modes[name])
+	}
+	return out
+}
+
+// ScanModeToggleLabel is the confirmation label for a flip of the global
+// scan mode. It says how many systems keep their own mode, so the operator
+// is not left wondering why a system did not follow the flip.
+func ScanModeToggleLabel(next string, systemModes map[string]string) string {
+	label := fmt.Sprintf("set scan_mode=%s", next)
+	switch n := len(systemModes); {
+	case n == 1:
+		label += " (1 system keeps its own mode)"
+	case n > 1:
+		label += fmt.Sprintf(" (%d systems keep their own mode)", n)
+	}
+	return label
 }
 
 func padState(s string) string {

@@ -1676,6 +1676,14 @@ type SystemConfig struct {
 	Protocol        string   `yaml:"protocol"`
 	ControlChannels []uint32 `yaml:"control_channels"`
 	TalkgroupFile   string   `yaml:"talkgroup_file"`
+	// ScanMode is this system's own scan mode (issue #1476): "all"
+	// follows every grant on the system that is not locked out, "list"
+	// follows only talkgroups whose Scan flag is set. Empty (the default)
+	// uses scanner.scan_mode. A value set here is not changed by a
+	// runtime flip of the global mode (TUI / web / PATCH /api/v1/scanner
+	// / scanner_scan_mode); it changes with the config file, and a
+	// reload applies it without a restart.
+	ScanMode string `yaml:"scan_mode"`
 	// RIDAliasFile is the optional path to a per-system CSV or JSON
 	// catalogue of radio-ID (subscriber unit) aliases — the per-RID
 	// equivalent of TalkgroupFile. CSV format: a Decimal/DEC/ID column
