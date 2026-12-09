@@ -123,7 +123,10 @@ for tagged releases.
   the replay harness chose the format by the name, so it read such a file
   as 32-bit float and reported NaN levels and a wrong verdict. It now
   reads the format from the file's contents and prints which it read;
-  `GT_P25P2_FORMAT=cs16|f32` overrides it.
+  `GT_P25P2_FORMAT=cs16|f32` overrides it. The replay also prints the
+  capture's symbol timing in ppm beside its carrier offset, the two
+  readings that tell an SDR clock error from a wrong frequency, so a
+  capture can show both offline.
 - **A P25 control channel on the CQPSK demodulator logged a 0 Hz carrier
   offset** (#1438). The `control channel locked` line read the C4FM AFC,
   which does nothing in `p25_demod_mode: cqpsk`; it now adds the CQPSK

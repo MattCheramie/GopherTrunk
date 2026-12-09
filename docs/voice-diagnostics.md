@@ -495,13 +495,20 @@ hears it; the counts should match the 48000 run's.
 
 For each file it prints the level and the share of samples at the ADC rail,
 the carrier the receiver measured (in Hz, and in ppm when
-`GT_P25P2_FREQ_HZ` is given) and when in the file it found it, the S-ISCH
+`GT_P25P2_FREQ_HZ` is given) and when in the file it found it, the symbol
+timing in ppm with its error estimate (`no reading` when the file holds no
+3 s stretch of unbroken framed signal after 1.5 s of settling), the S-ISCH
 sync words, the bursts framed (voice and signalling), and the MAC PDUs that
 passed their CRC. A `VERDICT` line then says which case it is: voice bursts
 were framed; the carrier was found but it held no voice (an idle channel);
 no carrier was found in the first 3 s; or a carrier was measured and no
 sync word followed. The recording should start before the key-up, as a
 voice chain does, and not more than 3 s before it.
+
+The carrier's ppm and the symbol timing's ppm are the two readings of
+[the `sdr` part](#sdr-the-sdr-and-how-far-off-frequency-the-carrier-was), taken offline: when
+they agree the SDR's clock is off by that much, and when the carrier is off
+and the symbol timing is near zero the frequency is wrong.
 
 ## Not built
 

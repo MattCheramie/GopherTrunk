@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/MattCheramie/GopherTrunk/internal/dsp"
+	"github.com/MattCheramie/GopherTrunk/internal/dsp/demod"
+	dsync "github.com/MattCheramie/GopherTrunk/internal/dsp/sync"
 	"github.com/MattCheramie/GopherTrunk/internal/radio/framing"
 	"github.com/MattCheramie/GopherTrunk/internal/radio/p25/phase2"
 )
@@ -39,6 +41,12 @@ type sliceReport struct {
 	// Bursts framed, by kind, and (with the site's identity) the
 	// signalling bursts whose MAC PDU passed its CRC.
 	bursts, voice, signalling, macOK int
+
+	// sym is the received symbol rate against the nominal one, read off
+	// the timing loop as the voice chain reads it (haveSym: the slice held
+	// a long enough unbroken stretch of framed signal).
+	sym     dsync.ClockReading
+	haveSym bool
 }
 
 // replaySlice runs iq (rateHz complex samples a second, the channel at its
@@ -112,9 +120,26 @@ func replaySlice(iq []complex64, rateHz, chainHz float64, masks *phase2.AirMasks
 		},
 	})
 	rx.ArmTimingAcquisition()
+	// The symbol timing, as the voice chain measures it: off the timing
+	// loop, while the framer is on its grid, each stretch ended by a timing
+	// re-seed or by a grid the framer had to lay down again.
+	tr := dsync.NewClockRateTracker(rx.DemodRateHz(), rx.SamplesPerSymbol(), 0)
+	seeds, grids := rx.TimingSeeds(), fr.GridChanges()
 	for i := 0; i < len(in); i += 655 {
 		rx.Process(in[i:min(i+655, len(in))])
+		if s := rx.TimingSeeds(); s != seeds {
+			seeds = s
+			tr.Break()
+		}
+		if g := fr.GridChanges(); g != grids {
+			grids = g
+			tr.Break()
+		}
+		if syms, pos, ok := rx.SymbolClock(); ok {
+			tr.Observe(syms, pos, fr.OnGrid())
+		}
 	}
+	rep.sym, rep.haveSym = tr.Reading()
 	rep.seedHz, rep.seedMeasured, rep.seedDecided = rx.CarrierSeed()
 	rep.seedAtSeconds = float64(rx.CarrierSeedAtSample()) / chainHz
 	rep.carrierHz = rx.CarrierOffsetHz()
@@ -189,15 +214,24 @@ func (r sliceReport) line(freqHz float64) string {
 	if r.chainHz != r.demodHz {
 		chain = fmt.Sprintf("; receiver handed %.1f Hz, demodulated at %.1f Hz", r.chainHz, r.demodHz)
 	}
-	return fmt.Sprintf("%.1f s at %.1f dBFS (%.2f %% at the rail); carrier seed %s; carrier offset %s; "+
+	sym := "no reading"
+	if r.haveSym {
+		sym = fmt.Sprintf("%+.2f ± %.2f ppm over %.1f s", r.sym.PPM, r.sym.ErrPPM, r.sym.SpanSeconds)
+	}
+	return fmt.Sprintf("%.1f s at %.1f dBFS (%.2f %% at the rail); carrier seed %s; carrier offset %s; symbol timing %s; "+
 		"%d S-ISCH (first at %s); %d bursts: %d voice, %d signalling, %d CRC-valid MAC PDUs%s",
-		r.seconds, r.rmsDBFS, r.railPct, seed, carrier, r.sisch, first, r.bursts, r.voice, r.signalling, r.macOK, chain)
+		r.seconds, r.rmsDBFS, r.railPct, seed, carrier, sym, r.sisch, first, r.bursts, r.voice, r.signalling, r.macOK, chain)
 }
 
 // TestP25Phase2SliceReplay replays a narrowband IQ slice of a P25 Phase 2
 // voice channel through the voice chain's receiver and prints what it
 // found: whether the coarse carrier seed found the carrier and when, the
-// carrier offset in Hz and ppm, the sync words, and the bursts by kind.
+// carrier offset in Hz and ppm, the symbol timing in ppm with its error
+// estimate (read as the voice chain reads it; it needs 3 s of unbroken
+// framed signal after 1.5 s of settling), the sync words, and the bursts by
+// kind. A carrier and a symbol timing that agree in ppm are an SDR whose
+// clock is off; a carrier that is off with the symbol timing near zero is a
+// wrong frequency.
 // It is the offline check for an "is my SDR's clock error the problem"
 // report (issue #1438): a slice that starts before the key-up, from a
 // tuner a few ppm off, must still give sync words and voice bursts.
@@ -432,5 +466,64 @@ func TestSliceIQFormatIsReadFromTheContents(t *testing.T) {
 	// of it are the same samples.
 	if f, _ := sliceIQFormat(make([]byte, 4096), "silence.cs16"); f != "f32" && f != "cs16" {
 		t.Errorf("all-zero file: format %q", f)
+	}
+}
+
+// TestSliceReplayReportsTheSymbolTiming: the replay harness reads a slice's
+// symbol timing as a voice chain would, so a capture from an SDR whose clock
+// is off shows both witnesses offline: the carrier in ppm and the symbol rate
+// in ppm, which agree for a clock error and not for a wrong frequency (issue
+// #1438). The slice is 7.2 s of framed Phase 2 air, 300 ms of noise ahead of
+// it, from a reference 4.4 ppm slow at 770 MHz (carrier +3388 Hz, symbols
+// 4.4 ppm fast), and the same air on a good clock with the carrier alone
+// 3388 Hz off.
+func TestSliceReplayReportsTheSymbolTiming(t *testing.T) {
+	const (
+		channelHz = 770_000_000.0
+		clockPPM  = 4.4
+	)
+	masks := phase2.NewAirMasks(framing.PN44SeedFromIdentity(0xBEE00, 0x164, 0x164))
+	var dibits []uint8
+	for i := 0; i < 600; i++ {
+		dibits = append(dibits, uint8(i%4))
+	}
+	for s := 0; s < 20; s++ {
+		for slot := 0; slot < phase2.AirSlotsPerSuperframe; slot++ {
+			pkt, err := phase2.EncodeAirPacket(slot, phase2.DUIDSACCHScrambled, nil, masks, uint8(s&3))
+			if err != nil {
+				t.Fatal(err)
+			}
+			dibits = append(dibits, pkt...)
+		}
+	}
+	clean := demod.ModulateHDQPSKSpec(dibits, 8, 8, 0.20)
+	offHz := clockPPM * 1e-6 * channelHz
+	for _, tc := range []struct {
+		name    string
+		iq      []complex64
+		wantPPM float64
+	}{
+		{"the SDR's clock is off", demod.OffRate(clean, clockPPM), clockPPM},
+		{"the frequency is wrong", clean, 0},
+	} {
+		rep := replaySlice(keyUp(tc.iq, 48_000, 300, offHz, 25), 48_000, 48_000, masks)
+		t.Logf("%s: %s", tc.name, rep.line(channelHz))
+		if rep.sisch < 100 {
+			t.Fatalf("%s: %d S-ISCH; the slice did not frame", tc.name, rep.sisch)
+		}
+		if math.Abs(rep.carrierHz-offHz) > 100 {
+			t.Errorf("%s: carrier offset %+.0f Hz, want %+.0f", tc.name, rep.carrierHz, offHz)
+		}
+		if !rep.haveSym {
+			t.Errorf("%s: no symbol timing reading from 7.2 s of framed signal", tc.name)
+			continue
+		}
+		if math.Abs(rep.sym.PPM-tc.wantPPM) > 1 || rep.sym.ErrPPM > 1.5 {
+			t.Errorf("%s: symbol timing %+.2f ± %.2f ppm, want %+.1f within 1 and an error estimate under 1.5",
+				tc.name, rep.sym.PPM, rep.sym.ErrPPM, tc.wantPPM)
+		}
+		if !strings.Contains(rep.line(channelHz), "symbol timing "+fmt.Sprintf("%+.2f", rep.sym.PPM)) {
+			t.Errorf("%s: the report line does not carry the reading: %s", tc.name, rep.line(channelHz))
+		}
 	}
 }
