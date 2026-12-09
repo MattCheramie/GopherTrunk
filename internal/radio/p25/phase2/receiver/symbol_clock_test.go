@@ -178,3 +178,58 @@ func TestSymbolClockRestartsOnReset(t *testing.T) {
 		t.Error("ClockNaive reports a symbol clock")
 	}
 }
+
+// TestSymbolClockOnAResampledStream: a voice SDR at 3 MS/s hands the receiver
+// 48387.1 Hz, which it resamples to 48 kHz before the timing loop (issue
+// #1438). SymbolClock() counts that resampled stream's samples, so the
+// period it is measured against, and the rate the tracker is built on, must
+// be the resampled stream's: 8 samples per symbol at DemodRateHz(), not
+// 8.065 at the rate handed in. Read against the input's period the same
+// stretch is 8000 ppm out. An SDR clock error passes through the resampling
+// unchanged (the ratio is exact), so it reads back as it does at 48 kHz.
+func TestSymbolClockOnAResampledStream(t *testing.T) {
+	const chainHz = 3_000_000.0 / 62
+	rng := rand.New(rand.NewSource(1474))
+	dibits := make([]uint8, 6000*8)
+	for i := range dibits {
+		dibits[i] = uint8(rng.Intn(4))
+	}
+	clean := demod.ModulateHDQPSKSpec(dibits, 8, 8, 0.20)
+	for _, want := range []float64{-4.4, 0, 30} {
+		iq := clean
+		if want != 0 {
+			iq = demod.OffRate(clean, want)
+		}
+		iq = atRate(iq, chainHz)
+		nr := rand.New(rand.NewSource(7))
+		for i, s := range iq {
+			iq[i] = s + complex(float32(nr.NormFloat64()*0.05), float32(nr.NormFloat64()*0.05))
+		}
+		rx := New(Options{SampleRateHz: chainHz, ClockMode: ClockGardner, GardnerGain: 0.005, DibitSink: func([]uint8, int) {}})
+		if d := rx.DemodRateHz(); d != 48_000 {
+			t.Fatalf("DemodRateHz = %v for a %.1f Hz stream, want 48000", d, chainHz)
+		}
+		if sps := rx.SamplesPerSymbol(); sps != 8 {
+			t.Fatalf("SamplesPerSymbol = %v for a %.1f Hz stream, want 8 (the demodulated stream's period)", sps, chainHz)
+		}
+		rx.ArmTimingAcquisition()
+		tr := dsync.NewClockRateTracker(rx.DemodRateHz(), rx.SamplesPerSymbol(), 0)
+		seeds := rx.TimingSeeds()
+		for i := 0; i < len(iq); i += 655 {
+			rx.Process(iq[i:min(i+655, len(iq))])
+			if s := rx.TimingSeeds(); s != seeds {
+				seeds = s
+				tr.Break()
+			}
+			n, pos, _ := rx.SymbolClock()
+			tr.Observe(n, pos, true)
+		}
+		r, ok := tr.Reading()
+		if !ok {
+			t.Fatalf("%+.1f ppm at %.1f Hz: no reading from 8 s", want, chainHz)
+		}
+		if tol := 0.5 + 0.02*math.Abs(want); math.Abs(r.PPM-want) > tol {
+			t.Errorf("%+.1f ppm at %.1f Hz: read %+.2f over %.1f s, want within %.2f", want, chainHz, r.PPM, r.SpanSeconds, tol)
+		}
+	}
+}
