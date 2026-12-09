@@ -737,7 +737,7 @@ func (d *device) StreamIQ(ctx context.Context) (<-chan []complex64, error) {
 //
 // Why not just drop the connection, as this driver did at first: iiod sends
 // a READBUF's samples with the device's client-list lock held, and waits for
-// the socket to take them with no timeout (libiio v0.26 iiod/ops.c: rw_thd →
+// the socket to take them with no timeout (libiio v0.25 iiod/ops.c: rw_thd →
 // send_data → write_all). A connection dropped in the middle of a transfer
 // is reset, a reset is sent once and never repeated, and a board that does
 // not hear it goes on waiting for the dead client, holding the lock every

@@ -1751,8 +1751,8 @@ confirmation before any close-as-completed.
   `-rtltcp`; `TestPowerSweepOverIIO` against a fake board serving the real listing). Still
   on-air-gated: the daemon path (tune, stream, lock a CC) on the PlutoSky.
 - **An iiod `OPEN` that times out on a board that answers ping is a HELD LOCK on the board, and
-  the driver used to set that up itself (#1230, 9 Dec).** Read from libiio v0.26 `iiod/ops.c` (the
-  reporter's board runs 0.26; cloneable here): `rw_thd` sends a READBUF's samples to each client
+  the driver used to set that up itself (#1230, 9 Dec).** Read from libiio v0.25 `iiod/ops.c` (the
+  reporter's board runs iiod 0.25, git b6028fd; the file is byte-identical in v0.26; cloneable here): `rw_thd` sends a READBUF's samples to each client
   with the device's `thdlist_lock` held, and `writefd_io` polls for POLLOUT with NO timeout;
   `open_dev_helper` takes that lock for an already-open device, with the global `devlist_lock`
   held. So one client that stops taking its samples (a paused program, or a connection that died

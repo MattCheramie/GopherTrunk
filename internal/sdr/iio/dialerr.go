@@ -79,7 +79,7 @@ func explainDialError(addr string, err error) error {
 // The two cases worth words are the ones whose cause is another client of
 // the same board, which nothing in the bare error says (#1230: an OPEN that
 // timed out read "i/o timeout" while the board answered ping, and the
-// operator rebooted). Both are read from libiio v0.26 iiod/ops.c:
+// operator rebooted). Both are read from libiio v0.25 iiod/ops.c:
 //
 //   - No answer. open_dev_helper takes the lock rw_thd holds while it sends
 //     samples to a client, and that send waits for the client's socket with
