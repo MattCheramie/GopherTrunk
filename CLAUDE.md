@@ -1773,6 +1773,33 @@ confirmation before any close-as-completed.
   `capture` — the #1230 reporter's "no SDRs found" — they take `-iio <addr>` now (same shape as
   `-rtltcp`; `TestPowerSweepOverIIO` against a fake board serving the real listing). Still
   on-air-gated: the daemon path (tune, stream, lock a CC) on the PlutoSky.
+- **An iiod `OPEN` that times out on a board that answers ping is a HELD LOCK on the board, and
+  the driver used to set that up itself (#1230, 9 Dec).** Read from libiio v0.25 `iiod/ops.c` (the
+  reporter's board runs iiod 0.25, git b6028fd; the file is byte-identical in v0.26; cloneable here): `rw_thd` sends a READBUF's samples to each client
+  with the device's `thdlist_lock` held, and `writefd_io` polls for POLLOUT with NO timeout;
+  `open_dev_helper` takes that lock for an already-open device, with the global `devlist_lock`
+  held. So one client that stops taking its samples (a paused program, or a connection that died
+  without the board hearing it) stops every `OPEN` until the board gets a reset or its TCP gives up
+  (up to ~15 min). A second client that reads normally does NOT block: the lock is free between
+  buffers and it joins (EBUSY only against a cyclic buffer). The driver ended EVERY stream by
+  closing the socket under the READBUF in flight and never sent `CLOSE`: one reset packet, sent
+  once. Now a stop sets a deadline instead, emit discards to the end of
+  the transfer, `endStream` sends `CLOSE` and reads its reply, then closes; `device.Close` waits
+  for the stream goroutines (`power` / `capture` already call it through `closeSDRBounded`). The
+  consumer's channel still closes at once, under a mutex shared with the non-blocking send. The
+  deadline FOLLOWS THE DATA: `client.onData` moves it `streamStopGrace` (300 ms) ahead on every read
+  that returned bytes, never past `streamStopMax` (2 s) after the stop. The first version was a
+  fixed 300 ms, and PR #1485's CI failed on it: the test's fake sent a 256 KiB buffer 7 bytes at a
+  time (`writeChunk`, 37 000 writes), which a loaded `-race` runner did not finish in 300 ms. The
+  same holds for a real buffer over a slow link, so the fix went into the driver and not only the
+  test; tests of what a stop SENDS set `device.stopGrace` / `stopMax` long (`patientStop`) so they
+  do not measure the machine. A READBUF that does not finish cannot be followed by a `CLOSE` (its
+  reply is still owed on that connection), so that case drops the connection as before. `explainOpenError` words
+  the timeout and EBUSY (errno 16 as the BOARD's Linux numbers it: `syscall.EBUSY` differs on
+  Windows). The reporter's event (failure after forcing the link to 1000 Mb/s, cleared by a
+  reboot) fits this but was NOT reproduced: no iiod runs here, and a stop with the link down
+  still cannot reach the board. Their same comment is the first on-board run of the `-gain auto`
+  hold and `-dc-check` (v1.4.9, 4.8 MS/s over gigabit): five hops clean, 89.8 MHz found on the air.
 - **SoapyRemote CS16 is NOT always 16-bit full scale (#1329).** `GET_NATIVE_STREAM_FORMAT`
   replies with the format AND a double full scale, and the reference client divides by it whenever
   the wire format is the native one (`client/Streaming.cpp` setupStream, `ClientStreamData.cpp`). A

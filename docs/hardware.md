@@ -1327,7 +1327,28 @@ What the driver does, all pinned to libiio v0.25 and SoapyPlutoSDR's source:
 - **No ppm trim.** A `ppm` hint is logged and ignored; the decoder's measured
   carrier offset is the correction to read.
 - Samples stream on a second TCP connection, so a retune never waits behind
-  sample data. Cancelling the stream closes that socket at once.
+  sample data.
+- **Stopping a stream hands the buffer back.** The consumer's stream ends at
+  once. Behind it the driver reads the transfer in flight to its end, sends
+  the board `CLOSE` and waits for the answer, then closes the connection.
+  It waits for as long as the board is still sending, so a slow link is not
+  cut off in the middle of a buffer; a board that sends nothing for 300 ms,
+  or is still sending after 2 s, is dropped.
+  Closing the device waits for this, so `power`, `capture` and the daemon
+  leave the board with no client. Before, the connection was dropped in the
+  middle of a transfer, and a board that missed that one reset went on
+  sending to the dead connection.
+- **`open RX buffer: … i/o timeout` with a board that answers ping** means
+  the board's iiod is still sending samples to another client that has
+  stopped taking them, and it cannot answer a new `OPEN` until that client
+  is gone. The other client is a paused or hung program with the receiver
+  open, or an earlier session whose connection was cut without the board
+  hearing of it (a cable or link-speed change, a host that was suspended or
+  lost power). The board drops a dead client by itself, after anything from
+  a few seconds to about 15 minutes, so try again; to clear it at once,
+  close the other program or power-cycle the board. A second program that
+  is reading normally does not cause this. `EBUSY` means another program
+  holds the receiver in a mode that shuts others out.
 - **The link to the board limits the rate.** iiod sends 32 bits per sample,
   so 2.4 MS/s needs about 77 Mbit/s and 4.8 MS/s about 154 Mbit/s. Samples
   the link cannot carry are lost on the board between buffers, so the IQ has

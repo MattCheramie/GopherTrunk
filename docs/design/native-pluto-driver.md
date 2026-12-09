@@ -125,7 +125,13 @@ reference (`pothosware/SoapyPlutoSDR`, `PlutoSDR_Settings.cpp` /
   driver now follows; the #1242 and #1321 depth-8 lesson) and drops the newest
   chunk on overrun through `sdr.NotifyIQDrop`. `StreamIQ` must end promptly on
   ctx cancel, not park in a read behind a long deadline (the shutdown-stall
-  lesson in CLAUDE.md).
+  lesson in CLAUDE.md). The consumer's channel closes at once; behind it the
+  goroutine reads the `READBUF` in flight to its end, sends `CLOSE`, waits for
+  the answer and closes the connection. The stop's deadline moves 300 ms
+  ahead each time data arrives and never past 2 s after the stop, so a slow
+  link is waited for and a silent board is not (#1230: a connection
+  dropped in the middle of a transfer leaves iiod sending to it with the lock
+  every `OPEN` needs held, until the board hears a reset or its TCP gives up).
 - **Gain:** `SetGain(-1)` selects `slow_attack`; otherwise `manual` plus
   `hardwaregain` in whole dB (tenths rounded).
 - **`SetPPM`:** the AD9361 has no ppm trim through these attributes, so return
