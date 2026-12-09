@@ -498,8 +498,9 @@ func (f *AirFramer) unlock() {
 	f.locked, f.slot, f.misses = false, -1, 0
 }
 
-// reanchor looks through the buffered dibits for an S-ISCH that the current
-// grid and rotation would not cut, and moves the grid there. The search
+// reanchor looks through the buffered dibits for an S-ISCH off the current
+// grid and moves the grid there (one on the grid under another rotation is
+// cut's to read: see turned). The search
 // starts inside the packet that just missed its ISCH, not after it: a hole
 // shortens the stream, so the new grid's first S-ISCH can sit inside that
 // packet (on the real MMR hole it did, 155 dibits in). Starting one dibit
@@ -511,8 +512,8 @@ func (f *AirFramer) reanchor() {
 		onGrid := ((i-next)%AirPacketDibits+AirPacketDibits)%AirPacketDibits == 0
 		w := ischWordAt(f.buf[i:])
 		for r := 0; r < 4; r++ {
-			if onGrid && uint8(r) == f.rot {
-				continue // the current grid's own S-ISCH: cut will see it
+			if onGrid {
+				continue // on the current grid: cut will see it, turned or not
 			}
 			limit := sischMaxErrs
 			if r != 0 {
@@ -588,6 +589,18 @@ func (f *AirFramer) cut(raw []uint8) (AirBurst, bool) {
 		f.lastGood, f.misses = start, 0
 	} else if bits.OnesCount64(w^SISCHSync) <= sischMaxErrs {
 		f.lastGood, f.misses = start, 0
+	} else if r, named, ok := f.turned(raw); ok {
+		// The ISCH reads under another rotation on this grid: the stream
+		// turned (a carrier step) and the grid did not move.
+		f.rot = r
+		derot = (4 - r) & 3
+		for i, d := range raw {
+			pkt[i] = (d + derot) & 3
+		}
+		if named >= 0 {
+			slot = named
+		}
+		f.lastGood, f.misses = start, 0
 	} else {
 		f.misses++
 	}
@@ -602,6 +615,37 @@ func (f *AirFramer) cut(raw []uint8) (AirBurst, bool) {
 		DUID:           packetDUID(pkt),
 		Packet:         pkt,
 	}, true
+}
+
+// turned looks for the packet's ISCH under the three rotations the framer
+// is not on, and reports the rotation and, for an I-ISCH, the timeslot it
+// names (-1 for an S-ISCH). A carrier step turns the differentially decoded
+// stream by whole quarter turns and leaves the timeslot grid where it was:
+// the receiver's coarse seed does that when it lands after the framer has
+// locked (issue #1438). Reading the ISCH under the new rotation keeps the
+// grid and the timeslot count; without it the framer cut garbage until the
+// next S-ISCH and then waited for an I-ISCH to name a timeslot again. Both
+// kinds are held to sischMaxErrsRotated bit errors: an I-ISCH under the wrong
+// rotation is at least 8 bits from every I-ISCH codeword and 8 from the
+// S-ISCH, so this cannot take one for another.
+func (f *AirFramer) turned(raw []uint8) (rot uint8, slot int, ok bool) {
+	for r := uint8(0); r < 4; r++ {
+		if r == f.rot {
+			continue
+		}
+		derot := (4 - r) & 3
+		var w uint64
+		for _, d := range raw[:AirISCHDibits] {
+			w = w<<2 | uint64((d+derot)&3)
+		}
+		if bits.OnesCount64(w^SISCHSync) <= sischMaxErrsRotated {
+			return r, -1, true
+		}
+		if ii, errs, ok := DecodeIISCH(w); ok && errs <= sischMaxErrsRotated {
+			return r, ii.Slot(), true
+		}
+	}
+	return 0, -1, false
 }
 
 // trim drops buffered dibits no longer needed. While locked it keeps the
