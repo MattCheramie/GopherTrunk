@@ -414,19 +414,23 @@ Some patterns:
 - **P25 Phase 2, `air_bursts` 0 with IQ present.** The TDMA framer never
   locked. Check `grant.freq_hz` and the signal level, and then the voice
   SDR's sample rate (next item).
-- **P25 Phase 2 on a dedicated voice SDR whose sample rate is not a
-  multiple of 48 kHz.** A known defect, found while testing the symbol
-  timing and not fixed yet: the Phase 2 receiver's timing loop is built for
-  a whole number of samples per symbol, and the voice chain divides the
-  SDR's rate by a whole number to get near 48 kHz. Through the voice chain
-  on a synthetic call, a 48 000 Hz channel rate (an SDR at 2.4 or 6 MS/s)
-  decoded 71 of 71 voice bursts, 48 077 Hz (2.5 or 10 MS/s) 16, and
-  48 387 Hz (3 MS/s) and 48 762 Hz (2.048 MS/s) none, ending in the
-  no-voice window with `air_bursts` 0. Until it is fixed, give a voice SDR
-  that follows Phase 2 calls a rate that 48 kHz divides (2.4 MS/s on an
-  RTL-SDR, 6 MS/s on an Airspy Mini). Phase 1 is not affected. Wideband
-  voice taps and the control channel are resampled to 48 kHz, exactly at
-  the usual SDR rates, and are not affected there.
+- **P25 Phase 2 or TETRA on a build up to v1.4.9, with a channel rate
+  that is not a whole number of samples per symbol.** Both receivers were
+  built for a whole number, and only some sources hand them one. The voice
+  chain of a dedicated voice SDR divides the SDR's rate by a whole number:
+  a Phase 2 call got exactly 48 kHz only at rates 48 kHz divides (2.4, 6
+  MS/s) and recorded little or nothing at 2.048, 2.5, 3 and 10 MS/s, and a
+  TETRA call got 144 kHz only at rates 144 kHz divides (1.152, 1.44,
+  2.88 MS/s; 2.4 and 3 MS/s both give 150 kHz) and never from a wideband
+  voice tap (48 kHz), and otherwise recorded nothing. Both are fixed after
+  v1.4.9: the
+  receiver resamples such a stream itself. In a record or a log the fixed
+  build shows the two rates side by side: `channel_rate_hz` /
+  `demod_rate_hz` in the Phase 2 census, `rate_hz` / `demod_rate_hz` in
+  the `composer: tetra voice follow started` line. Phase 1 was never
+  affected, and neither were control channels and same-carrier TETRA
+  calls at the usual SDR rates: their own down-converter resamples to the
+  exact rate.
 - **`descramble_seed_known` false.** The chain had no descramble seed, so
   it could not decode the voice or the scrambled MAC.
 - **`ended_by` `no_voice_window` with voice-like decode counters.** Voice
@@ -471,8 +475,12 @@ GT_P25P2_WACN=BEE00 GT_P25P2_SYSID=164 GT_P25P2_NAC=164 \
   go test ./internal/radio/p25/phase2/receiver -run TestP25Phase2SliceReplay -v
 ```
 
-`GT_P25P2_IQ` takes one file or a comma list; `.cs16` is 16-bit interleaved
-I/Q and `.cfile` / `.cf32` / `.f32` are 32-bit float. `GT_P25P2_RATE` is the
+`GT_P25P2_IQ` takes one file or a comma list of headerless IQ files, 16-bit
+interleaved I/Q (cs16) or 32-bit float. The format is read from the file's
+contents, not its name, because `gophertrunk capture -format cs16` with the
+default output name writes cs16 to a `.cfile`; the first line printed for
+each file says which format was read and why, and `GT_P25P2_FORMAT=cs16` or
+`f32` overrides it. `GT_P25P2_RATE` is the
 file's sample rate (default 25000), and the file should be centred on the
 channel. The three identity values are hexadecimal, as the `p25 site
 configuration` log line prints them; without them the scrambled MAC bursts cannot be
@@ -527,7 +535,12 @@ voice chain does, and not more than 3 s before it.
 - In testing a P25 Phase 2 voice chain decoded with the carrier 3.4 kHz off
   and not at 4 kHz. An SDR that far off decodes no voice and its voice
   chains measure nothing; the control channel's reading is what catches it,
-  where the control channel still locks.
+  where the control channel still locks. The symbol timing is not what
+  gives out first: with the carrier on frequency the chain held a symbol
+  clock 35 ppm off, and an SDR's one clock moves both, so the carrier is
+  3.4 kHz off at 4.4 ppm on 770 MHz, 7.5 ppm on 450 MHz and 22 ppm on
+  155 MHz, each well inside what the timing follows there. All of it on
+  synthetic calls.
 - A frequency error per slot or per burst is not reported. Both slots of a
   TDMA carrier come from one transmitter, so the carrier reading is the
   same for either.

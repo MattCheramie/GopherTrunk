@@ -3026,9 +3026,10 @@ confirmation before any close-as-completed.
   lets two named causes alternate. Test trap: deterministic alternating jitter on a fake clock
   aliases against the tracker's 50 ms point spacing and reads as 0.7 ppm of slope; use seeded random
   jitter. Weak-signal figures are white noise on synthetic signals (#764/#771).
-- **OPEN DEFECT, found 6 Dec while sanity-checking the symbol timing at other rates, NOT FIXED: the
-  P25 Phase 2 receiver cannot follow a channel rate that is not a multiple of 6 kHz, and the Phase 2
-  voice chain hands it one on most dedicated voice SDR rates.** `phase2/receiver.New` builds the
+- **FIXED 8 Dec (#1474: the receiver resamples; see "The P25 Phase 2 receiver resamples a stream"
+  below). As found on 6 Dec while sanity-checking the symbol timing at other rates: the
+  P25 Phase 2 receiver could not follow a channel rate that is not a multiple of 6 kHz, and the Phase 2
+  voice chain hands it one on most dedicated voice SDR rates.** `phase2/receiver.New` built the
   matched filter, the timing acquisition and `sync.NewGardner(float64(r.sps), gain)` for
   `int(sps+0.5)`, and the Gardner loop at gain 0.005 holds only about 100 ppm of rate error. The voice
   front end (`newVoiceFrontEnd` → `decimatingFIR`) divides the SDR rate by a WHOLE number
@@ -3041,13 +3042,13 @@ confirmation before any close-as-completed.
   the fractional period: a 10.1587-samples-per-symbol stream read its clock error correctly), and the
   wideband voice taps and ccdecoder control pipeline WHERE their L/M resample to 48 kHz is exact (the
   #1438 reporter's 6 MS/s taps are 1/125). A ratio the DDC had to approximate (#550: 7/57 on 6.25 MS/s
-  polyphase bins, 0.06 % off) is in the 48050 Hz class above, not exempt. Every Phase 2 test ran at 8 samples per symbol exactly, so nothing caught it. The
-  likely fix is an exact rational resample to 48 kHz in the Phase 2 voice front end (as
-  `ccdecoder.Downconverter` does), not a fractional Gardner period alone: the timing acquisition is
-  built on the whole-number period too. Tell-tale in a record: a symbol timing
-  reading equal to (rounded / exact period - 1), e.g. +15873 ppm at 8.127. Operator workaround in
-  docs/voice-diagnostics.md. A scratch test that feeds `demod.OffRate(iq, (48000/rate-1)*1e6)` to a
-  receiver built at `rate` reproduces it in ten lines.
+  polyphase bins, 0.06 % off) is in the 48050 Hz class above, not exempt. Every Phase 2 test ran at 8 samples per symbol exactly, so nothing caught it. A
+  fractional Gardner period alone would not have fixed it: the timing acquisition is
+  built on the whole-number period too. Tell-tale in a record from a build without the fix: a symbol
+  timing reading equal to (rounded / exact period - 1), e.g. +15873 ppm at 8.127. With the fix the
+  symbol clock counts the DEMODULATED stream's samples, so `SamplesPerSymbol()` is
+  `DemodRateHz()/6000` (`TestSymbolClockOnAResampledStream`; the input period there reads thousands
+  of ppm).
 - **A static GOOS=linux binary is NOT an Android binary — the Termux builds are GOOS=android
   (#1230).** v1.2.3 shipped static `GOOS=linux` Termux tarballs (`-tags nolibasound` to drop
   purego's libdl, which a Linux build links even with cgo off) and they died before `main` with
@@ -3202,12 +3203,44 @@ confirmation before any close-as-completed.
   (`atRate` / `sampledAt` are windowed-sinc; `modulateHDQPSKAt` modulates at 500 samples per symbol,
   3 MS/s, directly), or a rate error cancels between fixture and receiver. `TestP25Phase2SliceReplay`
   takes `GT_P25P2_CHAIN_RATE` (the rate the receiver is handed, e.g. 48387.1) to replay a capture as a
-  voice SDR's chain hears it. Separate limit found, NOT
-  fixed: the Phase 2 timing loop (first order, gain 0.005) holds an UNREPORTED clock error to 40 ppm
-  and slips at 60 (clean synthetic 14 s call: 772 of 880 frames), which a non-TCXO RTL-SDR without
-  `ppm` reaches. NOT checked at off rates: the DMR, NXDN, YSF, D-STAR, dPMR and TETRA voice chains,
-  which share the whole-number front end (Phase 1 takes a fractional period). Not run on an SDR
-  (#764/#771).
+  voice SDR's chain hears it. Separate limit found: the
+  Phase 2 timing loop (first order, gain 0.005) holds a clock error to 40 ppm and slips at 60 (clean
+  synthetic 14 s call: 772 of 880 frames); measured on 9 Dec not to be what gives out first (next
+  note, which also covers the other voice chains at off rates). Not run on an SDR (#764/#771).
+- **The TETRA receiver had the same whole-number defect, and TETRA voice off the control carrier
+  decoded NOTHING (#1438, 9 Dec).** `tetrarx.New` built every stage for `int(sps+0.5)`, and its AFC
+  works on blocks decimated at that whole number, so the loop cannot simply be given the exact
+  period. Only the control-channel down-converters hand it 144 kHz: a dedicated voice SDR's front
+  end gives 150 kHz at 2.4 AND 3 MS/s (146286 Hz at 2.048; 144 kHz only at 1.152 / 1.44 / 2.88 MS/s),
+  and a wideband voice tap is 48 kHz (`wbvoice.NarrowbandRateHz`, 2.67 samples per symbol). Old
+  receiver: 0 of 80 speech frames through the voice chain at 2.4 MS/s and at 48 kHz, and on the real
+  CC capture 0 BSCH at 150 kHz / 146286 Hz / 48 kHz (9 at 250 kHz) against 36 at 144 kHz. It now
+  resamples past 200 ppm to 8 samples per symbol (`dsp.NearRatio`, shared with Phase 2; 24/25 for
+  150 kHz, 3/1 for 48 kHz) and takes the exact period under it; `DemodRateHz()`, `demod_rate_hz` in
+  the `tetra voice follow started` line. Same-carrier calls (the CC's own 144 kHz stream) were never
+  affected, and the on-air TETRA voice results in these notes are same-carrier ones. Measured NOT affected, clean
+  and at 14 dB, at 48077 / 48387 / 48762 / 50000 Hz: DMR, NXDN96, NXDN48, dPMR, YSF, D-STAR (their
+  receivers hand Mueller-Müller the exact period; D-STAR at 50 kHz and 14 dB read 0.80 against 0.94
+  at 48 kHz, not looked into). **A single decode of the 2 s marginal TETRA fixture is not a
+  measurement**: with no timing seed the Gardner loop hangs for most of it from about one start in a
+  hundred AT ANY RATE (400 start offsets: 5 under 30 BSCH at 144 kHz, 5 at 150 kHz, one near zero in
+  each), which first read as "the resampled path acquires worse". Compare medians over several start
+  offsets (`medianBSCHYield`); TETRA has no feed-forward timing acquisition, unlike DMR / YSF / Phase 2,
+  and production recovers through the decode-drought resync. A fixture that resamples a capture DOWN
+  must low-pass first (144 → 48 kHz with none folded the noise: 22-25 BSCH of 36 at one start in
+  eight). **The Phase 2 timing loop was left alone, on measurement**: on frequency the voice chain
+  holds a symbol clock 35 ppm off; what gives out is the carrier, clean to 3.4 kHz and gone by
+  4.5 kHz although the seed clamps at 6 kHz, and worse with both (3.4 kHz with 26 ppm loses frames).
+  One reference moves both, so 3.4 kHz is 4.4 ppm at 770 MHz, 7.5 at 450, 22 at 155: the carrier
+  leaves first on every band (`TestComposerP25Phase2HoldsAOneReferenceClockError` carries the grid).
+  A paper version of that argument used the 6 kHz clamp, and its test decoded 0 of 660: measure an
+  envelope, don't derive it. Open PRs by others touch the Phase 2 channel select and sync step
+  (#1466, #1473); read them before changing that path. The replay harness now reads cs16 / float32
+  from the file's contents (`capture -format cs16` writes cs16 to a `.cfile`; read as float32 it
+  reported NaN levels). And a merge of a branch cut before a release puts its CHANGELOG bullets under
+  the RELEASED heading with no conflict (#1458's landed under v1.4.9), and can bring back a "known
+  defect" paragraph main has since fixed (docs/voice-diagnostics.md did): re-read both after such a
+  merge. Not run on an SDR; no real TETRA voice capture has been through the fix (#764/#771).
 - **`control_hunts:` (#1467) is one retunable P25 control tap PER SYSTEM on one `role: wideband`
   SDR; the hunts share nothing but the IQ stream.** Each walks its own system's `control_channels`,
   locks and re-hunts alone (`Engine.hunts`, stepped on the pump goroutine; taps 0..N-1). Exclusive

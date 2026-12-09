@@ -28,7 +28,106 @@ for tagged releases.
   Reported working on the reporter's two systems with the patch as posted;
   not yet run on air from this build.
 
+### Changed
+- **The clock diagnostics can now tell an SDR that is off from a frequency
+  that is wrong** (#1438). An SDR has one reference, and both its tuning
+  and its sample rate come from it, so an SDR that is off shows the same
+  ppm in the carrier and in the received symbol rate; a band plan with the
+  wrong base, a channel typed off its raster or a transmitter that is
+  itself off moves the carrier alone. Until now only the carrier was
+  measured, and the two cases read the same.
+  - *Symbol timing.* The voice record's `sdr` part gains
+    `symbol_timing_ppm`, `symbol_timing_err_ppm` and
+    `symbol_timing_span_s`: the received symbol rate against the nominal
+    one, read from the receiver's timing loop over an unbroken stretch of
+    decoded signal (3 s at least, after 1.5 s of settling), on P25 Phase 1
+    C4FM and P25 Phase 2 calls. In tests a 4.4 ppm clock error read
+    +4.2 ppm over 4.8 s of a call, and a carrier 3.4 kHz off on a good
+    clock read -0.1.
+  - *Each reading says how far to trust it.* A line through a timing loop
+    always gives a number, and two things make it wrong without making it
+    look wrong. The P25 Phase 1 C4FM loop wanders on a weak signal: a true
+    0 ppm read up to 6 ppm off from 5 s at 17 dB C/N (0.2 ppm over 30 s;
+    the Phase 2 loop stays within 0.5 ppm at every level tried). And IQ
+    lost on the way shortens the stream by no whole number of symbols: one
+    dropped chunk in a 9.5 s stretch read 0 ppm as -10. So
+    `symbol_timing_err_ppm` is estimated from how well a straight line
+    describes the stretch, and every break the daemon knows of ends the
+    stretch being fitted (IQ loss counted for the stream or the driver, a
+    short P25 Phase 1 LDU, a P25 Phase 2 slot grid laid down again, a
+    timing re-seed, a pause in decoded frames). The clock warning uses a
+    reading only when its estimate is within the tolerance it is compared
+    at.
+  - *How the offset was removed.* `carrier_coarse_hz` and `carrier_afc_hz`
+    split `carrier_offset_hz` into what the receiver's one-shot acquisition
+    took out and where its tracking loop sat on top of that (P25 Phase 1,
+    P25 Phase 2, DMR). A call with nothing in the first and hundreds of
+    hertz in the second was pulled in by the loop alone.
+  - *DMR and TETRA calls report their carrier offset*, so both feed the
+    clock warning. A TETRA call reports it only while its speech frames
+    decode, since the TETRA estimate can sit a quarter of the symbol rate
+    off when nothing confirms it.
+  - *A control channel carrier line.* `control channel carrier: …` (INFO)
+    gives each locked control channel's offset in Hz and ppm, with its
+    symbol timing over the latest 30 s on P25: a few seconds into the lock,
+    once more when the symbol timing has 10 s behind it, and again when the
+    offset has moved by 250 Hz. It is logged for P25 and TETRA control
+    channels on the single-channel decoder and for P25 channels on the
+    wideband engine, and needs no setting. `GET /api/v1/scanner` fills
+    `carrier_offset_hz` on a wideband P25 system's row as well.
+  - *The clock warning uses both.* When the symbol rate is off by the
+    carrier's ppm, the warning says so. When the carrier is off and the
+    symbol rate is not, a different warning says the SDR's clock does not
+    look like the cause and points at the frequencies, with no ppm remedy
+    (following one would detune a good SDR). And a P25 control channel can
+    now raise the warning alone, from 10 s of lock, which covers an SDR
+    that hosts only a control channel and one so far off that no voice
+    chain ever finds a carrier. A first warning that could not name a cause
+    is followed by one more when the symbol timing settles it.
+
+  Not measured: symbol timing on DMR, TETRA, NXDN, dPMR and the P25
+  Phase 1 CQPSK demodulator (its equalizer takes up timing drift before the
+  loop sees it); any carrier reading from YSF, D-STAR or TETRA DMO voice.
+  A short or weak P25 Phase 1 call seldom measures its symbol timing
+  tightly enough to settle a small clock error; Phase 2 calls and the
+  control channel's 30 s windows do. None of this has been seen on a real
+  SDR yet: it is pinned on synthetic signals resampled to a known clock
+  error, with white noise for the weak-signal figures. See
+  [Per-call voice diagnostics](docs/voice-diagnostics.md).
+
 ### Fixed
+- **TETRA voice recorded nothing on a dedicated voice SDR or a wideband
+  voice tap** (#1438). The TETRA receiver had the defect fixed for P25
+  Phase 2 in the next entry: it was built for a whole number of samples per
+  symbol (8 at 144 kHz), and only the control-channel paths hand it
+  144 kHz. The voice chain of a dedicated voice SDR divides the SDR rate by
+  a whole number, so it got 144 kHz only at rates 144 kHz divides (1.152,
+  1.44, 2.88 MS/s): 2.4 and 3 MS/s both give 150 kHz, 2.048 MS/s 146286 Hz.
+  A wideband voice tap streams 48 kHz. On any of those the call was granted
+  and followed, and every burst failed its CRC. Calls on the control
+  channel's own carrier were not affected. The receiver now resamples such
+  a stream to a whole number of samples per symbol itself, wherever one is
+  built (the voice chains, the control channels, the web symbol panels); a
+  stream already at 144 kHz is processed exactly as before. The
+  `composer: tetra voice follow started` line gains `demod_rate_hz`.
+  Measured: a synthetic call of real TCH/S bursts through the voice chain
+  recorded 0 of 80 speech frames before and 76 now, on a 2.4 MS/s voice SDR
+  and on a 48 kHz tap; a real control-channel capture heard at 150 kHz,
+  146286 Hz and 48 kHz decoded no sync burst before and 35 or 36 now, as
+  at 144 kHz. The DMR, NXDN, dPMR, YSF and D-STAR voice chains were
+  measured at the same rates and are not affected. Not yet run on an SDR,
+  and no real TETRA voice recording has been through it.
+- **The Phase 2 capture replay misread a cs16 capture named `.cfile`**
+  (#1438, found by @atmatthewat). `gophertrunk capture -format cs16` with
+  the default output name writes 16-bit samples to `capture.cfile`, and
+  the replay harness chose the format by the name, so it read such a file
+  as 32-bit float and reported NaN levels and a wrong verdict. It now
+  reads the format from the file's contents and prints which it read;
+  `GT_P25P2_FORMAT=cs16|f32` overrides it.
+- **A P25 control channel on the CQPSK demodulator logged a 0 Hz carrier
+  offset** (#1438). The `control channel locked` line read the C4FM AFC,
+  which does nothing in `p25_demod_mode: cqpsk`; it now adds the CQPSK
+  carrier loop's reading, on the single-channel and the wideband decoders.
 - **P25 Phase 2 voice recorded little or nothing on a dedicated voice SDR at
   most sample rates** (#1438). The Phase 2 receiver was built for a whole
   number of samples per symbol (8 at 48 kHz), and the voice chain of a
@@ -164,71 +263,6 @@ for tagged releases.
   ([Replaying a voice-channel capture](docs/voice-diagnostics.md#replaying-a-voice-channel-capture)).
   Not yet seen on a real SDR: the warning is pinned on synthetic calls
   3.4 kHz off.
-- **The clock diagnostics can now tell an SDR that is off from a frequency
-  that is wrong** (#1438). An SDR has one reference, and both its tuning
-  and its sample rate come from it, so an SDR that is off shows the same
-  ppm in the carrier and in the received symbol rate; a band plan with the
-  wrong base, a channel typed off its raster or a transmitter that is
-  itself off moves the carrier alone. Until now only the carrier was
-  measured, and the two cases read the same.
-  - *Symbol timing.* The voice record's `sdr` part gains
-    `symbol_timing_ppm`, `symbol_timing_err_ppm` and
-    `symbol_timing_span_s`: the received symbol rate against the nominal
-    one, read from the receiver's timing loop over an unbroken stretch of
-    decoded signal (3 s at least, after 1.5 s of settling), on P25 Phase 1
-    C4FM and P25 Phase 2 calls. In tests a 4.4 ppm clock error read
-    +4.2 ppm over 4.8 s of a call, and a carrier 3.4 kHz off on a good
-    clock read -0.1.
-  - *Each reading says how far to trust it.* A line through a timing loop
-    always gives a number, and two things make it wrong without making it
-    look wrong. The P25 Phase 1 C4FM loop wanders on a weak signal: a true
-    0 ppm read up to 6 ppm off from 5 s at 17 dB C/N (0.2 ppm over 30 s;
-    the Phase 2 loop stays within 0.5 ppm at every level tried). And IQ
-    lost on the way shortens the stream by no whole number of symbols: one
-    dropped chunk in a 9.5 s stretch read 0 ppm as -10. So
-    `symbol_timing_err_ppm` is estimated from how well a straight line
-    describes the stretch, and every break the daemon knows of ends the
-    stretch being fitted (IQ loss counted for the stream or the driver, a
-    short P25 Phase 1 LDU, a P25 Phase 2 slot grid laid down again, a
-    timing re-seed, a pause in decoded frames). The clock warning uses a
-    reading only when its estimate is within the tolerance it is compared
-    at.
-  - *How the offset was removed.* `carrier_coarse_hz` and `carrier_afc_hz`
-    split `carrier_offset_hz` into what the receiver's one-shot acquisition
-    took out and where its tracking loop sat on top of that (P25 Phase 1,
-    P25 Phase 2, DMR). A call with nothing in the first and hundreds of
-    hertz in the second was pulled in by the loop alone.
-  - *DMR and TETRA calls report their carrier offset*, so both feed the
-    clock warning. A TETRA call reports it only while its speech frames
-    decode, since the TETRA estimate can sit a quarter of the symbol rate
-    off when nothing confirms it.
-  - *A control channel carrier line.* `control channel carrier: …` (INFO)
-    gives each locked control channel's offset in Hz and ppm, with its
-    symbol timing over the latest 30 s on P25: a few seconds into the lock,
-    once more when the symbol timing has 10 s behind it, and again when the
-    offset has moved by 250 Hz. It is logged for P25 and TETRA control
-    channels on the single-channel decoder and for P25 channels on the
-    wideband engine, and needs no setting. `GET /api/v1/scanner` fills
-    `carrier_offset_hz` on a wideband P25 system's row as well.
-  - *The clock warning uses both.* When the symbol rate is off by the
-    carrier's ppm, the warning says so. When the carrier is off and the
-    symbol rate is not, a different warning says the SDR's clock does not
-    look like the cause and points at the frequencies, with no ppm remedy
-    (following one would detune a good SDR). And a P25 control channel can
-    now raise the warning alone, from 10 s of lock, which covers an SDR
-    that hosts only a control channel and one so far off that no voice
-    chain ever finds a carrier. A first warning that could not name a cause
-    is followed by one more when the symbol timing settles it.
-
-  Not measured: symbol timing on DMR, TETRA, NXDN, dPMR and the P25
-  Phase 1 CQPSK demodulator (its equalizer takes up timing drift before the
-  loop sees it); any carrier reading from YSF, D-STAR or TETRA DMO voice.
-  A short or weak P25 Phase 1 call seldom measures its symbol timing
-  tightly enough to settle a small clock error; Phase 2 calls and the
-  control channel's 30 s windows do. None of this has been seen on a real
-  SDR yet: it is pinned on synthetic signals resampled to a known clock
-  error, with white noise for the weak-signal figures. See
-  [Per-call voice diagnostics](docs/voice-diagnostics.md).
 - **A Pluto / PlutoSky that cannot deliver its sample rate now says so**
   (#1230). iiod returns one whole buffer per request while the board keeps
   filling its own, so a link that carries less than the rate (32 bits a
@@ -293,10 +327,6 @@ for tagged releases.
   webhook either way, and emergency grants are always followed.
 
 ### Fixed
-- **A P25 control channel on the CQPSK demodulator logged a 0 Hz carrier
-  offset** (#1438). The `control channel locked` line read the C4FM AFC,
-  which does nothing in `p25_demod_mode: cqpsk`; it now adds the CQPSK
-  carrier loop's reading, on the single-channel and the wideband decoders.
 - **P25 Phase 2 voice decodes on an SDR whose clock is a few ppm off**
   (#1438). On an uncalibrated Airspy Mini (+4.4 ppm, +3.4 kHz at 770 MHz)
   the control channel locked but no Phase 2 call decoded, while every call
