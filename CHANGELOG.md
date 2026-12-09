@@ -133,6 +133,23 @@ for tagged releases.
   [Per-call voice diagnostics](docs/voice-diagnostics.md).
 
 ### Fixed
+- **Pluto / PlutoSky (`sdr.iio`, `-iio`): a stopped stream now hands its
+  buffer back to the board, and an `OPEN` the board does not answer says
+  why** (#1230). The driver ended every stream by dropping the connection
+  in the middle of a transfer and never sent the board `CLOSE`. The board's
+  iiod sends samples with a lock held that every `OPEN` needs, and waits
+  for the client with no timeout, so a board that missed that one reset
+  packet answered no `OPEN` until its TCP gave up on the dead connection.
+  That is one way to get what a reporter saw after changing the link speed:
+  `power -iio` failed with `open RX buffer: … i/o timeout` while the board
+  answered ping, until a reboot. A stream now reads the transfer in flight
+  to its end, sends `CLOSE`, waits for the answer and then closes (300 ms
+  at most), and closing the device waits for it, so `power`, `capture` and
+  the daemon leave the board with no client. The consumer's stream still
+  ends at once. An `OPEN` that times out now explains what holds the board
+  and that a retry after a short wait, or a power cycle of the board,
+  clears it. The cause is read from libiio v0.26's source and not
+  reproduced on a board.
 - **TETRA voice recorded nothing on a dedicated voice SDR or a wideband
   voice tap** (#1438). The TETRA receiver had the defect fixed for P25
   Phase 2 in the next entry: it was built for a whole number of samples per

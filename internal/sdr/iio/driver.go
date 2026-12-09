@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	gtlog "github.com/MattCheramie/GopherTrunk/internal/log"
@@ -58,6 +59,13 @@ const (
 // streamBufferLatency sizes the output channel by time, not chunk count
 // (the #1242 / #1321 depth-8 lesson every driver now follows).
 const streamBufferLatency = 400 * time.Millisecond
+
+// streamStopGrace is how long a stream that is being stopped waits for the
+// READBUF in flight to finish and for the board to answer CLOSE. A buffer is
+// about 1/60 s of samples (bufferSamples), 63 ms at the lowest rate the
+// AD9361 runs at, so this is several buffers; a board that sends nothing in
+// that time is not going to, and the connection is dropped instead.
+const streamStopGrace = 300 * time.Millisecond
 
 // Spec names one iiod endpoint.
 type Spec struct {
@@ -273,6 +281,7 @@ func bindDevices(ctx *Context) (*device, error) {
 		bits:      ich.Scan.Bits,
 		shift:     ich.Scan.Shift,
 		fullScale: float32(int(1) << uint(ich.Scan.Bits-1)),
+		closing:   make(chan struct{}),
 	}, nil
 }
 
@@ -322,6 +331,12 @@ type device struct {
 	closed    bool
 	rate      uint32
 	streamErr error
+
+	// closing is closed by Close: every running stream then ends the way a
+	// cancelled one does. streams counts the stream goroutines, so Close can
+	// wait for them to hand their buffers back.
+	closing chan struct{}
+	streams sync.WaitGroup
 }
 
 func (d *device) Info() sdr.Info { return d.info }
@@ -516,15 +531,35 @@ func (d *device) SetPPM(ppm int) error {
 // SetBiasTee is a no-op: Pluto-style boards have no bias-tee.
 func (d *device) SetBiasTee(bool) error { return nil }
 
+// Close ends any running stream and closes the control connection. It
+// returns once each stream has handed its buffer back to the board (or
+// given up, after streamStopGrace): a tool that exits right after Close
+// would otherwise take the stream's connection down with the process, in the
+// middle of a transfer (see endStream).
 func (d *device) Close() error {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	if d.closed {
+		d.mu.Unlock()
 		return nil
 	}
 	d.closed = true
-	if d.ctl != nil {
-		return d.ctl.Close()
+	if d.closing != nil {
+		close(d.closing)
+	}
+	ctl := d.ctl
+	d.mu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		d.streams.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(streamStopGrace + 200*time.Millisecond):
+	}
+	if ctl != nil {
+		return ctl.Close()
 	}
 	return nil
 }
@@ -584,56 +619,103 @@ func (d *device) StreamIQ(ctx context.Context) (<-chan []complex64, error) {
 	samples := bufferSamples(rate)
 	if err := sc.Open(d.rx.ID, samples, d.mask); err != nil {
 		sc.Close()
-		return nil, fmt.Errorf("iio: %s: open RX buffer: %w", d.addr, err)
+		return nil, explainOpenError(d.addr, sc.timeout, err)
 	}
 	// Streaming has no per-command deadline: READBUF blocks until the board
-	// fills a buffer, and cancellation closes the socket instead.
+	// fills a buffer, and a stop sets a deadline of its own (endStream).
 	sc.timeout = 0
 	_ = sc.conn.SetDeadline(time.Time{})
 
-	out := make(chan []complex64, streamDepth(rate, samples))
-	go func() {
-		defer close(out)
-		defer gtlog.Recover(d.log, "iio-stream", nil)
+	d.mu.Lock()
+	if d.closed {
+		// Closed while the buffer was being opened: hand it straight back.
+		d.mu.Unlock()
+		_ = sc.conn.SetDeadline(time.Now().Add(streamStopGrace))
+		_ = sc.CloseDev(d.rx.ID)
+		sc.Close()
+		return nil, errors.New("iio: device closed")
+	}
+	d.streams.Add(1)
+	closing := d.closing
+	d.mu.Unlock()
 
-		// Closing the socket on cancel unblocks a READBUF parked on a quiet
-		// board at once (the shutdown-stall lesson: never wait out a long
-		// read deadline on ctx cancel).
-		stop := make(chan struct{})
-		defer close(stop)
+	// out is closed by whoever stops the stream first, under outMu, so the
+	// consumer sees the end at once while the buffer is handed back behind
+	// it. The mutex only guards "send or close": every send is non-blocking.
+	out := make(chan []complex64, streamDepth(rate, samples))
+	var (
+		outMu     sync.Mutex
+		outClosed bool
+		stopping  atomic.Bool
+	)
+	closeOut := func() {
+		outMu.Lock()
+		if !outClosed {
+			outClosed = true
+			close(out)
+		}
+		outMu.Unlock()
+	}
+
+	go func() {
+		defer d.streams.Done()
+		defer closeOut()
+		defer gtlog.Recover(d.log, "iio-stream", nil)
+		defer sc.Close()
+
+		// A stop does not drop the connection: it gives the READBUF in
+		// flight streamStopGrace to finish, so the buffer can be closed on a
+		// command boundary. The deadline also unblocks a READBUF parked on a
+		// quiet board (never wait out a long read on ctx cancel).
+		ended := make(chan struct{})
+		defer close(ended)
 		go func() {
 			select {
 			case <-ctx.Done():
-			case <-stop:
+			case <-closing:
+			case <-ended:
+				return
 			}
-			sc.Close()
+			stopping.Store(true)
+			_ = sc.conn.SetDeadline(time.Now().Add(streamStopGrace))
+			closeOut()
 		}()
 
 		started := time.Now()
 		var total int64
 		meter := throughputMeter{rate: float64(rate), window: throughputWindow}
 		emit := func(b []byte) error {
+			if stopping.Load() {
+				// Read to the end of this READBUF and keep nothing: nobody
+				// is listening, and these are not drops.
+				return nil
+			}
 			total += int64(len(b))
 			if delivered, short := meter.observe(time.Now(), len(b)/4); short {
 				d.log.Warn(throughputWarning(d.addr, float64(rate), delivered),
 					"addr", d.addr, "rate_hz", rate, "delivered_hz", int64(delivered))
 			}
 			iq := d.convert(b)
-			select {
-			case out <- iq:
-			case <-ctx.Done():
-				return ctx.Err()
-			default:
-				sdr.NotifyIQDrop(d.info)
+			outMu.Lock()
+			if !outClosed {
+				select {
+				case out <- iq:
+				default:
+					sdr.NotifyIQDrop(d.info)
+				}
 			}
+			outMu.Unlock()
 			return nil
 		}
-		for ctx.Err() == nil {
+		for !stopping.Load() {
 			err := sc.ReadBuf(d.rx.ID, samples*4, d.maskWords, emit)
 			if err == nil || errors.Is(err, errReadbufShort) {
 				continue
 			}
-			if ctx.Err() != nil {
+			if stopping.Load() {
+				// The transfer in flight did not finish within the grace
+				// (a quiet or unreachable board). Its reply is still owed on
+				// this connection, so no CLOSE can be sent: drop it.
 				return
 			}
 			why := fmt.Errorf("iio %s: stream ended after %.1f s and %d bytes of IQ: %w",
@@ -644,8 +726,30 @@ func (d *device) StreamIQ(ctx context.Context) (<-chan []complex64, error) {
 			d.log.Warn("iio: IQ stream ended", "addr", d.addr, "err", why)
 			return
 		}
+		d.endStream(sc)
 	}()
 	return out, nil
+}
+
+// endStream hands the RX buffer back to the board; the caller then closes
+// the stream's connection. It is called on a command boundary, with the
+// stop's deadline set on the connection.
+//
+// Why not just drop the connection, as this driver did at first: iiod sends
+// a READBUF's samples with the device's client-list lock held, and waits for
+// the socket to take them with no timeout (libiio v0.26 iiod/ops.c: rw_thd →
+// send_data → write_all). A connection dropped in the middle of a transfer
+// is reset, a reset is sent once and never repeated, and a board that does
+// not hear it goes on waiting for the dead client, holding the lock every
+// OPEN needs (open_dev_helper), until its TCP gives up. CLOSE is what
+// libiio's own client sends (iiod_client_close_unlocked): the board answers
+// it, so the buffer is known to be released, and nothing is in flight when
+// the connection then closes.
+func (d *device) endStream(sc *client) {
+	if err := sc.CloseDev(d.rx.ID); err != nil {
+		d.log.Debug("iio: the board did not confirm CLOSE; dropping the stream's connection",
+			"addr", d.addr, "err", err)
+	}
 }
 
 // convert maps interleaved 16-bit little-endian sample words to complex64
