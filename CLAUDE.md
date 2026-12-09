@@ -987,6 +987,16 @@ confirmation before any close-as-completed.
   - **Hold / avoid** (`trunking/holdavoid.go`) sit in `HandleGrant` after Lockout and
     before the scan-list gate; emergency bypasses both; a held TG bypasses list mode;
     neither persists (a restart clears them like a scanner power cycle — deliberate).
+  - **Scan mode is resolved per grant (#1476):** `trunking.systems[].scan_mode` (`all` / `list`,
+    unset = `scanner.scan_mode`) → `Engine.scanModeFor(g.System)`, used by the scan-list gate AND
+    `discoverTalkgroup`. The runtime toggle (`SetScanMode`: TUI `m`, web, PATCH) changes the GLOBAL
+    mode only, or it would undo the key; a system's own mode changes with the file, and a reload
+    applies it (`SetSystemScanModes`) while the system list is unchanged. `GET /api/v1/scanner`
+    names those systems in `system_scan_modes`, so "toggle says all, this system still drops" has
+    an answer on screen. The talkgroup catalogue is ONE table keyed by ID across systems: two
+    systems sharing an ID share its `Scan` flag. Trap: `TestConfigSchemaCoveredByWebBuilder`
+    matches a field NAME anywhere in `types.ts`, so `SystemConfig.ScanMode` passed before the web
+    builder declared it (`ScannerConfig.ScanMode` exists); grep the right interface by hand.
   - **P25 unit signalling** (`phase1/opcodes_unit.go`): parsers are pinned by LITERAL
     vectors built from SDRTrunk's bit indexes with an encoder independent of the
     `Assemble*` inverses (`tsbkBits` in the test) — keep new TSBK parsers to that pattern.
