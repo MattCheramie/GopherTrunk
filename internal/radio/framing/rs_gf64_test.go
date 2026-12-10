@@ -301,3 +301,60 @@ func TestDecodeRS36_20_Correction(t *testing.T) {
 		}
 	}
 }
+
+// TestDecodeRS24ErasuresHonorsMaxWeight: e erasures + v errors decode when
+// 2v + e ≤ maxWeight and are refused at maxWeight + 1, even where the
+// code's full capacity n−k would allow them.
+func TestDecodeRS24ErasuresHonorsMaxWeight(t *testing.T) {
+	rng := rand.New(rand.NewSource(0x2424))
+	for iter := 0; iter < 300; iter++ {
+		for _, k := range []int{12, 16} {
+			r := 24 - k
+			info := randInfo(rng, k)
+			var cw []byte
+			if k == 12 {
+				var a [12]byte
+				copy(a[:], info)
+				c := EncodeRS24_12(a)
+				cw = c[:]
+			} else {
+				var a [16]byte
+				copy(a[:], info)
+				c := EncodeRS24_16(a)
+				cw = c[:]
+			}
+			maxW := r - 1
+			for _, over := range []bool{false, true} {
+				w := maxW
+				if over {
+					w = maxW + 1
+				}
+				v := rng.Intn(w/2 + 1)
+				e := w - 2*v
+				perm := rng.Perm(24)
+				bad := append([]byte(nil), cw...)
+				for _, p := range perm[:v+e] {
+					bad[p] ^= byte(1 + rng.Intn(63))
+				}
+				erase := append([]int(nil), perm[v:v+e]...)
+				var got []byte
+				var err error
+				if k == 12 {
+					var g [12]byte
+					g, _, err = DecodeRS24_12Erasures(bad, erase, maxW)
+					got = g[:]
+				} else {
+					var g [16]byte
+					g, _, err = DecodeRS24_16Erasures(bad, erase, maxW)
+					got = g[:]
+				}
+				switch {
+				case !over && (err != nil || string(got) != string(info)):
+					t.Fatalf("k=%d v=%d e=%d: err %v, info ok %v", k, v, e, err, string(got) == string(info))
+				case over && err == nil:
+					t.Fatalf("k=%d v=%d e=%d: decoded past maxWeight %d", k, v, e, maxW)
+				}
+			}
+		}
+	}
+}
