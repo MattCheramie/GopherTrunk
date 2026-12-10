@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { useVisibleNavItems, type NavItem } from "../nav/registry";
+import { externalHref, useVisibleNavItems, type NavItem } from "../nav/registry";
 import { useFocusTrap } from "../hooks/useFocusTrap";
 
 interface Props {
@@ -43,7 +43,7 @@ export function CommandPalette({ open, onClose }: Props) {
     if (!item) return;
     onClose();
     if (item.external) {
-      window.open(item.to, "_blank", "noopener");
+      window.open(externalHref(item), "_blank", "noopener");
     } else {
       navigate(item.to);
     }

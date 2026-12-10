@@ -346,7 +346,13 @@ const (
 
 // ChannelStatus is one row in the Snapshot.
 type ChannelStatus struct {
-	Index       int    `json:"index"`
+	Index int `json:"index"`
+	// TalkgroupID is the synthetic talkgroup ID this channel's calls carry
+	// (channelTalkgroupID): the channel's explicit TalkgroupID, else
+	// 0x80000000|(PositionalIDOffset+Index). The daemon gives every
+	// configured channel an explicit one, taken from its place in the whole
+	// scan list, so only a manual-tune channel uses the positional form.
+	TalkgroupID uint32 `json:"talkgroup_id"`
 	Label       string `json:"label"`
 	FrequencyHz uint32 `json:"frequency_hz"`
 	Mode        string `json:"mode"`
@@ -1271,10 +1277,7 @@ func (s *Scanner) beginDwell(v *channelVisit, ch Channel, stream <-chan []comple
 	// trunked GroupID (which are 24/28-bit fields in practice). An
 	// explicit talkgroup_id pins the ID so it survives scan-list
 	// reordering (#1105); config validation rejects collisions.
-	gid := ch.TalkgroupID
-	if gid == 0 {
-		gid = uint32(0x80000000) | uint32(s.opts.PositionalIDOffset+idx)
-	}
+	gid := s.channelTalkgroupID(ch, idx)
 	g := trunking.Grant{
 		System:     s.opts.SystemName,
 		Protocol:   conventionalProtocol(ch),
@@ -1837,6 +1840,18 @@ func (s *Scanner) removeChannelLocked(idx int) {
 	}
 }
 
+// channelTalkgroupID is the synthetic talkgroup ID the calls of the channel
+// at idx carry: the channel's explicit TalkgroupID, else the positional
+// 0x80000000|(PositionalIDOffset+idx). The grant builder and Snapshot both
+// take it from here, so the status always names the ID a call on the channel
+// really gets (#1479).
+func (s *Scanner) channelTalkgroupID(ch Channel, idx int) uint32 {
+	if ch.TalkgroupID != 0 {
+		return ch.TalkgroupID
+	}
+	return uint32(0x80000000) | uint32(s.opts.PositionalIDOffset+idx)
+}
+
 // Snapshot returns a copy of the current scanner state for the
 // REST cockpit / TUI panel.
 func (s *Scanner) Snapshot() Status {
@@ -1846,6 +1861,7 @@ func (s *Scanner) Snapshot() Status {
 	for i, ch := range s.channels {
 		channels[i] = ChannelStatus{
 			Index:       i,
+			TalkgroupID: s.channelTalkgroupID(ch, i),
 			Label:       ch.Label,
 			FrequencyHz: ch.FrequencyHz,
 			Mode:        ch.Mode,

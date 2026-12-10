@@ -1633,6 +1633,19 @@ type EncryptedCallsConfig struct {
 	// the engine default (1500 ms). Negative values are rejected by
 	// Validate. Ignored in "follow" / "ignore" modes.
 	MetadataFollowMs int `yaml:"metadata_follow_ms"`
+
+	// RecheckMs is how long (milliseconds) a P25 transmission that
+	// "metadata" or "ignore" turned away as encrypted is remembered. The
+	// control channel repeats a call's grant for as long as the call is up,
+	// mostly in a form that does not say whether it is encrypted; while the
+	// transmission is remembered those repeats are not followed again. When
+	// the time is up the next grant is followed, which is how a clear reply
+	// that nothing announced is picked up. A grant that names another radio,
+	// or says the call is clear, is followed at once whatever is remembered.
+	// 0 uses the engine default (4000 ms); -1 turns the memory off, so every
+	// repeat is followed again as before issue #1475. Any other negative
+	// value is rejected by Validate. Ignored in "follow" mode.
+	RecheckMs int `yaml:"recheck_ms"`
 }
 
 // DataCallsConfig configures how data (non-voice) grants are handled on a
@@ -1676,6 +1689,14 @@ type SystemConfig struct {
 	Protocol        string   `yaml:"protocol"`
 	ControlChannels []uint32 `yaml:"control_channels"`
 	TalkgroupFile   string   `yaml:"talkgroup_file"`
+	// ScanMode is this system's own scan mode (issue #1476): "all"
+	// follows every grant on the system that is not locked out, "list"
+	// follows only talkgroups whose Scan flag is set. Empty (the default)
+	// uses scanner.scan_mode. A value set here is not changed by a
+	// runtime flip of the global mode (TUI / web / PATCH /api/v1/scanner
+	// / scanner_scan_mode); it changes with the config file, and a
+	// reload applies it without a restart.
+	ScanMode string `yaml:"scan_mode"`
 	// RIDAliasFile is the optional path to a per-system CSV or JSON
 	// catalogue of radio-ID (subscriber unit) aliases — the per-RID
 	// equivalent of TalkgroupFile. CSV format: a Decimal/DEC/ID column

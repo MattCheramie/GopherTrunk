@@ -46,7 +46,67 @@ const (
 	// clockRewarn is how long a warned SDR stays quiet while its error
 	// stays within the agreement tolerance of what was reported.
 	clockRewarn = 6 * time.Hour
+
+	// The second witness (symbol timing). An SDR's one reference sets its
+	// tuning and its sample rate, so a clock error shows as the same ppm in
+	// the carrier and in the received symbol rate; a wrong frequency shows
+	// in the carrier alone. The symbol rate reads "the same" within
+	// clockSymAgreePPM, or clockSymAgreeFrac of the carrier's ppm where
+	// that is more (a transmitter's own symbol clock is good to a ppm or
+	// two, and a few seconds of one call measure it to about one).
+	clockSymAgreePPM  = 1.5
+	clockSymAgreeFrac = 0.35
+	// clockSymMinCalls is how many of the kept calls must carry a symbol
+	// timing reading before the calls' median is used as evidence. Only
+	// readings whose own error estimate is within the tolerance above
+	// count: the C4FM timing loop wanders on a weak signal (a 5 s call at
+	// 17 dB C/N read a true 0 ppm as up to ±6), and a reading that loose
+	// would call a bad SDR good or a good one bad.
+	clockSymMinCalls = 2
+	// clockControlMinSpanS is the shortest symbol-timing stretch a control
+	// channel's reading is judged on. A control channel is one frequency,
+	// so its carrier alone cannot tell a clock error from a channel that
+	// was configured off frequency: the symbol rate has to settle it, and
+	// over this long it is good to a small fraction of a ppm.
+	clockControlMinSpanS = 10.0
 )
+
+// clockCause is what the symbol timing says about a carrier error.
+type clockCause int
+
+const (
+	// clockCauseUnknown: no symbol timing, or the two numbers are too
+	// close to zero and to each other to tell apart.
+	clockCauseUnknown clockCause = iota
+	// clockCauseSDR: the symbol rate is off by the carrier's ppm.
+	clockCauseSDR
+	// clockCauseFrequency: the carrier is off and the symbol rate is not.
+	clockCauseFrequency
+)
+
+// clockSymTol is how close a symbol-rate error has to sit to a carrier
+// error of carrierPPM, or to zero, to count as the same.
+func clockSymTol(carrierPPM float64) float64 {
+	return math.Max(clockSymAgreePPM, clockSymAgreeFrac*math.Abs(carrierPPM))
+}
+
+// judgeClockCause compares a carrier error with a symbol-rate error, both
+// in ppm. A carrier error within twice the tolerance of zero settles
+// nothing: "the symbol rate agrees" and "the symbol rate is on the nominal
+// one" would then be the same reading. The caller passes only a symbol
+// rate known to within the tolerance (clockReading.symUsable).
+func judgeClockCause(carrierPPM, symPPM float64) clockCause {
+	tol := clockSymTol(carrierPPM)
+	switch {
+	case math.Abs(carrierPPM) <= 2*tol:
+		return clockCauseUnknown
+	case math.Abs(symPPM-carrierPPM) <= tol:
+		return clockCauseSDR
+	case math.Abs(symPPM) <= tol:
+		return clockCauseFrequency
+	}
+	return clockCauseUnknown
+}
 
 // clockReading is one call's carrier measurement.
 type clockReading struct {
@@ -55,6 +115,16 @@ type clockReading struct {
 	// trunked: the call was granted by a control channel, so its
 	// transmitter is a site's repeater.
 	trunked bool
+	// symPPM is the call's symbol timing reading, known to about
+	// symErrPPM (haveSym).
+	symPPM, symErrPPM float64
+	haveSym           bool
+}
+
+// symUsable reports whether the reading's symbol timing is tight enough to
+// judge a carrier error of carrierPPM by.
+func (r clockReading) symUsable(carrierPPM float64) bool {
+	return r.haveSym && r.symErrPPM <= clockSymTol(carrierPPM)
 }
 
 // clockVerdict is what the watcher found for one SDR.
@@ -62,13 +132,37 @@ type clockVerdict struct {
 	calls   int
 	ppm, hz float64 // the median call's
 	freqsHz []uint32
+	// symPPM is the median symbol timing of the calls that measured one
+	// (haveSym: at least clockSymMinCalls did), and cause what it says
+	// about the carrier error.
+	symPPM  float64
+	haveSym bool
+	cause   clockCause
+	// control: the verdict comes from a control channel's long lock, not
+	// from calls.
+	control bool
 }
 
 type sdrClock struct {
-	recent    []clockReading
-	warned    bool
-	warnedAt  time.Time
-	warnedPPM float64
+	recent      []clockReading
+	warned      bool
+	warnedAt    time.Time
+	warnedPPM   float64
+	warnedCause clockCause
+}
+
+// alreadyWarned reports whether a verdict of ppm and cause would repeat
+// what the SDR was last warned about. A verdict that names a cause is news
+// after a warning that could not: the first warning often comes before any
+// call has run long enough for a symbol timing reading, and its remedy (a
+// ppm correction) is the wrong one when the cause turns out to be the
+// frequencies. Once a cause has been named, a different one is not news
+// (calls and a control channel that disagree would otherwise take turns).
+func (s *sdrClock) alreadyWarned(ppm, tol float64, cause clockCause, now time.Time) bool {
+	if !s.warned || now.Sub(s.warnedAt) >= clockRewarn || math.Abs(ppm-s.warnedPPM) >= tol {
+		return false
+	}
+	return cause == clockCauseUnknown || s.warnedCause != clockCauseUnknown
 }
 
 // clockWatch keeps each SDR's recent carrier measurements.
@@ -130,16 +224,73 @@ func (w *clockWatch) observe(serial string, r clockReading, now time.Time) (cloc
 	if !trunked && len(freqs) < 2 {
 		return clockVerdict{}, false
 	}
-	if s.warned && now.Sub(s.warnedAt) < clockRewarn && math.Abs(med-s.warnedPPM) < tol {
+	v := clockVerdict{calls: len(s.recent), ppm: med, hz: medHz}
+	var syms []float64
+	for _, x := range s.recent {
+		if x.symUsable(med) {
+			syms = append(syms, x.symPPM)
+		}
+	}
+	if len(syms) >= clockSymMinCalls {
+		sort.Float64s(syms)
+		v.symPPM, v.haveSym = syms[len(syms)/2], true
+		v.cause = judgeClockCause(v.ppm, v.symPPM)
+	}
+	if s.alreadyWarned(med, tol, v.cause, now) {
 		return clockVerdict{}, false
 	}
-	s.warned, s.warnedAt, s.warnedPPM = true, now, med
-	v := clockVerdict{calls: len(s.recent), ppm: med, hz: medHz}
+	s.warned, s.warnedAt, s.warnedPPM, s.warnedCause = true, now, med, v.cause
 	for f := range freqs {
 		v.freqsHz = append(v.freqsHz, f)
 	}
 	sort.Slice(v.freqsHz, func(i, j int) bool { return v.freqsHz[i] < v.freqsHz[j] })
 	return v, true
+}
+
+// observeControl takes a control channel's carrier reading for the SDR:
+// its offset, and the symbol timing of a stretch of at least
+// clockControlMinSpanS. It reports a verdict when the carrier is far
+// enough off and the symbol rate says why, and the SDR has not been warned
+// about that error yet. A control channel whose symbol rate settles nothing
+// reports nothing: one frequency's carrier is not evidence by itself.
+func (w *clockWatch) observeControl(serial string, r clockReading, now time.Time) (clockVerdict, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.bySDR == nil {
+		w.bySDR = map[string]*sdrClock{}
+	}
+	s := w.bySDR[serial]
+	if s == nil {
+		s = &sdrClock{}
+		w.bySDR[serial] = s
+	}
+	if math.Abs(r.hz) < clockWarnHz {
+		// The control channel is the SDR's steadiest reading: on frequency
+		// here means on frequency, and a later error is news again. Only
+		// when the calls agree, though: calls still sitting off frequency
+		// on an on-frequency control channel are their own finding.
+		if len(s.recent) == 0 {
+			s.warned = false
+		}
+		return clockVerdict{}, false
+	}
+	if !r.symUsable(r.ppm) {
+		return clockVerdict{}, false
+	}
+	cause := judgeClockCause(r.ppm, r.symPPM)
+	if cause == clockCauseUnknown {
+		return clockVerdict{}, false
+	}
+	tol := clockAgreePPM
+	if r.freqHz > 0 {
+		tol = math.Max(tol, clockAgreeHz/float64(r.freqHz)*1e6)
+	}
+	if s.alreadyWarned(r.ppm, tol, cause, now) {
+		return clockVerdict{}, false
+	}
+	s.warned, s.warnedAt, s.warnedPPM, s.warnedCause = true, now, r.ppm, cause
+	return clockVerdict{ppm: r.ppm, hz: r.hz, freqsHz: []uint32{r.freqHz},
+		symPPM: r.symPPM, haveSym: true, cause: cause, control: true}, true
 }
 
 // clockRemedy is what to do about a clock error of ppm on an SDR of the
@@ -167,37 +318,100 @@ func clockRemedy(driver string, ppm float64) string {
 
 // noteCallClock feeds one finished call's carrier measurement to the clock
 // watcher and logs the warning when the SDR's recent calls agree.
-func (c *Composer) noteCallClock(carrier callCarrier, hz float64, trunked bool) {
-	ppm, ok := carrierPPM(hz, carrier.freqHz)
+func (c *Composer) noteCallClock(carrier callCarrier, m carrierValues, trunked bool) {
+	ppm, ok := carrierPPM(m.hz, carrier.freqHz)
 	if !ok || carrier.sdrSerial == "" {
 		return
 	}
-	v, warn := c.clock.observe(carrier.sdrSerial, clockReading{ppm: ppm, hz: hz, freqHz: carrier.freqHz, trunked: trunked}, time.Now())
+	r := clockReading{ppm: ppm, hz: m.hz, freqHz: carrier.freqHz, trunked: trunked,
+		symPPM: m.symPPM, symErrPPM: m.symErrPPM, haveSym: m.haveSym}
+	v, warn := c.clock.observe(carrier.sdrSerial, r, time.Now())
 	if !warn {
 		return
 	}
+	c.warnClock(carrier.sdrSerial, v)
+}
+
+// ControlSymbolTiming is a control channel's symbol-rate reading: the
+// received symbol rate against the nominal one in ppm, the seconds of lock
+// it was fitted over, and the reading's own error estimate.
+type ControlSymbolTiming struct {
+	PPM, SpanSeconds, ErrPPM float64
+}
+
+// NoteControlCarrier takes a locked control channel's carrier reading for
+// the SDR that hosts it: the carrier's offset from the channel frequency,
+// and its symbol timing (nil when the control channel's receiver does not
+// measure it, or has not yet). The control channel is the one signal an SDR receives all day, so it
+// settles a clock error when calls cannot: on an SDR that hosts no voice,
+// and on one so far off that its voice chains never measure a carrier.
+func (c *Composer) NoteControlCarrier(sdrSerial string, freqHz uint32, offsetHz float64, sym *ControlSymbolTiming) {
+	ppm, ok := carrierPPM(offsetHz, freqHz)
+	if !ok || sdrSerial == "" {
+		return
+	}
+	r := clockReading{ppm: ppm, hz: offsetHz, freqHz: freqHz, trunked: true}
+	if sym != nil && sym.SpanSeconds >= clockControlMinSpanS {
+		r.symPPM, r.symErrPPM, r.haveSym = sym.PPM, sym.ErrPPM, true
+	}
+	v, warn := c.clock.observeControl(sdrSerial, r, time.Now())
+	if !warn {
+		return
+	}
+	c.warnClock(sdrSerial, v)
+}
+
+// warnClock logs a clock verdict for the SDR.
+func (c *Composer) warnClock(serial string, v clockVerdict) {
 	mhz := make([]string, len(v.freqsHz))
 	for i, f := range v.freqsHz {
 		mhz[i] = fmt.Sprintf("%.5f", float64(f)/1e6)
 	}
 	driver := ""
 	if c.sdrDriver != nil {
-		driver = c.sdrDriver(carrier.sdrSerial)
+		driver = c.sdrDriver(serial)
 	}
-	attrs := []any{
-		"sdr", carrier.sdrSerial,
-		"calls", v.calls,
-		"carrier_offset_ppm", math.Round(v.ppm*100) / 100,
+	attrs := []any{"sdr", serial}
+	if v.control {
+		attrs = append(attrs, "source", "control channel")
+	} else {
+		attrs = append(attrs, "calls", v.calls)
+	}
+	attrs = append(attrs,
+		"carrier_offset_ppm", math.Round(v.ppm*100)/100,
 		"carrier_offset_hz", int(math.Round(v.hz)),
 		"freqs_mhz", strings.Join(mhz, ","),
+	)
+	if v.haveSym {
+		attrs = append(attrs, "symbol_timing_ppm", math.Round(v.symPPM*10)/10)
 	}
-	if carrier.havePPM {
-		attrs = append(attrs, "ppm_configured", carrier.ppm)
+	if c.sdrPPM != nil {
+		if ppm, ok := c.sdrPPM(serial); ok {
+			attrs = append(attrs, "ppm_configured", ppm)
+		}
 	}
 	if driver != "" {
 		attrs = append(attrs, "driver", driver)
 	}
+	what := "its recent calls' carriers all sat about the same ppm off frequency"
+	if v.control {
+		what = "its control channel's carrier sits off frequency"
+	}
+	if v.cause == clockCauseFrequency {
+		// The carrier is off and the symbol rate is not: this SDR's
+		// reference would have moved both. Sending the operator to sdr.ppm
+		// would have them detune a good SDR.
+		attrs = append(attrs, "remedy", "check the frequencies this SDR was given before touching its ppm: the system's band plan "+
+			"or channel table, a control channel frequency typed off its channel, or a transmitter that is itself off frequency")
+		c.log.Warn("composer: carriers on this SDR sit off frequency, but its clock does not look like the cause: "+what+
+			", while the received symbol rate is on the nominal one, and an SDR whose reference is off shows the same ppm in both", attrs...)
+		return
+	}
 	attrs = append(attrs, "remedy", clockRemedy(driver, v.ppm))
-	c.log.Warn("composer: this SDR's clock looks off: its recent calls' carriers all sat about the same ppm off frequency, "+
-		"past what the receivers' fine carrier loops pull in, so decoding depends on each call's coarse acquisition", attrs...)
+	msg := "composer: this SDR's clock looks off: " + what +
+		", past what the receivers' fine carrier loops pull in, so decoding depends on each call's coarse acquisition"
+	if v.cause == clockCauseSDR {
+		msg += "; the received symbol rate is off by the same ppm, which a wrong frequency would not do"
+	}
+	c.log.Warn(msg, attrs...)
 }
