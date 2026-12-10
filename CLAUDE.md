@@ -1251,7 +1251,7 @@ confirmation before any close-as-completed.
   exactly the WAV header carries the rate the audio really has. Web: the URL goes through `joinURL`
   (the #1472 rule), and `streamPlayer` now reads a refused request's `{"error": …}` body, which
   changed the main AudioPlayer's error text too; it does not retry a refusal. A LoRa / Meshcore
-  burst (the reporter's example) through any of these detectors is chirps, not a decode. No
+  burst (the reporter's example) through these detectors is at best clicks or short chirps, not a decode. No
   `rtl_fm`-style command was built. Synthetic signals only: not run on an SDR or in a browser
   (#764/#771).
 - **A recording made across an IQ hole is announced PARTIAL (#1288), not complete.** Voice sources
