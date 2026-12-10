@@ -95,9 +95,19 @@ What to expect:
   listened to. Pick a control, wideband or dedicated SDR.
 - **Up to four listens at once** across all browsers; a fifth is refused
   until one ends.
-- It is separate from the live call audio player: both can play at once.
-- It plays through Web Audio on every platform, so on a phone it stops when
-  the phone locks.
+- **Each listen costs the daemon CPU in proportion to the SDR's sample
+  rate**, because it filters the whole stream down to one channel. On a
+  2.1 GHz x86 core one listen at 2.4 MS/s took about 7 % of a core (13 % for
+  broadcast FM); expect several times that share on a Raspberry Pi, and
+  more at 6 or 10 MS/s. It runs on its own reader of the IQ, so a slow listen loses its
+  own audio and not the decoders' samples, but on a machine that is already
+  short of CPU it competes with them like any other work.
+- It is separate from the live call audio player, with its own volume, so
+  one does not stop the other.
+- It plays through Web Audio on every platform. The live call player uses an
+  `<audio>` element on Android to keep playing with the screen locked; the
+  listen does not, so expect it to stop when a phone locks. This has not
+  been tried on a phone.
 
 The audio is one HTTP request,
 `GET /api/v1/spectrum/listen?device=<serial>&freq_hz=<Hz>&mode=nfm|wfm|am|usb|lsb`

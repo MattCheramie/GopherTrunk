@@ -1235,6 +1235,25 @@ confirmation before any close-as-completed.
   decoder and wideband engines do), and a wideband paging group puts a channel on the tuner's
   DC spike when it sits at the group centre (an odd count of evenly spaced channels
   auto-centres on the middle one). Not run on a real dongle (#764/#771).
+- **Listen (#1483) is one more reader of an SDR's IQ broker; it never retunes, and where its
+  frequency sits in the stream is worked out again for every chunk.** `GET /api/v1/spectrum/listen`
+  (`internal/api/spectrum_listen.go`, an open-ended WAV like `/audio/stream`, not behind the write
+  guard) → `spectrumProvider.OpenListen` (`cmd/gophertrunk/spectrum_listen.go`) →
+  `internal/listen.Receiver` (mix → whole-number decimation → channel filter → nfm / wfm / am / usb /
+  lsb → resample to 16 kHz, 32 kHz for wfm). Rules that keep it harmless: the offset is
+  `freq - br.CenterHz()` per chunk, so a retune under the session is followed, and past 0.47 x the
+  sample rate the receiver emits silence with the same sample count (the stream's clock must not
+  stop); the session goes through `viewerIQ.acquire` like the Spectrum view, so an idle SDR streams
+  for it, and a `role: voice` SDR that is not streaming is refused (its IQ never passes the broker);
+  the demodulator goroutine NEVER waits for the HTTP writer (a 1 s queue that drops audio), or it
+  would stop reading IQ; four sessions daemon-wide (`maxListenSessions`), and the handler leaves on
+  `s.closing()` (the graceful-shutdown lesson above). When the SDR rate cannot reach the audio rate
+  exactly the WAV header carries the rate the audio really has. Web: the URL goes through `joinURL`
+  (the #1472 rule), and `streamPlayer` now reads a refused request's `{"error": …}` body, which
+  changed the main AudioPlayer's error text too; it does not retry a refusal. A LoRa / Meshcore
+  burst (the reporter's example) through any of these detectors is chirps, not a decode. No
+  `rtl_fm`-style command was built. Synthetic signals only: not run on an SDR or in a browser
+  (#764/#771).
 - **A recording made across an IQ hole is announced PARTIAL (#1288), not complete.** Voice sources
   implement `StreamIQWithLoss` (wideband channel fan-out, `wbvoice` taps, the sequential scanner's broker
   subscription): their own subscriber drops + the PHYSICAL serial's driver drops (`sdr.IQDropCount`,
