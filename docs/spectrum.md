@@ -1,7 +1,7 @@
 ---
 layout: page
 title: Spectrum waterfall
-description: The wideband Spectrum panel — a live FFT analyzer and scrolling waterfall over a whole SDR's tuned span, with click-to-tune and bookmark markers
+description: The wideband Spectrum panel — a live FFT analyzer and scrolling waterfall over a whole SDR's tuned span, with click-to-tune, bookmark markers and a Listen control that plays a signal inside the span
 nav_group: Operate
 ---
 
@@ -50,6 +50,64 @@ that frequency: the panel POSTs to
 Bookmark markers make known control/voice channels a single click away —
 see [Bookmarks](bookmarks.html) for how the overlay is populated.
 
+## Listen
+
+The **Listen** row plays one frequency out of the span the selected SDR is
+already receiving, so you can hear what a signal on the waterfall is. The
+daemon demodulates it and the browser plays it; nothing is retuned, and the
+decoders on that SDR keep reading their own copy of the IQ.
+
+1. Pick a mode.
+2. Give the frequency: type it in MHz, or **Shift+click** the spectrum. The
+   **Pick on spectrum** button makes plain clicks do the same until you turn
+   it off again (while it is on, a click does not retune the SDR).
+3. Press **Listen**. **Stop** ends it.
+
+A green line marks the frequency and a green band the width the mode
+passes. A listen in progress follows the controls: a new mode or a picked
+frequency at once, a typed frequency a moment after you stop typing.
+
+| Mode | For | Passes | Audio |
+| --- | --- | --- | --- |
+| **NFM** | PMR446, amateur and business FM | ±8 kHz | 300 Hz to 4 kHz, 16 kHz WAV |
+| **WFM** | Broadcast FM, 88 to 108 MHz | ±100 kHz | mono, 50 or 75 µs de-emphasis, 32 kHz WAV |
+| **AM** | The air band, AM broadcast | ±5 kHz | 100 Hz to 5 kHz, 16 kHz WAV |
+| **USB** / **LSB** | Single sideband | 300 Hz to 3 kHz above / below the frequency | 16 kHz WAV |
+
+Broadcast FM de-emphasis is 50 µs in Europe and most of the world and 75 µs
+in the Americas and South Korea; the selector appears when the mode is WFM.
+
+What to expect:
+
+- **It listens inside the span and never retunes.** The frequency has to be
+  within 0.47 of the sample rate either side of the SDR's centre (the outer
+  3 % at each edge is the tuner's filter roll-off). Outside that, the panel
+  says so and names the span; tune the SDR closer first.
+- **If the SDR is retuned under a listen** (click-to-tune, a hunting control
+  SDR), the audio stays on the same radio frequency while it is still inside
+  the span and is silent while it is not.
+- **There is no squelch.** An empty frequency plays noise in the FM modes.
+- **Broadcast FM is mono**, and needs an SDR running at 150 kS/s or more.
+- **One SDR at a time.** An [SDR group](sdr-groups.html) view cannot be
+  listened to; select one of its members.
+- **A trunking voice SDR** only carries IQ while it follows a call, and that
+  IQ does not pass through the stream this view reads, so it cannot be
+  listened to. Pick a control, wideband or dedicated SDR.
+- **Up to four listens at once** across all browsers; a fifth is refused
+  until one ends.
+- It is separate from the live call audio player: both can play at once.
+- It plays through Web Audio on every platform, so on a phone it stops when
+  the phone locks.
+
+The audio is one HTTP request,
+`GET /api/v1/spectrum/listen?device=<serial>&freq_hz=<Hz>&mode=nfm|wfm|am|usb|lsb`
+(`&deemph_us=50|75` for `wfm`): an open-ended 16-bit mono WAV body, like
+`/api/v1/audio/stream`, so `mpv`, `ffplay` or VLC can play the same URL. It
+reads only, so it is not behind the API's write guard. A request the daemon
+cannot serve gets a JSON error that says why (400 for a bad parameter, a
+frequency outside the span or an SDR that cannot be listened to, 404 for an
+unknown SDR, 429 when four listens are open).
+
 ## Controls
 
 Pick the SDR from the daemon's broker pool; the panel opens a stream to
@@ -71,6 +129,13 @@ bookmark) to move the centre frequency.
   across the two views.
 - Retunes go through `POST /api/v1/spectrum/devices/{serial}/tune`, gated
   by the API's write guard.
+- A listen is one more reader of the SDR's IQ fan-out, like the view
+  itself: `GET /api/v1/spectrum/listen` mixes the frequency to the centre,
+  decimates, filters to the mode's channel, demodulates and resamples to
+  16 kHz (32 kHz for broadcast FM). Where the frequency sits in the stream
+  is worked out again for every block of IQ from the SDR's current centre.
+  When an SDR's sample rate cannot reach those audio rates exactly, the WAV
+  header carries the rate the audio really has, rounded to the hertz.
 
 ## Implementation
 
@@ -80,5 +145,9 @@ bookmark) to move the centre frequency.
 | `internal/api/spectrum.go` | `devices` / `stream` / `tune` handlers |
 | `internal/api/server.go` | Route registration for `/api/v1/spectrum/*` |
 | `cmd/gophertrunk/spectrum_provider.go` | Daemon provider over the SDR broker pool |
+| `internal/listen/` | The listen receiver: SDR IQ in, mono PCM out, per mode |
+| `internal/api/spectrum_listen.go` | `listen` handler: validation, session limit, WAV stream |
+| `cmd/gophertrunk/spectrum_listen.go` | Listen session on an SDR's IQ fan-out |
 | `web/src/api/spectrum.ts` | Device list, stream, and tune API client |
-| `web/src/panels/Spectrum.tsx` | Spectrum-analyzer line plot + scrolling waterfall canvas |
+| `web/src/api/listen.ts` | Listen modes, span check and stream URL |
+| `web/src/panels/Spectrum.tsx` | Spectrum-analyzer line plot + scrolling waterfall canvas, Listen row |

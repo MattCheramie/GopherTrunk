@@ -1,5 +1,17 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PageHeader } from "../components/ui/PageHeader";
+import {
+  LISTEN_MODES,
+  listenSpan,
+  listenStreamURL,
+  type ListenMode,
+} from "../api/listen";
+import {
+  createStreamPlayer,
+  type PlayerState,
+  type StreamPlayer,
+} from "../audio/streamPlayer";
+import { MAX_VOLUME } from "../audio/volume";
 import {
   fetchSpectrumDevices,
   groupMemberAt,
@@ -35,6 +47,10 @@ const DB_CEIL = 0;
 const ANALYZER_H = 160;
 // How long an open stream may go without a frame before the panel says so.
 const STALL_MS = 4_000;
+// How long the listen frequency field has to rest before a listen in
+// progress moves to what was typed: "446.0063" is eight keystrokes, and each
+// one is a frequency of its own.
+const LISTEN_TYPING_MS = 300;
 
 // Mirrors SocketStatus from api/reconnectingSocket. "gone" is terminal: the
 // stream stopped retrying because the device is not coming back.
@@ -62,11 +78,38 @@ export function Spectrum() {
   // True once the stream has been open for a while without a single frame.
   const [stalled, setStalled] = useState(false);
 
+  // Listen: the daemon demodulates one frequency inside the span the SDR is
+  // already receiving and this panel plays it. Nothing is retuned.
+  const [listenMode, setListenMode] = useState<ListenMode>("nfm");
+  const [deemphUs, setDeemphUs] = useState<50 | 75>(50);
+  // The frequency to listen to, as typed (MHz).
+  const [listenText, setListenText] = useState("");
+  // While on, a click on the spectrum sets the listen frequency instead of
+  // retuning the SDR.
+  const [pickListen, setPickListen] = useState(false);
+  // listening is "the operator wants audio"; listenState is what the player
+  // reports about the stream.
+  const [listening, setListening] = useState(false);
+  const [listenState, setListenState] = useState<PlayerState>("idle");
+  const [listenError, setListenError] = useState<string | null>(null);
+  const [listenVolume, setListenVolume] = useState(1);
+  // What the open stream is demodulating ("446.0063 MHz NFM"). It can differ
+  // from the field while a frequency is being typed.
+  const [listenPlaying, setListenPlaying] = useState("");
+  // True once a listen has been connecting for a while with no audio.
+  const [listenStalled, setListenStalled] = useState(false);
+
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const analyzerRef = useRef<HTMLCanvasElement | null>(null);
   const rowsRef = useRef<Float32Array[]>([]);
   const latestRef = useRef<SpectrumFrame | null>(null);
   const bookmarksRef = useRef<Bookmark[]>([]);
+  const listenPlayerRef = useRef<StreamPlayer | null>(null);
+  // The URL the listen player is streaming.
+  const listenURLRef = useRef<string | null>(null);
+  // Whether the listen frequency last changed at the keyboard (debounced)
+  // or by a pick on the spectrum (applied at once).
+  const listenTypedRef = useRef(false);
 
   // Discover SDRs.
   useEffect(() => {
@@ -179,6 +222,145 @@ export function Spectrum() {
   // nothing on this view retunes them.
   const isGroup = selectedDevice?.group === true;
 
+  // Where the SDR is tuned: the newest frame says so, the device list until
+  // one arrives.
+  const viewCenterHz = latest?.center_hz ?? selectedDevice?.center_hz ?? 0;
+  const viewRateHz = latest?.sample_rate_hz ?? selectedDevice?.sample_rate_hz ?? 0;
+  const span = listenSpan(viewCenterHz, viewRateHz);
+  const listenHz = parseTuneMHz(listenText);
+  const listenModeInfo =
+    LISTEN_MODES.find((m) => m.mode === listenMode) ?? LISTEN_MODES[0];
+
+  // Why the frequency in the field cannot be listened to, or null. An empty
+  // field is not a problem to report; there is just nothing to listen to.
+  let listenProblem: string | null = null;
+  if (selected && isGroup) {
+    listenProblem =
+      "Listening needs one SDR's stream: select a member of the group.";
+  } else if (selected && listenText.trim() !== "") {
+    if (listenHz == null) {
+      listenProblem = `"${listenText}" is not a frequency. Enter MHz, e.g. 446.0063.`;
+    } else if (span == null) {
+      listenProblem =
+        "This SDR is not tuned yet: tune it, then listen inside its span.";
+    } else if (listenHz < span.lowHz || listenHz > span.highHz) {
+      listenProblem = `${formatMHz(listenHz)} MHz is outside this SDR's span (${formatMHz(span.lowHz)} to ${formatMHz(span.highHz)} MHz). Listening does not retune the SDR.`;
+    }
+  }
+  // The stream that would play what the controls say, or null when they
+  // name nothing that can be listened to.
+  const listenTargetURL =
+    selected && listenHz != null && span != null && listenProblem == null
+      ? listenStreamURL(cfg, {
+          serial: selected,
+          freqHz: listenHz,
+          mode: listenMode,
+          deemphUs,
+        })
+      : null;
+  const listenTargetLabel =
+    listenHz != null ? `${formatMHz(listenHz)} MHz ${listenModeInfo.label}` : "";
+
+  const stopListening = useCallback(() => {
+    const player = listenPlayerRef.current;
+    listenPlayerRef.current = null;
+    listenURLRef.current = null;
+    player?.stop();
+    setListening(false);
+    setListenState("idle");
+  }, []);
+
+  // Runs inside the click (or Enter) that asked for audio: the player has to
+  // resume its AudioContext within a user gesture.
+  const startListening = () => {
+    if (listenTargetURL == null) return;
+    listenPlayerRef.current?.stop();
+    setListenError(null);
+    const player: StreamPlayer = createStreamPlayer({
+      url: listenTargetURL,
+      token: cfg.token,
+      onError: (msg) => {
+        if (listenPlayerRef.current === player) setListenError(msg);
+      },
+      onStateChange: (state) => {
+        if (listenPlayerRef.current !== player) return;
+        // A refused or failed stream is over: the player does not retry
+        // it, so the control goes back to Listen with the reason on show.
+        if (state === "error") stopListening();
+        else setListenState(state);
+      },
+    });
+    listenPlayerRef.current = player;
+    listenURLRef.current = listenTargetURL;
+    setListenPlaying(listenTargetLabel);
+    setListening(true);
+    setListenState("connecting");
+    player.setVolume(listenVolume);
+    player.start();
+  };
+
+  // A listen in progress follows the controls: a new mode or a frequency
+  // picked on the spectrum at once, a typed frequency once the typing rests.
+  // While the field holds nothing usable the stream stays where it was.
+  useEffect(() => {
+    if (!listening || listenTargetURL == null) return;
+    if (listenTargetURL === listenURLRef.current) return;
+    const apply = () => {
+      listenURLRef.current = listenTargetURL;
+      setListenError(null);
+      setListenPlaying(listenTargetLabel);
+      listenPlayerRef.current?.reconnect(listenTargetURL);
+    };
+    if (!listenTypedRef.current) {
+      apply();
+      return;
+    }
+    const t = window.setTimeout(apply, LISTEN_TYPING_MS);
+    return () => window.clearTimeout(t);
+  }, [listening, listenTargetURL, listenTargetLabel]);
+
+  // A listen belongs to one SDR on one daemon: selecting another, or leaving
+  // the panel, ends it.
+  useEffect(() => stopListening, [cfg, selected, stopListening]);
+
+  useEffect(() => {
+    listenPlayerRef.current?.setVolume(listenVolume);
+  }, [listenVolume]);
+
+  // The WAV header arrives as soon as the daemon accepts the request, the
+  // audio only once the SDR delivers IQ. Say so when it does not.
+  useEffect(() => {
+    setListenStalled(false);
+    if (!listening || listenState !== "connecting") return;
+    const t = window.setTimeout(() => setListenStalled(true), STALL_MS);
+    return () => window.clearTimeout(t);
+  }, [listening, listenState]);
+
+  let listenStatus = "";
+  if (listening) {
+    if (listenState === "playing") listenStatus = `Playing ${listenPlaying}`;
+    else if (listenState === "stopped")
+      listenStatus = "The stream ended. Reconnecting…";
+    else
+      listenStatus = listenStalled
+        ? "No audio yet. The daemon has audio only while this SDR delivers IQ: check its log if this stays silent."
+        : `Connecting to ${listenPlaying}…`;
+  }
+
+  // Where the listen frequency and its mode's passband fall across the
+  // view, in per cent of its width; null when there is nothing to mark.
+  let listenMarker: { line: number; left: number; width: number } | null = null;
+  if (listenHz != null && !isGroup && viewRateHz > 0) {
+    const leftHz = viewCenterHz - viewRateHz / 2;
+    const pct = (hz: number) => ((hz - leftHz) / viewRateHz) * 100;
+    const line = pct(listenHz);
+    if (line >= 0 && line <= 100) {
+      const left = Math.max(0, pct(listenHz + listenModeInfo.lowHz));
+      const right = Math.min(100, pct(listenHz + listenModeInfo.highHz));
+      listenMarker = { line, left, width: Math.max(0, right - left) };
+    }
+  }
+
   const handleTuneSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selected || isGroup) return;
@@ -212,6 +394,13 @@ export function Spectrum() {
     if (xRatio < 0 || xRatio > 1) return;
     const targetHz = Math.round(xRatioToHz(frame, xRatio));
     if (targetHz <= 0) return;
+    // In pick mode, or with Shift held, the click names the frequency to
+    // listen to and the SDR stays where it is.
+    if (pickListen || e.shiftKey) {
+      listenTypedRef.current = false;
+      setListenText(formatMHz(targetHz));
+      return;
+    }
     try {
       await tuneSpectrumDevice(cfg, selected, targetHz);
       setError(null);
@@ -315,6 +504,118 @@ export function Spectrum() {
         </div>
       )}
 
+      <form
+        className="flex flex-wrap items-center gap-2 text-xs"
+        aria-label="Listen to a frequency inside this SDR's span"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!listening) startListening();
+        }}
+      >
+        <span className="text-muted">Listen:</span>
+        <select
+          className="bg-surface border border-border rounded px-2 py-1"
+          aria-label="Demodulation mode"
+          value={listenMode}
+          onChange={(e) => {
+            listenTypedRef.current = false;
+            setListenMode(e.target.value as ListenMode);
+          }}
+          title={listenModeInfo.title}
+        >
+          {LISTEN_MODES.map((m) => (
+            <option key={m.mode} value={m.mode} title={m.title}>
+              {m.label}
+            </option>
+          ))}
+        </select>
+        {listenMode === "wfm" && (
+          <select
+            className="bg-surface border border-border rounded px-2 py-1"
+            aria-label="Broadcast FM de-emphasis"
+            value={deemphUs}
+            onChange={(e) => {
+              listenTypedRef.current = false;
+              setDeemphUs(e.target.value === "75" ? 75 : 50);
+            }}
+            title="50 µs in Europe and most of the world, 75 µs in the Americas and South Korea"
+          >
+            <option value={50}>50 µs</option>
+            <option value={75}>75 µs</option>
+          </select>
+        )}
+        <input
+          className="bg-surface border border-border rounded px-2 py-1 w-28 font-mono"
+          placeholder="MHz"
+          inputMode="decimal"
+          aria-label="Frequency to listen to, in MHz"
+          aria-invalid={listenProblem != null}
+          value={listenText}
+          onChange={(e) => {
+            listenTypedRef.current = true;
+            setListenText(e.target.value);
+          }}
+          disabled={!selected}
+        />
+        <button
+          type="button"
+          className={`border rounded px-2 py-1 ${
+            pickListen
+              ? "border-accent text-accent"
+              : "border-border hover:bg-surface"
+          }`}
+          aria-pressed={pickListen}
+          onClick={() => setPickListen((on) => !on)}
+          disabled={!selected || isGroup}
+          title="While on, a click on the spectrum sets the frequency to listen to instead of retuning the SDR. Shift+click does the same at any time."
+        >
+          Pick on spectrum
+        </button>
+        {listening ? (
+          <button
+            type="button"
+            className="border border-border rounded px-2 py-1 hover:bg-surface"
+            onClick={stopListening}
+          >
+            Stop
+          </button>
+        ) : (
+          <button
+            type="submit"
+            className="border border-border rounded px-2 py-1 hover:bg-surface"
+            disabled={listenTargetURL == null}
+          >
+            Listen
+          </button>
+        )}
+        <input
+          type="range"
+          className="w-24"
+          aria-label="Listen volume"
+          min={0}
+          max={MAX_VOLUME}
+          step={0.05}
+          value={listenVolume}
+          onChange={(e) => setListenVolume(Number(e.target.value))}
+        />
+        <span
+          className="text-muted"
+          data-testid="listen-status"
+          aria-live="polite"
+        >
+          {listenStatus}
+        </span>
+      </form>
+
+      {(listenProblem || listenError) && (
+        <div
+          data-testid="listen-problem"
+          className="rounded border border-amber-700/40 bg-amber-900/20 text-amber-200 text-xs px-3 py-2"
+        >
+          {listenProblem ?? `Listen: ${listenError}`}
+        </div>
+      )}
+
       <div className="flex items-center justify-between gap-3 font-mono text-xs">
         <span className="text-muted">{tuningLabel || "—"}</span>
         <span className="text-accent">
@@ -349,6 +650,24 @@ export function Spectrum() {
               />
             );
           })}
+        {listenMarker && (
+          <>
+            <div
+              data-testid="listen-band"
+              className="pointer-events-none absolute top-0 bottom-0 bg-emerald-400/15"
+              style={{
+                left: `${listenMarker.left}%`,
+                width: `${listenMarker.width}%`,
+              }}
+            />
+            <div
+              data-testid="listen-marker"
+              className="pointer-events-none absolute top-0 bottom-0 border-l border-emerald-300"
+              style={{ left: `${listenMarker.line}%` }}
+              title={`Listen frequency: ${listenTargetLabel}`}
+            />
+          </>
+        )}
         <canvas
           ref={analyzerRef}
           width={FFT_BINS}
@@ -382,7 +701,10 @@ export function Spectrum() {
           ? "this is a group of SDRs stitched into one view (dashed lines are the seams between members, the hover readout names the member), so click-to-tune is off."
           : "click anywhere to retune the SDR to that frequency."} Bookmark
         markers ({bookmarkList.length} visible) appear as cyan ticks along the
-        top of the waterfall.
+        top of the waterfall. Listen plays one frequency inside the span the
+        SDR is receiving and never retunes it: type the frequency, or
+        Shift+click the spectrum (or turn on "Pick on spectrum") to choose
+        it; the green line and band mark what is being demodulated.
       </div>
     </div>
   );
@@ -425,6 +747,12 @@ function formatHz(hz: number): string {
   if (hz >= 1_000_000) return `${(hz / 1_000_000).toFixed(4)} MHz`;
   if (hz >= 1_000) return `${(hz / 1_000).toFixed(3)} kHz`;
   return `${Math.round(hz)} Hz`;
+}
+
+// formatMHz renders a frequency as MHz with four decimals (100 Hz steps),
+// the form the listen frequency field takes and shows.
+function formatMHz(hz: number): string {
+  return (hz / 1_000_000).toFixed(4);
 }
 
 function ConnPill({ state }: { state: ConnState }) {
