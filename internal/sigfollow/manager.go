@@ -278,6 +278,9 @@ func (m *Manager) follow(ctx context.Context, vt *wbvoice.VirtualTuner, g trunki
 		GardnerGain:  gardnerGain,
 		Equalizer:    macCfg.Equalizer,
 		SoftDecision: true,
+		// Steps the carrier loop back when the S-ISCH shows it locked a
+		// quarter turn off (issue #1438).
+		SyncFramer: airFramer,
 		SoftSink: func(dibits []uint8, soft []complex64, baseIdx int) {
 			rel = p25p2.SoftReliability(soft, rel)
 			drainBursts(dibits, rel, baseIdx)

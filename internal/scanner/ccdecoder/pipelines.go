@@ -585,6 +585,9 @@ func newP25Phase2Pipeline(opts PipelineOptions) (ProtocolPipeline, error) {
 	rx := p25phase2rx.New(p25phase2rx.Options{
 		SampleRateHz: opts.SampleRateHz,
 		SoftDecision: true,
+		// The control channel's framer steps the carrier loop back when
+		// its S-ISCH shows a quarter-turn lock (issue #1438).
+		SyncFramer: cc.AirFramer(),
 		SoftSink: func(dibits []uint8, soft []complex64, baseIdx int) {
 			opts.tapDibits(dibits, baseIdx)
 			rel = p25phase2.SoftReliability(soft, rel)

@@ -374,6 +374,9 @@ func (c *Composer) runP25Phase2VoiceChain(ctx context.Context, serial string, sy
 		Equalizer:     macCfg.Equalizer,
 		EnableDCBlock: macCfg.DCBlock,
 		SoftDecision:  true,
+		// The framer's S-ISCH tells the receiver when its carrier loop has
+		// locked a quarter turn off, and steps it back (issue #1438).
+		SyncFramer: airFramer,
 		SoftSink: func(dibits []uint8, soft []complex64, baseIdx int) {
 			dibitsSeen.Add(uint64(len(dibits)))
 			rel = p25p2.SoftReliability(soft, rel)
@@ -462,21 +465,32 @@ func (c *Composer) runP25Phase2VoiceChain(ctx context.Context, serial string, sy
 		}
 		// The receiver's carrier measurement (issue #1438): the coarse
 		// seed, measured once a window held a carrier, and the total offset
-		// it tracked to. carrier_seed=none means no window ever held one
-		// (the transmitter never keyed up here, or it was too weak) and the
-		// receiver fell back to the fine loop's ±750 Hz pull-in alone.
+		// it tracked to. carrier_seed=none means no window passed the
+		// seed's gate before it gave up. carrier_steps counts the times the
+		// framer's S-ISCH showed the carrier loop locked a quarter turn off
+		// and the NCO stepped back; carrier_reseeds the times the receiver
+		// re-seeded from its running window estimate while the framer held
+		// no grid. Either moves the NCO, so carrier_seed_hz is where the
+		// NCO ended, and the offset is printed once anything moved it.
 		seedHz, measured, decided := rx.CarrierSeed()
+		steps, reseeds := rx.CarrierSteps(), rx.CarrierReseeds()
 		switch {
 		case measured:
 			attrs = append(attrs, "carrier_seed", "measured",
 				"carrier_seed_hz", int(math.Round(seedHz)),
-				"carrier_seed_ms", rx.CarrierSeedAtSample()*1000/int64(math.Round(symbolHz)),
-				"carrier_offset_hz", int(math.Round(rx.CarrierOffsetHz())))
+				"carrier_seed_ms", rx.CarrierSeedAtSample()*1000/int64(math.Round(symbolHz)))
 		case decided:
 			attrs = append(attrs, "carrier_seed", "none")
 		default:
 			attrs = append(attrs, "carrier_seed", "measuring")
 		}
+		if measured || steps > 0 {
+			if !measured {
+				attrs = append(attrs, "carrier_seed_hz", int(math.Round(seedHz)))
+			}
+			attrs = append(attrs, "carrier_offset_hz", int(math.Round(rx.CarrierOffsetHz())))
+		}
+		attrs = append(attrs, "carrier_steps", steps, "carrier_reseeds", reseeds)
 		for d := range duidHist {
 			if cnt := duidHist[d].Load(); cnt > 0 {
 				attrs = append(attrs, p25p2CensusDUIDKey(p25p2.DUID(d)), cnt)
@@ -505,8 +519,9 @@ func (c *Composer) runP25Phase2VoiceChain(ctx context.Context, serial string, sy
 			bt.observe(iq)
 			iqSamples.Add(uint64(len(iq)))
 			rx.Process(fe.Process(nil, iq))
-			// Once the receiver has measured the carrier (not while it is
-			// still waiting for the key-up, nor after giving up on one),
+			// Once the receiver has measured the carrier or stepped onto it
+			// (not while it is still waiting for the key-up, nor after
+			// giving up on one with nothing to step from),
 			// publish how far off frequency it sits (issue #1438). After
 			// the first framed burst, only while the framer's last packet
 			// carried a recognised ISCH: when the transmitter unkeys, the
@@ -514,12 +529,17 @@ func (c *Composer) runP25Phase2VoiceChain(ctx context.Context, serial string, sy
 			// on the MMR carrier: up to 430 Hz in 4 s), and the call's
 			// last reading has to be the carrier's. A carrier that never
 			// frames keeps publishing, since its offset is then the first
-			// thing to look at.
+			// thing to look at. A grid confirmed under a rotation means the
+			// loop sits a quarter turn off the carrier until the receiver
+			// steps it, so that reading is not the carrier's either.
 			onGrid := airFramer.OnGrid()
-			if seedHz, measured, _ := rx.CarrierSeed(); measured && (onGrid || airBursts.Load() == 0) {
-				// The coarse seed, and where the fine loop sits on top of
-				// it: a call whose seed found nothing and whose loop sits
-				// near its ±750 Hz reach was decoded on luck.
+			seedHz, measured, _ := rx.CarrierSeed()
+			rot, _ := airFramer.Rotation()
+			if (measured || rx.CarrierSteps() > 0) && rot == 0 && (onGrid || airBursts.Load() == 0) {
+				// The coarse part (the seed and the steps taken from the
+				// frame sync), and where the fine loop sits on top of it: a
+				// call whose seed found nothing and whose loop sits near its
+				// ±750 Hz reach was decoded on luck.
 				bt.noteCarrierParts(seedHz, rx.CarrierOffsetHz()-seedHz)
 			}
 			// The symbol rate, off the timing loop, while the framer is on
