@@ -75,17 +75,23 @@ const (
 	// samples (~512 symbols) gives the autocorrelation estimate a
 	// low-variance average.
 	seedMinSamples = 4096
-	// seedMaxSeconds bounds how long the receiver keeps measuring windows
-	// that hold no usable carrier (issue #1438). A voice chain starts at the
-	// grant, before the transmitter keys up, so its first windows are noise:
-	// the seed used to be measured once, on those, rejected, and left at
-	// 0 Hz for good, which the Costas loop's ±SymbolRate/8 pull-in cannot
-	// recover from on a tuner a few ppm off. Each window is now measured in
-	// turn until one holds a carrier. After seedMaxSeconds of stream without
-	// one the receiver gives up at 0 Hz, as the one-shot seed did, which
-	// bounds the cost (a rejected window runs the multipath gate's matched
-	// filter) on a carrier the gates never accept.
-	seedMaxSeconds = 3.0
+	// seedMaxSeconds is how long the receiver measures every window for a
+	// carrier (issue #1438). A voice chain starts at the grant, before the
+	// transmitter keys up, so its first windows are noise: the seed used to
+	// be measured once, on those, rejected, and left at 0 Hz for good,
+	// which the Costas loop's pull-in cannot recover from on a tuner a few
+	// ppm off. Each window is now measured in turn until one holds a
+	// carrier. After seedMaxSeconds without one the seed counts as decided
+	// (CarrierSeed) and the NCO stays at 0 Hz, but the receiver keeps
+	// looking, one window every seedRetrySeconds, for the life of the
+	// stream: a carrier that keys up late, or is too weak for the gates in
+	// its first seconds, is seeded when a window first holds it. Giving up
+	// for good at seedMaxSeconds left such a call at 0 Hz, decoding
+	// nothing, however strong the carrier became. The slower cadence
+	// bounds the cost (a coherent window runs the multipath gate's matched
+	// filter) on a stream that never carries one.
+	seedMaxSeconds   = 3.0
+	seedRetrySeconds = 0.25
 	// seedMaxLag is the largest sub-symbol autocorrelation lag the coarse
 	// estimator fits a phase-ramp slope through. Lags must stay well below
 	// sps (8) so the pairs are within-symbol; 4 matches the CQPSK path.
@@ -389,14 +395,19 @@ type Receiver struct {
 	rs      *dsp.Resampler
 	rsBuf   []complex64
 	inRate  float64
-	seeded  bool    // coarse carrier seed decided (measured, or given up)
+	seeded  bool    // coarse carrier seed measured and applied
 	seedHz  float64 // coarse carrier offset the NCO removes (Hz)
 	seedBuf []complex64
 	// seedMeasured is true when the seed came from a window that held a
-	// carrier, false when the receiver gave up and left the NCO at 0 Hz.
-	// seedAt is the raw IQ sample at which the seed was decided, rawSamples
-	// the raw IQ samples processed since New / Reset.
+	// carrier, false while the NCO is at 0 Hz for want of one. seedLate is
+	// true once seedMaxSeconds passed with no such window; seedSkip counts
+	// the samples to the next retry window after that. seedAt is the raw
+	// IQ sample at which the seed was applied (or, until one is,
+	// seedMaxSeconds ran out), rawSamples the raw IQ samples processed
+	// since New / Reset.
 	seedMeasured bool
+	seedLate     bool
+	seedSkip     int
 	seedAt       int64
 	rawSamples   int64
 
@@ -676,6 +687,12 @@ func (r *Receiver) Process(iq []complex64) {
 // whole chunk at the offset decided.
 func (r *Receiver) feedCarrierSeed(iq []complex64) {
 	for off := 0; off < len(iq) && !r.seeded; {
+		if r.seedSkip > 0 {
+			n := min(r.seedSkip, len(iq)-off)
+			r.seedSkip -= n
+			off += n
+			continue
+		}
 		n := min(seedMinSamples-len(r.seedBuf), len(iq)-off)
 		r.seedBuf = append(r.seedBuf, iq[off:off+n]...)
 		off += n
@@ -696,21 +713,35 @@ func (r *Receiver) feedCarrierSeed(iq []complex64) {
 		at := r.rawSamples + int64(off)
 		// A window with no usable carrier is not the answer: measure the next
 		// one (issue #1438). The windows overlap by half, so the first one
-		// wholly after the key-up ends at most half a window after it. Only
-		// after seedMaxSeconds does the receiver settle on 0 Hz, leaving the
-		// NCO identity for the fine loop to acquire an in-range offset.
+		// wholly after the key-up ends at most half a window after it. After
+		// seedMaxSeconds the NCO stays identity, for the fine loop to acquire
+		// an in-range offset, and the receiver measures one window every
+		// seedRetrySeconds from then on. The first of those to hold a
+		// carrier is applied like any seed, even when the fine loop already
+		// sits near it: the loop's own estimate cannot tell an in-range lock
+		// from a lock on the alias SymbolRate/2 away (a π turn per symbol,
+		// which maps the constellation onto itself), and re-acquiring after
+		// the seed costs a call that was already decoding next to nothing.
+		// As with a seed found in time, measuring then stops for the life of
+		// the stream.
 		if !ok && float64(at) < seedMaxSeconds*r.fs {
 			keep := seedMinSamples / 2
 			r.seedBuf = r.seedBuf[:copy(r.seedBuf, r.seedBuf[len(r.seedBuf)-keep:])]
 			continue
 		}
 		if !ok {
-			hz = 0
+			if !r.seedLate {
+				r.seedLate = true
+				r.seedAt = at
+			}
+			r.seedBuf = r.seedBuf[:0]
+			r.seedSkip = max(0, int(seedRetrySeconds*r.fs)-seedMinSamples)
+			continue
 		}
 		hz = max(-seedClampHz, min(seedClampHz, hz))
 		r.seedHz = hz
 		r.seeded = true
-		r.seedMeasured = ok
+		r.seedMeasured = true
 		r.seedAt = at
 		r.seedBuf = nil
 		if hz != 0 {
@@ -771,6 +802,8 @@ func (r *Receiver) Reset() {
 	r.seedHz = 0
 	r.seedBuf = nil
 	r.seedMeasured = false
+	r.seedLate = false
+	r.seedSkip = 0
 	r.seedAt = 0
 	r.rawSamples = 0
 	r.acqPending = false
@@ -1065,16 +1098,19 @@ func (r *Receiver) seedModulusCV(x []complex64, slopeRadPerSample float64) float
 
 // CarrierSeed reports the coarse carrier seed: hz, the offset the NCO
 // removes; measured, true when hz was measured on a window that held a
-// carrier and false when the receiver gave up and left the NCO at 0 Hz
-// (seedMaxSeconds); decided, false while it is still measuring. ClockNaive
-// has no carrier recovery and reports zeros.
+// carrier and false while the NCO is at 0 Hz for want of one; decided,
+// true once hz was measured or seedMaxSeconds passed without a carrier.
+// A decided, unmeasured seed can still become measured later: the receiver
+// keeps looking at a slower cadence (seedRetrySeconds). ClockNaive has no
+// carrier recovery and reports zeros.
 func (r *Receiver) CarrierSeed() (hz float64, measured, decided bool) {
-	return r.seedHz, r.seedMeasured, r.seeded
+	return r.seedHz, r.seedMeasured, r.seeded || r.seedLate
 }
 
 // CarrierSeedAtSample is the raw IQ sample (counted from New or the last
-// Reset, at the rate the caller feeds) at which the carrier seed was decided;
-// 0 while it is undecided.
+// Reset, at the rate the caller feeds) at which the carrier seed was measured
+// and applied, or, while it is decided but unmeasured, at which seedMaxSeconds
+// ran out; 0 while it is undecided.
 func (r *Receiver) CarrierSeedAtSample() int64 {
 	if r.rs == nil {
 		return r.seedAt

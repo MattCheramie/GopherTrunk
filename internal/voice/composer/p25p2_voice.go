@@ -506,7 +506,8 @@ func (c *Composer) runP25Phase2VoiceChain(ctx context.Context, serial string, sy
 			iqSamples.Add(uint64(len(iq)))
 			rx.Process(fe.Process(nil, iq))
 			// Once the receiver has measured the carrier (not while it is
-			// still waiting for the key-up, nor after giving up on one),
+			// still waiting for the key-up, nor while it sits at 0 Hz for
+			// want of one),
 			// publish how far off frequency it sits (issue #1438). After
 			// the first framed burst, only while the framer's last packet
 			// carried a recognised ISCH: when the transmitter unkeys, the

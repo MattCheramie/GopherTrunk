@@ -226,9 +226,10 @@ them). Which counters appear depends on the protocol:
   it. The carrier measurement is `carrier_seed`:
   `measured` (with `carrier_seed_hz`, the coarse estimate, `carrier_seed_ms`,
   when in the call it was made, and `carrier_offset_hz`, where the receiver
-  ended up), `none` (no window in the first 3 s held a carrier, so the
-  receiver had only its fine loop, which pulls in ±750 Hz), or `measuring`
-  (the call ended first).
+  ended up), `none` (no window in the call held a carrier, so the receiver
+  had only its fine loop, which pulls in ±750 Hz; it measures every window
+  for the first 3 s and one every 0.25 s after that), or `measuring` (the
+  call ended within those 3 s).
 - **P25 Phase 1**: `ldus`, `uncorrectable_ldus`, `gated_ldus`,
   `corrected_bit_errs`, `short_ldus`, `missing_symbols` and the RS
   failure counts.
@@ -458,8 +459,8 @@ Some patterns:
 - **`sdr.carrier_coarse_hz` 0 with `sdr.carrier_afc_hz` in the hundreds of
   hertz.** The receiver's acquisition found no carrier and its loop pulled
   the call in alone. The next call on that SDR may not be as lucky.
-- **P25 Phase 2, `carrier_seed` `none`.** No window in the first 3 s of
-  the call held a carrier. Either the transmitter never keyed up on this
+- **P25 Phase 2, `carrier_seed` `none`.** No window in the call held a
+  carrier. Either the transmitter never keyed up on this
   frequency, or the signal was too weak to measure, and the receiver could
   only pull in ±750 Hz.
 

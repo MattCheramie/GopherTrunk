@@ -144,6 +144,19 @@ for tagged releases.
   [Per-call voice diagnostics](docs/voice-diagnostics.md).
 
 ### Fixed
+- **A P25 Phase 2 call whose carrier is late or weak no longer stays at
+  0 Hz for good** (#1438). The receiver measured windows for a carrier for
+  3 s and then settled on 0 Hz for the rest of the stream, so a talker who
+  keyed up more than 3 s after the grant, or a start too weak for the
+  measurement, on an SDR more than a few hundred Hz off decoded nothing
+  however strong the carrier became. After 3 s it now keeps measuring one
+  window every 0.25 s and seeds on the first that holds a carrier. On the
+  real MMR carrier with 3.5 s of noise ahead of it: 0 of 33 sync words
+  before at +3.4 kHz, -3.4 kHz, +1.2 kHz and +300 Hz, 18 to 32 now. On nine
+  live call captures from the issue with white noise added 4 dB under the
+  carrier, 8 of 36 runs decoded nothing before and none do now. Pure noise
+  is never taken for a carrier, and the extra measuring costs at most about
+  0.6 ms of CPU per second of stream.
 - **Pluto / PlutoSky (`sdr.iio`, `-iio`): a stopped stream now hands its
   buffer back to the board, and an `OPEN` the board does not answer says
   why** (#1230). The driver ended every stream by dropping the connection
