@@ -161,6 +161,15 @@ for tagged releases.
   [Per-call voice diagnostics](docs/voice-diagnostics.md).
 
 ### Fixed
+- **An FM scan-list channel could be passed over with its carrier up, on a
+  machine slower than real time.** The channel's noise squelch needs about
+  25 ms of signal for its first reading, and the scan window waited for it
+  by the clock: one 60 ms extension. A scanner that processed its IQ slower
+  than real time (a loaded Raspberry Pi) reached the end of that with the
+  reading still to come, and moved on. The window now waits for the reading
+  for as long as samples keep arriving, until the squelch has had 60 ms of
+  signal; a stream that stops still ends it. Found as a test that failed on
+  a loaded CI runner, not in a field report.
 - **Pluto / PlutoSky (`sdr.iio`, `-iio`): a stopped stream now hands its
   buffer back to the board, and an `OPEN` the board does not answer says
   why** (#1230). The driver ended every stream by dropping the connection
