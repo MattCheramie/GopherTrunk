@@ -851,8 +851,22 @@ type SDRConfig struct {
 	// (issue #815). Zero selects the built-in default (4000 Hz); raise it for a
 	// high-drift dongle whose legitimate crystal error would otherwise trip the
 	// warning. Advisory only — it never changes tuning or decode.
-	CarrierOffsetWarnHz uint32         `yaml:"carrier_offset_warn_hz"`
-	Devices             []DeviceConfig `yaml:"devices"`
+	CarrierOffsetWarnHz uint32 `yaml:"carrier_offset_warn_hz"`
+	// ClockCorrection lets a wideband SDR's voice and signalling taps
+	// follow the clock error its own control channel has measured (issue
+	// #1438). An SDR whose reference is off receives every channel off
+	// frequency by the same parts per million; the control channel's
+	// receiver tolerates that and measures it, while a voice chain has to
+	// find the carrier afresh at every key-up and gives out a few kHz off.
+	// The correction is established only when the control channel's
+	// carrier AND its symbol rate are off by the same ppm (a wrong
+	// frequency moves the carrier alone), which needs a P25 control
+	// channel on the same SDR; each tap is then moved by its channel's
+	// frequency times that error. It changes no hardware setting and
+	// nothing but those taps. Unset = on; set false to keep every tap on
+	// its nominal frequency.
+	ClockCorrection *bool          `yaml:"clock_correction,omitempty"`
+	Devices         []DeviceConfig `yaml:"devices"`
 	// Groups gang several role: wideband SDRs into one logical wideband
 	// receiver covering more spectrum than one of them can (see
 	// SDRGroupConfig and docs/sdr-groups.md). Members name their group

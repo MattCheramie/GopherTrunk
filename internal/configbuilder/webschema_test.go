@@ -24,7 +24,9 @@ var webRoundTripAllow = map[string][]string{
 	// Rarely-tuned SDR watchdog interval + the autotune enable flag; the web
 	// SDR section doesn't render a bespoke editor for either (they round-trip
 	// via the SDRConfig index signature). Editable in the TUI and raw YAML.
-	"SDRConfig": {"WatchdogIntervalMs", "Autotune", "CarrierOffsetWarnHz", "InputSampleRate"},
+	// ClockCorrection (issue #1438) is the same kind of switch: on unless
+	// set false, and there is nothing to tune.
+	"SDRConfig": {"WatchdogIntervalMs", "Autotune", "CarrierOffsetWarnHz", "InputSampleRate", "ClockCorrection"},
 
 	// The LoRa section round-trips through the web Config Builder's generic
 	// index-signature editor; a bespoke typed editor in types.ts is a

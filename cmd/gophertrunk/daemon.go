@@ -528,6 +528,11 @@ type Daemon struct {
 	// knob is off, Get returns nil and both paths keep their pre-autotune
 	// behaviour. See internal/autotune.
 	autotune *autotune.Registry
+	// clockCorr holds the clock error each wideband SDR's control channel
+	// has established; that SDR's voice and signalling taps follow it
+	// (sdr.clock_correction, issue #1438). Always built; switched off it
+	// establishes nothing.
+	clockCorr *composer.ClockCorrection
 	// convScans holds one conventional scanner per SDR (issue #1260). The
 	// LAST one is the shared scanner SDR, which also takes manual-tune
 	// temporary channels.
@@ -973,6 +978,7 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 		scannerBrokers:   make(map[string]*iqtap.Broker),
 		scannerLOOffsets: make(map[string]float64),
 		autotune:         autotune.NewRegistry(cfg.SDR.Autotune, log),
+		clockCorr:        newClockCorrection(cfg, log),
 	}
 	d.logSDRGroupPlans()
 	if cfg.SDR.Autotune {
@@ -2747,6 +2753,10 @@ func (d *Daemon) buildComposer(cfg config.Config, log *slog.Logger) error {
 			// And its driver, so the clock-error warning names a remedy
 			// that works on it (some drivers ignore sdr.ppm).
 			SDRDriver: d.sdrDriver,
+			// The clock error established for each wideband SDR (issue
+			// #1438). The composer only reads it, for the clock warning:
+			// the taps get it from the daemon (clockErrorOf).
+			ClockCorrection: d.clockCorr,
 			VoiceIQDebug: composer.VoiceIQDebugConfig{
 				Enabled:  cfg.Baseband.VoiceIQDebug.Enabled,
 				Dir:      cfg.Baseband.VoiceIQDebug.Dir,
@@ -4969,6 +4979,7 @@ func (d *Daemon) buildVirtualVoiceTuners(cfg config.Config, log *slog.Logger) er
 				Broker:           br,
 				WidebandCenterHz: devCfg.CenterFreqHz,
 				SDRSampleRateHz:  effectiveRate,
+				ClockErrorPPM:    d.clockErrorOf(entry.Info.Serial),
 				Log:              log,
 			})
 			if err != nil {
@@ -5082,6 +5093,7 @@ func (d *Daemon) buildP25P2SignallingFollower(cfg config.Config, log *slog.Logge
 				Broker:           br,
 				WidebandCenterHz: devCfg.CenterFreqHz,
 				SDRSampleRateHz:  effectiveRate,
+				ClockErrorPPM:    d.clockErrorOf(entry.Info.Serial),
 				Log:              log,
 			})
 			if err != nil {

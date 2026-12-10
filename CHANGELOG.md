@@ -8,6 +8,39 @@ for tagged releases.
 ## [Unreleased]
 
 ### Added
+- **Wideband voice taps follow the SDR's measured clock error** (#1438). An
+  SDR whose reference is a few ppm off receives every channel off frequency
+  by the same ppm. Its control channel still locks, but voice has to find
+  the carrier afresh at every key-up, and P25 Phase 2 voice finds one only
+  to about 3.4 kHz (4.4 ppm at 770 MHz): past that, calls on an uncalibrated
+  SDR record nothing while the control channel looks healthy. On a
+  `role: wideband` SDR the voice taps now use what the control channel
+  measures. Once a P25 control channel on the SDR shows its carrier and its
+  symbol rate off by the same ppm, over at least 10 s of lock (a wrong
+  frequency moves the carrier alone, and never starts this), each call bound
+  to one of that SDR's `voice_taps` or `signalling_taps` has its tap moved by
+  the channel's frequency times that error. Through the production chain on
+  a synthetic call, with the SDR 6.5 ppm off (carrier 5.0 kHz off at
+  770 MHz) and 12 ppm off (9.2 kHz): 0 of 176 voice frames before, 174 with
+  the tap following. The estimate is the median of the control channel's last
+  three readings, follows a drifting SDR back to zero, is held while the
+  control channel is not decoding, and is dropped when two readings in a row
+  have the symbol rate disagree with the carrier; each change is logged. A
+  call's record still shows the SDR's whole error in `carrier_offset_hz`,
+  with the tap's share in the new `sdr.carrier_tap_hz` and
+  `tap.ddc.clock_correction_hz` / `clock_ppm`, and the clock warning still
+  appears (it now says the taps follow), because nothing else the SDR feeds
+  is corrected. On by default; `sdr.clock_correction: false` leaves every tap
+  on its nominal frequency, and the key is applied on a config reload. Not
+  covered: a `role: voice` SDR (its own reference), an SDR whose control
+  channel is not P25 (no symbol timing), an error under about 3 ppm (the two
+  readings cannot be told apart there, and the voice chains pull that much in
+  alone). Measured for this on a real control-channel capture: the wideband
+  P25 Phase 1 control tap decodes the same with its carrier from 8 kHz below
+  to 8 kHz above the configured frequency and reads the offset to within its
+  own few Hz. Synthetic-verified only; no SDR with a known clock error has
+  been through it. See
+  [docs/voice-diagnostics.md](docs/voice-diagnostics.md#voice-taps-that-follow-the-clock-error).
 - **`talkgroup_id` on scan-list channels in `GET /api/v1/scanner`** (#1479,
   patch by @mmiller7). Each `conventional.channels[]` entry now carries the
   ID its calls are filed and streamed under: `scanner.conventional[].talkgroup_id`

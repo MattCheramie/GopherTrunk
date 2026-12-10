@@ -289,6 +289,11 @@ type Options struct {
 	// average at end-of-call. Nil disables autotune on the voice path at
 	// zero cost. See internal/autotune.
 	Autotune *autotune.Registry
+	// ClockCorrection, when non-nil, is the tracker whose per-SDR clock
+	// error the daemon gives its wideband voice taps (issue #1438). The
+	// composer only reads it, to say in the clock warning that an SDR's
+	// taps are already being corrected.
+	ClockCorrection *ClockCorrection
 	// CryptoSink, when non-nil, opts into the cryptolab crypto-frame bridge:
 	// the P25 Phase 1 voice chain hands it each encrypted superframe's
 	// Message Indicator + encrypted voice frames for offline keystream-reuse
@@ -409,6 +414,7 @@ type Composer struct {
 	agcCfg        AudioAGCConfig
 	resampCfg     AudioResamplerConfig
 	autotune      *autotune.Registry
+	clockCorr     *ClockCorrection
 	cryptoSink    cryptocap.Sink
 	keyResolver   KeyResolver
 	// voiceDiagOn gates the per-call voice diagnostic record (issue
@@ -562,6 +568,7 @@ func New(opts Options) (*Composer, error) {
 		agcCfg:        opts.AudioAGC,
 		resampCfg:     opts.AudioResampler,
 		autotune:      opts.Autotune,
+		clockCorr:     opts.ClockCorrection,
 		cryptoSink:    opts.CryptoSink,
 		keyResolver:   opts.KeyResolver,
 		squelch:       opts.Squelch,

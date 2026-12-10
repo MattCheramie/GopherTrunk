@@ -672,6 +672,16 @@ polyphase resampler at the SDR rate during its call's lifetime;
 between calls the tap consumes no CPU. The validator caps the value
 at 8 to keep one wideband dongle bounded.
 
+**An SDR whose clock is off.** The control channel and the voice taps share
+the wideband SDR's one reference, and the control channel measures how far
+off it is. Once a P25 control channel on the SDR shows its carrier and its
+symbol rate off by the same ppm, the voice taps are moved by each channel's
+frequency times that error, so voice arrives centred instead of a few kHz
+off (P25 Phase 2 voice stops decoding about 3.4 kHz off, 4.4 ppm at
+770 MHz). It is on by default; `sdr.clock_correction: false` switches it
+off. Calibrating the SDR is still the real fix. See
+[voice taps that follow the clock error](voice-diagnostics.md#voice-taps-that-follow-the-clock-error).
+
 ### Picking a centre frequency and bandwidth
 
 The usable IQ band is `center_freq_hz ± sample_rate/2` with a 5 %

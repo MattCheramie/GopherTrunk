@@ -30,15 +30,22 @@ type callCarrier struct {
 	// ppm is the frequency correction configured for that SDR (sdr.ppm).
 	ppm     int
 	havePPM bool
+	// tapHz is what the call's tap already took out for the SDR's measured
+	// clock error, ahead of the chain's receiver (0 when nothing did). The
+	// chain's own measurement is of what is left, so the carrier's offset
+	// as the SDR receives it is the two together.
+	tapHz float64
 }
 
 // callCarrierFor builds the call's carrier context at call start.
 func (c *Composer) callCarrierFor(cs trunking.CallStart, src IQSource) callCarrier {
 	cc := callCarrier{freqHz: cs.Grant.FrequencyHz, sdrSerial: cs.DeviceSerial}
 	if ts, ok := src.(tapGeometrySource); ok {
-		if g := ts.TapGeometry(); g.PhysicalSerial != "" {
+		g := ts.TapGeometry()
+		if g.PhysicalSerial != "" {
 			cc.sdrSerial = g.PhysicalSerial
 		}
+		cc.tapHz = g.ClockCorrectionHz
 	}
 	if c.sdrPPM != nil {
 		cc.ppm, cc.havePPM = c.sdrPPM(cc.sdrSerial)
@@ -59,21 +66,27 @@ func carrierPPM(hz float64, freqHz uint32) (float64, bool) {
 // carrier's offset from the tuned frequency, in Hz (positive: the carrier sits
 // above it). Called from the chain goroutine, only once the receiver has
 // measured a carrier; read by the no-voice line (bt.run) and the record.
+//
+// What is published is the offset from the GRANT frequency as the SDR
+// receives it: where the call's tap was already moved for the SDR's clock
+// error (callCarrier.tapHz), that is added back, so the record and the clock
+// watcher read the SDR's whole error whether or not a tap corrected for it.
 func (bt *boundaryTracker) noteCarrierOffset(hz float64) {
 	if math.IsNaN(hz) || math.IsInf(hz, 0) {
 		return
 	}
-	bt.reading.storeCarrier(hz, 0, 0, false)
+	bt.reading.storeCarrier(hz+bt.carrier.tapHz, 0, 0, false)
 }
 
 // noteCarrierParts is noteCarrierOffset for a receiver that removes the
 // carrier in two stages: coarseHz, what its one-shot acquisition (or the
 // chain's autotune) took out, and trackHz, where its tracking loop sits on
-// top of that. The offset is their sum. The split says how a call was
-// decoded: a call whose coarse stage found nothing and whose loop sits at
+// top of that. The offset is their sum, plus what the call's tap took out
+// ahead of the receiver (see noteCarrierOffset). The split says how a call
+// was decoded: a call whose coarse stage found nothing and whose loop sits at
 // the edge of its range was decoded on luck.
 func (bt *boundaryTracker) noteCarrierParts(coarseHz, trackHz float64) {
-	hz := coarseHz + trackHz
+	hz := coarseHz + trackHz + bt.carrier.tapHz
 	if math.IsNaN(hz) || math.IsInf(hz, 0) {
 		return
 	}
@@ -171,6 +184,9 @@ func (bt *boundaryTracker) carrierAttrs() []any {
 	attrs = append(attrs, "carrier_offset_hz", int(math.Round(v.hz)))
 	if ppm, ok := carrierPPM(v.hz, bt.carrier.freqHz); ok {
 		attrs = append(attrs, "carrier_offset_ppm", ppm)
+	}
+	if bt.carrier.tapHz != 0 {
+		attrs = append(attrs, "carrier_tap_hz", int(math.Round(bt.carrier.tapHz)))
 	}
 	if v.haveParts {
 		attrs = append(attrs, "carrier_coarse_hz", int(math.Round(v.coarseHz)), "carrier_afc_hz", int(math.Round(v.trackHz)))
