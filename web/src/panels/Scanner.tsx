@@ -25,6 +25,23 @@ import { formatLocalDateTime } from "../lib/formatTime";
 
 const POLL_INTERVAL_MS = 3_000;
 
+// ownScanModes lists the systems that set their own scan mode, by name.
+function ownScanModes(
+  modes: Record<string, string> | undefined,
+): [string, string][] {
+  return Object.entries(modes ?? {}).sort(([a], [b]) => a.localeCompare(b));
+}
+
+// ownScanModeNote is the sentence the scan-mode confirmation adds when some
+// systems keep their own mode: the flip does not reach them.
+function ownScanModeNote(own: [string, string][]): string {
+  if (own.length === 0) return "";
+  const names = own.map(([name, mode]) => `${name} (${mode})`).join(", ");
+  return own.length === 1
+    ? ` One system keeps its own mode from the config: ${names}.`
+    : ` ${own.length} systems keep their own mode from the config: ${names}.`;
+}
+
 // Scanner combines the CC-hunter and conventional-FM scanner panels
 // from the TUI. Mutations (hold/resume/retune/lockout/manual-tune)
 // are gated behind selectCanMutate.
@@ -92,6 +109,10 @@ export function Scanner() {
     );
   }
 
+  // Systems that set their own scan_mode in the config (issue #1476). The
+  // toggle flips the global mode only, so they are named on the page.
+  const ownModes = ownScanModes(scanner.system_scan_modes);
+
   return (
     <div className="space-y-4">
       <PageHeader
@@ -112,9 +133,10 @@ export function Scanner() {
                   setConfirm({
                     title: `Switch scan mode to "${scanner.scan_mode === "all" ? "list" : "all"}"?`,
                     message:
-                      scanner.scan_mode === "all"
+                      (scanner.scan_mode === "all"
                         ? "list mode only listens for talkgroups marked Scan=true."
-                        : "all mode listens for every talkgroup the daemon knows about.",
+                        : "all mode listens for every talkgroup the daemon knows about.") +
+                      ownScanModeNote(ownModes),
                     onConfirm: () =>
                       wrap("set_scan_mode", () =>
                         writes.setScanMode(
@@ -131,6 +153,16 @@ export function Scanner() {
           </div>
         }
       />
+
+      {ownModes.length > 0 && (
+        <p className="text-xs text-muted" data-testid="system-scan-modes">
+          Systems with their own scan mode (set in the config, not changed by
+          the toggle above):{" "}
+          <span className="font-mono text-fg">
+            {ownModes.map(([name, mode]) => `${name}: ${mode}`).join(", ")}
+          </span>
+        </p>
+      )}
 
       {(scanner.hold || (scanner.avoids ?? []).length > 0) && (
         <Card title="Hold & avoid">

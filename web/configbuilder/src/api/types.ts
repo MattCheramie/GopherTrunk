@@ -457,6 +457,9 @@ export interface SystemConfig {
   ControlChannels: number[] | null;
   TalkgroupFile: string;
   RIDAliasFile?: string;
+  // This system's own scan mode: "all", "list", or "" / absent to use
+  // ScannerConfig.ScanMode (trunking.systems[].scan_mode, issue #1476).
+  ScanMode?: string;
   Sites?: SiteConfig[] | null;
   P25BandPlan?: P25BandPlanEntry[] | null;
   DMRBandPlan?: DMRBandPlan | null;
@@ -479,6 +482,10 @@ export interface DataCallsConfig {
 export interface EncryptedCallsConfig {
   Mode: string;
   MetadataFollowMs: number;
+  // How long (ms) a P25 transmission found encrypted is remembered, so the
+  // control channel's repeats of its grant are not followed again. 0 = the
+  // engine default (4000), -1 = off.
+  RecheckMs?: number;
   [k: string]: unknown;
 }
 

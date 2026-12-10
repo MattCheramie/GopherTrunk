@@ -398,6 +398,7 @@ type AirFramer struct {
 	slot     int // timeslot of the next packet; -1 = not yet named
 	lastGood int // absolute index of the last packet with a recognised ISCH
 	misses   int // consecutive packets without a recognised ISCH
+	grids    int // how many times a grid was laid down (GridChanges)
 
 	sisch [4]uint64 // S-ISCH under each rotation
 }
@@ -424,6 +425,15 @@ func (f *AirFramer) Locked() bool { return f.locked }
 // superframes after a carrier drops (the flywheel that rides out a fade),
 // and the packets cut in that time are noise.
 func (f *AirFramer) OnGrid() bool { return f.locked && f.misses == 0 }
+
+// GridChanges counts the times the framer laid its timeslot grid down: the
+// first lock, every lock after a loss, and every re-anchor on an S-ISCH the
+// old grid would not have cut. A change after the first lock means the
+// symbol stream is not continuous across it (samples went missing upstream,
+// or the carrier went away and came back). OnGrid cannot say that: a
+// re-anchor happens inside one Process call, and the framer is back on a
+// grid when the caller looks.
+func (f *AirFramer) GridChanges() int { return f.grids }
 
 // Process consumes dibits whose first one has absolute index baseIdx
 // (monotonic across calls) and returns the bursts completed by them, in
@@ -511,6 +521,7 @@ func (f *AirFramer) reanchor() {
 			if bits.OnesCount64(w^f.sisch[r]) <= limit {
 				f.rot = uint8(r)
 				f.next, f.lastGood, f.slot, f.misses = f.bufStart+i, f.bufStart+i, -1, 0
+				f.grids++
 				return
 			}
 		}
@@ -541,6 +552,7 @@ func (f *AirFramer) hunt() bool {
 				}
 				f.locked, f.rot = true, uint8(r)
 				f.next, f.lastGood, f.slot = f.bufStart+back, f.bufStart+i, -1
+				f.grids++
 				return true
 			}
 		}

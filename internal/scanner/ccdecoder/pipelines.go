@@ -339,7 +339,10 @@ func newP25Phase1Pipeline(opts PipelineOptions) (ProtocolPipeline, error) {
 		// once autotune re-centres, hiding an offset the WARN still flags
 		// (issue #815). With autotune off CarrierBiasHz returns 0.
 		CarrierOffsetHz: func() float64 {
-			off := rx.AFCOffsetHz()
+			// The C4FM AFC's residual or the CQPSK carrier loop's (each
+			// reads 0 in the other mode): an LSM control channel's lock
+			// line read 0 Hz whatever the carrier did.
+			off := rx.AFCOffsetHz() + rx.CQPSKCarrierOffsetHz()
 			if opts.CarrierBiasHz != nil {
 				off += opts.CarrierBiasHz()
 			}
@@ -458,6 +461,20 @@ func (p *p25Phase1Pipeline) AFCOffsetHz() float64 { return p.rx.AFCOffsetHz() }
 // consumer (e.g. TETRA) no longer floods the debug log with a correction it never
 // applies. See autotuneApplier in decoder.go.
 func (p *p25Phase1Pipeline) appliesAutotune() {}
+
+// CarrierResidualHz is the carrier offset the demodulator is tracking on top
+// of the autotune correction: the C4FM AFC's, or the CQPSK carrier loop's
+// (each reads 0 in the other mode). AFCOffsetHz stays the C4FM AFC alone,
+// which is what the autotune average was calibrated on. Satisfies
+// carrierResidualReporter (issue #1438).
+func (p *p25Phase1Pipeline) CarrierResidualHz() float64 {
+	return p.rx.AFCOffsetHz() + p.rx.CQPSKCarrierOffsetHz()
+}
+
+// SymbolClock and SamplesPerSymbol expose the receiver's timing loop for
+// the decoder's symbol-rate measurement (symbolClockReporter).
+func (p *p25Phase1Pipeline) SymbolClock() (int64, float64, bool) { return p.rx.SymbolClock() }
+func (p *p25Phase1Pipeline) SamplesPerSymbol() float64           { return p.rx.SamplesPerSymbol() }
 
 // TSBKCounts reports the control channel's cumulative decoded and failed
 // (Viterbi + CRC) TSBK block counts. Satisfies the unexported ccHealthReporter
@@ -632,6 +649,20 @@ func (p *p25Phase2Pipeline) Close() error { return nil }
 // appliesAutotune marker stays P1-only, so this adds no autotune sampling or
 // its log traffic (the TETRA lesson recorded on autotuneApplier).
 func (p *p25Phase2Pipeline) AFCOffsetHz() float64 { return p.rx.CarrierOffsetHz() }
+
+// SymbolClock and SamplesPerSymbol expose the receiver's timing loop for
+// the decoder's symbol-rate measurement (symbolClockReporter).
+// SymbolClockBreaks counts what puts a step in the loop's phase: a
+// feed-forward seed setting it from outside, and the air framer laying its
+// grid down again (samples went missing, or the carrier came back).
+// SymbolClockOnCarrier says the framer is on its grid (the loop coasts on
+// noise otherwise, and a lock outlives its carrier by seconds).
+func (p *p25Phase2Pipeline) SymbolClock() (int64, float64, bool) { return p.rx.SymbolClock() }
+func (p *p25Phase2Pipeline) SamplesPerSymbol() float64           { return p.rx.SamplesPerSymbol() }
+func (p *p25Phase2Pipeline) SymbolClockBreaks() int {
+	return p.rx.TimingSeeds() + p.cc.AirGridChanges()
+}
+func (p *p25Phase2Pipeline) SymbolClockOnCarrier() bool { return p.cc.OnAirGrid() }
 
 // newTETRAPipeline wires internal/radio/tetra/receiver into
 // tetra.ControlChannel.Process. The receiver's DibitSink forwards

@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { underMount } from "../api/baseURL";
 import { useShared } from "../store/shared";
 
 // The navigation registry is the single source of truth for every
@@ -10,7 +11,8 @@ import { useShared } from "../store/shared";
 
 export interface NavItem {
   /** Route path (e.g. "/dashboard"). For `external` items this is the
-   *  URL opened in a new tab. */
+   *  path on the daemon that is opened in a new tab; link to it through
+   *  externalHref, never directly. */
   to: string;
   label: string;
   /** Decorative glyph. Always rendered `aria-hidden`; the label is the
@@ -49,6 +51,16 @@ export interface NavGroup {
 // items have no daemon-side tab key and are never hidden this way.
 export function tabKey(item: NavItem): string {
   return item.to.replace(/^\//, "");
+}
+
+// externalHref is the URL an `external` item opens. `to` names the sibling
+// console's path on the daemon ("/config/"); the daemon may itself be served
+// under a reverse-proxy prefix, so the link is taken under this console's
+// mount: "/config/" at the origin root, "/sdr-scanner/1/config/" under a
+// prefix (#1472). Every surface that renders an external item goes through
+// this one function.
+export function externalHref(item: NavItem): string {
+  return underMount(item.to);
 }
 
 export const NAV_GROUPS: NavGroup[] = [

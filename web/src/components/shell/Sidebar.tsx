@@ -1,5 +1,5 @@
 import { NavLink } from "react-router-dom";
-import { useVisibleNavGroups, type NavItem } from "../../nav/registry";
+import { externalHref, useVisibleNavGroups, type NavItem } from "../../nav/registry";
 
 interface Props {
   collapsed: boolean;
@@ -92,7 +92,7 @@ function SidebarLink({ item, collapsed }: { item: NavItem; collapsed: boolean })
   if (item.external) {
     return (
       <a
-        href={item.to}
+        href={externalHref(item)}
         target="_blank"
         rel="noopener"
         className={`${base} text-muted hover:text-fg hover:bg-panel`}

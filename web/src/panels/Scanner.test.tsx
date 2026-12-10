@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render as rtlRender, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render as rtlRender, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 // Panels render react-router links / read search params, so every
@@ -89,6 +89,34 @@ describe("Scanner panel", () => {
     await waitFor(() =>
       expect(screen.getByText(/7 of 42 talkgroups eligible/i)).toBeInTheDocument(),
     );
+    // No system sets its own scan mode: nothing is said about any.
+    expect(screen.queryByTestId("system-scan-modes")).toBeNull();
+  });
+
+  // Systems with their own scan_mode in the config
+  // (trunking.systems[].scan_mode, #1476) keep it when the global mode is
+  // flipped, so the panel names them and the flip's confirmation says so.
+  it("names the systems that keep their own scan mode", async () => {
+    vi.mocked(api.scanner).mockResolvedValue({
+      scan_mode: "list",
+      system_scan_modes: { "King George": "all", Curated: "list" },
+      systems: [],
+      conventional: { enabled: false, channels: [] },
+      tg_scan_count: 7,
+      tg_total: 42,
+    } as unknown as ScannerStatusDTO);
+
+    render(<Scanner />);
+
+    const note = await screen.findByTestId("system-scan-modes");
+    expect(note).toHaveTextContent("Curated: list, King George: all");
+
+    fireEvent.click(screen.getByRole("button", { name: "flip" }));
+    expect(
+      await screen.findByText(
+        /2 systems keep their own mode from the config: Curated \(list\), King George \(all\)\./,
+      ),
+    ).toBeInTheDocument();
   });
 
   // The signal-quality chip renders from the per-system decode-health fields, with

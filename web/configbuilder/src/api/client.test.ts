@@ -41,3 +41,38 @@ describe("RR client credential headers", () => {
     expect(h["X-RR-Pass"]).toBeUndefined();
   });
 });
+
+// #1472: the builder is served by the daemon at /config/, or alone at the
+// root, and either may be behind a reverse proxy under a path prefix. Its
+// requests must go to the API under the same server root, not the origin's.
+describe("API requests follow the server's root", () => {
+  const original = window.location.pathname;
+  afterEach(() => {
+    window.history.replaceState({}, "", original);
+  });
+
+  async function requestedFrom(page: string): Promise<string> {
+    window.history.replaceState({}, "", page);
+    const fetchMock = mockFetch({ files: [] });
+    await api.listFiles();
+    return fetchMock.mock.calls[0][0] as string;
+  }
+
+  it("daemon at the origin root: unchanged", async () => {
+    expect(await requestedFrom("/config/")).toBe("/api/v1/config/files");
+  });
+
+  it("served alone at the origin root: unchanged", async () => {
+    expect(await requestedFrom("/")).toBe("/api/v1/config/files");
+  });
+
+  it("daemon behind a prefix", async () => {
+    expect(await requestedFrom("/sdr-scanner/1/config/")).toBe(
+      "/sdr-scanner/1/api/v1/config/files",
+    );
+  });
+
+  it("served alone behind a prefix", async () => {
+    expect(await requestedFrom("/tools/builder/")).toBe("/tools/builder/api/v1/config/files");
+  });
+});

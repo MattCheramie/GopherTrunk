@@ -207,6 +207,42 @@ func TestScannerStatus_EmptySlicesMarshalAsArrays(t *testing.T) {
 	}
 }
 
+// TestScannerStatus_ConventionalTalkgroupID pins the wire field that lets
+// the web stream mixer filter a scan-list conventional channel without
+// guessing its positional ID from the cockpit's concatenated index.
+func TestScannerStatus_ConventionalTalkgroupID(t *testing.T) {
+	bus := events.NewBus(8)
+	defer bus.Close()
+	cock := &fakeCockpit{status: ScannerStatus{
+		ScanMode: "all",
+		Conventional: ConvScannerStatusDTO{
+			Channels: []ConvChannelStatusDTO{{
+				Index:       2,
+				TalkgroupID: 0x80000001,
+				Label:       "VHF",
+			}},
+		},
+	}}
+	base, teardown := mkServer(t, ServerOptions{Bus: bus, Scanner: cock})
+	defer teardown()
+
+	resp, err := http.Get(base + "/api/v1/scanner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var st ScannerStatus
+	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Conventional.Channels) != 1 {
+		t.Fatalf("conventional channels = %d, want 1", len(st.Conventional.Channels))
+	}
+	if got, want := st.Conventional.Channels[0].TalkgroupID, uint32(0x80000001); got != want {
+		t.Errorf("talkgroup_id = %#x, want %#x", got, want)
+	}
+}
+
 func TestScannerStatus_NoCockpitReturnsEmpty(t *testing.T) {
 	bus := events.NewBus(8)
 	defer bus.Close()

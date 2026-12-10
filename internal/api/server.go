@@ -254,7 +254,15 @@ type ManualTuneRequest struct {
 // ScannerStatus is the JSON shape returned by GET /api/v1/scanner —
 // a unified view over all three scanner-subsystem read surfaces.
 type ScannerStatus struct {
-	ScanMode            string                `json:"scan_mode"`
+	// ScanMode is the global scan mode ("all" / "list"): the one PATCH
+	// /api/v1/scanner flips, and the mode of every system that is not in
+	// SystemScanModes.
+	ScanMode string `json:"scan_mode"`
+	// SystemScanModes lists the trunked systems that set their own scan
+	// mode (trunking.systems[].scan_mode, issue #1476), system name ->
+	// "all" / "list". Those systems keep that mode when ScanMode is
+	// flipped. Absent when no system has one.
+	SystemScanModes     map[string]string     `json:"system_scan_modes,omitempty"`
 	Systems             []SystemHuntStatusDTO `json:"systems"`
 	Conventional        ConvScannerStatusDTO  `json:"conventional"`
 	TalkgroupScanCount  int                   `json:"tg_scan_count"`
@@ -373,7 +381,16 @@ const (
 
 // ConvChannelStatusDTO mirrors conventional.ChannelStatus.
 type ConvChannelStatusDTO struct {
-	Index       int       `json:"index"`
+	// Index is the channel's place in this status's list: the handle the
+	// dwell and lockout endpoints take. With the scan list split across SDRs
+	// it is NOT the channel's place in scanner.conventional.
+	Index int `json:"index"`
+	// TalkgroupID is the synthetic talkgroup ID the channel's calls carry:
+	// scanner.conventional[].talkgroup_id when set, otherwise 0x80000000 |
+	// the channel's place in scanner.conventional. It is what
+	// /api/v1/audio/stream?talkgroup=, call history and the events name the
+	// channel by, and it cannot be worked out from Index (#1479).
+	TalkgroupID uint32    `json:"talkgroup_id"`
 	Label       string    `json:"label"`
 	FrequencyHz uint32    `json:"frequency_hz"`
 	Mode        string    `json:"mode"`
@@ -1665,9 +1682,7 @@ func (s *Server) routes() *http.ServeMux {
 		if s.siglabAssets != nil {
 			if _, err := fs.Stat(s.siglabAssets, "index.html"); err == nil {
 				mux.Handle("GET /siglab/", s.siglabSpaHandler())
-				mux.HandleFunc("GET /siglab", func(w http.ResponseWriter, r *http.Request) {
-					http.Redirect(w, r, "/siglab/", http.StatusMovedPermanently)
-				})
+				mux.HandleFunc("GET /siglab", redirectToConsoleDir("siglab"))
 				s.siglabConsole = true
 			}
 		}
@@ -1710,9 +1725,7 @@ func (s *Server) routes() *http.ServeMux {
 		if s.configBuilder.assets != nil {
 			if _, err := fs.Stat(s.configBuilder.assets, "index.html"); err == nil {
 				mux.Handle("GET /config/", s.configSpaHandler())
-				mux.HandleFunc("GET /config", func(w http.ResponseWriter, r *http.Request) {
-					http.Redirect(w, r, "/config/", http.StatusMovedPermanently)
-				})
+				mux.HandleFunc("GET /config", redirectToConsoleDir("config"))
 			}
 		}
 	}
@@ -1758,6 +1771,25 @@ func (s *Server) routes() *http.ServeMux {
 	}
 
 	return mux
+}
+
+// redirectToConsoleDir answers a sibling console's path without its trailing
+// slash ("/config") with a permanent redirect to the directory the console is
+// served from ("/config/"), where its relative asset URLs resolve.
+//
+// The Location is RELATIVE ("config/"), which the browser resolves against the
+// URL it asked for. http.Redirect would turn it into the absolute path
+// "/config/", and that is wrong whenever a reverse proxy serves the daemon
+// under a path prefix: the browser asked for /sdr-scanner/1/config, the proxy
+// stripped the prefix, and "/config/" sends it to the host root, outside the
+// proxied prefix (#1472). A proxy rewrites a Location that names its upstream
+// URL, not a bare path. With no proxy the relative form resolves to the same
+// "/config/" as before.
+func redirectToConsoleDir(name string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", name+"/")
+		w.WriteHeader(http.StatusMovedPermanently)
+	}
 }
 
 // spaHandler serves the embedded SPA, falling back to index.html
