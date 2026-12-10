@@ -19,4 +19,11 @@ type TapGeometry struct {
 	InRateHz float64 `json:"in_rate_hz"`
 	// OutRateHz is the rate the tap's resampler actually emits.
 	OutRateHz float64 `json:"out_rate_hz"`
+	// ClockCorrectionHz is what the tap added to OffsetHz for the SDR's
+	// measured clock error: the DDC mixes by OffsetHz + ClockCorrectionHz,
+	// so a carrier the SDR receives that far above TargetHz arrives centred.
+	// ClockPPM is the error it was computed from. Both are 0 (and left out
+	// of the JSON) when no correction is applied.
+	ClockCorrectionHz float64 `json:"clock_correction_hz,omitempty"`
+	ClockPPM          float64 `json:"clock_ppm,omitempty"`
 }

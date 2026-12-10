@@ -413,5 +413,13 @@ func (c *Composer) warnClock(serial string, v clockVerdict) {
 	if v.cause == clockCauseSDR {
 		msg += "; the received symbol rate is off by the same ppm, which a wrong frequency would not do"
 	}
+	if ppm, on := c.clockCorr.PPM(serial); on {
+		// The SDR's wideband taps are already moved for it, so their calls
+		// no longer hang on the coarse acquisition. The remedy stands:
+		// nothing else this SDR feeds is corrected.
+		attrs = append(attrs, "taps_follow_ppm", math.Round(ppm*100)/100)
+		msg += ". Its wideband voice taps are being moved to follow the error its control channel measures (sdr.clock_correction), " +
+			"so calls on them arrive centred; correct the SDR itself for everything else it feeds"
+	}
 	c.log.Warn(msg, attrs...)
 }

@@ -347,6 +347,16 @@ sdr:
   # ppm/error value you can paste into the device block. Off by default;
   # safe to leave on (the correction stays near zero on a good crystal).
   autotune: false
+  # clock_correction: a `role: wideband` SDR whose clock is a few ppm off
+  # receives every channel off frequency by the same ppm. Its control channel
+  # still locks (and measures the error); voice has to find the carrier afresh
+  # at every key-up and P25 Phase 2 voice gives out about 3.4 kHz off. With
+  # this on (the default), once a P25 control channel on the SDR shows its
+  # carrier AND its symbol rate off by the same ppm, that SDR's voice_taps and
+  # signalling_taps are moved by each channel's frequency times that error, so
+  # voice arrives centred. No hardware setting changes; calibrating the SDR is
+  # still the real fix. Set false to keep every tap on its nominal frequency.
+  # clock_correction: true
   devices:
     - serial: "00000001"   # match `gophertrunk sdr list`; first-found wins when blank
       role: control        # control | voice | auto | wideband | dedicated

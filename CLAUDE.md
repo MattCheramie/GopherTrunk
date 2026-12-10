@@ -1775,7 +1775,9 @@ confirmation before any close-as-completed.
   on-air-gated: the daemon path (tune, stream, lock a CC) on the PlutoSky.
 - **An iiod `OPEN` that times out on a board that answers ping is a HELD LOCK on the board, and
   the driver used to set that up itself (#1230, 9 Dec).** Read from libiio v0.25 `iiod/ops.c` (the
-  reporter's board runs iiod 0.25, git b6028fd; the file is byte-identical in v0.26; cloneable here): `rw_thd` sends a READBUF's samples to each client
+  reporter's board reported iiod 0.25 in the 6 Nov listing in testdata and `iiod_version=0.26.v0.26` under
+  tezuka-v0.3.24 firmware in its 5 Dec log on #1329; the file is byte-identical in the two tags, so the
+  reading holds for both; take a board's version from its LATEST log, not from a fixture; cloneable here): `rw_thd` sends a READBUF's samples to each client
   with the device's `thdlist_lock` held, and `writefd_io` polls for POLLOUT with NO timeout;
   `open_dev_helper` takes that lock for an already-open device, with the global `devlist_lock`
   held. So one client that stops taking its samples (a paused program, or a connection that died
@@ -3319,6 +3321,36 @@ confirmation before any close-as-completed.
   the RELEASED heading with no conflict (#1458's landed under v1.4.9), and can bring back a "known
   defect" paragraph main has since fixed (docs/voice-diagnostics.md did): re-read both after such a
   merge. Not run on an SDR; no real TETRA voice capture has been through the fix (#764/#771).
+- **Wideband voice taps follow the SDR's clock error as its control channel measures it (#1438,
+  9 Dec; `sdr.clock_correction`, on by default).** Measured first, on the RMR real-air fixture
+  (0.25 s looped): the wideband P25 Phase 1 control tap decodes the same (48 TSBKs, 7 at the loop
+  seams) with its carrier at 0, +1..+8 kHz and -3/-5/-7 kHz from the configured frequency, and
+  `ec.carrier()` reads the offset to the fixture's own -96 Hz. The Phase 2 voice chain is clean to
+  3.4 kHz and gone by 4.5 kHz. So the control channel, on the same reference, knows the error long
+  before voice can cope with it. `composer.ClockCorrection` (per physical SDR) is fed by the
+  control-carrier watcher (`cc_clock.go`, wideband `ChannelHealth` readings only, `wideband: true`);
+  it STARTS only on `judgeClockCause == clockCauseSDR` with a usable symbol timing reading (span
+  >= 10 s, error within the tolerance), because a control channel typed off its frequency reads
+  the same carrier and would mistune every tap. That means P25 control channels only, and an error
+  over about 3 ppm (2 x tol). Once on: median of the source's last three readings (one blip moves
+  nothing, a step is followed on the second reading), held while the CC is not decoding, dropped
+  after two readings in a row whose symbol timing contradicts the carrier, another CC on the SDR
+  ignored until the source has been quiet 30 s. Each `wbvoice.VirtualTuner` (voice and Phase 2
+  signalling taps) asks once per `SetCenterFreq` (`Options.ClockErrorPPM`) and mixes by
+  target x ppm more: the error on a channel is its OWN RF frequency times the clock error, whatever
+  its offset in the span (LO error x LO, plus sample-clock error x offset). The control taps are not
+  corrected, so nothing feeds back. A call's reported carrier offset stays "from the grant frequency
+  as the SDR receives it": the tap's share (`TapGeometry.ClockCorrectionHz`, `callCarrier.tapHz`) is
+  added back in `noteCarrierOffset` / `noteCarrierParts`, so the record and the clock warning read
+  the same with the correction on or off (`sdr.carrier_tap_hz`, `tap.ddc.clock_correction_hz`). A
+  new chain that measures a carrier gets this for free through those two functions. Pinned through
+  the production chain on a real `VirtualTuner` over 240 kS/s wideband IQ
+  (`TestComposerP25Phase2FollowsTheSDRsClockOnAWidebandTap`: SDR 6.5 and 12 ppm off, 0 of 176
+  frames with the tap on the nominal frequency, 174 following; the uncorrected arm is asserted too).
+  NOT covered: a `role: voice` SDR (own reference, no control channel of its own), a non-P25 control
+  channel, the first 10 s of a lock. `sdr.autotune` is a different, older mechanism (running mean of
+  P25 Phase 1 residuals, 1.5 kHz bound, off by default). The receiver itself is untouched: open PRs
+  by atmatthewat (#1473, #1466, #1462, #1457) work on its reach. Synthetic only (#764/#771).
 - **`control_hunts:` (#1467) is one retunable P25 control tap PER SYSTEM on one `role: wideband`
   SDR; the hunts share nothing but the IQ stream.** Each walks its own system's `control_channels`,
   locks and re-hunts alone (`Engine.hunts`, stepped on the pump goroutine; taps 0..N-1). Exclusive
