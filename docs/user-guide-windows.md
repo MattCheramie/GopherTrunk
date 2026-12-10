@@ -1060,6 +1060,35 @@ scanner:
 Cycle at runtime from the TUI Scanner panel (`m`) or via
 `PATCH /api/v1/scanner` body `{"scan_mode":"list"}`.
 
+A trunking system can set its own mode with `scan_mode` under its
+`trunking.systems` entry. Use it when several systems share a rig and
+only some have a curated scan list:
+
+```yaml
+trunking:
+  systems:
+    - name: County A
+      talkgroup_file: "county-a.csv"
+      scan_mode: list      # only County A's Scan talkgroups
+    - name: County B
+      scan_mode: all       # everything on County B
+    - name: County C       # no scan_mode: uses scanner.scan_mode
+scanner:
+  scan_mode: list
+```
+
+- A system with its own `scan_mode` keeps it when the mode is cycled at
+  runtime. The cycle changes `scanner.scan_mode`, which only the systems
+  without their own value use. The TUI and the web console name the
+  systems that keep their own.
+- To change a system's own mode, edit the config file and restart the
+  daemon (Windows has no `SIGHUP` reload).
+- A talkgroup heard for the first time gets `Scan` off on a `list`
+  system and on on an `all` system.
+- The talkgroup catalogue is one table for all systems, keyed by
+  talkgroup ID. An ID that two systems share has one entry (the
+  `talkgroup_file` loaded last wins) and so one `Scan` flag for both.
+
 ### `cc_hunt`
 
 Multi-system control-channel hunter. When enabled, the daemon

@@ -454,7 +454,12 @@ export interface AvoidDTO {
 }
 
 export interface ScannerStatusDTO {
+  // The global scan mode: the one the cockpit's toggle flips.
   scan_mode: string;
+  // Systems that set their own scan mode in the config
+  // (trunking.systems[].scan_mode), name -> "all" | "list". They keep it
+  // when scan_mode is flipped. Absent when no system has one.
+  system_scan_modes?: Record<string, string>;
   systems: SystemHuntStatusDTO[];
   conventional: ConvScannerStatusDTO;
   tg_scan_count: number;
@@ -540,7 +545,14 @@ export interface WidebandConvChannelDTO {
 }
 
 export interface ConvChannelStatusDTO {
+  // The channel's place in this list: the handle the dwell and lockout
+  // endpoints take. Not its place in scanner.conventional when the scan
+  // list is split across SDRs.
   index: number;
+  // The synthetic talkgroup ID the channel's calls carry (#1479): what
+  // /api/v1/audio/stream?talkgroup=, call history and events name it by.
+  // Absent from a daemon older than the field.
+  talkgroup_id?: number;
   label: string;
   frequency_hz: number;
   mode: string;

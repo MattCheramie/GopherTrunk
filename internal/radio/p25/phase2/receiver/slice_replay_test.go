@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/MattCheramie/GopherTrunk/internal/dsp"
+	"github.com/MattCheramie/GopherTrunk/internal/dsp/demod"
+	dsync "github.com/MattCheramie/GopherTrunk/internal/dsp/sync"
 	"github.com/MattCheramie/GopherTrunk/internal/radio/framing"
 	"github.com/MattCheramie/GopherTrunk/internal/radio/p25/phase2"
 )
@@ -39,6 +41,12 @@ type sliceReport struct {
 	// Bursts framed, by kind, and (with the site's identity) the
 	// signalling bursts whose MAC PDU passed its CRC.
 	bursts, voice, signalling, macOK int
+
+	// sym is the received symbol rate against the nominal one, read off
+	// the timing loop as the voice chain reads it (haveSym: the slice held
+	// a long enough unbroken stretch of framed signal).
+	sym     dsync.ClockReading
+	haveSym bool
 }
 
 // replaySlice runs iq (rateHz complex samples a second, the channel at its
@@ -112,9 +120,26 @@ func replaySlice(iq []complex64, rateHz, chainHz float64, masks *phase2.AirMasks
 		},
 	})
 	rx.ArmTimingAcquisition()
+	// The symbol timing, as the voice chain measures it: off the timing
+	// loop, while the framer is on its grid, each stretch ended by a timing
+	// re-seed or by a grid the framer had to lay down again.
+	tr := dsync.NewClockRateTracker(rx.DemodRateHz(), rx.SamplesPerSymbol(), 0)
+	seeds, grids := rx.TimingSeeds(), fr.GridChanges()
 	for i := 0; i < len(in); i += 655 {
 		rx.Process(in[i:min(i+655, len(in))])
+		if s := rx.TimingSeeds(); s != seeds {
+			seeds = s
+			tr.Break()
+		}
+		if g := fr.GridChanges(); g != grids {
+			grids = g
+			tr.Break()
+		}
+		if syms, pos, ok := rx.SymbolClock(); ok {
+			tr.Observe(syms, pos, fr.OnGrid())
+		}
 	}
+	rep.sym, rep.haveSym = tr.Reading()
 	rep.seedHz, rep.seedMeasured, rep.seedDecided = rx.CarrierSeed()
 	rep.seedAtSeconds = float64(rx.CarrierSeedAtSample()) / chainHz
 	rep.carrierHz = rx.CarrierOffsetHz()
@@ -189,15 +214,24 @@ func (r sliceReport) line(freqHz float64) string {
 	if r.chainHz != r.demodHz {
 		chain = fmt.Sprintf("; receiver handed %.1f Hz, demodulated at %.1f Hz", r.chainHz, r.demodHz)
 	}
-	return fmt.Sprintf("%.1f s at %.1f dBFS (%.2f %% at the rail); carrier seed %s; carrier offset %s; "+
+	sym := "no reading"
+	if r.haveSym {
+		sym = fmt.Sprintf("%+.2f ± %.2f ppm over %.1f s", r.sym.PPM, r.sym.ErrPPM, r.sym.SpanSeconds)
+	}
+	return fmt.Sprintf("%.1f s at %.1f dBFS (%.2f %% at the rail); carrier seed %s; carrier offset %s; symbol timing %s; "+
 		"%d S-ISCH (first at %s); %d bursts: %d voice, %d signalling, %d CRC-valid MAC PDUs%s",
-		r.seconds, r.rmsDBFS, r.railPct, seed, carrier, r.sisch, first, r.bursts, r.voice, r.signalling, r.macOK, chain)
+		r.seconds, r.rmsDBFS, r.railPct, seed, carrier, sym, r.sisch, first, r.bursts, r.voice, r.signalling, r.macOK, chain)
 }
 
 // TestP25Phase2SliceReplay replays a narrowband IQ slice of a P25 Phase 2
 // voice channel through the voice chain's receiver and prints what it
 // found: whether the coarse carrier seed found the carrier and when, the
-// carrier offset in Hz and ppm, the sync words, and the bursts by kind.
+// carrier offset in Hz and ppm, the symbol timing in ppm with its error
+// estimate (read as the voice chain reads it; it needs 3 s of unbroken
+// framed signal after 1.5 s of settling), the sync words, and the bursts by
+// kind. A carrier and a symbol timing that agree in ppm are an SDR whose
+// clock is off; a carrier that is off with the symbol timing near zero is a
+// wrong frequency.
 // It is the offline check for an "is my SDR's clock error the problem"
 // report (issue #1438): a slice that starts before the key-up, from a
 // tuner a few ppm off, must still give sync words and voice bursts.
@@ -205,10 +239,13 @@ func (r sliceReport) line(freqHz float64) string {
 //	GT_P25P2_IQ=before-voice-771.95625.cs16 GT_P25P2_RATE=25000 GT_P25P2_FREQ_HZ=771956250 \
 //	  go test ./internal/radio/p25/phase2/receiver -run TestP25Phase2SliceReplay -v
 //
-// GT_P25P2_IQ is the slice: interleaved little-endian int16 I/Q (cs16), or
-// float32 I/Q for a .cfile / .cf32 name; several files may be given,
-// separated by commas. GT_P25P2_RATE is its sample rate (default 25000,
-// the #1438 captures'), with the channel at the slice's centre.
+// GT_P25P2_IQ is the slice: headerless interleaved little-endian I/Q, int16
+// (cs16) or float32, told apart by the file's contents and not its name
+// (`capture -format cs16` writes int16 to a .cfile by default); the first
+// line printed says which was read, and GT_P25P2_FORMAT=cs16|f32 overrides
+// it. Several files may be given, separated by commas. GT_P25P2_RATE is the
+// sample rate (default 25000, the #1438 captures'), with the channel at the
+// slice's centre.
 // GT_P25P2_FREQ_HZ, the channel's frequency, adds the offset in ppm.
 // GT_P25P2_WACN / _SYSID / _NAC (hex), the site's identity from its
 // control channel, descramble the signalling so CRC-valid MAC PDUs are
@@ -264,10 +301,11 @@ func TestP25Phase2SliceReplay(t *testing.T) {
 	}
 	for _, path := range strings.Split(paths, ",") {
 		path = strings.TrimSpace(path)
-		iq, err := readSliceIQ(path)
+		iq, how, err := readSliceIQAs(path, strings.ToLower(os.Getenv("GT_P25P2_FORMAT")))
 		if err != nil {
 			t.Fatal(err)
 		}
+		t.Logf("%s: read as %s", path, how)
 		if len(iq) < int(rate)/2 {
 			t.Fatalf("%s: %d samples, under half a second at %.0f S/s", path, len(iq), rate)
 		}
@@ -286,26 +324,206 @@ func TestP25Phase2SliceReplay(t *testing.T) {
 	}
 }
 
-// readSliceIQ reads a headerless IQ file: float32 pairs for .cfile / .cf32 /
-// .f32, int16 pairs otherwise.
+// readSliceIQ reads a headerless IQ file, in the format its contents show
+// (sliceIQFormat).
 func readSliceIQ(path string) ([]complex64, error) {
+	iq, _, err := readSliceIQAs(path, "")
+	return iq, err
+}
+
+// readSliceIQAs reads a headerless IQ file as format ("cs16" or "f32"), or,
+// for an empty format, as its contents show. It returns the samples and a
+// line saying which format was read and why.
+func readSliceIQAs(path, format string) (iq []complex64, how string, err error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	lower := strings.ToLower(path)
-	if strings.HasSuffix(lower, ".cfile") || strings.HasSuffix(lower, ".cf32") || strings.HasSuffix(lower, ".f32") {
-		iq := make([]complex64, len(raw)/8)
+	switch format {
+	case "":
+		format, how = sliceIQFormat(raw, path)
+	case "cs16", "f32":
+		how = format + " (GT_P25P2_FORMAT)"
+	default:
+		return nil, "", fmt.Errorf("format %q: want cs16 or f32", format)
+	}
+	if format == "f32" {
+		iq = make([]complex64, len(raw)/8)
 		for i := range iq {
 			iq[i] = complex(math.Float32frombits(binary.LittleEndian.Uint32(raw[8*i:])),
 				math.Float32frombits(binary.LittleEndian.Uint32(raw[8*i+4:])))
 		}
-		return iq, nil
+		return iq, how, nil
 	}
-	iq := make([]complex64, len(raw)/4)
+	iq = make([]complex64, len(raw)/4)
 	for i := range iq {
 		iq[i] = complex(float32(int16(binary.LittleEndian.Uint16(raw[4*i:])))/32768,
 			float32(int16(binary.LittleEndian.Uint16(raw[4*i+2:])))/32768)
 	}
-	return iq, nil
+	return iq, how, nil
+}
+
+// sliceIQFormat tells a headerless IQ file's sample format from its
+// contents: "f32" (float32 pairs) or "cs16" (int16 pairs). The name does not
+// settle it: `gophertrunk capture -format cs16` with the default output name
+// writes int16 samples to capture.cfile, and int16 pairs read as float32 are
+// not a weaker signal but nonsense that still produces a report.
+//
+// Read as float32, a real float32 file is samples of ordinary size. An int16
+// pair read as one float32 has the second sample's top bits as its exponent,
+// so unless that sample is near half scale the value is a denormal (around
+// 1e-40), a NaN, or astronomically large. A file is float32 when nine in ten
+// of its first words are zero or between 1e-9 and 1000 in size.
+func sliceIQFormat(raw []byte, path string) (format, how string) {
+	n := min(len(raw)/4, 16384)
+	if n < 16 {
+		lower := strings.ToLower(path)
+		if strings.HasSuffix(lower, ".cfile") || strings.HasSuffix(lower, ".cf32") || strings.HasSuffix(lower, ".f32") {
+			return "f32", "f32 (by its name: too short to tell from its contents)"
+		}
+		return "cs16", "cs16 (by its name: too short to tell from its contents)"
+	}
+	plausible := 0
+	for i := 0; i < n; i++ {
+		v := float64(math.Float32frombits(binary.LittleEndian.Uint32(raw[4*i:])))
+		if a := math.Abs(v); v == 0 || (a > 1e-9 && a < 1e3) {
+			plausible++
+		}
+	}
+	pct := 100 * float64(plausible) / float64(n)
+	if plausible*10 >= n*9 {
+		return "f32", fmt.Sprintf("f32 (%.0f %% of its first %d words are float32 samples of ordinary size)", pct, n)
+	}
+	return "cs16", fmt.Sprintf("cs16 (only %.0f %% of its first %d words would be float32 samples of ordinary size)", pct, n)
+}
+
+// TestSliceIQFormatIsReadFromTheContents: the replay harness reads a
+// headerless capture in the format its samples are in, whatever it is
+// called. `gophertrunk capture -format cs16` with the default output name
+// writes int16 samples to a .cfile; read by name, as float32, that file is
+// nonsense which still produced a report (and a wrong verdict). The real
+// Phase 2 carrier is the test: written both ways under both names, every
+// copy must read back as the same samples.
+func TestSliceIQFormatIsReadFromTheContents(t *testing.T) {
+	want, how, err := readSliceIQAs(mmrPhase2Fixture, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%s: read as %s", mmrPhase2Fixture, how)
+	if len(want) < 48_000 {
+		t.Fatalf("fixture holds %d samples", len(want))
+	}
+	cs16 := make([]byte, 4*len(want))
+	f32 := make([]byte, 8*len(want))
+	for i, s := range want {
+		binary.LittleEndian.PutUint16(cs16[4*i:], uint16(int16(math.Round(float64(real(s))*32768))))
+		binary.LittleEndian.PutUint16(cs16[4*i+2:], uint16(int16(math.Round(float64(imag(s))*32768))))
+		binary.LittleEndian.PutUint32(f32[8*i:], math.Float32bits(real(s)))
+		binary.LittleEndian.PutUint32(f32[8*i+4:], math.Float32bits(imag(s)))
+	}
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		name   string
+		body   []byte
+		format string
+	}{
+		{"int16.cs16", cs16, "cs16"},
+		{"int16-named-like-float.cfile", cs16, "cs16"},
+		{"float.cfile", f32, "f32"},
+		{"float-named-like-int16.cs16", f32, "f32"},
+	} {
+		path := dir + "/" + tc.name
+		if err := os.WriteFile(path, tc.body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, how, err := readSliceIQAs(path, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(how, tc.format+" ") {
+			t.Errorf("%s: read as %s, want %s", tc.name, how, tc.format)
+			continue
+		}
+		if len(got) != len(want) {
+			t.Errorf("%s: %d samples, want %d", tc.name, len(got), len(want))
+			continue
+		}
+		for i := range got {
+			if d := got[i] - want[i]; math.Abs(float64(real(d))) > 1e-6 || math.Abs(float64(imag(d))) > 1e-6 {
+				t.Errorf("%s: sample %d = %v, want %v", tc.name, i, got[i], want[i])
+				break
+			}
+		}
+	}
+	// The override reads the file as told, and an unknown word is refused.
+	if _, how, err := readSliceIQAs(dir+"/int16.cs16", "f32"); err != nil || !strings.HasPrefix(how, "f32 ") {
+		t.Errorf("format override f32: read as %q, err %v", how, err)
+	}
+	if _, _, err := readSliceIQAs(dir+"/int16.cs16", "wav"); err == nil {
+		t.Error("format override wav was accepted")
+	}
+	// Digital silence is not evidence of either format, and both readings
+	// of it are the same samples.
+	if f, _ := sliceIQFormat(make([]byte, 4096), "silence.cs16"); f != "f32" && f != "cs16" {
+		t.Errorf("all-zero file: format %q", f)
+	}
+}
+
+// TestSliceReplayReportsTheSymbolTiming: the replay harness reads a slice's
+// symbol timing as a voice chain would, so a capture from an SDR whose clock
+// is off shows both witnesses offline: the carrier in ppm and the symbol rate
+// in ppm, which agree for a clock error and not for a wrong frequency (issue
+// #1438). The slice is 7.2 s of framed Phase 2 air, 300 ms of noise ahead of
+// it, from a reference 4.4 ppm slow at 770 MHz (carrier +3388 Hz, symbols
+// 4.4 ppm fast), and the same air on a good clock with the carrier alone
+// 3388 Hz off.
+func TestSliceReplayReportsTheSymbolTiming(t *testing.T) {
+	const (
+		channelHz = 770_000_000.0
+		clockPPM  = 4.4
+	)
+	masks := phase2.NewAirMasks(framing.PN44SeedFromIdentity(0xBEE00, 0x164, 0x164))
+	var dibits []uint8
+	for i := 0; i < 600; i++ {
+		dibits = append(dibits, uint8(i%4))
+	}
+	for s := 0; s < 20; s++ {
+		for slot := 0; slot < phase2.AirSlotsPerSuperframe; slot++ {
+			pkt, err := phase2.EncodeAirPacket(slot, phase2.DUIDSACCHScrambled, nil, masks, uint8(s&3))
+			if err != nil {
+				t.Fatal(err)
+			}
+			dibits = append(dibits, pkt...)
+		}
+	}
+	clean := demod.ModulateHDQPSKSpec(dibits, 8, 8, 0.20)
+	offHz := clockPPM * 1e-6 * channelHz
+	for _, tc := range []struct {
+		name    string
+		iq      []complex64
+		wantPPM float64
+	}{
+		{"the SDR's clock is off", demod.OffRate(clean, clockPPM), clockPPM},
+		{"the frequency is wrong", clean, 0},
+	} {
+		rep := replaySlice(keyUp(tc.iq, 48_000, 300, offHz, 25), 48_000, 48_000, masks)
+		t.Logf("%s: %s", tc.name, rep.line(channelHz))
+		if rep.sisch < 100 {
+			t.Fatalf("%s: %d S-ISCH; the slice did not frame", tc.name, rep.sisch)
+		}
+		if math.Abs(rep.carrierHz-offHz) > 100 {
+			t.Errorf("%s: carrier offset %+.0f Hz, want %+.0f", tc.name, rep.carrierHz, offHz)
+		}
+		if !rep.haveSym {
+			t.Errorf("%s: no symbol timing reading from 7.2 s of framed signal", tc.name)
+			continue
+		}
+		if math.Abs(rep.sym.PPM-tc.wantPPM) > 1 || rep.sym.ErrPPM > 1.5 {
+			t.Errorf("%s: symbol timing %+.2f ± %.2f ppm, want %+.1f within 1 and an error estimate under 1.5",
+				tc.name, rep.sym.PPM, rep.sym.ErrPPM, tc.wantPPM)
+		}
+		if !strings.Contains(rep.line(channelHz), "symbol timing "+fmt.Sprintf("%+.2f", rep.sym.PPM)) {
+			t.Errorf("%s: the report line does not carry the reading: %s", tc.name, rep.line(channelHz))
+		}
+	}
 }

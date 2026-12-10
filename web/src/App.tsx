@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 import { api, HTTPError } from "./api/client";
+import { underMount } from "./api/baseURL";
 import { openEventStream } from "./api/events";
 import { ConnectScreen } from "./components/ConnectScreen";
 import { AppShell } from "./components/shell/AppShell";
@@ -162,7 +163,7 @@ export function App() {
           </span>
           <button
             className="btn-ghost shrink-0 text-xs"
-            onClick={() => window.open("/config/", "_blank", "noopener")}
+            onClick={() => window.open(underMount("/config/"), "_blank", "noopener")}
           >
             Open Config Builder ↗
           </button>
