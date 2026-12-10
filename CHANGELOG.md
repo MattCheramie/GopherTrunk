@@ -237,6 +237,16 @@ for tagged releases.
   for as long as samples keep arriving, until the squelch has had 60 ms of
   signal; a stream that stops still ends it. Found as a test that failed on
   a loaded CI runner, not in a field report.
+- **Go toolchain moved to 1.26.12, `golang.org/x/net` to v0.64.0**, for five
+  advisories published on 8 December that the `vulncheck` CI job began
+  failing every pull request on: GO-2026-7037 and GO-2026-7051 (a request
+  could make `net/http` spend memory or CPU parsing a media type or an
+  internationalised host name), GO-2026-7039 (`mime/multipart` kept large
+  `Content-Disposition` headers in memory), GO-2026-7049 (an HTTPS proxy's
+  HTTP/2 connection reused for another host) and GO-2026-7052 (CPU spent on
+  trailers; this one needs the `x/net` half too, which brings `x/sys` v0.50.0
+  and `x/text` v0.44.0). An older `go` downloads 1.26.12 automatically; CI's
+  `setup-go` pins the same version.
 - **Pluto / PlutoSky (`sdr.iio`, `-iio`): a stopped stream now hands its
   buffer back to the board, and an `OPEN` the board does not answer says
   why** (#1230). The driver ended every stream by dropping the connection

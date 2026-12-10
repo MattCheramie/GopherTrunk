@@ -2149,6 +2149,15 @@ confirmation before any close-as-completed.
   fails on every PR. The release workflow pushes the bump to `release/refs-vX.Y.Z`, often with no
   PR. Merge that branch into the PR branch, then check the CHANGELOG by hand: git puts the PR's own
   entries UNDER the new version heading without a conflict, and they belong under `[Unreleased]`.
+- **A red `vulncheck` on a PR that touches no dependency is the advisory database, not the PR
+  (10 Dec: five stdlib advisories against Go 1.26.11, published two days before).** Main's own run
+  had passed that morning. The remedy is the toolchain pin (`go.mod` `toolchain`, every
+  `go-version` in `.github/workflows`, `docs/downloads.md`), and then ANOTHER scan: the gate prints
+  one module per advisory (`vulngate` keeps one finding per ID), which was the standard library, so
+  GO-2026-7052 came back under `golang.org/x/net` only after the Go pin had moved
+  (`go get golang.org/x/net@<fixed>`, then `go mod tidy`). Run `./scripts/vulncheck.sh` (needs `govulncheck` on PATH) until it is clean
+  before pushing. `vulncheck` is not a required check; `build-test`, `usb-windows` and `usb-macos`
+  are.
 - **A graceful-shutdown window is a lie unless something tells the handlers to leave.**
   Ctrl-C took a fixed 30 s. `Daemon.Close` stops the HTTP server FIRST, and
   `http.Server.Shutdown` waits for active non-hijacked requests without cancelling their
