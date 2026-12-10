@@ -144,6 +144,23 @@ for tagged releases.
   [Per-call voice diagnostics](docs/voice-diagnostics.md).
 
 ### Fixed
+- **P25 Phase 2 voice on a dedicated SDR no longer loses calls to an
+  adjacent channel** (#1438). On a dedicated (non-wideband) SDR the voice
+  chain's front end decimates to 48 kHz with a filter designed at the
+  input rate, so at 2.4 MS/s it is about −3 dB at 25 kHz and passes
+  everything within ±24 kHz: the channel select that a wideband tap's
+  stream gets was never applied. A P25 channel 12.5 kHz away at the wanted
+  carrier's power pulled the receiver's carrier estimate hundreds of Hz
+  off, and at +10 dB onto itself, and the call decoded little or nothing.
+  The receiver now selects ±6.25 kHz around the carrier after its coarse
+  correction, and measures that correction through the same filter, so a
+  carrier the tuner put a few kHz off is not cut. Measured through the
+  dedicated path at 2.4 MS/s on the real MMR carrier (9 captures) with a
+  neighbor at ±12.5 kHz: CRC-valid signaling bursts 1 of 48 before, 48
+  now at +10 dB; on the nine Phase 2 call captures attached to #1438, 2092
+  of 4871 before, 4871 now. With no neighbor the decode is unchanged
+  (including the five calls whose carrier is 3.3 kHz off, and with white
+  noise added). The wideband-tap path is unchanged.
 - **Pluto / PlutoSky (`sdr.iio`, `-iio`): a stopped stream now hands its
   buffer back to the board, and an `OPEN` the board does not answer says
   why** (#1230). The driver ended every stream by dropping the connection

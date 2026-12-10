@@ -28,10 +28,12 @@ package receiver
 
 import (
 	"math"
+	"math/cmplx"
 	"strings"
 
 	"github.com/MattCheramie/GopherTrunk/internal/dsp"
 	"github.com/MattCheramie/GopherTrunk/internal/dsp/demod"
+	"github.com/MattCheramie/GopherTrunk/internal/dsp/filter"
 	"github.com/MattCheramie/GopherTrunk/internal/dsp/sync"
 	"github.com/MattCheramie/GopherTrunk/internal/radio/p25/phase2"
 )
@@ -226,6 +228,20 @@ type Options struct {
 	// is essentially untouched. Default false — opt-in via
 	// p25_phase2_dc_block, voice-receiver only (never the CC path).
 	EnableDCBlock bool
+	// ChannelSelectHz, when > 0, low-passes the stream to ±ChannelSelectHz
+	// after the coarse carrier seed is mixed out and ahead of the matched
+	// filter (ClockGardner only), and measures the seed through the same
+	// filter (issue #1438). A caller whose stream is band-limited only to
+	// its sample rate's Nyquist sets it: the voice chain on a dedicated SDR,
+	// whose decimating front end passes everything within ±24 kHz, where an
+	// adjacent 12.5 kHz channel at the wanted carrier's power drew the seed
+	// onto itself (or to the ±6 kHz clamp) and the call decoded little
+	// or nothing.
+	// Filtering on the receiver's side of the seed keeps a carrier the tuner
+	// put 3–5 kHz off centered in the select instead of cutting its edge, and
+	// filtering the seed's windows keeps the neighbor out of the estimate.
+	// Zero (the default) leaves every stream byte-identical.
+	ChannelSelectHz float64
 }
 
 // Equalizer defaults. A modest step keeps CMA's noise enhancement low on a
@@ -372,6 +388,16 @@ type Receiver struct {
 	dcBlk *dcBlock
 	dcBuf []complex64 // dcBlk scratch, reused across calls
 
+	// sel is the optional channel select applied after the NCO (nil unless
+	// Options.ChannelSelectHz is set); selTaps are its taps, which the seed
+	// also runs over each measured window. See Options.ChannelSelectHz.
+	sel     *filter.FIR
+	selTaps []float32
+	selBuf  []complex64
+	// selGateMaxHz bounds where the seed's modulus gate centers its select:
+	// see seedGateWindow.
+	selGateMaxHz float64
+
 	// Carrier-frequency recovery (ClockGardner only; nil under ClockNaive).
 	// nco removes the coarse seed from the raw IQ; costas tracks the residual
 	// on the symbol stream; agc normalises ahead of Gardner. See the
@@ -501,6 +527,11 @@ func New(opts Options) *Receiver {
 		// 4·(π/8) = π/2, not the π/4 family's π. The wrong constant would
 		// settle a π/8 per-symbol bias that halves the decision margin.
 		r.costas = sync.NewQPSKCostasForRotation(SymbolRate, costasLoopBWHz, costasDamping, Rotation)
+		if opts.ChannelSelectHz > 0 {
+			r.selTaps = filter.LowpassKaiser(channelSelectTaps, opts.ChannelSelectHz/fs, channelSelectBeta)
+			r.sel = filter.NewFIR(r.selTaps)
+			r.selGateMaxHz = max(0, opts.ChannelSelectHz-seedOccupiedHz)
+		}
 		if opts.Equalizer {
 			taps := opts.EqualizerTaps
 			if taps <= 0 {
@@ -557,6 +588,12 @@ func (r *Receiver) Process(iq []complex64) {
 		}
 		r.rawSamples += int64(len(iq))
 		r.rotated = r.nco.Mix(r.rotated, iq)
+		if r.sel != nil {
+			// Channel select on the carrier, now that the seed has mixed it
+			// to DC (Options.ChannelSelectHz).
+			r.selBuf = r.sel.Process(r.selBuf, r.rotated)
+			r.rotated, r.selBuf = r.selBuf, r.rotated
+		}
 		r.matched = r.dq.MatchedFilter(r.matched, r.rotated)
 		// The armed acquisition measures the raw matched-filter output: its
 		// statistic is scale-free, and the AGC's start-up ramp would only
@@ -682,7 +719,7 @@ func (r *Receiver) feedCarrierSeed(iq []complex64) {
 		if len(r.seedBuf) < seedMinSamples {
 			return
 		}
-		hz, ok := estimateCarrierSeed(r.seedBuf, r.fs, seedMaxLag)
+		hz, ok := r.estimateSeed(r.seedBuf)
 		// Multipath gate (issue #492, ported from the Phase 1 CQPSK path):
 		// reject a seed whose de-rotation leaves the symbol modulus
 		// ISI-blurred — that offset is channel bias, not a carrier error, and
@@ -690,7 +727,10 @@ func (r *Receiver) feedCarrierSeed(iq []complex64) {
 		// ±SymbolRate/8 pull-in for good. Receiver noise fails the same gate
 		// (its modulus is Rayleigh), which is what tells a window before the
 		// key-up from one after it.
-		if ok && r.seedModulusCV(r.seedBuf, 2*math.Pi*hz/r.fs) > seedMaxModulusCV {
+		if ok && r.sel != nil {
+			hz = r.refineSeed(r.seedBuf, hz)
+		}
+		if ok && r.seedModulusCV(r.seedGateWindow(r.seedBuf, hz), 2*math.Pi*hz/r.fs) > seedMaxModulusCV {
 			ok = false
 		}
 		at := r.rawSamples + int64(off)
@@ -766,6 +806,9 @@ func (r *Receiver) Reset() {
 	}
 	if r.dcBlk != nil {
 		r.dcBlk.Reset()
+	}
+	if r.sel != nil {
+		r.sel.Reset()
 	}
 	r.seeded = false
 	r.seedHz = 0
@@ -1086,3 +1129,91 @@ func (r *Receiver) CarrierSeedAtSample() int64 {
 // it was built for when that is a whole number of samples per symbol, else
 // the nearest such rate, which it resamples to (issue #1438).
 func (r *Receiver) DemodRateHz() float64 { return r.fs }
+
+// Channel select (Options.ChannelSelectHz). The taps are the voice front
+// end's design (81-tap Kaiser, β 8.6), so the select is the same filter a
+// wideband tap's stream already gets, applied on the carrier.
+const (
+	channelSelectTaps = 81
+	channelSelectBeta = 8.6
+	// seedOccupiedHz is the H-DQPSK carrier's one-sided width at its
+	// transmit filter's −6 dB point (TIA-102.BBAB 4.2.1: a raised cosine
+	// in amplitude that ends at 7.2 kHz).
+	seedOccupiedHz = 3600.0
+	// seedRefinePasses and seedRefineMaxHz bound the seed's refinement: the
+	// first estimate is measured through the select centered on the tuned
+	// frequency, which cuts the far edge of a carrier 3–5 kHz off and pulls
+	// the estimate towards DC; each pass re-measures through the select
+	// centered on the last estimate, never more than seedRefineMaxHz from
+	// the first one, so a neighbor whose edge is inside the first window
+	// cannot walk the seed onto itself.
+	seedRefinePasses = 3
+	seedRefineMaxHz  = 2000.0
+)
+
+// estimateSeed measures the carrier seed on one window: through the channel
+// select when the receiver has one, so an adjacent channel's energy never
+// reaches the estimate.
+func (r *Receiver) estimateSeed(x []complex64) (float64, bool) {
+	if r.sel == nil {
+		return estimateCarrierSeed(x, r.fs, seedMaxLag)
+	}
+	return estimateCarrierSeed(r.selectAt(x, 0), r.fs, seedMaxLag)
+}
+
+// refineSeed re-measures a seed through the select centered on it (see
+// seedRefinePasses).
+func (r *Receiver) refineSeed(x []complex64, hz0 float64) float64 {
+	hz := hz0
+	for range seedRefinePasses {
+		h, ok := estimateCarrierSeed(r.selectAt(x, hz), r.fs, seedMaxLag)
+		if !ok {
+			break
+		}
+		hz = max(hz0-seedRefineMaxHz, min(hz0+seedRefineMaxHz, h))
+	}
+	return hz
+}
+
+// seedGateWindow is the window the seed's modulus gate measures. With a
+// channel select it is the window through the select centered on the seed,
+// but never further than selGateMaxHz (ChannelSelectHz − seedOccupiedHz,
+// 2650 Hz for a 6250 Hz select) from the tuned frequency: the select then
+// reaches at most 2·ChannelSelectHz − seedOccupiedHz from it, the inner edge
+// of a carrier one 12.5 kHz channel away, so a window holding only the
+// neighbor (before the wanted transmitter keys up) sees part of its
+// spectrum, fails the gate, and is not taken as the seed. A wanted carrier
+// up to 5 kHz off still lies wholly inside.
+func (r *Receiver) seedGateWindow(x []complex64, hz float64) []complex64 {
+	if r.sel == nil {
+		return x
+	}
+	return r.selectAt(x, max(-r.selGateMaxHz, min(r.selGateMaxHz, hz)))
+}
+
+// selectAt returns x through the channel select centered on hz, at x's own
+// frequencies (mixed down, filtered, mixed back), without the filter's
+// start-up transient: len(x) − len(selTaps) samples, sample k standing for
+// x[k+len(selTaps)].
+func (r *Receiver) selectAt(x []complex64, hz float64) []complex64 {
+	y := make([]complex64, len(x))
+	mixPhasor(y, x, -hz, r.fs, 0)
+	y = filter.NewFIR(r.selTaps).Process(nil, y)[len(r.selTaps):]
+	mixPhasor(y, y, hz, r.fs, len(r.selTaps))
+	return y
+}
+
+// mixPhasor writes src·e^{j2π·hz·(n+start)/fs} to dst (which may alias src),
+// by a phasor recurrence renormalized every 1024 samples.
+func mixPhasor(dst, src []complex64, hz, fs float64, start int) {
+	w := 2 * math.Pi * hz / fs
+	step := complex(math.Cos(w), math.Sin(w))
+	ph := complex(math.Cos(w*float64(start)), math.Sin(w*float64(start)))
+	for n, v := range src {
+		if n&1023 == 0 && n > 0 {
+			ph /= complex(cmplx.Abs(ph), 0)
+		}
+		dst[n] = complex64(complex128(v) * ph)
+		ph *= step
+	}
+}
