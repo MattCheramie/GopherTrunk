@@ -196,6 +196,7 @@ func buildTETRAChannel(sys trunking.System, ch ChannelConfig, outRateHz float64,
 	if !lmsOK {
 		clog.Warn("widebandt2: unrecognised tetra_traffic_lms; falling back to off", "value", sys.TETRATrafficLMS)
 	}
+	var rx *tetrarx.Receiver
 	cc := tetra.New(tetra.Options{
 		Bus:         bus,
 		Log:         clog,
@@ -204,6 +205,14 @@ func buildTETRAChannel(sys trunking.System, ch ChannelConfig, outRateHz float64,
 		// Stamped onto voice grants for the composer's traffic-chain LMS
 		// (tetra_traffic_lms, opt-in) — mirrors the ccdecoder pipeline.
 		TrafficLMS: trafficLMS,
+		// Sync-burst rotation steps the AFC out of a wrong alias bucket,
+		// mirroring the ccdecoder pipeline. rx is assigned below, before
+		// any IQ reaches cc.
+		SyncRotationSink: func(rot uint8, burstStart int) {
+			if st, ok := rx.ObserveSyncBurst(rot, burstStart); ok {
+				clog.Info("widebandt2: "+tetrarx.StepLogMessage, st.LogAttrs()...)
+			}
+		},
 	})
 	codingMode, ok := tetra.ParseChannelCoding(sys.TETRAChannelCoding)
 	if !ok {
@@ -222,7 +231,7 @@ func buildTETRAChannel(sys trunking.System, ch ChannelConfig, outRateHz float64,
 	if !clockOK {
 		clog.Warn("widebandt2: unrecognised tetra_clock_mode; falling back to gardner", "value", sys.TETRAClockMode)
 	}
-	rx := tetrarx.New(tetrarx.Options{
+	rx = tetrarx.New(tetrarx.Options{
 		SampleRateHz: outRateHz,
 		DibitSink:    func(dibits []uint8, baseIdx int) { cc.Process(dibits, baseIdx) },
 		SoftSink:     func(diffs []complex64, baseIdx int) { cc.StashSoft(diffs, baseIdx) },

@@ -83,7 +83,7 @@ func TestTETRAStatusLineThrottled(t *testing.T) {
 	if !strings.Contains(out, "baud=18000") {
 		t.Errorf("expected baud=18000 in status line\n%s", out)
 	}
-	for _, key := range []string{"carrier_off_hz=", "locked=", "sb_bursts=", "sch_pdus=", "sch_pdus_fail=", "colour_code="} {
+	for _, key := range []string{"carrier_off_hz=", "afc_bucket_steps=", "locked=", "sb_bursts=", "sch_pdus=", "sch_pdus_fail=", "colour_code="} {
 		if !strings.Contains(out, key) {
 			t.Errorf("status line missing key %q\n%s", key, out)
 		}

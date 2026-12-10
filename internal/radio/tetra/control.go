@@ -62,6 +62,9 @@ type ControlChannel struct {
 	// midamble-trained SnapshotLMS equalizer (tetra_traffic_lms, opt-in).
 	trafficLMS bool
 
+	// syncRotationSink mirrors Options.SyncRotationSink; nil ⇒ not called.
+	syncRotationSink func(rot uint8, burstStart int)
+
 	// proc is the cross-call dibit / sync state the Process
 	// adapter uses (see process.go). Lazily constructed on the
 	// first Process call.
@@ -812,6 +815,18 @@ type Options struct {
 	// the gate for ever defaulting it on). It does not change the CC's own
 	// receiver or decode.
 	TrafficLMS bool
+
+	// SyncRotationSink, when non-nil, is called once for every CRC-valid
+	// synchronization burst (BSCH decoded and SYNC PDU parsed) with the
+	// differential rotation 0..3 the BSCH decoded under and the absolute
+	// dibit index at which the burst's BSCH block starts (the DibitSink
+	// numbering). The control channel discards the rotation itself; a
+	// non-zero one means the receiver's carrier estimate sits a whole
+	// number of f_sym/4 (4500 Hz) alias buckets off, which the receiver's
+	// AFC can be stepped by (tetrarx.Receiver.ObserveSyncBurst). Called on
+	// the Process goroutine, from inside the receiver's DibitSink. nil ⇒
+	// not called.
+	SyncRotationSink func(rot uint8, burstStart int)
 }
 
 // New constructs a ControlChannel.
@@ -825,15 +840,16 @@ func New(opts Options) *ControlChannel {
 		now = time.Now
 	}
 	return &ControlChannel{
-		bus:         opts.Bus,
-		log:         log,
-		systemName:  opts.SystemName,
-		freqHz:      opts.FrequencyHz,
-		resolver:    opts.Resolver,
-		now:         now,
-		fecObserver: opts.FECObserver,
-		trafficLMS:  opts.TrafficLMS,
-		debug:       log.Enabled(context.Background(), slog.LevelDebug),
+		bus:              opts.Bus,
+		log:              log,
+		systemName:       opts.SystemName,
+		freqHz:           opts.FrequencyHz,
+		resolver:         opts.Resolver,
+		now:              now,
+		fecObserver:      opts.FECObserver,
+		trafficLMS:       opts.TrafficLMS,
+		syncRotationSink: opts.SyncRotationSink,
+		debug:            log.Enabled(context.Background(), slog.LevelDebug),
 	}
 }
 
