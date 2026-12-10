@@ -102,6 +102,9 @@ type boundaryTracker struct {
 	// iqLost reads the IQ chunks the call's stream has lost so far (the
 	// chain's own loss reader); nil when the source cannot say.
 	iqLost func() uint64
+	// iq is the chain's count of IQ samples received, read by handleEnd
+	// for the no-IQ warning; nil when the chain has none.
+	iq *iqSeen
 }
 
 // Demod-metric accumulation bounds, mirroring internal/siglab so a per-call
@@ -158,9 +161,10 @@ func (c *Composer) newBoundaryTracker(serial string, grantTG uint32, patched []u
 	var carrier callCarrier
 	var reading *carrierReading
 	var iqLost func() uint64
+	var iq *iqSeen
 	c.mu.Lock()
 	if ch := c.chains[serial]; ch != nil {
-		carrier, reading, iqLost = ch.carrier, ch.reading, ch.lost
+		carrier, reading, iqLost, iq = ch.carrier, ch.reading, ch.lost, ch.iq
 	}
 	c.mu.Unlock()
 	if reading == nil {
@@ -179,6 +183,7 @@ func (c *Composer) newBoundaryTracker(serial string, grantTG uint32, patched []u
 		carrier:        carrier,
 		reading:        reading,
 		iqLost:         iqLost,
+		iq:             iq,
 	}
 }
 
@@ -325,6 +330,9 @@ func (bt *boundaryTracker) run(ctx context.Context) {
 func (bt *boundaryTracker) observe(iq []complex64) {
 	if len(iq) == 0 {
 		return
+	}
+	if bt.iq != nil {
+		bt.iq.Add(uint64(len(iq)))
 	}
 	if bt.diag != nil {
 		bt.diag.observeIQ(iq, time.Now())
