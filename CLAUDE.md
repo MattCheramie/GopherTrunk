@@ -1263,6 +1263,24 @@ confirmation before any close-as-completed.
   against the daemon replaying a synthetic IQ recording (every mode plays its tone at the right
   pitch; an empty frequency plays noise at about a signal's level in EVERY mode, not only FM).
   Not run on an SDR, and not heard by a person (#764/#771).
+- **`gophertrunk listen` (#1483, the rtl_fm-style console command) is `internal/listen` on an
+  SDR the command OWNS, so unlike the web control it tunes, and it tunes BESIDE the channel.**
+  `cmd/gophertrunk/listen.go`: `prepareListenCmd` sets the rate, builds the receiver for the rate
+  the hardware delivers, puts the tuner `listenCmdAutoOffsetHz` below the wanted frequency (the
+  scanner's `pickClipSafeLOOffsetHz`, #1184: 518 kHz at 2.4 MS/s; 0 = on the channel under about
+  430 kS/s, or 950 kS/s for wbfm) and hands the receiver that offset; `listenCmdStream` is the
+  loop. Rules kept from the web path: the demodulator never waits for the output (1 s queue,
+  blocks dropped and counted), which is what lets a player paced by a sound card, or a stuck pipe,
+  not stall the SDR read. `-e` counts IQ delivered, not wall time, so tests are exact and unpaced;
+  5 s without IQ is an error. With stdout as the output SIGPIPE is ignored so a closed player ends
+  the run through a failed write (`errListenCmdReaderGone`, exit 0) with the SDR closed. No `-out`
+  plays through `internal/voice/player`; a player with no backend (`Stats().Enabled` false) is
+  refused with the `-out` remedy instead of playing into nothing. Fixture trap that cost a round:
+  **an FM discriminator demodulates a 90 dB-down alias perfectly when the fake SDR has no noise**:
+  the counterfactual "receiver told the wrong offset" still read the tone at 0.2 of full scale
+  until `listenTestSDR` got a noise floor 40 dB under its carrier. Checked with the built binary
+  against a stand-in rtl_tcp server (WAV file, pipe at `-r 48000`, closed pipe, no audio device);
+  NOT run on an SDR or a real audio device (#764/#771). Not built: squelch, scanning, `-M raw`.
 - **A recording made across an IQ hole is announced PARTIAL (#1288), not complete.** Voice sources
   implement `StreamIQWithLoss` (wideband channel fan-out, `wbvoice` taps, the sequential scanner's broker
   subscription): their own subscriber drops + the PHYSICAL serial's driver drops (`sdr.IQDropCount`,
