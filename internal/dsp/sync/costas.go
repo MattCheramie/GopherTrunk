@@ -15,15 +15,17 @@ import "math"
 // constellation's nominal differential phases, so 4× its angle is a
 // constant (mod 2π) regardless of the data and the constellation
 // alternation. That constant is 4× the per-symbol constellation rotation:
-// π for the π/4-DQPSK / LSM family (rotation π/4), and π/2 for P25 Phase 2
-// H-DQPSK (rotation π/8). lockPhase carries it; pass it via
+// π for the π/4-DQPSK family (rotation π/4: TETRA, P25 LSM and P25 Phase 2
+// H-DQPSK, whose steps are ±π/4, ±3π/4). lockPhase carries it; pass it via
 // NewQPSKCostasForRotation, or use NewQPSKCostas for the π/4 default. The
 // wrapped residual of (4·angle − lockPhase), scaled back by 4, is the
 // leftover per-symbol carrier rotation — recovered without any symbol
 // decision, so the loop converges before polarity is known and is immune
 // to the alternation that defeats a plain 4th-power-of-symbol estimator.
-// Using the wrong lockPhase leaves a constant per-symbol bias that eats
-// the differential decision margin (a π/8 bias halves it for H-DQPSK).
+// Using the wrong lockPhase makes the loop hold a constant per-symbol ramp
+// of (true − assumed) rotation, which OffsetHz then reports as carrier
+// (π/8 per symbol = 375 Hz at 6000 baud) and which shifts the pull-in range
+// off center.
 //
 // It is a second-order loop: a proportional path corrects phase quickly
 // and an integrator accumulates the frequency estimate (reported in Hz
@@ -64,10 +66,9 @@ func NewQPSKCostas(baudHz, loopBWHz, damping float64) *QPSKCostas {
 }
 
 // NewQPSKCostasForRotation is NewQPSKCostas for a constellation whose
-// per-symbol rotation is `rotation` rad (π/4 for the π/4-DQPSK / LSM
-// family, π/8 for P25 Phase 2 H-DQPSK). The detector locks to 4×rotation;
-// passing the right value keeps the loop from settling with a constant
-// per-symbol bias that would eat the differential decision margin.
+// per-symbol rotation is `rotation` rad (π/4 for the π/4-DQPSK family).
+// The detector locks to 4×rotation; the wrong value leaves the loop holding
+// a constant per-symbol ramp that OffsetHz reads as carrier offset.
 func NewQPSKCostasForRotation(baudHz, loopBWHz, damping, rotation float64) *QPSKCostas {
 	if baudHz <= 0 {
 		panic("qpskcostas: baudHz must be positive")

@@ -6,8 +6,8 @@ import "math"
 // At each symbol time, output is the phase difference between the current
 // and previous IQ samples, mapped to one of the four dibits {00, 01, 10, 11}.
 //
-// For Phase 2 H-DQPSK, symbols rotate by π/4-multiples around an offset of
-// π/8 — call SetRotation(math.Pi/8) to compensate.
+// For Phase 2 H-DQPSK the phase steps are ±π/4 and ±3π/4 — call
+// SetRotation(math.Pi/4) so they slice to the middle of each quadrant.
 type DQPSK struct {
 	last     complex64
 	rotation float64

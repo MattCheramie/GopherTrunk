@@ -10,13 +10,13 @@ import (
 // QPSK IQ stream from a dibit sequence. Pairs with the existing
 // PiOver4DQPSK demodulator in this package so integration tests
 // and offline harnesses can produce IQ the production TETRA
-// (rotation = π/4) and P25 Phase 2 H-DQPSK (rotation = π/8)
-// receivers actually lock on.
+// receiver (rotation = π/4) locks on. P25 Phase 2 fixtures use
+// ModulateHDQPSKSpec, which carries the standard dibit map.
 //
 // Signal chain (TX side):
 //
 //	dibit → raw phase increment ∈ {0, π/2, π, -π/2}
-//	      → +rotation per symbol (π/4 for TETRA, π/8 for P25 P2)
+//	      → +rotation per symbol (π/4 for TETRA)
 //	      → cumulative phase φ[k]
 //	      → complex symbol exp(j · φ[k])
 //	      → impulse train × sps (symbol at slot 0, zero
@@ -51,7 +51,7 @@ type PiOver4DQPSKModulator struct {
 // NewPiOver4DQPSKModulator constructs a modulator. sps is samples
 // per symbol; span is the RRC half-span in symbols; alpha is the
 // RRC roll-off; rotation is the per-symbol constellation offset
-// (math.Pi/4 for TETRA, math.Pi/8 for P25 Phase 2 H-DQPSK).
+// (math.Pi/4 for TETRA).
 //
 // Panics if any of sps, span, alpha is non-positive — deterministic
 // programmer errors, not runtime configuration.
@@ -147,7 +147,7 @@ func ModulatePiOver4DQPSK(dibits []uint8, sps, span int, alpha, rotation float64
 
 // ModulateHDQPSKSpec synthesises a P25 Phase 2 H-DQPSK IQ stream from a dibit
 // sequence using the STANDARD π/4-DQPSK-family differential phase map
-// (TIA-102.BBAC / SDRtrunk Dibit.java: 00→+π/4, 01→+3π/4, 10→−π/4, 11→−3π/4) —
+// (TIA-102.BBAB 4.2.1 and Table 1: 00→+π/4, 01→+3π/4, 10→−π/4, 11→−3π/4) —
 // the mapping a real base station transmits. This differs from
 // ModulatePiOver4DQPSK, whose phase map is the inverse of DQPSK.Decode's own
 // (non-canonical) convention and so encodes the two negative-phase symbols with

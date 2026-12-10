@@ -256,8 +256,9 @@ property, arriving early.
   8 sps product are constants with doc comments, so "the receiver's designed
   rate" is a greppable fact rather than folklore.
 - **The demod is shared, parameterised.** `PiOver4DQPSK` serves both TETRA
-  (rotation π/4) and P25 Phase 2 H-DQPSK (π/8) — the same primitive, one
-  rotation argument apart, so a fix in the differential core lands in both.
+  and P25 Phase 2 H-DQPSK, both at rotation π/4 — the same primitive at a
+  different symbol rate and filter, so a fix in the differential core lands
+  in both.
 
 ## Where this goes next
 

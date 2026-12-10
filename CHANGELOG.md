@@ -144,6 +144,19 @@ for tagged releases.
   [Per-call voice diagnostics](docs/voice-diagnostics.md).
 
 ### Fixed
+- **P25 Phase 2 carrier pull-in is centered on the carrier.** The receiver
+  modeled the H-DQPSK phase steps as π/8 + k·π/2; TIA-102.BBAB 4.2.1
+  makes them ±π/4 and ±3π/4. Its carrier loop therefore ran 375 Hz above
+  the carrier (the 375 Hz that #1438 took out of the reported offset) and
+  pulled in from -1125 to +375 Hz, not ±750 Hz. The receiver now uses the
+  standard's steps, and the report needs no correction. On the real
+  `samples/mmr` carrier with noise at its own power, where the coarse
+  seed finds no window it accepts: moved 400 Hz up it decoded nothing and
+  now decodes 50 signaling bursts in 12 noise draws; moved 400 Hz down,
+  67 before and 60 now. Left on frequency, 150 before and 160 now (nine
+  captures, four draws each). Clean captures decode the same. The docs
+  and two web panel labels called the waveform "π/8-shifted DQPSK" and
+  now say what the standard does.
 - **Pluto / PlutoSky (`sdr.iio`, `-iio`): a stopped stream now hands its
   buffer back to the board, and an `OPEN` the board does not answer says
   why** (#1230). The driver ended every stream by dropping the connection

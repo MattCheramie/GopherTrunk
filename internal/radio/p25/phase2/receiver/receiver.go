@@ -5,14 +5,14 @@
 //	  → RRC matched filter (internal/dsp/demod.PiOver4DQPSK)
 //	  → naive decimation to one sample per symbol (offset by the
 //	    RRC group delay so the centre tap lands on the eye)
-//	  → π/8-rotated differential decode → 0..3 dibit
+//	  → differential decode (steps ±π/4, ±3π/4) → 0..3 dibit
 //	  → canonicalise to TIA-102 dibit convention (issue #813)
 //	  → phase2.DibitSink
 //
 // P25 Phase 2 uses H-DQPSK at 6000 sym/s with α = 0.20 RRC pulse
-// shaping. The constellation is rotated by π/8 from the standard
-// π/4-DQPSK reference, which is what the `rotation` argument on the
-// PiOver4DQPSK helper compensates for.
+// shaping. Each symbol advances the carrier phase by ±π/4 or ±3π/4
+// (TIA-102.BBAB 4.2.1), the π/4-DQPSK step set, so the `rotation`
+// argument on the PiOver4DQPSK helper is π/4.
 //
 // The receiver is intentionally minimal: it composes the matched
 // filter + decoder and emits one dibit per `sps` complex samples
@@ -47,11 +47,18 @@ const (
 	// PulseSpanSymbols is the half-span of the RRC pulse on each
 	// side of the symbol time.
 	PulseSpanSymbols = 8
-	// Rotation is the constellation offset for H-DQPSK. The
-	// PiOver4DQPSK helper subtracts this from each phase delta
-	// before quadrant classification, so a clean +π/8 phase delta
-	// lands squarely in the 0b00 quadrant.
-	Rotation = math.Pi / 8
+	// Rotation is the H-DQPSK constellation offset. TIA-102.BBAB 4.2.1
+	// (equation 5) advances the phase by π/4 times the symbol, and Table 1
+	// gives the symbols +1, +3, -1, -3: steps of ±π/4 and ±3π/4, plain
+	// π/4 DQPSK. The PiOver4DQPSK helper subtracts Rotation before quadrant
+	// classification, so a +π/4 step lands in the middle of the 0b00
+	// quadrant. It was π/8 (the standard's only π/8 is the informative
+	// annex's H-D8PSK, another waveform), and the carrier loop then held a
+	// π/8-per-symbol ramp to make up the difference. Decode still worked,
+	// but the loop ran 375 Hz above the carrier (issue #1438 took that out
+	// of the reported offset) and its pull-in was -1125 to +375 Hz, not
+	// ±750 Hz.
+	Rotation = math.Pi / 4
 )
 
 // Carrier-frequency recovery for the ClockGardner path (issue #813). The
@@ -203,8 +210,8 @@ type Options struct {
 	// pulse-shape mismatch, a fractional Gardner timing error, mild multipath —
 	// which widens the differential-phase decision and costs the outer
 	// RS(24,16,9) symbol errors on an otherwise-decodable burst. CMA is used
-	// (not decision-directed) because the H-DQPSK absolute constellation spins
-	// π/8 per symbol and has no fixed phase grid; CMA is rotation-invariant.
+	// (not decision-directed) because the H-DQPSK absolute symbols step ±π/4 or
+	// ±3π/4 each symbol and have no fixed phase grid; CMA is rotation-invariant.
 	// ClockGardner only. Default false ⇒ the symbol stream is untouched (an
 	// AWGN-limited channel gains nothing from equalization, so this stays
 	// opt-in). See sync.LMSEqualizer.CMAUpdate.
@@ -379,10 +386,7 @@ type Receiver struct {
 	nco    *dsp.NCO
 	agc    *dsp.AGC
 	costas *sync.QPSKCostas
-	// costasFed is true once the Costas loop has seen a symbol, from which
-	// point its offset includes the convention's rotationHz.
-	costasFed bool
-	fs        float64 // rate of the stream being demodulated: the NCO seed, Hz reporting
+	fs     float64 // rate of the stream being demodulated: the NCO seed, Hz reporting
 	// rs resamples a stream that is not a whole number of samples per symbol
 	// to one that is (nil for one that is; see the channel-rate const
 	// block). inRate is the rate the caller feeds, fs the rate after rs.
@@ -420,7 +424,6 @@ type Receiver struct {
 	matched []complex64
 	dibits  []uint8
 	diffs   []complex64 // soft path: per-symbol differential from DecodeBoth
-	soft    []complex64 // soft path: differential rotated into the diagonal frame
 	symbols []complex64
 	// pending holds matched-filter samples from prior Process calls
 	// that didn't align with a symbol centre and are needed for the
@@ -497,9 +500,9 @@ func New(opts Options) *Receiver {
 		r.gardner = sync.NewGardner(fs/SymbolRate, gain)
 		r.nco = dsp.NewNCO(0, fs)
 		r.agc = dsp.NewAGC(agcReference, agcRate, agcMaxGain)
-		// Rotation-aware: H-DQPSK's π/8 constellation locks the detector to
-		// 4·(π/8) = π/2, not the π/4 family's π. The wrong constant would
-		// settle a π/8 per-symbol bias that halves the decision margin.
+		// The detector locks to 4·Rotation = π. With π/2 it held a constant
+		// π/8-per-symbol ramp: 375 Hz in OffsetHz, and a pull-in range
+		// 375 Hz off center.
 		r.costas = sync.NewQPSKCostasForRotation(SymbolRate, costasLoopBWHz, costasDamping, Rotation)
 		if opts.Equalizer {
 			taps := opts.EqualizerTaps
@@ -580,21 +583,17 @@ func (r *Receiver) Process(iq []complex64) {
 		r.symCount += int64(len(r.symbols))
 		// Fine carrier tracking: de-rotate each symbol so the residual
 		// per-symbol rotation the coarse seed left behind is removed before
-		// the differential decode. The loop locks the phase steps onto the
-		// π/8-rotated grid (lockPhase 4·Rotation), so it runs rotationHz
-		// past the carrier, and the downstream Decode applies the static
-		// π/8 subtraction that takes it back out.
+		// the differential decode, which then sees the differential phases
+		// on their nominal ±π/4, ±3π/4 grid.
 		for i, y := range r.symbols {
 			r.symbols[i] = r.costas.Update(y)
 		}
-		if len(r.symbols) > 0 {
-			r.costasFed = true
-		}
 		// Blind CMA equalization (issue #915): remove residual ISI on the
 		// carrier-corrected absolute symbols before the differential decode.
-		// CMA (not decision-directed) because the H-DQPSK constellation spins
-		// π/8/symbol and has no fixed phase grid; the centre-spike init makes
-		// this transparent on a clean signal. Opt-in via Options.Equalizer.
+		// CMA (not decision-directed) because the H-DQPSK absolute symbols
+		// step ±π/4 or ±3π/4 each symbol and have no fixed phase grid; the
+		// centre-spike init makes this transparent on a clean signal. Opt-in
+		// via Options.Equalizer.
 		if r.eq != nil {
 			for i, y := range r.symbols {
 				r.symbols[i] = r.eq.CMAUpdate(y)
@@ -631,21 +630,14 @@ func (r *Receiver) Process(iq []complex64) {
 	if r.softDecision {
 		// Soft path: recover the hard dibit AND the complex differential
 		// (DecodeBoth, as the TETRA receiver does). The differential's ideal
-		// points sit at π/8 + k·π/2; rotating by +π/8 puts them on the
-		// diagonals, so the two on-air bits become the signs of Re and Im —
-		// the frame framing.DecodeP25TrellisSoftC expects (issue #915).
+		// points sit on the diagonals (±π/4, ±3π/4), so the two on-air bits
+		// are the signs of Re and Im, the frame the soft consumers expect
+		// (issue #915), with no further rotation.
 		r.dibits, r.diffs = r.dq.DecodeBoth(r.dibits, r.diffs, r.symbols)
-		if cap(r.soft) < len(r.diffs) {
-			r.soft = make([]complex64, len(r.diffs))
-		}
-		r.soft = r.soft[:len(r.diffs)]
-		const c, s = float32(0.9238795325112867), float32(0.3826834323650898) // cos/sin(π/8)
 		for i, d := range r.dibits {
 			r.dibits[i] = canonicalDibitRemap[d&3]
-			re, im := real(r.diffs[i]), imag(r.diffs[i])
-			r.soft[i] = complex(re*c-im*s, re*s+im*c)
 		}
-		r.softSink(r.dibits, r.soft, r.dibitBase)
+		r.softSink(r.dibits, r.diffs, r.dibitBase)
 		r.dibitBase += len(r.dibits)
 		return
 	}
@@ -760,7 +752,6 @@ func (r *Receiver) Reset() {
 	if r.costas != nil {
 		r.costas.Reset()
 	}
-	r.costasFed = false
 	if r.eq != nil {
 		r.eq.Reset()
 	}
@@ -926,31 +917,24 @@ func (r *Receiver) observeTimingAcq() (k int, mu float64, seed bool) {
 	return 0, 0, false
 }
 
-// rotationHz is the carrier offset the receiver's π/8 constellation
-// convention adds to what its loops remove: the Costas loop locks the phase
-// steps onto π/8 + k·π/2 (lockPhase 4·Rotation), which the differential
-// decoder takes back out (Rotation), so the NCO + Costas total runs
-// SymbolRate·Rotation/2π = 375 Hz above the carrier on air, whose steps are
-// ±π/4, ±3π/4 (issue #1438: the real MMR carrier, +43.9 Hz by its 4th- and
-// 8th-power lines, read +419 Hz).
-var rotationHz = SymbolRate * Rotation / (2 * math.Pi)
-
 // CarrierOffsetHz reports the carrier-recovery loop's current estimate of
 // the carrier-frequency offset in Hz, positive above the tuned frequency: the
-// coarse NCO seed plus the fine Costas loop's tracked residual, less the
-// constellation convention's rotationHz once the loop has seen a symbol. Returns 0 on the ClockNaive path
-// (no carrier recovery). Field diagnostic for issues #813 and #1438 — a
-// stable small value with sync still not locking points away from carrier
-// offset (e.g. spectral inversion) and toward a different root cause, and on
-// a decoding carrier it is the SDR's frequency error at this channel.
+// coarse NCO seed plus the fine Costas loop's tracked residual. Returns 0 on
+// the ClockNaive path (no carrier recovery). Field diagnostic for issues #813
+// and #1438 — a stable small value with sync still not locking points away
+// from carrier offset (e.g. spectral inversion) and toward a different root
+// cause, and on a decoding carrier it is the SDR's frequency error at this
+// channel.
+//
+// While Rotation was π/8 the loop held a π/8-per-symbol ramp and this sum ran
+// 375 Hz above the carrier; issue #1438 took that back out of the report.
+// With Rotation at the standard's π/4 there is no ramp and nothing to take
+// out.
 func (r *Receiver) CarrierOffsetHz() float64 {
 	if r.costas == nil {
 		return 0
 	}
-	if !r.costasFed {
-		return r.seedHz
-	}
-	return r.seedHz + r.costas.OffsetHz() - rotationHz
+	return r.seedHz + r.costas.OffsetHz()
 }
 
 // estimateCarrierSeed estimates the residual carrier offset (Hz) of an
@@ -960,12 +944,12 @@ func (r *Receiver) CarrierOffsetHz() float64 {
 // slope through lags 1..maxLag is a lower-variance estimate than a single lag.
 // The lags are sub-symbol (< sps), so most sample pairs fall within one
 // RRC-real-pulse symbol where the only per-sample phase difference is the
-// carrier rotation: the per-symbol π/8 constellation rotation and the
-// zero-mean random data contribute only at the 1-in-sps symbol boundaries and
-// largely average out. This is the estimator the CQPSK path uses (issue #492);
-// a periodogram reads the rotation-shifted spectral centroid of a modulated
-// signal instead and mis-estimates it. ok is false on empty / incoherent
-// input, which holds no estimate.
+// carrier rotation: the zero-mean ±π/4, ±3π/4 data steps contribute only at
+// the 1-in-sps symbol boundaries and largely average out. This is the
+// estimator the CQPSK path uses (issue #492); a periodogram centroid would
+// carry the data's mean phase step instead (+76 Hz on a synthetic
+// FACCH/SACCH stream). ok is false on empty / incoherent input, which holds
+// no estimate.
 func estimateCarrierSeed(x []complex64, fs float64, maxLag int) (hz float64, ok bool) {
 	if len(x) <= maxLag || fs <= 0 || maxLag < 1 {
 		return 0, false

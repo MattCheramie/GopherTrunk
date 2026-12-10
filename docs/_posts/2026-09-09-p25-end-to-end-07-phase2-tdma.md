@@ -22,8 +22,8 @@ be, and a fresh chapter of the running lesson: a knob that exists on one
 pipeline can silently default to zero on its twin.*
 
 > **TL;DR:** P25 Phase 2 traffic channels run **H-DQPSK at 6000 symbols/s**
-> — decoded by the *same* `demod.PiOver4DQPSK` primitive TETRA uses, one
-> rotation argument (π/8) apart. The stream is organised as a **360 ms
+> — decoded by the *same* `demod.PiOver4DQPSK` primitive TETRA uses, at
+> the same π/4 rotation. The stream is organised as a **360 ms
 > superframe of twelve 30 ms sub-frames alternating between two
 > timeslots**; a Golay(24,12)-protected **ISCH** field names each
 > sub-frame's SlotType (4V/2V voice or MAC). Signalling arrives as 18-byte
@@ -51,9 +51,9 @@ pipeline can silently default to zero on its twin.*
   channel stays Phase 1 C4FM; grants steer subscribers to 6000-baud TDMA
   carriers, and Part 5's `AccessTDMA` flag routes them into the right
   voice chain.
-- **The demodulator is a rotation argument.** `PiOver4DQPSK` serves TETRA
-  at π/4 and Phase 2 H-DQPSK at π/8 — one differential core, so a fix
-  lands in both protocols at once.
+- **The demodulator is shared.** `PiOver4DQPSK` serves TETRA and Phase 2
+  H-DQPSK, both at rotation π/4 — one differential core, so a fix lands
+  in both protocols at once.
 - **The superframe is the addressing scheme.** Twelve 30 ms sub-frames,
   even index → timeslot 0, odd → timeslot 1; the ISCH names what each
   carries without payload inspection.
@@ -66,8 +66,8 @@ pipeline can silently default to zero on its twin.*
 
 | Concern | What it does | Where it lives |
 |---|---|---|
-| IQ → dibits | RRC → Gardner → carrier recovery → π/8 differential | `internal/radio/p25/phase2/receiver/receiver.go` |
-| Shared demod core | rotation π/4 = TETRA, π/8 = Phase 2 | `internal/dsp/demod/piover4_dqpsk.go` (`PiOver4DQPSK`) |
+| IQ → dibits | RRC → Gardner → carrier recovery → π/4 differential | `internal/radio/p25/phase2/receiver/receiver.go` |
+| Shared demod core | rotation π/4 for TETRA and for Phase 2 | `internal/dsp/demod/piover4_dqpsk.go` (`PiOver4DQPSK`) |
 | Superframe slicing | dibits → 12 SlotType-tagged sub-frames | `superframe_decoder.go` (`SuperframeDecoder`) |
 | Slot typing | Golay(24,12)-protected SlotType + counter | `isch.go` (`DecodeISCH`) |
 | MAC FEC chain | descramble → deinterleave → trellis → RS(24,16,9) | `process.go` (`decodeMACPDUDibits`) |
@@ -77,7 +77,7 @@ pipeline can silently default to zero on its twin.*
 ## In this post
 
 - **Two voices per carrier** — TDMA arithmetic and the hybrid reality.
-- **π/8 on a shared core** — the H-DQPSK receiver's borrowed lessons.
+- **π/4 on a shared core** — the H-DQPSK receiver's borrowed lessons.
 - **The superframe and the ISCH** — how 30 ms sub-frames get names.
 - **MAC PDUs, where TSBKs used to be** — the FEC chain's ordering lesson.
 - **The knob that defaulted to zero** — issue #882, twin-pipeline audit.
@@ -111,25 +111,31 @@ so the composer's Phase 2 voice chain decodes the traffic carrier the way
 this site expects. Hybrid systems that lost this routing were issue #376;
 the config block that rode along badly was #882, below.
 
-## π/8 on a shared core
+## π/4 on a shared core
+
+> **Correction (December 2026).** This section first said Phase 2's
+> rotation was π/8, as the receiver then had it. TIA-102.BBAB 4.2 defines
+> H-DQPSK as π/4 DQPSK: phase steps of ±π/4 and ±3π/4, the same set as
+> TETRA. With π/8 the carrier loop locked anyway, holding a constant
+> π/8-per-symbol ramp, so decode worked and the reported carrier offset
+> read 375 Hz high. The text below is corrected.
 
 The Phase 2 receiver (`internal/radio/p25/phase2/receiver`) recovers the
-dibit stream with a familiar chain: RRC matched filter (α = 0.20, span 8
-symbols), Gardner timing, carrier recovery, differential decode. The
-differential core is not new code — it is the same `PiOver4DQPSK`
-primitive that decodes TETRA, selected by one constructor argument:
+dibit stream with a familiar chain: RRC receive filter (span 8 symbols),
+Gardner timing, carrier recovery, differential decode. The differential
+core is not new code — it is the same `PiOver4DQPSK` primitive that
+decodes TETRA, with the same rotation argument:
 
 ```go
 // internal/dsp/demod/piover4_dqpsk.go (shape)
-// The same primitive serves multiple control-channel modulations; the
-// rotation argument selects between them:
-//   - math.Pi/4 — true π/4-DQPSK as used by TETRA TMO (18000 sym/s, α=0.35)
-//   - math.Pi/8 — the π/8-shifted variant P25 Phase 2 H-DQPSK
-//     (6000 sym/s, α=0.20)
+// The rotation argument is the constellation offset subtracted before
+// slicing. math.Pi/4 is true π/4-DQPSK (phase steps ±π/4, ±3π/4) as used
+// by TETRA TMO (18000 sym/s), IS-136, P25 LSM and P25 Phase 2 H-DQPSK
+// (6000 sym/s).
 func NewPiOver4DQPSK(sps, span int, alpha, rotation float64) *PiOver4DQPSK
 ```
 
-One primitive, one rotation apart — so the differential-decode lessons the
+One primitive, one rotation — so the differential-decode lessons the
 [TETRA series]({{ '/blog/deep-dives/tetra-end-to-end-01-pi4-dqpsk-carrier/' | relative_url }})
 paid for apply here for free, and a fix in the core lands in both
 protocols. The borrowing runs deeper. At 6000 baud a residual carrier
@@ -319,9 +325,9 @@ per-system Phase 2 FEC knobs exist for sites whose MAC framing needs
 non-default handling.
 
 **How is P25 Phase 2's modulation related to TETRA's?**
-Both are differential QPSK variants with a per-symbol rotation — TETRA at
-π/4 and 18000 baud, Phase 2 H-DQPSK at π/8 and 6000 baud. GopherTrunk
-decodes both with one rotation-parameterised primitive, which is why
+Both are π/4 DQPSK: phase steps of ±π/4 and ±3π/4. TETRA runs at 18000
+baud, Phase 2 H-DQPSK at 6000 baud with its own filter. GopherTrunk
+decodes both with one primitive, which is why
 equalizer and soft-decision work migrates between them so readily.
 
 **Why did Phase 2 change vocoder from IMBE to AMBE+2?**
