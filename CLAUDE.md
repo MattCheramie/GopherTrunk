@@ -3448,3 +3448,16 @@ confirmation before any close-as-completed.
   Motorola / EDACS / LTR / MPT 1327 / NXDN / DMR control channel that leaves the air or rotates
   while the SDR streams stays "locked" until an operator presses Retune. The wideband control hunt
   judges loss on decoded frames (#1412, `controlhunt.go`); `ccdecoder` needs the same, per pipeline.
+  **A stand-in decoder must not lock in the instant it is asked (PR #1493's first CI run).**
+  `Hunter.Hunt` publishes `HuntProgress`, tunes, then DISCARDS what is queued for it
+  (`drainSubscription`) before it waits for the lock. A fake that answers `HuntProgress` at once can
+  land in that discard: the supervisor's listener records the lock (state reads `locked`), the hunt
+  round waits out its dwell and fails, `markFailed` overwrites the state, and a test that set out to
+  park the supervisor is testing something else. It passed here and failed on the CI runner; a
+  tuner that takes 5 ms to tune makes it fail every time, and one subtest now uses one. The
+  stand-ins (`fakeDecoder` in `cchunt`, `controlDropRig.answer`) repeat the lock until the round
+  has taken it, which they read from the lock cache (`Options.Cache`: the hunter writes it when its
+  own wait saw the lock), and a test waits for that, not only for `StateLocked`. In the product the
+  same window exists for a pipeline that locks before the tune call returns (not seen; a real lock
+  takes tens of milliseconds, and the loop's `isLocked` check only covers a lock that lands AFTER
+  the round failed). Not changed.

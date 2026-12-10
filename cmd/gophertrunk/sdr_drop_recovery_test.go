@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -322,6 +323,37 @@ type controlDropRig struct {
 	sup       *cchunt.Supervisor
 	answering atomic.Bool
 	done      chan error
+
+	// cache is the supervisor's lock cache: the hunter writes it when its
+	// own wait saw the lock. owed is the hunt round still waiting for one.
+	cache *trunking.Cache
+	mu    sync.Mutex
+	owed  *trunking.HuntProgress
+}
+
+// answer publishes the lock a decoding pipeline would, for the hunt round
+// still owed one, until that round has taken it. The hunter discards what is
+// queued for it once it has tuned, and a stand-in that answers in the same
+// instant can land in that discard (a real pipeline locks tens of
+// milliseconds later): the supervisor then reads locked while the round
+// waits out its dwell and fails, and the test is no longer about a parked
+// lock. PR #1493's first CI run failed that way in the cchunt package.
+func (r *controlDropRig) answer(bus *events.Bus) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.owed == nil {
+		return
+	}
+	e, ok := r.cache.Get(r.owed.System)
+	taken := ok && e.LastFrequencyHz == r.owed.AttemptedFreqHz && !e.LastLockAt.Before(r.owed.At)
+	if !r.answering.Load() || taken {
+		r.owed = nil
+		return
+	}
+	bus.Publish(events.Event{
+		Kind:    events.KindCCLocked,
+		Payload: motorola.LockState{FrequencyHz: r.owed.AttemptedFreqHz, SystemID: 0x2A1B},
+	})
 }
 
 const controlDropCC = 859_237_500
@@ -348,10 +380,16 @@ func newControlDropRig(t *testing.T, ctx context.Context, cancel context.CancelF
 		ControlChannels:  []uint32{controlDropCC},
 		MotorolaBandPlan: "800_standard",
 	}
+	cache, err := trunking.OpenCache(filepath.Join(t.TempDir(), "cc-cache.json"))
+	if err != nil {
+		t.Fatalf("OpenCache: %v", err)
+	}
+	rig.cache = cache
 	sup, err := cchunt.New(cchunt.Options{
 		Bus:            bus,
 		Log:            log,
 		Tuner:          entry.Device,
+		Cache:          cache,
 		Systems:        []trunking.System{sys},
 		Dwell:          150 * time.Millisecond,
 		InitialBackoff: 20 * time.Millisecond,
@@ -391,21 +429,29 @@ func newControlDropRig(t *testing.T, ctx context.Context, cancel context.CancelF
 	sub := bus.Subscribe()
 	go func() {
 		defer sub.Close()
+		again := time.NewTicker(5 * time.Millisecond)
+		defer again.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
+			case <-again.C:
+				rig.answer(bus)
 			case ev, ok := <-sub.C:
 				if !ok {
 					return
 				}
 				p, isProgress := ev.Payload.(trunking.HuntProgress)
-				if ev.Kind == events.KindHuntProgress && isProgress && rig.answering.Load() {
-					bus.Publish(events.Event{
-						Kind:    events.KindCCLocked,
-						Payload: motorola.LockState{FrequencyHz: p.AttemptedFreqHz, SystemID: 0x2A1B},
-					})
+				if ev.Kind != events.KindHuntProgress || !isProgress {
+					continue
 				}
+				rig.mu.Lock()
+				rig.owed = nil
+				if rig.answering.Load() {
+					rig.owed = &p
+				}
+				rig.mu.Unlock()
+				rig.answer(bus)
 			}
 		}
 	}()
@@ -415,7 +461,16 @@ func newControlDropRig(t *testing.T, ctx context.Context, cancel context.CancelF
 	return rig
 }
 
+// locked reports a lock the hunt round itself took: the supervisor's state
+// reads locked and no round is still owed its answer, so the supervisor is
+// parked on the lock.
 func (r *controlDropRig) locked() bool {
+	r.mu.Lock()
+	owed := r.owed != nil
+	r.mu.Unlock()
+	if owed {
+		return false
+	}
 	for _, st := range r.sup.Snapshot() {
 		if st.State == cchunt.StateLocked {
 			return true

@@ -2,6 +2,7 @@ package cchunt
 
 import (
 	"context"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,39 +17,100 @@ import (
 // its control channel does. While it is "dead" it answers nothing, which is
 // the state of a decoder whose SDR dropped off USB, and of the decoder
 // rebuilt for the reopened SDR until a hunt gives it a pipeline.
+//
+// It repeats its answer until the hunt round that asked has taken it. The
+// hunter discards whatever is queued for it once it has tuned (events from
+// before this candidate), and a real pipeline locks tens of milliseconds
+// after it is built, long after that. A stand-in that answers in the same
+// instant can land in the discard: the supervisor's state then reads locked
+// (its listener saw the event) while the hunt round waits out its dwell and
+// fails. That is how the first version of these tests failed on a loaded CI
+// runner, and with a tuner that takes 5 ms to tune it fails every time.
 type fakeDecoder struct {
 	alive atomic.Bool
+	// cache is the supervisor's lock cache. The hunter writes it when its
+	// own wait saw the lock, which is how the stand-in knows its answer was
+	// taken.
+	cache *trunking.Cache
 	// locks is the set of frequencies that carry a control channel. Empty
 	// means every hunted frequency locks.
 	mu    sync.Mutex
 	locks map[uint32]bool
+	// owed is the hunt round still waiting for its lock.
+	owed *trunking.HuntProgress
+}
+
+// newFakeDecoder returns a live stand-in and the lock cache the supervisor
+// under test has to be given (Options.Cache).
+func newFakeDecoder(t *testing.T) *fakeDecoder {
+	t.Helper()
+	cache, err := trunking.OpenCache(filepath.Join(t.TempDir(), "cc-cache.json"))
+	if err != nil {
+		t.Fatalf("OpenCache: %v", err)
+	}
+	f := &fakeDecoder{cache: cache}
+	f.alive.Store(true)
+	return f
+}
+
+// settled reports that no hunt round is still owed a lock: every answer the
+// stand-in gave has been taken by the round that asked for it.
+func (f *fakeDecoder) settled() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.owed == nil
+}
+
+// taken reports whether the hunt round p has recorded its lock.
+func (f *fakeDecoder) taken(p trunking.HuntProgress) bool {
+	e, ok := f.cache.Get(p.System)
+	return ok && e.LastFrequencyHz == p.AttemptedFreqHz && !e.LastLockAt.Before(p.At)
 }
 
 func (f *fakeDecoder) run(ctx context.Context, bus *events.Bus) {
 	sub := bus.Subscribe()
+	answer := func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.owed == nil {
+			return
+		}
+		// A dead decoder has no pipeline, and gets none back by coming
+		// alive: only the next hunt round gives it one.
+		if !f.alive.Load() || f.taken(*f.owed) {
+			f.owed = nil
+			return
+		}
+		bus.Publish(events.Event{
+			Kind:    events.KindCCLocked,
+			Payload: fakeLock{freq: f.owed.AttemptedFreqHz, nac: 0x293},
+		})
+	}
 	go func() {
 		defer sub.Close()
+		again := time.NewTicker(5 * time.Millisecond)
+		defer again.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
+			case <-again.C:
+				answer()
 			case ev, ok := <-sub.C:
 				if !ok {
 					return
 				}
 				p, isProgress := ev.Payload.(trunking.HuntProgress)
-				if ev.Kind != events.KindHuntProgress || !isProgress || !f.alive.Load() {
+				if ev.Kind != events.KindHuntProgress || !isProgress {
 					continue
 				}
 				f.mu.Lock()
-				carries := len(f.locks) == 0 || f.locks[p.AttemptedFreqHz]
-				f.mu.Unlock()
-				if carries {
-					bus.Publish(events.Event{
-						Kind:    events.KindCCLocked,
-						Payload: fakeLock{freq: p.AttemptedFreqHz, nac: 0x293},
-					})
+				f.owed = nil
+				if f.alive.Load() && (len(f.locks) == 0 || f.locks[p.AttemptedFreqHz]) {
+					f.owed = &p
 				}
+				f.mu.Unlock()
+				answer()
 			}
 		}
 	}()
@@ -84,14 +146,36 @@ func stateOf(sup *Supervisor, name string) HuntState {
 //
 // After a swap the supervisor must end the lock, say so on the bus, and tune
 // the NEW handle to the control channel.
+//
+// It runs twice: with a tuner that returns at once, and with one that takes
+// 5 ms, so that the stand-in decoder's first answer always lands before the
+// hunter's discard (see fakeDecoder) and the round has to take a later one.
 func TestSwapTunerRehuntsALockedSystem(t *testing.T) {
+	t.Run("tuner returns at once", func(t *testing.T) { testSwapTunerRehuntsALockedSystem(t, 0) })
+	t.Run("tuner takes 5 ms", func(t *testing.T) { testSwapTunerRehuntsALockedSystem(t, 5*time.Millisecond) })
+}
+
+// slowTuner is a fakeTuner whose tune takes time, as every real tuner's does.
+type slowTuner struct {
+	fakeTuner
+	takes time.Duration
+}
+
+func (s *slowTuner) SetCenterFreq(hz uint32) error {
+	time.Sleep(s.takes)
+	return s.fakeTuner.SetCenterFreq(hz)
+}
+
+func testSwapTunerRehuntsALockedSystem(t *testing.T, tuneTakes time.Duration) {
 	bus := events.NewBus(64)
 	defer bus.Close()
 	const cc = 859_237_500
-	old := &fakeTuner{}
+	old := &slowTuner{takes: tuneTakes}
+	dec := newFakeDecoder(t)
 	sup, err := New(Options{
 		Bus:            bus,
 		Tuner:          old,
+		Cache:          dec.cache,
 		Systems:        []trunking.System{{Name: "MSP", Protocol: trunking.ProtocolMotorola, ControlChannels: []uint32{cc}}},
 		Dwell:          200 * time.Millisecond,
 		InitialBackoff: 20 * time.Millisecond,
@@ -102,15 +186,15 @@ func TestSwapTunerRehuntsALockedSystem(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	dec := &fakeDecoder{}
-	dec.alive.Store(true)
 	dec.run(ctx, bus)
 
 	watch := bus.Subscribe()
 	defer watch.Close()
 
 	go func() { _ = sup.Run(ctx) }()
-	waitFor(t, "the first lock", func() bool { return stateOf(sup, "MSP") == StateLocked })
+	// Locked AND settled: the hunt round itself took the lock, so the
+	// supervisor is parked on it, which is the state #1487 was stuck in.
+	waitFor(t, "the first lock", func() bool { return stateOf(sup, "MSP") == StateLocked && dec.settled() })
 
 	// The SDR drops: the decoder goes quiet without a cc.lost (nothing in
 	// the pipeline saw the control channel go away; the samples stopped).
@@ -121,7 +205,7 @@ func TestSwapTunerRehuntsALockedSystem(t *testing.T) {
 	}
 
 	// The daemon reopens the SDR, rebuilds the decoder and swaps the tuner.
-	fresh := &fakeTuner{}
+	fresh := &slowTuner{takes: tuneTakes}
 	dec.alive.Store(true)
 	rehunting, err := sup.SwapTuner(fresh)
 	if err != nil {
@@ -139,7 +223,7 @@ func TestSwapTunerRehuntsALockedSystem(t *testing.T) {
 		}
 		return false
 	})
-	waitFor(t, "the lock to come back", func() bool { return stateOf(sup, "MSP") == StateLocked })
+	waitFor(t, "the lock to come back", func() bool { return stateOf(sup, "MSP") == StateLocked && dec.settled() })
 
 	// The lock's end has to reach the bus, with the payload the lock came
 	// with, before the new lock: metrics and alerts follow these two events.
@@ -186,9 +270,11 @@ func TestSwapTunerHuntsTheSameSystemFirst(t *testing.T) {
 	defer bus.Close()
 	const ccA, ccB = 851_000_000, 852_000_000
 	old := &fakeTuner{}
+	dec := newFakeDecoder(t)
 	sup, err := New(Options{
 		Bus:   bus,
 		Tuner: old,
+		Cache: dec.cache,
 		Systems: []trunking.System{
 			{Name: "A", Protocol: trunking.ProtocolP25, ControlChannels: []uint32{ccA}},
 			{Name: "B", Protocol: trunking.ProtocolP25, ControlChannels: []uint32{ccB}},
@@ -202,11 +288,9 @@ func TestSwapTunerHuntsTheSameSystemFirst(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	dec := &fakeDecoder{}
-	dec.alive.Store(true)
 	dec.run(ctx, bus)
 	go func() { _ = sup.Run(ctx) }()
-	waitFor(t, "A to lock", func() bool { return stateOf(sup, "A") == StateLocked })
+	waitFor(t, "A to lock", func() bool { return stateOf(sup, "A") == StateLocked && dec.settled() })
 
 	fresh := &fakeTuner{}
 	if _, err := sup.SwapTuner(fresh); err != nil {
@@ -258,9 +342,11 @@ func TestSwapTunerLeavesAHeldSystemAlone(t *testing.T) {
 	bus := events.NewBus(64)
 	defer bus.Close()
 	const cc = 851_000_000
+	dec := newFakeDecoder(t)
 	sup, err := New(Options{
 		Bus:            bus,
 		Tuner:          &fakeTuner{},
+		Cache:          dec.cache,
 		Systems:        []trunking.System{{Name: "S", Protocol: trunking.ProtocolP25, ControlChannels: []uint32{cc}}},
 		Dwell:          100 * time.Millisecond,
 		InitialBackoff: 20 * time.Millisecond,
@@ -270,11 +356,9 @@ func TestSwapTunerLeavesAHeldSystemAlone(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	dec := &fakeDecoder{}
-	dec.alive.Store(true)
 	dec.run(ctx, bus)
 	go func() { _ = sup.Run(ctx) }()
-	waitFor(t, "the lock", func() bool { return stateOf(sup, "S") == StateLocked })
+	waitFor(t, "the lock", func() bool { return stateOf(sup, "S") == StateLocked && dec.settled() })
 	if !sup.Hold("S") {
 		t.Fatal("Hold(S) = false")
 	}
