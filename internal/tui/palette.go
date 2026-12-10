@@ -282,7 +282,7 @@ func (m *Model) discoverActions() []paletteAction {
 				next = "all"
 			}
 			req := state.WriteRequest{
-				Label:       fmt.Sprintf("set scan_mode=%s", next),
+				Label:       panels.ScanModeToggleLabel(next, mm.shared.Scanner.SystemScanModes),
 				Kind:        state.WriteKindScannerMode,
 				ScannerMode: &state.ScannerModeReq{Mode: next},
 			}

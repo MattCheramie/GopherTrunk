@@ -1819,6 +1819,7 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 					iqSrc = br
 					tuner = br
 				}
+				controlSerialForLoss := controlEntry.Info.Serial
 				d.ccDecoderOpts = ccdecoder.Options{
 					Bus:          d.bus,
 					Log:          log,
@@ -1834,6 +1835,9 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 					Autotune:     d.autotune.Get(controlEntry.Info.Serial),
 					// 0 → ccdecoder's built-in default (issue #815).
 					CarrierOffsetWarnHz: int(cfg.SDR.CarrierOffsetWarnHz),
+					// The control SDR's driver drops: a lost chunk ends the
+					// stretch the symbol-rate measurement is fitting (#1438).
+					UpstreamIQLoss: func() uint64 { return sdr.IQDropCount(controlSerialForLoss) },
 					// A baseband record entry with tap: ddc on this control
 					// serial tees the narrowband channelized stream (the DDC
 					// output the decoder sees) to WAV or FLAC — small,
@@ -2362,17 +2366,39 @@ func (d *Daemon) buildEngine(cfg config.Config, log *slog.Logger) error {
 		return out
 	}
 
+	// trunking.systems[].scan_mode (issue #1476): a system with its own
+	// scan mode is gated by it, every other system by scanner.scan_mode.
+	// Said in the log, because "why is this talkgroup not followed" is
+	// otherwise answered by the global mode alone.
+	scanModes := scanModesBySystem(cfg.Trunking.Systems)
+	if len(scanModes) > 0 {
+		log.Info("engine: systems with their own scan_mode (the others use scanner.scan_mode)",
+			"scanner_scan_mode", trunking.ParseScanMode(cfg.Scanner.ScanMode).String(),
+			"systems", scanModeLogList(scanModes))
+	}
+
+	// encrypted_calls (issues #711, #1475): say which systems turn
+	// encrypted calls away and for how long a transmission found encrypted
+	// is left alone, because "why was this talkgroup not followed" is
+	// otherwise answered only at debug level.
+	if list := encryptedRecheckLogList(cfg.Trunking.Systems); len(list) > 0 {
+		log.Info("engine: systems that turn encrypted calls away (P25: a transmission found encrypted is not followed again until its recheck time is up)",
+			"systems", list)
+	}
+
 	engine, err := trunking.NewEngine(trunking.EngineOptions{
-		Bus:              d.bus,
-		Log:              log,
-		VoicePool:        d.voicePool,
-		Talkgroups:       d.talkgroups,
-		ScanMode:         trunking.ParseScanMode(cfg.Scanner.ScanMode),
-		CallTimeout:      engineCallTimeout(cfg.Trunking, log),
-		EncryptedModes:   encryptedModesBySystem(cfg.Trunking.Systems),
-		EncryptedFollows: encryptedFollowsBySystem(cfg.Trunking.Systems),
-		DataModes:        dataModesBySystem(cfg.Trunking.Systems),
-		ConfiguredKeys:   configuredKeysBySystem(d.keySystems),
+		Bus:               d.bus,
+		Log:               log,
+		VoicePool:         d.voicePool,
+		Talkgroups:        d.talkgroups,
+		ScanMode:          trunking.ParseScanMode(cfg.Scanner.ScanMode),
+		ScanModes:         scanModes,
+		CallTimeout:       engineCallTimeout(cfg.Trunking, log),
+		EncryptedModes:    encryptedModesBySystem(cfg.Trunking.Systems),
+		EncryptedFollows:  encryptedFollowsBySystem(cfg.Trunking.Systems),
+		EncryptedRechecks: encryptedRechecksBySystem(cfg.Trunking.Systems),
+		DataModes:         dataModesBySystem(cfg.Trunking.Systems),
+		ConfiguredKeys:    configuredKeysBySystem(d.keySystems),
 		// Same per-transmission grouping the voice composer uses (below): lets the
 		// engine roll a TETRA recording on a talker change so each over is
 		// attributed to its own source.
@@ -3441,6 +3467,13 @@ func (d *Daemon) buildStorage(cfg config.Config, log *slog.Logger) error {
 			return fmt.Errorf("daemon: storage: %w", err)
 		}
 		d.db = db
+		if n, err := db.EncryptedRepair(); err != nil {
+			log.Warn("storage: could not repair call history rows that ended as encrypted but are stored as clear (issue #1475); it is tried again at the next start",
+				"err", err)
+		} else if n > 0 {
+			log.Info("storage: call history rows that ended as encrypted but were stored as clear are now marked encrypted (issue #1475)",
+				"rows", n)
+		}
 		cl, err := storage.NewCallLog(db, d.bus, log)
 		if err != nil {
 			db.Close()
@@ -3789,6 +3822,13 @@ func (d *Daemon) Run(ctx context.Context) error {
 	if d.composer != nil {
 		d.spawn(runCtx, "composer", false, func(ctx context.Context) error {
 			return d.composer.Run(ctx)
+		})
+	}
+	if d.ccDecoder != nil || len(d.widebandT2) > 0 {
+		// Log each locked control channel's carrier and feed the SDR
+		// clock warning (cc_clock.go, issue #1438).
+		d.spawn(runCtx, "control-carrier", false, func(ctx context.Context) error {
+			return d.runControlCarrierWatch(ctx)
 		})
 	}
 	if d.audioPub != nil {

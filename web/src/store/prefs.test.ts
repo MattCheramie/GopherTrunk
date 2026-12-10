@@ -79,3 +79,103 @@ describe("prefs audio volume", () => {
     expect(prefs.audioVolume()).toBe(0.8);
   });
 });
+
+// #1472: a reverse proxy can serve several consoles under one origin
+// (/sdr-scanner/1/, /sdr-scanner/2/). Browser storage is per origin, so the
+// stored connection has to be kept per mount, or every console talks to the
+// daemon the first one connected to.
+describe("prefs connection is kept per mount", () => {
+  const originalPath = window.location.pathname;
+
+  function at(path: string) {
+    window.history.replaceState({}, "", path);
+  }
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+  });
+
+  afterEach(() => {
+    at(originalPath);
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+  });
+
+  it("keeps a separate server URL per mount", () => {
+    at("/sdr-scanner/1/");
+    prefs.setServerURL("https://host/sdr-scanner/1");
+    expect(prefs.serverURL()).toBe("https://host/sdr-scanner/1");
+
+    at("/sdr-scanner/2/");
+    expect(prefs.serverURL()).toBeNull();
+    prefs.setServerURL("https://host/sdr-scanner/2");
+    expect(prefs.serverURL()).toBe("https://host/sdr-scanner/2");
+
+    at("/sdr-scanner/1/");
+    expect(prefs.serverURL()).toBe("https://host/sdr-scanner/1");
+  });
+
+  it("finds the same mount again from index.html and with a hash route", () => {
+    at("/sdr-scanner/1/");
+    prefs.setServerURL("https://host/sdr-scanner/1");
+    at("/sdr-scanner/1/index.html#/talkgroups");
+    expect(prefs.serverURL()).toBe("https://host/sdr-scanner/1");
+  });
+
+  it("keeps a separate token per mount, in both storage tiers", () => {
+    at("/sdr-scanner/1/");
+    prefs.setToken("token-one", true);
+    at("/sdr-scanner/2/");
+    expect(prefs.token()).toBeNull();
+    expect(prefs.rememberToken()).toBe(false);
+    prefs.setToken("token-two", false);
+    expect(prefs.token()).toBe("token-two");
+
+    at("/sdr-scanner/1/");
+    expect(prefs.token()).toBe("token-one");
+    expect(prefs.rememberToken()).toBe(true);
+  });
+
+  // A console at the origin root must still find what an older build stored.
+  it("keeps the plain keys at the origin root", () => {
+    at("/");
+    prefs.setServerURL("https://host");
+    prefs.setToken("root-token", true);
+    expect(window.localStorage.getItem("gt.server.url")).toBe("https://host");
+    expect(window.localStorage.getItem("gt.token.persistent")).toBe("root-token");
+    expect(window.localStorage.getItem("gt.token.persist")).toBe("1");
+    prefs.setToken("tab-token", false);
+    expect(window.sessionStorage.getItem("gt.token.session")).toBe("tab-token");
+  });
+
+  // The daemon answers an unknown path with index.html; that page is still
+  // the console at the root, so it shares the root's connection.
+  it("treats a page name at the root as the root", () => {
+    at("/");
+    prefs.setServerURL("http://host:8080");
+    at("/scanner");
+    expect(prefs.serverURL()).toBe("http://host:8080");
+  });
+
+  it("clearAll forgets every mount's connection", () => {
+    at("/");
+    prefs.setServerURL("https://host");
+    at("/sdr-scanner/1/");
+    prefs.setServerURL("https://host/sdr-scanner/1");
+    prefs.setToken("token-one", true);
+    at("/sdr-scanner/2/");
+    prefs.setServerURL("https://host/sdr-scanner/2");
+    prefs.setToken("token-two", false);
+    window.localStorage.setItem("someone.elses.key", "kept");
+
+    prefs.clearAll();
+
+    for (const p of ["/", "/sdr-scanner/1/", "/sdr-scanner/2/"]) {
+      at(p);
+      expect(prefs.serverURL(), p).toBeNull();
+      expect(prefs.token(), p).toBeNull();
+    }
+    expect(window.localStorage.getItem("someone.elses.key")).toBe("kept");
+  });
+});

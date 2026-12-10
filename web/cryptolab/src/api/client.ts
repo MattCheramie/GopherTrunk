@@ -1,7 +1,13 @@
 import type { JobDTO, ModeSchema, OpSpec, RecipeResult, UploadDTO } from "./types";
+import { daemonPath } from "../mount";
 
 // Same-origin API. The standalone `cryptolab serve` binds loopback with no
 // token; a remote bind can pass one via #token=… (see main.tsx).
+//
+// Every path below is the server's own ("/api/v1/…"); `at` puts it under the
+// server's root, which is the origin root unless a reverse proxy serves the
+// server under a path prefix (#1472, see ../mount.ts).
+const at = (path: string) => daemonPath("cryptolab", path);
 let token: string | null = null;
 export function setToken(t: string): void {
   token = t;
@@ -14,7 +20,7 @@ function authHeaders(): Record<string, string> {
 async function reqJSON<T>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = { Accept: "application/json", ...authHeaders() };
   if (body !== undefined) headers["Content-Type"] = "application/json";
-  const res = await fetch(path, {
+  const res = await fetch(at(path), {
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -46,7 +52,7 @@ export const api = {
   upload: async (file: File): Promise<UploadDTO> => {
     const fd = new FormData();
     fd.append("file", file);
-    const res = await fetch("/api/v1/cryptolab/files", {
+    const res = await fetch(at("/api/v1/cryptolab/files"), {
       method: "POST",
       headers: authHeaders(),
       body: fd,
@@ -59,10 +65,10 @@ export const api = {
 
   job: (id: string) => reqJSON<JobDTO>("GET", `/api/v1/cryptolab/jobs/${id}`),
 
-  eventsURL: (id: string) => `/api/v1/cryptolab/jobs/${id}/events`,
+  eventsURL: (id: string) => at(`/api/v1/cryptolab/jobs/${id}/events`),
 
   artifactURL: (id: string, name: string) =>
-    `/api/v1/cryptolab/jobs/${id}/artifacts/${encodeURIComponent(name)}`,
+    at(`/api/v1/cryptolab/jobs/${id}/artifacts/${encodeURIComponent(name)}`),
 
   recipeOps: () => reqJSON<OpSpec[]>("GET", "/api/v1/cryptolab/recipe/ops"),
 

@@ -5,6 +5,7 @@ import { ResultView } from "./components/ResultView";
 import { RecipeBuilder } from "./components/RecipeBuilder";
 import { Bundle } from "./components/Bundle";
 import { ConsoleNav } from "./ConsoleNav";
+import { daemonPath } from "./mount";
 
 export function App() {
   const [page, setPage] = useState<"tools" | "recipe" | "bundle">("tools");
@@ -28,7 +29,7 @@ export function App() {
     // Gate the Bundles page on the daemon advertising the bundle endpoints.
     // A standalone `cryptolab serve` 503s the runtime route, hiding the tab.
     let alive = true;
-    fetch("/api/v1/runtime")
+    fetch(daemonPath("cryptolab", "/api/v1/runtime"))
       .then((r) => (r.ok ? r.json() : null))
       .then((j) => {
         if (alive && j && typeof j === "object" && j.bundle === true) setBundleEnabled(true);

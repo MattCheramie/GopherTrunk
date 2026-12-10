@@ -407,6 +407,12 @@ func (c *Composer) runP25Phase2VoiceChain(ctx context.Context, serial string, sy
 	// the key-up bursts: seed the timing loop feed-forward instead of waiting
 	// up to a second for it to pull in (issue #1364).
 	rx.ArmTimingAcquisition()
+	// symClock measures the received symbol rate off the timing loop, the
+	// second witness to an SDR clock error (issue #1438).
+	// The receiver may resample the stream (issue #1438): the loop's sample
+	// positions are counted at the rate it demodulates at.
+	symClock := newSymbolTiming(bt, rx, rx.DemodRateHz())
+	timingSeeds := rx.TimingSeeds()
 
 	touchTicker := time.NewTicker(c.touchEvery)
 	defer touchTicker.Stop()
@@ -530,9 +536,26 @@ func (c *Composer) runP25Phase2VoiceChain(ctx context.Context, serial string, sy
 			// last reading has to be the carrier's. A carrier that never
 			// frames keeps publishing, since its offset is then the first
 			// thing to look at.
-			if _, measured, _ := rx.CarrierSeed(); measured && (airFramer.OnGrid() || airBursts.Load() == 0) {
-				bt.noteCarrierOffset(rx.CarrierOffsetHz())
+			onGrid := airFramer.OnGrid()
+			if seedHz, measured, _ := rx.CarrierSeed(); measured && (onGrid || airBursts.Load() == 0) {
+				// The coarse seed, and where the fine loop sits on top of
+				// it: a call whose seed found nothing and whose loop sits
+				// near its ±750 Hz reach was decoded on luck.
+				bt.noteCarrierParts(seedHz, rx.CarrierOffsetHz()-seedHz)
 			}
+			// The symbol rate, off the timing loop, while the framer is on
+			// its grid (the loop runs on noise otherwise). A feed-forward
+			// timing seed sets the loop's phase from outside and starts the
+			// measurement over.
+			if seeds := rx.TimingSeeds(); seeds != timingSeeds {
+				timingSeeds = seeds
+				symClock.reseeded()
+			}
+			// A grid the framer had to lay down again means the symbol
+			// stream is not continuous (a hole in the IQ re-anchors it
+			// within one call, and it is back on a grid by now).
+			symClock.discontinuity(airFramer.GridChanges())
+			symClock.observe(onGrid)
 		}
 	}
 }

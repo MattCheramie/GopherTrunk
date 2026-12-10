@@ -37,7 +37,11 @@ export default defineConfig({
         globPatterns: ["**/*.{js,css,html,svg,png,ico,webmanifest}"],
         // Bump the precache size ceiling — the tfjs/plotly chunks are large.
         maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
-        navigateFallbackDenylist: [/^\/api\//],
+        // Not anchored to the start of the path: served alone under a
+        // reverse-proxy prefix the API is at /prefix/api/…, and a download
+        // link into it must reach the server, not this console's index.html
+        // (#1472).
+        navigateFallbackDenylist: [/\/api\//],
       },
       devOptions: { enabled: false },
     }),

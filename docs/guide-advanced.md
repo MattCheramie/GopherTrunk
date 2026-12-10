@@ -165,6 +165,40 @@ depends on the path:
     with its own candidate count, and the log lines
     (`widebandt2: control hunt tuned` / `locked` / `lost the control channel`)
     name the system.
+- **A scan list on one system and everything on another.** `scanner.scan_mode`
+  is one switch for the whole daemon. A system can set its own with
+  `scan_mode` under its `trunking.systems` entry (#1476), on any kind of SDR:
+
+  ```yaml
+  trunking:
+    systems:
+      - name: "County North"
+        talkgroup_file: "county-north.csv"
+        scan_mode: list     # only County North's Scan talkgroups
+      - name: "County South"
+        scan_mode: all      # every grant on County South
+      - name: "State"       # no scan_mode: uses scanner.scan_mode
+  scanner:
+    scan_mode: list         # the mode of every system without its own
+  ```
+
+  - The runtime toggle (TUI `m`, the web console's flip,
+    `PATCH /api/v1/scanner`, `scanner_scan_mode` in
+    `PATCH /api/v1/settings`) changes `scanner.scan_mode`. A system with its
+    own `scan_mode` keeps it. `GET /api/v1/scanner` lists those systems in
+    `system_scan_modes`, and the TUI and web Scanner pages name them.
+  - To change a system's own mode, edit the file and reload it (`SIGHUP`; on
+    Windows, restart the daemon): the reload reports
+    `trunking.systems.scan_mode` as applied and the next grant uses it. No
+    restart, as long as the list of systems is the same.
+  - A talkgroup heard for the first time is added with `Scan` off on a `list`
+    system (traffic never widens a curated list) and on on an `all` system.
+  - The talkgroup catalogue is one table for all systems, keyed by talkgroup
+    ID. An ID two systems share has one entry (the `talkgroup_file` loaded
+    last wins) and so one `Scan` flag for both.
+  - Lockout, emergency grants, hold and avoid work as before: an emergency
+    grant and a held talkgroup pass a system's own list as they pass the
+    global one.
 - **Many conventional channels on one wideband SDR, all at once.** List them
   under the device's `conventional:` key (the same fields as a
   `scanner.conventional` channel, and every scan-list mode: `fm`, `nfm`, `am`,
