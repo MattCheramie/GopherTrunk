@@ -52,6 +52,21 @@ for tagged releases.
   split across SDRs, and an explicit `talkgroup_id` was not visible at all.
   `conventional.wideband_channels[]` already had the field. Additive; nothing
   else in the status changes.
+- **Listen to a signal from the Spectrum panel** (#1483). The web console's
+  Spectrum panel has a Listen row: pick a mode (NFM, broadcast FM with 50 or
+  75 µs de-emphasis, AM, USB, LSB), type a frequency in MHz or Shift+click it
+  on the spectrum, and the daemon demodulates that frequency out of the span
+  the SDR is already receiving and the browser plays it. Nothing is retuned
+  and the decoders on that SDR are not disturbed; a frequency outside the
+  span is refused with the span named. A green line and band mark what is
+  being demodulated. The audio is `GET /api/v1/spectrum/listen`, an
+  open-ended 16-bit mono WAV stream (16 kHz, 32 kHz for broadcast FM) that
+  other players can open too; up to four at once. There is no squelch,
+  broadcast FM is mono, and an SDR group or an idle trunking voice SDR cannot
+  be listened to. The demodulators are tested on synthetic signals, and the
+  panel was driven in Chromium against a daemon replaying a synthetic IQ
+  recording; this has not been run on an SDR. Modes and limits:
+  [`docs/spectrum.md`](docs/spectrum.md#listen).
 - **Web consoles behind a reverse proxy under a path** (#1472, patch by
   @mmiller7). The console assumed it sat at the root of its host name, so at
   `https://host/sdr-scanner/2/` the connect screen offered `https://host`, the

@@ -461,6 +461,12 @@ expect:
   console's own player reads the PCM directly instead of using a media
   element.
 
+The Spectrum panel has a second stream of its own. Its **Listen** row plays
+one frequency inside the span an SDR is already receiving, through
+`GET /api/v1/spectrum/listen?device=<serial>&freq_hz=<Hz>&mode=nfm|wfm|am|usb|lsb`:
+the same open-ended WAV form, demodulated on request rather than taken from
+a decoded call. See [Spectrum waterfall](spectrum.html#listen).
+
 #### Listening on an Android phone
 
 On Android the console plays the live stream through an `<audio>`

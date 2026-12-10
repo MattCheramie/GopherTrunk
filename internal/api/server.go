@@ -12,6 +12,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MattCheramie/GopherTrunk/internal/alerts"
@@ -484,6 +485,9 @@ type Server struct {
 	// routes. nil disables the routes. Implemented by the daemon
 	// over its iqtap broker map.
 	spectrum SpectrumProvider
+	// listenSessions counts the open GET /api/v1/spectrum/listen streams,
+	// which are capped at maxListenSessions.
+	listenSessions atomic.Int32
 
 	// capture is the optional provider backing the runtime
 	// POST /api/v1/siglab/capture route (record raw IQ off a live
@@ -1615,6 +1619,10 @@ func (s *Server) routes() *http.ServeMux {
 	// the broker map wasn't wired).
 	mux.HandleFunc("GET /api/v1/spectrum/devices", s.handleSpectrumDevices)
 	mux.HandleFunc("GET /api/v1/spectrum/stream", s.handleSpectrumStream)
+	// Listen: demodulated audio of one frequency inside the span a device
+	// is already receiving, as an open-ended WAV body. Nothing is retuned
+	// or stored, so it is open like the other read routes.
+	mux.HandleFunc("GET /api/v1/spectrum/listen", s.handleSpectrumListen)
 	mux.HandleFunc("POST /api/v1/spectrum/devices/{serial}/tune", s.gate(s.handleSpectrumTune))
 
 	// Bookmarks / frequency manager. Read endpoint is always open;
