@@ -86,7 +86,8 @@ What to expect:
 - **If the SDR is retuned under a listen** (click-to-tune, a hunting control
   SDR), the audio stays on the same radio frequency while it is still inside
   the span and is silent while it is not.
-- **There is no squelch.** An empty frequency plays noise in the FM modes.
+- **There is no squelch.** An empty frequency plays noise in every mode, at
+  about the level of a signal, so turn the volume down before moving off one.
 - **Broadcast FM is mono**, and needs an SDR running at 150 kS/s or more.
 - **One SDR at a time.** An [SDR group](sdr-groups.html) view cannot be
   listened to; select one of its members.

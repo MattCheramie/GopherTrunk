@@ -571,8 +571,13 @@ export function Spectrum() {
         >
           Pick on spectrum
         </button>
+        {/* The keys are load-bearing. Without them React rewrites one
+            <button> in place, and a browser applies a click's default action
+            to the element as it is after the re-render: the click on Stop
+            would land on a submit button and start the listen again. */}
         {listening ? (
           <button
+            key="stop"
             type="button"
             className="border border-border rounded px-2 py-1 hover:bg-surface"
             onClick={stopListening}
@@ -581,6 +586,7 @@ export function Spectrum() {
           </button>
         ) : (
           <button
+            key="listen"
             type="submit"
             className="border border-border rounded px-2 py-1 hover:bg-surface"
             disabled={listenTargetURL == null}

@@ -30,8 +30,9 @@ for tagged releases.
   open-ended 16-bit mono WAV stream (16 kHz, 32 kHz for broadcast FM) that
   other players can open too; up to four at once. There is no squelch,
   broadcast FM is mono, and an SDR group or an idle trunking voice SDR cannot
-  be listened to. The demodulators are tested on synthetic signals; this has
-  not been run on an SDR or in a browser yet. Modes and limits:
+  be listened to. The demodulators are tested on synthetic signals, and the
+  panel was driven in Chromium against a daemon replaying a synthetic IQ
+  recording; this has not been run on an SDR. Modes and limits:
   [`docs/spectrum.md`](docs/spectrum.md#listen).
 - **Web consoles behind a reverse proxy under a path** (#1472, patch by
   @mmiller7). The console assumed it sat at the root of its host name, so at

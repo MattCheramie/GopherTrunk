@@ -390,6 +390,8 @@ describe("Spectrum panel: listen", () => {
   const listenField = () =>
     screen.getByLabelText("Frequency to listen to, in MHz") as HTMLInputElement;
   const listenButton = () => screen.getByRole("button", { name: "Listen" });
+  const listenButtonOrNull = () =>
+    screen.queryByRole("button", { name: "Listen" });
   const typeListen = (text: string) =>
     fireEvent.change(listenField(), { target: { value: text } });
   const listenURL = (query: string) =>
@@ -445,6 +447,44 @@ describe("Spectrum panel: listen", () => {
     expect(players[0].stop).toHaveBeenCalledTimes(1);
     expect(listenButton()).toBeEnabled();
     expect(screen.getByTestId("listen-status")).toBeEmptyDOMElement();
+  });
+
+  // A browser applies a click's default action after the click's handlers
+  // have run and React has re-rendered, to the element as it is by then. If
+  // React turns the Stop button into the Listen button in place, the click
+  // that stopped the listen lands on a submit button: the form is submitted
+  // and the listen starts again (seen in Chromium: Stop did nothing). jsdom
+  // cannot show the restart itself, because act() holds the re-render back
+  // until the click is over, so this pins the cause: the button that took
+  // the click is removed, and never becomes the form's submit button.
+  it("Stop does not turn into the form's submit button under the click", async () => {
+    await mountTuned();
+    await startListening("446.0063");
+    act(() => players[0].opts.onStateChange("playing"));
+
+    const listen = listenButtonOrNull();
+    expect(listen).toBeNull();
+    const stop = screen.getByRole("button", { name: "Stop" }) as HTMLButtonElement;
+    expect(stop.type).toBe("button");
+    fireEvent.click(stop);
+
+    expect(stop.type).toBe("button");
+    expect(stop.isConnected).toBe(false);
+    expect(listenButton()).not.toBe(stop);
+    // What the browser does next with the element the click landed on.
+    if (stop.isConnected && stop.type === "submit" && stop.form) {
+      fireEvent.submit(stop.form);
+    }
+    expect(createStreamPlayer).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("listen-status")).toBeEmptyDOMElement();
+
+    // And the other way round: the Listen button that started a listen is
+    // not the Stop button that follows it.
+    const again = listenButton() as HTMLButtonElement;
+    fireEvent.click(again);
+    expect(createStreamPlayer).toHaveBeenCalledTimes(2);
+    expect(again.isConnected).toBe(false);
+    expect(again.type).toBe("submit");
   });
 
   it("sends the server's token and the chosen volume to the player", async () => {
