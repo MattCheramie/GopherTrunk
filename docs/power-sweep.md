@@ -176,6 +176,13 @@ Each sweep's lines are flushed as soon as the sweep finishes, so you can
   other tuners have no way to hold their AGC's gain from `power`, so the
   rest of this section still applies to them.
 
+  This has run on a PlutoSky (#1230, v1.4.9, 4.8 MS/s over gigabit
+  Ethernet, `-gain auto -dc-check`). In an FM-band sweep every hop held its
+  gain (54 to 69 dB). The four whole hops with nothing on their centre came
+  out with the centre bin within 2 dB of the bins around it. The hop centred
+  on a station at 89.8 MHz was measured a second time 0.9 MHz higher and
+  reported on the air.
+
   `power` tells you when it happens, once per run:
 
   ```

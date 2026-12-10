@@ -37,6 +37,14 @@ const PROTOCOLS = [
   "edacs", "motorola", "ltr", "mpt1327", "tetra", "ysf", "dstar",
 ];
 
+// A system's own scan mode (trunking.systems[].scan_mode, issue #1476).
+// The empty value leaves the key out, so the system uses scanner.scan_mode.
+const SYSTEM_SCAN_MODE_OPTIONS = [
+  { value: "", label: "(use the Scanner section's scan mode)" },
+  { value: "all", label: "all (follow every grant on this system)" },
+  { value: "list", label: "list (only talkgroups flagged Scan)" },
+];
+
 // Long-tail protocol decoder knobs surfaced via AdvancedJSON. None are
 // enforced by config.Validate, so a free JSON editor is lossless.
 const PROTOCOL_KNOBS: (keyof SystemConfig)[] = [
@@ -162,7 +170,8 @@ function DataCallsField(props: {
 
 // EncryptedCallsField edits a system's encrypted_calls policy (issue
 // #711): how scarce voice SDRs are allocated to encrypted calls on this
-// system. The metadata-follow window is only relevant in "metadata" mode.
+// system. The metadata-follow window is only relevant in "metadata" mode;
+// the recheck time applies to "metadata" and "ignore" (issue #1475).
 function EncryptedCallsField(props: {
   value: EncryptedCallsConfig | undefined;
   onChange: (next: EncryptedCallsConfig) => void;
@@ -190,6 +199,15 @@ function EncryptedCallsField(props: {
           onChange={(x) => set({ MetadataFollowMs: x })}
           placeholder="1500"
           help="How long to follow an encrypted call (capturing talker alias / RID) before releasing the voice SDR — or until the talker alias completes, whichever comes first. 0 = default (1500 ms)."
+        />
+      ) : null}
+      {mode === "metadata" || mode === "ignore" ? (
+        <NumberField
+          label="Recheck (ms)"
+          value={enc.RecheckMs ?? 0}
+          onChange={(x) => set({ RecheckMs: x })}
+          placeholder="4000"
+          help="P25: how long a transmission found encrypted is remembered, so the control channel's repeats of its grant are not followed again. When the time is up the next grant is followed, which picks up a clear reply nothing announced. 0 = default (4000 ms); -1 = off (every repeat is followed again)."
         />
       ) : null}
     </div>
@@ -234,6 +252,13 @@ function SystemEditor(props: { sys: SystemConfig; onChange: (next: SystemConfig)
           onChange={(x) => onChange({ ...sys, RIDAliasFile: x })}
           placeholder="(optional) rids.csv"
           help="CSV/JSON of radio-ID aliases, relative to the config file."
+        />
+        <SelectField
+          label="Scan mode"
+          value={sys.ScanMode ?? ""}
+          onChange={(x) => onChange({ ...sys, ScanMode: x })}
+          options={SYSTEM_SCAN_MODE_OPTIONS}
+          help="This system's own scan mode. Leave it on the first option to use the Scanner section's. A value here is not changed by the console's scan-mode toggle."
         />
       </div>
 

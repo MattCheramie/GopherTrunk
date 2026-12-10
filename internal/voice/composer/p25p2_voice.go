@@ -389,6 +389,12 @@ func (c *Composer) runP25Phase2VoiceChain(ctx context.Context, serial string, sy
 	// the key-up bursts: seed the timing loop feed-forward instead of waiting
 	// up to a second for it to pull in (issue #1364).
 	rx.ArmTimingAcquisition()
+	// symClock measures the received symbol rate off the timing loop, the
+	// second witness to an SDR clock error (issue #1438).
+	// The receiver may resample the stream (issue #1438): the loop's sample
+	// positions are counted at the rate it demodulates at.
+	symClock := newSymbolTiming(bt, rx, rx.DemodRateHz())
+	timingSeeds := rx.TimingSeeds()
 
 	touchTicker := time.NewTicker(c.touchEvery)
 	defer touchTicker.Stop()
@@ -526,11 +532,29 @@ func (c *Composer) runP25Phase2VoiceChain(ctx context.Context, serial string, sy
 			// thing to look at. A grid confirmed under a rotation means the
 			// loop sits a quarter turn off the carrier until the receiver
 			// steps it, so that reading is not the carrier's either.
-			_, measured, _ := rx.CarrierSeed()
+			onGrid := airFramer.OnGrid()
+			seedHz, measured, _ := rx.CarrierSeed()
 			rot, _ := airFramer.Rotation()
-			if (measured || rx.CarrierSteps() > 0) && rot == 0 && (airFramer.OnGrid() || airBursts.Load() == 0) {
-				bt.noteCarrierOffset(rx.CarrierOffsetHz())
+			if (measured || rx.CarrierSteps() > 0) && rot == 0 && (onGrid || airBursts.Load() == 0) {
+				// The coarse part (the seed and the steps taken from the
+				// frame sync), and where the fine loop sits on top of it: a
+				// call whose seed found nothing and whose loop sits near its
+				// ±750 Hz reach was decoded on luck.
+				bt.noteCarrierParts(seedHz, rx.CarrierOffsetHz()-seedHz)
 			}
+			// The symbol rate, off the timing loop, while the framer is on
+			// its grid (the loop runs on noise otherwise). A feed-forward
+			// timing seed sets the loop's phase from outside and starts the
+			// measurement over.
+			if seeds := rx.TimingSeeds(); seeds != timingSeeds {
+				timingSeeds = seeds
+				symClock.reseeded()
+			}
+			// A grid the framer had to lay down again means the symbol
+			// stream is not continuous (a hole in the IQ re-anchors it
+			// within one call, and it is back on a grid by now).
+			symClock.discontinuity(airFramer.GridChanges())
+			symClock.observe(onGrid)
 		}
 	}
 }

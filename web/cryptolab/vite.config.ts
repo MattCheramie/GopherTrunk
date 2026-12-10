@@ -33,7 +33,11 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ["**/*.{js,css,html,svg,png,ico,webmanifest}"],
-        navigateFallbackDenylist: [/^\/api\//],
+        // Not anchored to the start of the path: served alone under a
+        // reverse-proxy prefix the API is at /prefix/api/…, and a download
+        // link into it must reach the server, not this console's index.html
+        // (#1472).
+        navigateFallbackDenylist: [/\/api\//],
       },
       devOptions: { enabled: false },
     }),

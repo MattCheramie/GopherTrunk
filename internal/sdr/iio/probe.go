@@ -111,7 +111,7 @@ func probeStream(addr string, timeout time.Duration, dv *device, samples int, re
 	}
 	defer sc.Close()
 	if err := sc.Open(dv.rx.ID, samples, dv.mask); err != nil {
-		return fmt.Errorf("open RX buffer: %w", err)
+		return explainOpenError(addr, timeout, err)
 	}
 	// One READBUF of a whole buffer; a board that never fills it times
 	// out on the per-command deadline instead of hanging the probe.

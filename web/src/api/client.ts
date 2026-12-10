@@ -25,6 +25,7 @@ import type {
   TalkgroupDTO,
   Version,
 } from "./types";
+import { mountRoot } from "./baseURL";
 
 export interface ClientConfig {
   baseURL: string;
@@ -135,11 +136,33 @@ async function safeReadText(res: Response): Promise<string> {
 }
 
 export function joinURL(base: string, path: string): string {
+  // An empty base means "the daemon that serves this page": the path is
+  // taken under the console's own mount, which is "" at the origin root
+  // (so this is "/api/v1/…", as it always was) and "/sdr-scanner/1" behind
+  // a reverse proxy that serves the console under that prefix (#1472).
+  //
   // Trim trailing slashes off base and leading slashes off path so
   // we never end up with "/api//v1/health" or "//api/v1/health".
-  const b = base.replace(/\/+$/, "");
+  const b = (base || mountRoot()).replace(/\/+$/, "");
   const p = path.replace(/^\/+/, "");
   return `${b}/${p}`;
+}
+
+// webSocketURL composes an absolute ws(s):// URL for an API path, under the
+// same base as the HTTP requests. The scheme is derived from the base URL
+// (http→ws, https→wss); an empty baseURL means the SPA is served same-origin
+// by the daemon, so the path is resolved against the current document.
+//
+// The path is joined to the base BEFORE it is parsed. `new URL("/api/…",
+// base)` resolves the leading slash against the origin and drops the base's
+// own path, which sent every live stream to the host root when the daemon is
+// reached under a reverse-proxy prefix (#1472). The URL constructor still
+// does the parsing, so a base without a host cannot yield
+// "ws:/api/v1/events/ws" (#290) and an uppercase scheme is normalized.
+export function webSocketURL(cfg: ClientConfig, path: string): string {
+  const u = new URL(joinURL(cfg.baseURL, path), window.location.href);
+  u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
+  return u.toString();
 }
 
 
@@ -258,7 +281,7 @@ export const api = {
     q.set("format", "csv");
     const headers: Record<string, string> = {};
     if (c.token) headers["Authorization"] = `Bearer ${c.token}`;
-    const res = await fetch(`${c.baseURL}/api/v1/calls/history?${q.toString()}`, {
+    const res = await fetch(joinURL(c.baseURL, `/api/v1/calls/history?${q.toString()}`), {
       headers,
       credentials: "include",
     });
@@ -329,14 +352,7 @@ export function audioStreamURL(
   return joinURL(cfg.baseURL, `/api/v1/audio/stream${qs ? `?${qs}` : ""}`);
 }
 
-// eventsWebSocketURL composes the WS URL. The scheme is derived from
-// the base URL (http→ws, https→wss); an empty baseURL means the SPA is
-// served same-origin by the daemon, so we resolve against the current
-// document location. The URL constructor (rather than string concat)
-// avoids malformed output like "ws:/api/v1/events/ws" when baseURL
-// lacks a host, and normalizes an uppercase scheme.
+// eventsWebSocketURL composes the live-event WS URL; see webSocketURL.
 export function eventsWebSocketURL(cfg: ClientConfig): string {
-  const u = new URL("/api/v1/events/ws", cfg.baseURL || window.location.href);
-  u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
-  return u.toString();
+  return webSocketURL(cfg, "/api/v1/events/ws");
 }

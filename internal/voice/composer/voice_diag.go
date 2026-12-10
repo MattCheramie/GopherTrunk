@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"math"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/MattCheramie/GopherTrunk/internal/sdr"
@@ -160,6 +159,27 @@ type VoiceDiagSDR struct {
 	// of the grant frequency.
 	CarrierOffsetHz  *float64 `json:"carrier_offset_hz"`
 	CarrierOffsetPPM *float64 `json:"carrier_offset_ppm"`
+	// CarrierCoarseHz and CarrierAFCHz split the offset for a receiver that
+	// removes it in two stages: what its one-shot coarse acquisition (or the
+	// chain's autotune) took out, and where its tracking loop sits on top
+	// of that. Their sum is CarrierOffsetHz. Nil for a receiver with one
+	// tracker, and for a chain that measured no carrier.
+	CarrierCoarseHz *float64 `json:"carrier_coarse_hz"`
+	CarrierAFCHz    *float64 `json:"carrier_afc_hz"`
+	// SymbolTimingPPM is the received symbol rate against the nominal one
+	// (positive: symbols arrive faster than this SDR's sample clock says
+	// they should), fitted over SymbolTimingSpanS seconds of locked signal.
+	// An SDR whose reference is off shows the same ppm here as in
+	// CarrierOffsetPPM; a wrong frequency shows it in the carrier only.
+	// Nil when the call held no locked stretch long enough to measure
+	// (about five seconds), or the chain's receiver does not report it.
+	// SymbolTimingErrPPM is the reading's own error estimate: the number
+	// is not known better than that, however long the stretch. It is
+	// large on a weak signal, and when samples were lost inside the
+	// stretch without anything counting them.
+	SymbolTimingPPM    *float64 `json:"symbol_timing_ppm"`
+	SymbolTimingSpanS  *float64 `json:"symbol_timing_span_s"`
+	SymbolTimingErrPPM *float64 `json:"symbol_timing_err_ppm"`
 }
 
 // VoiceDiagOutcome is how the call ended.
@@ -205,11 +225,6 @@ type callDiag struct {
 	firstVoice, lastVoice time.Time
 	voiceFrames           uint64
 	endedBy               string
-
-	// The chain's latest carrier offset measurement (noteCarrierOffset),
-	// stored per chunk, so atomic rather than under mu.
-	carrierHzBits atomic.Uint64
-	haveCarrier   atomic.Bool
 }
 
 // newCallDiag starts the record for a call bound at start.
@@ -300,15 +315,6 @@ func (d *callDiag) observeIQ(iq []complex64, now time.Time) {
 		d.peakSq = peak
 	}
 	d.mu.Unlock()
-}
-
-// setCarrierOffset records the chain's latest carrier offset measurement.
-func (d *callDiag) setCarrierOffset(hz float64) {
-	if d == nil {
-		return
-	}
-	d.carrierHzBits.Store(math.Float64bits(hz))
-	d.haveCarrier.Store(true)
 }
 
 // noteVoice records a decoded voice frame of this call.
@@ -406,7 +412,7 @@ func finiteOrNil(f float64) any {
 }
 
 // finish completes the record from the call's end and the IQ it lost.
-func (d *callDiag) finish(ce trunking.CallEnd, lost func() uint64, now time.Time) VoiceDiagRecord {
+func (d *callDiag) finish(ce trunking.CallEnd, lost func() uint64, carrier carrierValues, now time.Time) VoiceDiagRecord {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	r := d.rec
@@ -440,12 +446,21 @@ func (d *callDiag) finish(ce trunking.CallEnd, lost func() uint64, now time.Time
 		t.DroppedChunks = &n
 	}
 
-	if d.haveCarrier.Load() {
-		hz := math.Round(math.Float64frombits(d.carrierHzBits.Load()))
+	if carrier.have {
+		hz := math.Round(carrier.hz)
 		r.SDR.CarrierOffsetHz = &hz
 		if ppm, ok := carrierPPM(hz, r.Grant.FrequencyHz); ok {
 			r.SDR.CarrierOffsetPPM = &ppm
 		}
+		if carrier.haveParts {
+			coarse, afc := math.Round(carrier.coarseHz), math.Round(carrier.trackHz)
+			r.SDR.CarrierCoarseHz, r.SDR.CarrierAFCHz = &coarse, &afc
+		}
+	}
+	if carrier.haveSym {
+		ppm, span := math.Round(carrier.symPPM*10)/10, math.Round(carrier.symSpanS*10)/10
+		errPPM := math.Round(carrier.symErrPPM*10) / 10
+		r.SDR.SymbolTimingPPM, r.SDR.SymbolTimingSpanS, r.SDR.SymbolTimingErrPPM = &ppm, &span, &errPPM
 	}
 
 	o := &r.Outcome
@@ -538,6 +553,16 @@ func (r VoiceDiagRecord) logAttrs() []any {
 		"ppm_configured", optI(r.SDR.PPMConfigured),
 		"carrier_offset_hz", optF(r.SDR.CarrierOffsetHz),
 		"carrier_offset_ppm", optF(r.SDR.CarrierOffsetPPM),
+	}
+	// The split and the symbol timing only where the chain measured them:
+	// most receivers have one carrier tracker, and most calls are too
+	// short for a symbol-rate reading.
+	if r.SDR.CarrierCoarseHz != nil && r.SDR.CarrierAFCHz != nil {
+		sdrAttrs = append(sdrAttrs, "carrier_coarse_hz", *r.SDR.CarrierCoarseHz, "carrier_afc_hz", *r.SDR.CarrierAFCHz)
+	}
+	if r.SDR.SymbolTimingPPM != nil && r.SDR.SymbolTimingSpanS != nil && r.SDR.SymbolTimingErrPPM != nil {
+		sdrAttrs = append(sdrAttrs, "symbol_timing_ppm", *r.SDR.SymbolTimingPPM,
+			"symbol_timing_err_ppm", *r.SDR.SymbolTimingErrPPM, "symbol_timing_span_s", *r.SDR.SymbolTimingSpanS)
 	}
 	outcome := []any{
 		"reason", r.Outcome.Reason,
@@ -674,7 +699,7 @@ func (c *Composer) dropCallDiag(serial string) {
 
 // finishCallDiag completes a call's record once its chain has drained, logs
 // it as one line and keeps it for the API.
-func (c *Composer) finishCallDiag(d *callDiag, ce trunking.CallEnd, lost func() uint64) {
+func (c *Composer) finishCallDiag(d *callDiag, ce trunking.CallEnd, lost func() uint64, carrier carrierValues) {
 	if d == nil {
 		return
 	}
@@ -683,7 +708,7 @@ func (c *Composer) finishCallDiag(d *callDiag, ce trunking.CallEnd, lost func() 
 		delete(c.diags, ce.DeviceSerial)
 	}
 	c.mu.Unlock()
-	rec := d.finish(ce, lost, time.Now())
+	rec := d.finish(ce, lost, carrier, time.Now())
 	// The line first, then the record: whoever sees the record through the
 	// API (or a test waiting on it) can rely on the line being written.
 	c.log.Info("composer: voice call diagnostics", rec.logAttrs()...)

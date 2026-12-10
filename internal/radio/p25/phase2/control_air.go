@@ -33,6 +33,24 @@ func (c *ControlChannel) ProcessAirSoft(dibits []uint8, rel []float32, baseIdx i
 	return c.processAir(dibits, rel, baseIdx)
 }
 
+// OnAirGrid reports whether the control channel's air framer cut its last
+// packet on a recognised ISCH (AirFramer.OnGrid): the receiver's timing
+// loop is on the carrier, not coasting on noise. False before the first
+// ProcessAir.
+func (c *ControlChannel) OnAirGrid() bool {
+	return c.air != nil && c.air.framer.OnGrid()
+}
+
+// AirGridChanges counts the times the control channel's air framer laid its
+// timeslot grid down (AirFramer.GridChanges): a change means the symbol
+// stream was not continuous. 0 before the first ProcessAir.
+func (c *ControlChannel) AirGridChanges() int {
+	if c.air == nil {
+		return 0
+	}
+	return c.air.framer.GridChanges()
+}
+
 // AirFramer returns the framer ProcessAir feeds, for a receiver that steers
 // its carrier from the framer's sync (receiver.Options.SyncFramer). Call it
 // from the goroutine that calls ProcessAir, or before the first call.

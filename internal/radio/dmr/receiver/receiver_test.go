@@ -564,3 +564,55 @@ func TestSymbolToDibitMatchesP25Phase1Convention(t *testing.T) {
 		}
 	}
 }
+
+// TestCarrierOffsetHzReadsTheWholeOffset pins the total carrier offset the
+// receiver reports for diagnostics (issue #1438): the coarse stage's frozen
+// correction plus what the post-clock AFC holds, in hertz and with its
+// sign, both where the coarse stage engages and where it stays dormant.
+//
+// One reading is not the carrier: the AFC's 64-symbol average follows the
+// data's own mean too, which moves it by about 180 Hz (one sigma) on random
+// symbols. The mean of the readings over a transmission is what a caller
+// should report, and what is pinned here.
+func TestCarrierOffsetHzReadsTheWholeOffset(t *testing.T) {
+	const chunk = 960 // 20 ms
+	// Random dibits: balancedStream's mean is +0.43 of a symbol step
+	// (about 280 Hz), which the AFC reads as carrier.
+	rng := rand.New(rand.NewSource(1438))
+	stream := make([]uint8, 12000)
+	for i := range stream {
+		stream[i] = uint8(rng.Intn(4))
+	}
+	run := func(offsetHz float64) (mean, spread, coarse float64) {
+		r := New(Options{
+			SampleRateHz: 48_000,
+			DeviationHz:  1944.0,
+			DibitSink:    func([]uint8, int) {},
+		})
+		iq := makeC4FMIQWithOffset(stream, offsetHz)
+		var sum, sumSq float64
+		n := 0
+		for i := 0; i < len(iq); i += chunk {
+			r.Process(iq[i:min(i+chunk, len(iq))])
+			if i < len(iq)/4 { // the acquisition and the AFC's settling
+				continue
+			}
+			hz := r.CarrierOffsetHz()
+			sum += hz
+			sumSq += hz * hz
+			n++
+		}
+		mean = sum / float64(n)
+		return mean, math.Sqrt(sumSq/float64(n) - mean*mean), r.CoarseCarrierOffsetHz()
+	}
+	for _, want := range []float64{-3400, -1700, -300, 0, 120, 300, 1700, 3400} {
+		mean, spread, coarse := run(want)
+		if math.Abs(mean-want) > 40 {
+			t.Errorf("carrier %+.0f Hz: mean CarrierOffsetHz = %+.1f (coarse stage %+.1f), want within 40 Hz", want, mean, coarse)
+		}
+		if spread > 300 {
+			t.Errorf("carrier %+.0f Hz: readings spread %.0f Hz (one sigma), want under 300", want, spread)
+		}
+		t.Logf("carrier %+5.0f Hz: mean %+7.1f, spread %.0f Hz, coarse stage %+7.1f", want, mean, spread, coarse)
+	}
+}

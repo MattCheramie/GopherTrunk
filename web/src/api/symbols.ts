@@ -1,7 +1,7 @@
 // Recovered-symbol stream client. Mirrors WS /api/v1/diag/symbols.
 // Same connect/reconnect scaffolding openIQStream (api/diag.ts) uses.
 
-import { type ClientConfig } from "./client";
+import { type ClientConfig, webSocketURL } from "./client";
 import {
   openReconnectingSocket,
   type SocketStatus,
@@ -198,12 +198,7 @@ export function symbolWebSocketURL(cfg: ClientConfig, opts: SymbolOptions): stri
   if (opts.proto) params.set("proto", opts.proto);
   if (opts.offset != null && opts.offset !== 0)
     params.set("offset", String(Math.round(opts.offset)));
-  const u = new URL(
-    `/api/v1/diag/symbols?${params.toString()}`,
-    cfg.baseURL || window.location.href,
-  );
-  u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
-  return u.toString();
+  return webSocketURL(cfg, `/api/v1/diag/symbols?${params.toString()}`);
 }
 
 export function openSymbolStream(

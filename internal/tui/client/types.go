@@ -203,7 +203,11 @@ type HuntSignalDTO struct {
 // when the underlying subsystem isn't wired (e.g. no CC hunter →
 // empty Systems list).
 type ScannerStatusDTO struct {
-	ScanMode            string                `json:"scan_mode"`
+	ScanMode string `json:"scan_mode"`
+	// SystemScanModes lists the systems that set their own scan mode in
+	// the config (trunking.systems[].scan_mode), name -> "all" / "list".
+	// A flip of the global ScanMode does not change them.
+	SystemScanModes     map[string]string     `json:"system_scan_modes,omitempty"`
 	Systems             []SystemHuntStatusDTO `json:"systems"`
 	Conventional        ConvScannerStatusDTO  `json:"conventional"`
 	TalkgroupScanCount  int                   `json:"tg_scan_count"`
@@ -282,6 +286,7 @@ type WidebandConvChannelDTO struct {
 // ConvChannelStatusDTO mirrors api.ConvChannelStatusDTO.
 type ConvChannelStatusDTO struct {
 	Index       int       `json:"index"`
+	TalkgroupID uint32    `json:"talkgroup_id,omitempty"` // absent from a daemon older than #1479
 	Label       string    `json:"label"`
 	FrequencyHz uint32    `json:"frequency_hz"`
 	Mode        string    `json:"mode"`

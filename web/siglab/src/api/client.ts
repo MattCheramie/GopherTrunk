@@ -20,6 +20,7 @@ import type {
   WidebandRequest,
   WidebandResult,
 } from "./types";
+import { daemonRoot } from "../mount";
 
 export interface ClientConfig {
   baseURL: string;
@@ -43,8 +44,12 @@ function authHeaders(c: ClientConfig): Record<string, string> {
   return h;
 }
 
+// joinURL puts an API path under the configured base. An empty base is the
+// server that serves this page: its root is the origin root ("/api/v1/…", as
+// it always was) unless a reverse proxy serves it under a path prefix, which
+// daemonRoot supplies (#1472, see ../mount.ts).
 export function joinURL(base: string, path: string): string {
-  const b = base.replace(/\/+$/, "");
+  const b = (base || daemonRoot("siglab")).replace(/\/+$/, "");
   const p = path.replace(/^\/+/, "");
   return b ? `${b}/${p}` : `/${p}`;
 }

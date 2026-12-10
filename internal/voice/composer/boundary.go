@@ -99,6 +99,9 @@ type boundaryTracker struct {
 	// through the chain, by the SDR clock-error warning. Issue #1438.
 	carrier callCarrier
 	reading *carrierReading
+	// iqLost reads the IQ chunks the call's stream has lost so far (the
+	// chain's own loss reader); nil when the source cannot say.
+	iqLost func() uint64
 }
 
 // Demod-metric accumulation bounds, mirroring internal/siglab so a per-call
@@ -154,9 +157,10 @@ func (c *Composer) newBoundaryTracker(serial string, grantTG uint32, patched []u
 	}
 	var carrier callCarrier
 	var reading *carrierReading
+	var iqLost func() uint64
 	c.mu.Lock()
 	if ch := c.chains[serial]; ch != nil {
-		carrier, reading = ch.carrier, ch.reading
+		carrier, reading, iqLost = ch.carrier, ch.reading, ch.lost
 	}
 	c.mu.Unlock()
 	if reading == nil {
@@ -174,6 +178,7 @@ func (c *Composer) newBoundaryTracker(serial string, grantTG uint32, patched []u
 		diag:           c.callDiagFor(serial),
 		carrier:        carrier,
 		reading:        reading,
+		iqLost:         iqLost,
 	}
 }
 

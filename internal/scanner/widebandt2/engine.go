@@ -62,6 +62,7 @@ import (
 	"time"
 
 	"github.com/MattCheramie/GopherTrunk/internal/dsp/iqpower"
+	dsync "github.com/MattCheramie/GopherTrunk/internal/dsp/sync"
 	"github.com/MattCheramie/GopherTrunk/internal/dsp/tuner"
 	"github.com/MattCheramie/GopherTrunk/internal/events"
 	"github.com/MattCheramie/GopherTrunk/internal/radio/dmr"
@@ -560,6 +561,11 @@ type engineChannel struct {
 	// activity (delta > 0). Set per protocol in buildChannel.
 	decoded     func() uint64
 	lastDecoded uint64
+	// carrier reports the carrier offset the channel's receiver is tracking
+	// from the channel frequency, and clock fits its recovered symbol rate
+	// (health.go, issue #1438). Nil where the receiver measures neither.
+	carrier func() float64
+	clock   *channelClock
 	// frameCounts returns the channel's cumulative (decoded, failed) frame
 	// counts where the protocol counts its failures (P25 Phase 1 TSBKs,
 	// TETRA BSCH), so ChannelHealth can bucket a frame-error rate; nil
@@ -865,6 +871,9 @@ func New(opts Options) (*Engine, error) {
 				ec.fan.broadcast(out)
 				if ec.receiver != nil {
 					ec.receiver.Process(out)
+					if ec.clock != nil {
+						ec.clock.sample(sdr.IQDropCount(opts.Serial))
+					}
 				}
 			}
 		}(ec)
@@ -1062,9 +1071,10 @@ func buildChannel(sys trunking.System, ch ChannelConfig, outRateHz float64, bus 
 			BandPlan:    bandPlan,
 			Rotations:   rotations,
 			// The tap is centred on the configured frequency and nothing
-			// corrects it ahead of the receiver, so the receiver's AFC is
-			// the whole offset from it.
-			CarrierOffsetHz: func() float64 { return rx.AFCOffsetHz() },
+			// corrects it ahead of the receiver, so what the receiver tracks is
+			// the whole offset from it: the C4FM AFC's, or the CQPSK
+			// carrier loop's (each reads 0 in the other mode).
+			CarrierOffsetHz: func() float64 { return rx.AFCOffsetHz() + rx.CQPSKCarrierOffsetHz() },
 			// Stamp the resolved demod mode onto every voice grant this CC
 			// publishes so the composer decodes the traffic channel on the
 			// same path — an LSM site's grants must run the LSM voice chain
@@ -1112,9 +1122,17 @@ func buildChannel(sys trunking.System, ch ChannelConfig, outRateHz float64, bus 
 			st := cc.Stats()
 			return st.TSBKDecoded, st.TSBKTrellisFailed + st.TSBKCRCFailed
 		}
+		// The carrier and symbol-rate readings for ChannelHealth (issue
+		// #1438). A decoded TSBK is the evidence that the timing loop is on
+		// the carrier.
+		evidence := dsync.NewFrameEvidence(outRateHz)
+		clock := newChannelClock(outRateHz, rx.SamplesPerSymbol(), rx.SymbolClock, nil,
+			func(pos float64) bool { return evidence.OnCarrier(cc.Stats().TSBKDecoded, pos) })
 		return &engineChannel{freqHz: freqHz, sysName: sys.Name, protoTag: "p25-phase1", processor: cc, receiver: rcv,
 			decoded:    func() uint64 { return uint64(cc.Stats().TSBKDecoded) },
-			tsbkCounts: tsbkCounts, frameCounts: tsbkCounts}, nil
+			tsbkCounts: tsbkCounts, frameCounts: tsbkCounts,
+			carrier: func() float64 { return rx.AFCOffsetHz() + rx.CQPSKCarrierOffsetHz() },
+			clock:   clock}, nil
 
 	case trunking.ProtocolP25Phase2:
 		if err := requireControlChannel(sys, freqHz, "p25-phase2 / Phase 2"); err != nil {
@@ -1161,8 +1179,12 @@ func buildChannel(sys trunking.System, ch ChannelConfig, outRateHz float64, bus 
 			log:       log, system: sys.Name, label: "p25-phase2",
 			rateHz: outRateHz, window: p25Phase2ResyncWindow,
 		}
+		clock := newChannelClock(outRateHz, rx.SamplesPerSymbol(), rx.SymbolClock,
+			func() int { return rx.TimingSeeds() + cc.AirGridChanges() },
+			func(float64) bool { return cc.OnAirGrid() })
 		return &engineChannel{freqHz: freqHz, sysName: sys.Name, protoTag: "p25-phase2", processor: cc, receiver: rcv,
-			decoded: func() uint64 { return cc.DecodedFrames() }}, nil
+			decoded: func() uint64 { return cc.DecodedFrames() },
+			carrier: rx.CarrierOffsetHz, clock: clock}, nil
 
 	case trunking.ProtocolNXDN:
 		if err := requireControlChannel(sys, freqHz, "nxdn"); err != nil {
