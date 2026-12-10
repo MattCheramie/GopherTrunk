@@ -3420,3 +3420,31 @@ confirmation before any close-as-completed.
   of this changes Defender's verdict is NOT known: no scanner was run. Signing is the real remedy
   and needs a certificate the project does not have. Triage for the next report: ask for the
   detection name and the affected file from Protection history before anything else.
+- **A reopened SDR is a blank receiver, and only a hunt round fills it in (#1487).** After a USB
+  drop the control retry loop reopens the SDR (`Pool.Reacquire`: sample rate, ppm, gain; NO
+  frequency) and rebuilds the decoder (no pipeline until a `HuntProgress` names a system and
+  frequency). `cchunt.Supervisor.SwapTuner` used to wake only a hunt in flight; parked on a LOCKED
+  system it waited for a `cc.lost` that only the dead pipeline could publish: 17 h with the SDR
+  streaming, the heartbeat healthy and nothing decoded. The swap now ends the lock (publishing
+  `cc.lost` with the lock's own payload: consumers match a loss to its lock by payload, and
+  `metrics.systemLabel` reads "unknown" for most protocols, so a new payload type would leave the
+  gauge at 1), hunts that system FIRST (`rehunt` → `cursor--`), clears a failed system's back-off,
+  and the daemon builds the decoder BEFORE the swap (its bus subscription is made in
+  `ccdecoder.New`, so the round's `HuntProgress` queues for it). `armControlRelock`: a system was
+  locked and nothing locks within `ccRelockDeadline` (2 min) of the reopen → fatal. Wideband:
+  `runWidebandWithRetry` went back into `eng.Run` after a FAILED reacquire; the engine tunes first,
+  on the closed handle that is a plain error, the loop returned it, and `spawn` (non-essential)
+  logged "component exited with error" and ran on with no voice path (~1,450 empty calls). A failed
+  reopen is now retried on the budget, as is any failure of a RESTARTED engine; the first Run's
+  error still ends the loop without a fatal (an SDR absent at start-up). Voice side:
+  `composer/voice_iq_watch.go` WARNs after three calls in a row on one physical SDR whose chains
+  were handed zero IQ SAMPLES (`chain.iq`, added in `bt.observe`, so a new chain gets it for free;
+  a chain with no stream of its own, the same-carrier TETRA owner, has `iq == nil`). Test rig:
+  `dropSDRDevice` / `dropSDRDriver` (`sdr_drop_recovery_test.go`) drop on command, fail like a
+  closed rtlsdr handle afterwards, and can be absent for N enumerations; the old code fails with
+  the reporter's log line verbatim. Both defects reproduced there; NOT run on a dongle that drops
+  (#764/#771). **Found and NOT fixed: on a `role: control` SDR only TETRA ever declares its own
+  lock lost.** Every other protocol's `MarkLost` has no caller in `ccdecoder` (grep it), so a P25 /
+  Motorola / EDACS / LTR / MPT 1327 / NXDN / DMR control channel that leaves the air or rotates
+  while the SDR streams stays "locked" until an operator presses Retune. The wideband control hunt
+  judges loss on decoded frames (#1412, `controlhunt.go`); `ccdecoder` needs the same, per pipeline.

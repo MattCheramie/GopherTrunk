@@ -8,6 +8,16 @@ for tagged releases.
 ## [Unreleased]
 
 ### Added
+- **A warning when voice calls receive no samples at all** (#1487). When
+  three calls in a row on one SDR end without a single IQ sample having
+  reached their voice chain, the daemon logs one WARN naming the SDR and
+  what to look for (`composer: voice calls on this SDR are receiving no IQ
+  samples at all ...`), repeats it every ten minutes while that goes on, and
+  logs one line when samples return. It counts samples, not signal, so a
+  weak or absent transmission never sets it off: an empty channel still
+  delivers noise. It covers a voice path whose stream is not running for a
+  reason the recovery loops did not catch, such as a wideband SDR that was
+  not connected when the daemon started.
 - **Wideband voice taps follow the SDR's measured clock error** (#1438). An
   SDR whose reference is a few ppm off receives every channel off frequency
   by the same ppm. Its control channel still locks, but voice has to find
@@ -209,6 +219,36 @@ for tagged releases.
   [Per-call voice diagnostics](docs/voice-diagnostics.md).
 
 ### Fixed
+- **A wideband SDR that dropped off USB could take the voice path with it
+  until the daemon was restarted by hand** (#1487). After an IQ stream
+  death the retry loop waits and reopens the SDR. When that reopen did not
+  find the dongle yet (it had left the bus and not re-enumerated, the usual
+  state one second after a drop), the loop went back into the engine anyway.
+  The engine's tune on the closed handle failed with an error the loop did
+  not retry, the wideband engine ended, and the daemon ran on: the control
+  channel kept granting and about 1,450 calls were started and ended with no
+  audio over two outages, with nothing at WARN after the first three lines.
+  A failed reopen is now waited out and tried again on the same 1 / 2 / 5 /
+  10 s budget, the engine is started again only on a handle that opened, a
+  restarted engine that fails for any reason is retried too, and an SDR that
+  stays away for the whole budget ends the daemon with a fatal so a process
+  supervisor restarts it, as the control path already did.
+- **A control SDR that dropped off USB while its system was locked came back
+  and decoded nothing** (#1487). The reopened SDR is tuned to nothing and
+  the rebuilt control decoder has no protocol pipeline; both come from a
+  hunt round. The hunt, parked on the lock, waited for a "control channel
+  lost" event that only the decoder's pipeline publishes, and that pipeline
+  no longer existed. The log ended at `cchunt: control tuner swapped
+  (reacquired)`, the SDR streamed, the heartbeat looked healthy, and nothing
+  was decoded for 17 hours. The swap now ends the lock (and publishes
+  `cc.lost` with the lock's own payload, so metrics and alerts see it),
+  hunts that system first on the reopened SDR, and clears the back-off of a
+  system whose last round failed on the handle that died. The decoder is
+  rebuilt before the hunt is handed the new tuner, so it cannot miss the
+  round. If a system was locked and no control channel locks within two
+  minutes of the reopen, the daemon exits with a fatal, like an exhausted
+  retry budget. Both defects were reproduced with a stand-in SDR that drops
+  and re-enumerates; neither fix has run on a dongle that actually drops.
 - **An FM scan-list channel could be passed over with its carrier up, on a
   machine slower than real time.** The channel's noise squelch needs about
   25 ms of signal for its first reading, and the scan window waited for it
