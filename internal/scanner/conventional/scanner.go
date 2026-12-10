@@ -1088,9 +1088,20 @@ func (s *Scanner) scanWindow(ctx context.Context, idx int, ch Channel, stream <-
 	maxLevel := math.Inf(-1)
 	// sawLevel: some chunk cleared squelch_dbfs. If the window ends before
 	// the noise squelch has made its first reading (a stream that started
-	// late, a short window), it gets one extension to make it, like a call
-	// gate's; a channel under the level costs no extra time.
+	// late, a short window), it is extended to make it, like a call gate's;
+	// a channel under the level costs no extra time.
+	//
+	// The reading takes signal (fmNoiseLatency of it), and the timer is
+	// wall-clock: on a CPU slower than real time (a Pi under load, -race on
+	// CI) one extension ended with the meter still short of samples, and a
+	// carrier that had been there the whole window was passed over. So the
+	// first extension is unconditional, as before, and after it the window
+	// is extended again while samples keep arriving (seenAtNoiseExtend is
+	// seen at the last extension) and the meter has been fed less than
+	// fmNoiseSettle of signal, over twice what a first reading takes. A
+	// stream that stops, or a meter that never reads, still ends the window.
 	sawLevel, noiseExtended := false, false
+	var seenAtNoiseExtend int64
 	onset := onsetRun{delay: ch.SquelchOpenDelay, rateHz: s.opts.SampleRateHz, now: s.opts.Now}
 	onsetExtended := false
 	var held time.Duration
@@ -1141,10 +1152,18 @@ func (s *Scanner) scanWindow(ctx context.Context, idx int, ch Channel, stream <-
 				onsetExtended = true
 				continue
 			}
-			if nsq != nil && sawLevel && !noiseExtended && math.IsInf(nsq.ratio(), 1) {
-				deadline.Reset(fmNoiseSettle)
-				noiseExtended = true
-				continue
+			if nsq != nil && sawLevel && math.IsInf(nsq.ratio(), 1) {
+				more := !noiseExtended
+				if !more && seen > seenAtNoiseExtend && s.opts.SampleRateHz > 0 {
+					heard := time.Duration(float64(seen) / s.opts.SampleRateHz * float64(time.Second))
+					more = heard < fmNoiseSettle
+				}
+				if more {
+					noiseExtended = true
+					seenAtNoiseExtend = seen
+					deadline.Reset(fmNoiseSettle)
+					continue
+				}
 			}
 			if nsq != nil && seen > 0 && levelOnly*2 > seen {
 				s.noteNoiseAboveSquelch(ch, nsq, lastLevel)

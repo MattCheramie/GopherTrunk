@@ -75,9 +75,11 @@ const (
 	// fmNoiseLatency is how long after a carrier comes up the meter
 	// reports it: the filters' fill plus one full window, rounded up.
 	fmNoiseLatency = 25 * time.Millisecond
-	// fmNoiseSettle is the one scan-window extension a channel that
-	// cleared squelch_dbfs gets when the window ended before the meter's
-	// first reading: the latency plus room for chunk delivery.
+	// fmNoiseSettle is the scan-window extension a channel that cleared
+	// squelch_dbfs gets when the window ended before the meter's first
+	// reading: the latency plus room for chunk delivery. It is given again
+	// while samples keep arriving, until the meter has been fed this much
+	// signal (scanWindow), so it must stay well over fmNoiseLatency.
 	fmNoiseSettle = 60 * time.Millisecond
 	// fmNoiseMinRateHz is the lowest post-decimation rate with room for
 	// the measured band; a slower stream gets no meter.

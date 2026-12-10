@@ -22,7 +22,7 @@ TAGS    ?=
 GO      ?= go
 PKGS    := ./...
 
-.PHONY: all build dist test version-refs-check release-refs-test release-prep test-dvsi test-cryptolab test-airspy-real test-airspy-real-bias test-airspy-real-diag test-airspyhf-real test-airspyhf-real-bias test-airspyhf-real-diag test-hackrf-real test-hackrf-real-bias test-hackrf-real-diag test-integration integration integration-cc integration-cc-grant integration-cc-nxdn integration-cc-dmr integration-cc-dpmr integration-cc-edacs integration-cc-motorola integration-cc-tetra integration-cc-tetra-dmo integration-cc-p25p2 integration-cc-mpt1327 integration-cc-ltr integration-cc-ysf lint tidy vet vulncheck licenses clean run proto cross-build termux-build release-archives release-dry-run web-build web-dev web-clean web-test siglab-web-build siglab-web-dev siglab-web-clean siglab-web-test rfscope-web-build rfscope-web-dev rfscope-web-clean rfscope-web-test cryptolab-web-build cryptolab-web-dev cryptolab-web-clean cryptolab-web-test
+.PHONY: all build dist test version-refs-check release-refs-test release-prep test-dvsi test-cryptolab test-airspy-real test-airspy-real-bias test-airspy-real-diag test-airspyhf-real test-airspyhf-real-bias test-airspyhf-real-diag test-hackrf-real test-hackrf-real-bias test-hackrf-real-diag test-integration integration integration-cc integration-cc-grant integration-cc-nxdn integration-cc-dmr integration-cc-dpmr integration-cc-edacs integration-cc-motorola integration-cc-tetra integration-cc-tetra-dmo integration-cc-p25p2 integration-cc-mpt1327 integration-cc-ltr integration-cc-ysf lint tidy vet vulncheck licenses clean run proto cross-build windows-resource termux-build release-archives release-dry-run web-build web-dev web-clean web-test siglab-web-build siglab-web-dev siglab-web-clean siglab-web-test rfscope-web-build rfscope-web-dev rfscope-web-clean rfscope-web-test cryptolab-web-build cryptolab-web-dev cryptolab-web-clean cryptolab-web-test
 
 all: build
 
@@ -314,6 +314,15 @@ cross-build: web-build
 	done
 	@ls -lh dist/
 
+# windows-resource generates the version resource + manifest the Windows
+# binaries are linked with (issue #1460): cmd/gophertrunk/rsrc_windows_*.syso,
+# picked up by any later GOOS=windows build of ./cmd/gophertrunk. The release
+# and PR-installer workflows run the script themselves; this target is for a
+# local Windows cross-build. The objects carry $(VERSION), so remake them (or
+# `make clean`) before building another version.
+windows-resource:
+	scripts/windows-resource.sh "$(VERSION)"
+
 # termux-build cross-compiles the Android / Termux binaries (#1230): arm64 for
 # 64-bit Android, armv7 for 32-bit Android (most phones from before ~2017 run a
 # 32-bit userland even on a 64-bit CPU). They are GOOS=android, built with cgo
@@ -389,6 +398,7 @@ release-archives:
 
 clean:
 	rm -rf bin/ dist/
+	rm -f cmd/gophertrunk/rsrc_windows_*.syso
 
 run: dist
 	./bin/gophertrunk

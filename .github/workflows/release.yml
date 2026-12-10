@@ -122,12 +122,27 @@ jobs:
           npm ci --no-audit --no-fund
           npm run build
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      # The version resource and application manifest both Windows
+      # binaries carry (issue #1460): generated here, linked in by the two
+      # `go build` steps below (the Go toolchain picks up the .syso beside
+      # the package), and checked in each binary after it is built.
+      - name: Generate Windows resources (version info + manifest)
+        shell: bash
+        run: |
+          set -eu
+          scripts/windows-resource.sh "${{ steps.version.outputs.version }}" amd64,arm64
+
       - name: Build gophertrunk.exe
         shell: bash
         env:
           CGO_ENABLED: "0"
           RR_APP_KEY: ${{ secrets.RR_APP_KEY }}
         run: |
+          set -eu
           VERSION="${{ steps.version.outputs.version }}"
           COMMIT="$(git rev-parse --short HEAD)"
           BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -139,6 +154,7 @@ jobs:
             -ldflags "-X github.com/MattCheramie/GopherTrunk/internal/version.Version=${VERSION} -X github.com/MattCheramie/GopherTrunk/internal/version.Commit=${COMMIT} -X github.com/MattCheramie/GopherTrunk/internal/version.BuildTime=${BUILD_TIME} ${RR_LDFLAGS}" \
             -o dist/staging/gophertrunk.exe \
             ./cmd/gophertrunk
+          python scripts/check-windows-resource.py dist/staging/gophertrunk.exe "${VERSION}"
 
       - name: Stage docs + web console
         shell: bash
@@ -219,6 +235,7 @@ jobs:
             -ldflags "-X github.com/MattCheramie/GopherTrunk/internal/version.Version=${VERSION} -X github.com/MattCheramie/GopherTrunk/internal/version.Commit=${COMMIT} -X github.com/MattCheramie/GopherTrunk/internal/version.BuildTime=${BUILD_TIME} ${RR_LDFLAGS}" \
             -o "dist/${NAME}/gophertrunk.exe" \
             ./cmd/gophertrunk
+          python scripts/check-windows-resource.py "dist/${NAME}/gophertrunk.exe" "${VERSION}"
           cp README.md LICENSE TERMS_OF_SERVICE.md config.example.yaml "dist/${NAME}/"
           cp docs/install-windows.md "dist/${NAME}/INSTALL-WINDOWS.md"
           mkdir -p "dist/${NAME}/gophertrunk-web/siglab" "dist/${NAME}/gophertrunk-web/configbuilder"

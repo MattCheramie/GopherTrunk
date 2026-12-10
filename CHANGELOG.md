@@ -125,6 +125,23 @@ for tagged releases.
   not been run on a radio.
 
 ### Changed
+- **Windows `gophertrunk.exe` carries a version resource and an application
+  manifest** (#1460). Microsoft Defender removed the v1.4.8 portable `.zip`
+  on download while accepting the installer from the same release. The
+  builds are unsigned, and a Go program has no version information or
+  manifest unless a resource is linked in, so the binary was anonymous to
+  anything that looked: Properties → Details was empty. The release and PR
+  workflows now generate the resource (`scripts/windows-resource.sh`, a
+  pinned `go-winres`), link it into the amd64 and arm64 binaries, and fail
+  the build if either lacks it or carries another version
+  (`scripts/check-windows-resource.py`). The manifest asks for no elevation
+  and enables long paths; the program behaves as before. This is not a
+  code signature, and whether it changes Defender's verdict is NOT known:
+  the detection name was not reported, and no scanner was run. The install
+  guide now says what to do when Defender removes a download (use the
+  installer, or restore the file and check it against `SHA256SUMS`, and
+  report the detection name), and docs/release.md what to do on the
+  project's side.
 - **The clock diagnostics can now tell an SDR that is off from a frequency
   that is wrong** (#1438). An SDR has one reference, and both its tuning
   and its sample rate come from it, so an SDR that is off shows the same
@@ -192,6 +209,15 @@ for tagged releases.
   [Per-call voice diagnostics](docs/voice-diagnostics.md).
 
 ### Fixed
+- **An FM scan-list channel could be passed over with its carrier up, on a
+  machine slower than real time.** The channel's noise squelch needs about
+  25 ms of signal for its first reading, and the scan window waited for it
+  by the clock: one 60 ms extension. A scanner that processed its IQ slower
+  than real time (a loaded Raspberry Pi) reached the end of that with the
+  reading still to come, and moved on. The window now waits for the reading
+  for as long as samples keep arriving, until the squelch has had 60 ms of
+  signal; a stream that stops still ends it. Found as a test that failed on
+  a loaded CI runner, not in a field report.
 - **Pluto / PlutoSky (`sdr.iio`, `-iio`): a stopped stream now hands its
   buffer back to the board, and an `OPEN` the board does not answer says
   why** (#1230). The driver ended every stream by dropping the connection

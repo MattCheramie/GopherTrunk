@@ -3019,6 +3019,16 @@ confirmation before any close-as-completed.
   noise, in the ±8 kHz channel and never opens (steadily; ±12 kHz still opens every window): the
   scan list has no wide-FM mode. NOT covered: a `p25` channel without `nac` still opens on the
   level alone (`nac: F7E` is its remedy). Not run on a PlutoSky (#764/#771).
+  **The wait for the meter's first reading counts SIGNAL, not time (10 Dec).** The reading takes
+  25 ms of signal and `scanWindow`'s timer is wall-clock; one 60 ms extension ended with the meter
+  still short of samples on a CPU slower than real time, and the carrier was passed over. That is
+  how PR #1488's `build-test` failed on `TestDataDecoderSeesSquelchBreakingChunk` ("squelch did not
+  break on a carrier") with no Go change in the PR; reproduced with `-race`, GOMAXPROCS=1 and 12
+  busy loops: 6 of 60 runs before, 0 of 60 after. The window is now extended again while samples
+  keep arriving, until the meter has been fed `fmNoiseSettle` of signal (`noise_window_test.go`
+  paces a carrier at a sixth of real time: the old window closed after 15 ms of signal). Any wait
+  in `scanWindow` for something that takes signal has to count samples, as the call gate's does.
+  A red `build-test` on a PR that touches no Go: read the failing test's name before the PR.
 - **Trunked analog voice (Motorola Type II / LTR / MPT 1327 / analog EDACS) had NO squelch
   (#1408): every recording ended with ~3 s of the open channel at full scale.** The control
   channel starts the call and nothing says when the transmitter unkeys; `SquelchState` is the
@@ -3393,3 +3403,20 @@ confirmation before any close-as-completed.
   `int` (four `EnhanceConfig` float64 fields and LoRa's int32 `OffsetHz` too). The widget is now for
   unsigned fields only; `TestEveryRowRendersAndCommits` renders and commits every row of every
   config struct, which `TestEveryLeafEditable` (kinds only) never did.
+- **Windows `gophertrunk.exe` is linked with a version resource + manifest from a generated
+  `.syso` (#1460); nothing fails at build time when that step is skipped.** Defender removed the
+  v1.4.8 portable zip and accepted the installer (same exe inside); the detection name was never
+  reported, the builds are unsigned, and until this change the exe had no version info or manifest
+  at all (a Go binary has none unless a resource is linked in). `scripts/windows-resource.sh
+  <version>` (pinned `go-winres` through `go run pkg@version`, template
+  `installer/windows/winres.json.in`) writes `cmd/gophertrunk/rsrc_windows_{amd64,arm64}.syso`;
+  the Go toolchain links a `.syso` beside a package by its `_windows_<arch>` name, so the
+  `go build` lines are unchanged. Because a build without them succeeds silently,
+  `scripts/check-windows-resource.py <exe> <version>` (stdlib PE + VS_VERSIONINFO parser) is the
+  gate in release.yml and installer.yml. The objects are gitignored: a committed or stale one is
+  linked into every later Windows build with the old version (`make clean` removes them). The
+  script clears GOOS / GOARCH for the `go run` (the arm64 step exports them, and the tool must
+  run on the build machine) and uses relative paths only (Git Bash + native go.exe). Whether any
+  of this changes Defender's verdict is NOT known: no scanner was run. Signing is the real remedy
+  and needs a certificate the project does not have. Triage for the next report: ask for the
+  detection name and the affected file from Protection history before anything else.

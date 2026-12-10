@@ -89,11 +89,26 @@ jobs:
           npm ci --no-audit --no-fund
           npm run build
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      # Same resource step as the release workflow (issue #1460), so a
+      # change that breaks it shows on the pull request. Both
+      # architectures are generated; the arm64 binary is built only to
+      # check that it links and carries the resource.
+      - name: Generate Windows resources (version info + manifest)
+        shell: bash
+        run: |
+          set -eu
+          scripts/windows-resource.sh "${{ steps.version.outputs.version }}" amd64,arm64
+
       - name: Build gophertrunk.exe
         shell: bash
         env:
           CGO_ENABLED: "0"
         run: |
+          set -eu
           VERSION="${{ steps.version.outputs.version }}"
           mkdir -p dist/staging
           go build \
@@ -101,6 +116,23 @@ jobs:
             -ldflags "-X github.com/MattCheramie/GopherTrunk/internal/version.Version=${VERSION}" \
             -o dist/staging/gophertrunk.exe \
             ./cmd/gophertrunk
+          python scripts/check-windows-resource.py dist/staging/gophertrunk.exe "${VERSION}"
+
+      - name: Check the arm64 binary links with its resources
+        shell: bash
+        env:
+          CGO_ENABLED: "0"
+          GOOS: windows
+          GOARCH: arm64
+        run: |
+          set -eu
+          VERSION="${{ steps.version.outputs.version }}"
+          mkdir -p dist/arm64-check
+          go build -trimpath \
+            -ldflags "-X github.com/MattCheramie/GopherTrunk/internal/version.Version=${VERSION}" \
+            -o dist/arm64-check/gophertrunk.exe ./cmd/gophertrunk
+          python scripts/check-windows-resource.py dist/arm64-check/gophertrunk.exe "${VERSION}"
+          rm -rf dist/arm64-check
 
       - name: Stage docs + web console
         shell: bash
