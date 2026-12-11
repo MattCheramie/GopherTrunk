@@ -240,6 +240,16 @@ type Options struct {
 	// VOICE receivers only; never the control-channel DDC path. Safe for
 	// C4FM: the ~1 Hz corner is decades below the ±600/±1800 Hz C4FM tones.
 	EnableDCBlock bool
+	// EnableChannelFilter inserts a ±ChannelCutoffHz channel-select low-pass
+	// ahead of the FM discriminator on the C4FM path, behind a centering NCO
+	// that follows the carrier offset CoarseAFC measures (channel_filter.go).
+	// Without it the discriminator sees the caller's whole stream: ±24 kHz at
+	// the 48 kHz control-channel rate, so 48 kHz of noise and two neighbour
+	// channels either side. Off by default so existing callers and fixtures
+	// stay byte-identical; the control-channel pipelines turn it on. Ignored
+	// on the CQPSK path, whose complex RRC matched filter already band-limits
+	// ahead of any nonlinearity.
+	EnableChannelFilter bool
 	// SoftSink, when non-nil, receives the per-symbol soft samples
 	// produced by the matched filter + symbol-clock recovery, just
 	// before slicing. The C4FM path emits the FM-discriminator +
@@ -306,6 +316,7 @@ type Receiver struct {
 	mf               *demod.C4FM
 	dcBlk            *dcBlock                  // optional pre-discriminator complex DC-removal (voice), nil = off
 	dcbuf            []complex64               // scratch for dcBlk.process
+	chf              *channelFilter            // optional centering NCO + channel-select FIR, nil = off
 	slicer           *demod.AdaptiveC4FMSlicer // adaptive 4-level slicer; nil on the legacy pre-scaled-fixture path
 	afc              *demod.CoarseAFC
 	dda              *demod.DecisionDirectedAFC
@@ -445,6 +456,9 @@ func New(opts Options) *Receiver {
 			r.slicer = demod.NewAdaptiveC4FMSlicer(slicerScale)
 		}
 		r.afc = demod.NewCoarseAFC(sps)
+		if opts.EnableChannelFilter {
+			r.chf = newChannelFilter(opts.SampleRateHz, sps)
+		}
 		r.clock = sync.NewMuellerMuller(sps, gain)
 		// Symbol-AGC bridges the level mismatch between the spec-
 		// faithful matched filter on a real P25 transmission and the
@@ -532,6 +546,42 @@ func New(opts Options) *Receiver {
 // matching the standard "data-driven, callback per complete unit"
 // pattern the rest of the radio packages use.
 func (r *Receiver) Process(iq []complex64) {
+	if r.chf == nil {
+		r.process(iq)
+		return
+	}
+	// With the channel filter on, run the chain in fixed blocks cut on
+	// absolute sample boundaries so the carrier-following window, and so
+	// the output, does not depend on the caller's chunk size.
+	for len(iq) > 0 {
+		n := min(len(iq), r.chf.blockLen-r.chf.blockFill)
+		r.process(iq[:n])
+		iq = iq[n:]
+		r.chf.blockFill += n
+		if r.chf.blockFill >= r.chf.blockLen {
+			r.chf.blockFill = 0
+			r.followCarrier()
+		}
+	}
+}
+
+// followCarrier runs at the end of each channel-filter block. It hands a
+// settled carrier offset from CoarseAFC to the NCO ahead of the filter;
+// CoarseAFC drops the same amount in the same instant, so the total
+// estimate does not jump and the two stages do not chase each other. The
+// NCO holds while the decision-directed AFC (off in production) is
+// learning or has handed off, since CoarseAFC is frozen then.
+func (r *Receiver) followCarrier() {
+	if r.ddaLearning || r.ddaActive {
+		return
+	}
+	resid := r.afc.Offset() * SymbolRate / (2 * math.Pi)
+	if step := r.chf.observe(resid, r.chf.blockLen); step != 0 {
+		r.afc.SetOffset(r.afc.Offset() - step*2*math.Pi/SymbolRate)
+	}
+}
+
+func (r *Receiver) process(iq []complex64) {
 	if len(iq) == 0 {
 		return
 	}
@@ -558,8 +608,14 @@ func (r *Receiver) Process(iq []complex64) {
 			r.symbolSink(r.cq.symbols)
 		}
 	} else {
+		if r.chf != nil {
+			iq = r.chf.apply(iq)
+		}
 		r.disc = r.fm.Process(r.disc, iq)
 		r.matched = r.mf.MatchedFilter(r.matched, r.disc)
+		if r.chf != nil {
+			r.chf.compensate(r.matched, 2*math.Pi/SymbolRate)
+		}
 		// Freeze CoarseAFC the moment the DDA is eligible to learn
 		// (warmup complete, AGC seeded). Once frozen the eye is
 		// stationary for the whole learning window, so the value
@@ -766,19 +822,19 @@ func (r *Receiver) DDAActive() bool { return r.ddaActive }
 // falling back. Issue #402 diagnostic.
 func (r *Receiver) DDARearms() int { return r.ddaRearms }
 
-// AFCBiasRadPerSample returns the C4FM AFC's *total* current DC bias
-// estimate on the FM-discriminator output, in radians per sample at
-// the receiver's input rate. A clean signal converges to ~0; a static
-// carrier offset of Δf Hz leaves the AFC tracking 2π·Δf/SampleRateHz.
-// Returns 0 on the CQPSK path (no AFC stage).
+// AFCBiasRadPerSample returns the C4FM AFC's current DC bias estimate on
+// the matched-filter output: what is subtracted after the matched filter
+// before the symbol clock and slicer, in the matched filter's units (see
+// AFCOffsetHz for the sps gain). Returns 0 on the CQPSK path (no AFC stage).
 //
 // During bootstrap (before the decision-directed AFC takes over) the
 // returned value is the CoarseAFC's open-loop estimate. After the
 // handoff (issue #402) it's the DDA's value — CoarseAFC has been
-// zeroed and its previous estimate folded into the DDA. The
-// diagnostic line stays meaningful across the handoff: whichever
-// stage is steering the matched-filter buffer, this is what the
-// slicer sees subtracted.
+// zeroed and its previous estimate folded into the DDA.
+//
+// With Options.EnableChannelFilter it is only the residual: the part of
+// the carrier offset the centering NCO ahead of the discriminator has
+// already removed is not in it (ChannelFilterOffsetHz reports that part).
 func (r *Receiver) AFCBiasRadPerSample() float64 {
 	var sum float64
 	if r.afc != nil {
@@ -790,14 +846,18 @@ func (r *Receiver) AFCBiasRadPerSample() float64 {
 	return sum
 }
 
-// AFCOffsetHz returns the AFC's current estimate of the *true* carrier
+// AFCOffsetHz returns the receiver's estimate of the *true* carrier
 // frequency offset in Hz. This is the physically meaningful number — a
-// static carrier error of Δf Hz reads back as ≈Δf here.
+// static carrier error of Δf Hz reads back as ≈Δf here. With
+// Options.EnableChannelFilter it is the total: the centering NCO's
+// frequency plus the residual the AFC still tracks after the matched
+// filter, so it reads the same whether or not the NCO has moved (the
+// decoder's autotune and the #815 wrong-site WARN depend on that).
 //
-// It is NOT AFCBiasRadPerSample()·Fs/(2π): the C4FM matched filter
-// (demod.P25C4FMRxTaps) has a DC gain of sps, so the AFC — which tracks
-// on the matched-filter output — carries a value sps× larger than the
-// raw FM-discriminator offset. The true offset divides that gain back
+// The residual is NOT AFCBiasRadPerSample()·Fs/(2π): the C4FM matched
+// filter (demod.P25C4FMRxTaps) has a DC gain of sps, so the AFC — which
+// tracks on the matched-filter output — carries a value sps× larger than
+// the raw FM-discriminator offset. The true offset divides that gain back
 // out, which (since sps = Fs/SymbolRate) reduces to
 //
 //	AFCBiasRadPerSample · SymbolRate / (2π)
@@ -807,7 +867,27 @@ func (r *Receiver) AFCBiasRadPerSample() float64 {
 // 48 kHz / 4800 baud) and sent issue #402 chasing a phantom ~10 kHz
 // error that was really ~1 kHz. Returns 0 on the CQPSK path (no AFC).
 func (r *Receiver) AFCOffsetHz() float64 {
-	return r.AFCBiasRadPerSample() * SymbolRate / (2.0 * math.Pi)
+	return r.ChannelFilterOffsetHz() + r.AFCBiasRadPerSample()*SymbolRate/(2.0*math.Pi)
+}
+
+// ChannelFilterOffsetHz returns the frequency of the centering NCO ahead of
+// the channel-select filter: the part of the carrier offset removed before
+// the FM discriminator. 0 when Options.EnableChannelFilter is off.
+func (r *Receiver) ChannelFilterOffsetHz() float64 {
+	if r.chf == nil {
+		return 0
+	}
+	return r.chf.freqHz
+}
+
+// ChannelFilterSteps returns how many times the centering NCO has moved
+// since construction or the last Reset. 0 on a centered carrier and on
+// noise; 0 when Options.EnableChannelFilter is off.
+func (r *Receiver) ChannelFilterSteps() int {
+	if r.chf == nil {
+		return 0
+	}
+	return r.chf.steps
 }
 
 // FrameSlips reports the LDU assembler's count of LDUs that arrived short and
@@ -985,6 +1065,9 @@ func (r *Receiver) Reset() {
 	}
 	if r.dcBlk != nil {
 		r.dcBlk.Reset()
+	}
+	if r.chf != nil {
+		r.chf.reset()
 	}
 	if r.dda != nil {
 		r.dda.Reset()
