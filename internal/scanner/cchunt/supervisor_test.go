@@ -536,7 +536,7 @@ func TestSupervisorSwapTuner(t *testing.T) {
 		t.Fatalf("currentTuner = %v, want initial t1", got)
 	}
 	t2 := &fakeTuner{}
-	if err := sup.SwapTuner(t2); err != nil {
+	if _, err := sup.SwapTuner(t2); err != nil {
 		t.Fatalf("SwapTuner: %v", err)
 	}
 	if got := sup.currentTuner(); got != t2 {
@@ -551,7 +551,7 @@ func TestSupervisorSwapTunerRejectsNil(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := sup.SwapTuner(nil); err == nil {
+	if _, err := sup.SwapTuner(nil); err == nil {
 		t.Error("SwapTuner(nil): want error, got nil")
 	}
 }
@@ -575,7 +575,7 @@ func TestSupervisorSwapTunerCancelsInFlightRetune(t *testing.T) {
 	cancelled := make(chan struct{})
 	sup.armRetune("S", func() { close(cancelled) })
 
-	if err := sup.SwapTuner(&fakeTuner{}); err != nil {
+	if _, err := sup.SwapTuner(&fakeTuner{}); err != nil {
 		t.Fatalf("SwapTuner: %v", err)
 	}
 	select {

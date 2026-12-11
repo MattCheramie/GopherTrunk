@@ -1487,27 +1487,68 @@ A dongle that physically disconnects from the USB bus mid-run (flaky
 cable, marginal hub power, EMI burst, a brief brown-out on a laptop
 running on battery) no longer takes the daemon down: the disconnect is
 recoverable in-process when the device re-enumerates under the same
-serial. Three independent paths cover the three states a device can
-be in when the disconnect lands.
+serial. Four independent paths cover the states a device can be in when
+the disconnect lands.
 
 ### 1. Control SDR — in-stream IQ death
 
 The ccdecoder's `Decoder.Run` surfaces the stream death as
 `ErrIQStreamClosed`. The retry loop backs off, calls `Pool.Reacquire`,
-swaps the fresh `Device` into `ccDecoderOpts.IQ`/`Tuner`, and tells
-the cchunt supervisor to swap its tuner via `SwapTuner` so the next
-hunt round picks up the new handle:
+swaps the fresh `Device` into `ccDecoderOpts.IQ`/`Tuner`, rebuilds the
+decoder, and hands the cchunt supervisor the new tuner via `SwapTuner`.
+A reopened SDR is tuned to nothing and the rebuilt decoder has no
+protocol pipeline, so the swap starts the hunt again: a system that was
+locked is announced lost (`cc.lost`) and hunted first, and a lock on the
+reopened SDR follows within a dwell when the control channel is still
+there:
 
 ```text
 WARN  daemon: ccdecoder: IQ stream died; retrying attempt=1 max_attempts=4 backoff=1s
        err="ccdecoder: IQ stream closed unexpectedly: rtl2832u: write block=1 ... usb: device disconnected"
-INFO  daemon: ccdecoder: control SDR reacquired serial=76361606
 INFO  sdr: reacquired driver=rtlsdr serial=76361606 role=control old_index=0 new_index=1
-INFO  cchunt: control tuner swapped (reacquired)
+INFO  daemon: ccdecoder: control SDR reacquired serial=76361606
+INFO  cchunt: control tuner swapped (reacquired); hunting again on the reopened SDR was_locked=[Metro]
+INFO  cc-hunt: trying system=Metro freq_hz=859237500
+INFO  cc-hunt: locked system=Metro freq_hz=859237500
 ```
 
 Bounded by the existing 1 s / 2 s / 5 s / 10 s retry budget and the
 60 s "healthy run" window that resets the attempt counter.
+
+If a system was locked when the SDR dropped and no control channel
+locks within two minutes of the reopen, the daemon exits like an
+exhausted retry budget, so a process supervisor starts a clean one:
+
+```text
+ERROR daemon: ccdecoder: the control SDR was reopened and no control channel has locked since; escalating to fatal
+       serial=76361606 was_locked=[Metro] waited=2m0s
+```
+
+Up to v1.4.9 the swap did not restart the hunt for a locked system:
+the log ended at `control tuner swapped (reacquired)` and nothing was
+decoded until the daemon was restarted (#1487).
+
+### 1b. Wideband SDR — in-stream IQ death
+
+A `role: wideband` SDR runs the same loop around its engine. A reopen
+that does not find the dongle yet (it has left the bus and not
+re-enumerated) is waited out and tried again on the same budget, and
+the engine is started again only on a handle that opened:
+
+```text
+WARN  daemon: widebandt2: IQ stream died; retrying serial=20918818 attempt=1 max_attempts=4 backoff=1s
+       err="widebandt2: IQ stream closed unexpectedly: ... usb: device disconnected"
+WARN  daemon: widebandt2: SDR reacquire failed; will retry serial=20918818 attempt=1 max_attempts=4 next_backoff=2s
+       err="sdr: Reacquire: serial \"20918818\" not present after rtlsdr re-enumerate"
+INFO  sdr: reacquired driver=rtlsdr serial=20918818 role=wideband old_index=1 new_index=1
+INFO  daemon: widebandt2: SDR reacquired serial=20918818
+```
+
+An SDR that stays away for the whole budget (about 18 s) ends the
+daemon with a fatal, as on the control path. Up to v1.4.9 one failed
+reopen ended the wideband engine and the daemon ran on with no voice
+path: the control channel kept granting, and every call was started
+and ended with no audio (#1487).
 
 ### 2. Voice SDR — stale at next call
 
@@ -1583,6 +1624,41 @@ re-discovers the SDR by serial on next `pool.Open()`. The watchdog
 keeps logging "missing from USB enumerate" until the device returns
 but never escalates on its own — it's the safety net, not the
 authority.
+
+### Voice calls that receive no samples
+
+One warning covers the case where a voice path's stream is not running
+for a reason the paths above did not catch (for example a wideband SDR
+that was not connected when the daemon started, so its engine never
+ran, while the control SDR decodes grants):
+
+```text
+WARN  composer: voice calls on this SDR are receiving no IQ samples at all, so they are started and
+       nothing can be decoded or recorded. The SDR's sample stream is not running: ...
+       sdr=20918818 device=wb:20918818:tap-0 calls_without_iq=3 since=2026-12-09T10:50:41Z
+```
+
+It is logged after three calls in a row on one SDR ended without a
+single sample reaching the voice chain, repeats every ten minutes
+while that goes on, and is followed by one `receiving IQ again` line
+when samples return. It counts samples, not signal: an empty channel
+still delivers noise, so a weak or absent transmission never sets it
+off.
+
+### Not covered: a control channel that goes quiet with the SDR streaming
+
+Everything above is about an SDR that stops delivering samples. A
+control channel that leaves the air, or moves to another frequency,
+while the SDR keeps streaming is a different case, and on a
+`role: control` SDR only a TETRA control decoder notices it by itself
+(it declares the lock lost after 5 s without a decode, and the hunt
+runs again). A P25, Motorola, EDACS, LTR, MPT 1327, NXDN, DMR or dPMR
+system on a `role: control` SDR stays "locked" on the old frequency
+until the hunt is restarted: the **Retune** button beside the system on
+the Scanner page, or `POST /api/v1/scanner/hunt/{system}/retune`. A
+`role: wideband` SDR with
+`control_hunt` / `control_hunts` does follow a P25 control channel that
+moves (it judges loss on decoded frames).
 
 ### Operator note
 

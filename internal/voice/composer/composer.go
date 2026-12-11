@@ -424,7 +424,10 @@ type Composer struct {
 	voiceDiagOn atomic.Bool
 	voiceDiags  voiceDiagStore
 	diags       map[string]*callDiag
-	sdrPPM      func(serial string) (int, bool)
+	// iqWatch follows the voice calls that received no IQ at all, per SDR
+	// (voice_iq_watch.go). Its own lock; the zero value is ready.
+	iqWatch voiceIQWatch
+	sdrPPM  func(serial string) (int, bool)
 	// sdrDriver names an SDR's driver for the clock-error warning, and
 	// clock keeps each SDR's recent carrier measurements (clock_error.go).
 	sdrDriver func(serial string) string
@@ -486,6 +489,10 @@ type chain struct {
 	// read by handleEnd for the SDR clock-error warning.
 	carrier callCarrier
 	reading *carrierReading
+	// iq counts the IQ samples the chain was handed (nil for a chain that
+	// reads no stream of its own, such as a same-carrier TETRA owner).
+	// handleEnd reads it for the no-IQ warning (voice_iq_watch.go).
+	iq *iqSeen
 }
 
 // New validates options and constructs a Composer. The bus subscription
@@ -834,7 +841,7 @@ func (c *Composer) handleStart(parent context.Context, cs trunking.CallStart) {
 		iqCh, iqDebug = c.teeVoiceIQ(chainCtx, iqCh, cs, rateHzF)
 	}
 	ch := &chain{cancel: cancel, done: make(chan struct{}), iqDebug: iqDebug, lost: lost,
-		carrier: c.callCarrierFor(cs, src), reading: &carrierReading{}}
+		carrier: c.callCarrierFor(cs, src), reading: &carrierReading{}, iq: new(iqSeen)}
 	// Opened before the chain starts so its boundary tracker finds it.
 	ch.diag = c.startCallDiag(cs, src, rateHzF, false, ch.carrier)
 	if lt, ok := c.sink.(iqLossTrackerSink); ok && lost != nil {
@@ -927,6 +934,9 @@ func (c *Composer) handleEnd(ce trunking.CallEnd) {
 			c.noteCallClock(ch.carrier, measured, ce.Grant.CallID != 0)
 		}
 		c.finishCallDiag(ch.diag, ce, ch.lost, measured)
+		if ch.iq != nil {
+			c.noteVoiceIQ(ch, ce, ch.iq.Load())
+		}
 	}
 	// Tell the recorder the drain is complete so it can finalize the recording.
 	// Fired for EVERY CallEnd — including calls with no chain — so a
