@@ -373,7 +373,14 @@ func (bt *boundaryTracker) observeSoft(soft []float32) {
 		if len(soft) > room {
 			soft = soft[:room]
 		}
-		bt.softBuf = append(bt.softBuf, soft...)
+		// A sample that is not finite is not a measurement: one NaN in the
+		// buffer made the nearest-rail search return +Inf for the call's
+		// whole EVM (issue #1492).
+		for _, v := range soft {
+			if finite32(v) {
+				bt.softBuf = append(bt.softBuf, v)
+			}
+		}
 	}
 	bt.demodMu.Unlock()
 }
@@ -390,9 +397,19 @@ func (bt *boundaryTracker) observeSymbols(pts []complex64) {
 		if len(pts) > room {
 			pts = pts[:room]
 		}
-		bt.symBuf = append(bt.symBuf, pts...)
+		// As in observeSoft: a point that is not finite is not a measurement.
+		for _, v := range pts {
+			if finite32(real(v)) && finite32(imag(v)) {
+				bt.symBuf = append(bt.symBuf, v)
+			}
+		}
 	}
 	bt.demodMu.Unlock()
+}
+
+// finite32 reports whether v is neither NaN nor ±Inf.
+func finite32(v float32) bool {
+	return !math.IsNaN(float64(v)) && !math.IsInf(float64(v), 0)
 }
 
 // demodMetrics computes the call's RMS EVM (%) and estimated SNR (dB) from the
@@ -407,17 +424,29 @@ func (bt *boundaryTracker) demodMetrics() (evmPct, snrDB float64, ok bool) {
 	defer bt.demodMu.Unlock()
 	if len(bt.symBuf) >= demodWarmupSkip+demodMinSymbols {
 		pts := bt.symBuf[demodWarmupSkip:]
-		return metrics.EVMConstellation(pts), capDemodSNR(metrics.SNRM2M4Constellation(pts)), true
+		return finiteDemod(metrics.EVMConstellation(pts), capDemodSNR(metrics.SNRM2M4Constellation(pts)))
 	}
 	if len(bt.softBuf) >= demodWarmupSkip+demodMinSymbols {
 		soft := bt.softBuf[demodWarmupSkip:]
 		outer := metrics.EstimateOuterRailC4FM(soft)
-		if outer <= 0 {
+		if !(outer > 0) { // a NaN reference fails this as well
 			return 0, 0, false
 		}
-		return metrics.EVMC4FM(soft, outer), capDemodSNR(metrics.SNRResidualC4FM(soft, outer)), true
+		return finiteDemod(metrics.EVMC4FM(soft, outer), capDemodSNR(metrics.SNRResidualC4FM(soft, outer)))
 	}
 	return 0, 0, false
+}
+
+// finiteDemod is the last check on a call's demod quality: a figure that is not
+// a finite number is reported as no measurement at all (ok=false), the same as
+// a call too short to measure. The call record then carries no value, where a
+// NaN or an Inf would have been stored and then refused by every JSON encoder
+// that met it (issue #1492: one such row emptied the whole History response).
+func finiteDemod(evmPct, snrDB float64) (float64, float64, bool) {
+	if math.IsNaN(evmPct) || math.IsInf(evmPct, 0) || math.IsNaN(snrDB) || math.IsInf(snrDB, 0) {
+		return 0, 0, false
+	}
+	return evmPct, snrDB, true
 }
 
 // capDemodSNR clamps an SNR estimate to ±demodSNRCapDB so a noise-free residual

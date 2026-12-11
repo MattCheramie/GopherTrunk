@@ -238,6 +238,45 @@ for tagged releases.
   [Per-call voice diagnostics](docs/voice-diagnostics.md).
 
 ### Fixed
+- **The History page no longer fails with a JSON parse error** (#1492,
+  reported by @mmiller7). `GET /api/v1/calls/history` answered `200` with an
+  empty body as soon as one call in the result had an infinite EVM, SNR or
+  signal level, and the web console showed `JSON.parse: unexpected end of
+  data`. Four things changed. A call's measured level and demod quality are
+  stamped only when they are finite numbers, so a call that could not be
+  measured reads as unmeasured. The call log stores no non-finite value, and
+  reads one that an earlier version stored as unmeasured, so a database that
+  already holds such rows works without any repair (the CSV export shows an
+  empty cell there). Every JSON response is now encoded before its status
+  line is sent: a value JSON cannot represent is sent as 0 and logged, and a
+  body that cannot be encoded at all answers `500` with an error message.
+  Before, any endpoint that met such a value answered with its success
+  status and no body.
+- **P25 Phase 1 CQPSK: a call no longer goes silent after the transmitter
+  keys up** (found while tracing #1492). On a `p25_phase1_demod_mode: cqpsk`
+  system the receiver's blind equalizer overflowed whenever the signal level
+  jumped by a few tens of dB, and on an empty channel within seconds. Its
+  state then stayed invalid: the receiver produced nothing usable until it
+  was rebuilt, which for a voice call means until the call ended. A voice
+  chain starts at the grant, so a transmitter that keyed up after it hit
+  this in every case tested, and a later over of the same call after a
+  pause is exposed the same way. In a test of the first case the chain
+  decoded 0 of 108 voice frames before and 90 after (99 when the same call
+  has no empty channel ahead of it), and such
+  calls were the source of the infinite EVM values above. The equalizer now
+  detects that it has diverged and starts again from pass-through, and the
+  carrier loop ignores a symbol that is not a number. The first voice frames
+  after a key-up can still be lost while the level control and the equalizer
+  settle. A control channel came back only when its decoder was reset after
+  two seconds without a decode; it now recovers by itself. The call's
+  `composer: p25p1 decode quality` line gains `equalizer_reseeds`. The web
+  console's symbol panels had the same fault on a CQPSK system: opened on a
+  channel with nothing on it, the constellation, eye and histogram stopped
+  updating within seconds and stayed that way until the panel was opened
+  again, because no frame after the overflow could be sent (845 of 902 in a
+  12 second test; none now). Checked on synthetic signals only, not on a
+  CQPSK site. The default C4FM path was tested the same way and never had
+  the fault.
 - **A wideband SDR that dropped off USB could take the voice path with it
   until the daemon was restarted by hand** (#1487). After an IQ stream
   death the retry loop waits and reopens the SDR. When that reopen did not
