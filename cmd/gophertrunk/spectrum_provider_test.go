@@ -226,6 +226,27 @@ func TestSpectrumProviderOpenStreamBadFFTSize(t *testing.T) {
 	}
 }
 
+// The three tables below were written against three separate resolvers, one
+// per field. The fields are one answer now (resolveDeviceControl, #1495);
+// these read one field of it so the tables still say what each must be.
+func p25ModulationFor(systems []trunking.System, centerHz, sampleRateHz uint32) string {
+	return resolveDeviceControl(systems, nil, "", centerHz, sampleRateHz).P25Modulation
+}
+
+func symbolProtoFor(systems []trunking.System, centerHz, sampleRateHz uint32) string {
+	return resolveDeviceControl(systems, nil, "", centerHz, sampleRateHz).SymbolProto
+}
+
+// controlChannelFor takes the frequencies being decoded somewhere in the
+// daemon, with no SDR named: the "another SDR is decoding it" case.
+func controlChannelFor(systems []trunking.System, locked []uint32, centerHz, sampleRateHz uint32) uint32 {
+	live := make([]liveControlChannel, 0, len(locked))
+	for _, f := range locked {
+		live = append(live, liveControlChannel{FreqHz: f, Decoding: true})
+	}
+	return resolveDeviceControl(systems, live, "", centerHz, sampleRateHz).ControlChannelHz
+}
+
 // TestP25ModulationFor covers the per-device modulation resolution that
 // lets the web symbol/constellation panels auto-select C4FM vs CQPSK.
 func TestP25ModulationFor(t *testing.T) {
@@ -393,8 +414,22 @@ func TestControlChannelFor(t *testing.T) {
 			want:       0,
 		},
 		{
-			name:       "no P25 systems configured is absent",
+			// Until #1495 the configured fallback was P25-only, so this
+			// read 0 beside symbol_proto "dmr". The channel and the
+			// receiver are one answer now: the row that says "dmr" names
+			// the DMR channel it means.
+			name:       "a configured channel of another protocol is shown too",
 			systems:    []trunking.System{dmr},
+			centerHz:   451_000_000,
+			sampleRate: sr,
+			want:       451_000_000,
+		},
+		{
+			name: "a protocol with no symbol receiver has no configured fallback",
+			systems: []trunking.System{{
+				Name: "MPT", Protocol: trunking.ProtocolMPT1327,
+				ControlChannels: []uint32{451_000_000},
+			}},
 			centerHz:   451_000_000,
 			sampleRate: sr,
 			want:       0,

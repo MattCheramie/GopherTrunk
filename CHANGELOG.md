@@ -252,6 +252,37 @@ for tagged releases.
   restarted engine that fails for any reason is retried too, and an SDR that
   stays away for the whole budget ends the daemon with a fatal so a process
   supervisor restarts it, as the control path already did.
+- **A CQPSK system is no longer shown with a C4FM symbol reading when
+  another system's control channel is in the same SDR's passband** (#1495,
+  reported with a patch by @mmiller7). An SDR's row in
+  `GET /api/v1/spectrum/devices` took its `p25_modulation` and
+  `symbol_proto` from the first configured system with a control channel in
+  the passband, and its `control_channel_hz` from the nearest control channel
+  being decoded anywhere in the daemon. With a C4FM system at 769.60625 MHz
+  listed ahead of a CQPSK one at 774.18125 MHz, the CQPSK system's 10 MS/s
+  SDR was labelled C4FM, and while its own channel was not decoding it was
+  also handed the other system's channel. The Dashboard then opened a C4FM
+  receiver for the CQPSK system and showed an SNR for it; the constellation,
+  eye, symbol-scope and mixer panels could open the wrong receiver the same
+  way. Decoding and audio were never affected. Three changes:
+  - The three fields are resolved together, per SDR: a channel that SDR is
+    decoding, then one it is tapped on but not decoding, then one another
+    SDR is decoding inside the passband, then the configured control channel
+    nearest the centre (the reporter's rule). The receiver is always that
+    channel's system's.
+  - Every system row in `GET /api/v1/scanner` carries its own
+    `symbol_proto`, from its configuration, and the per-system signal meters
+    on the Dashboard and Scanner read that. An SDR's row can name only one
+    receiver, so one wideband SDR carrying both systems (`control_hunts`)
+    could not have been labelled right for both.
+  - A wideband system's meter reads the SDR that decodes it
+    (`wideband_serial`), not whichever SDR's centre is nearest its channel.
+
+  One difference outside P25: `control_channel_hz` is now also set from a
+  configured control channel of a TETRA, DMR or NXDN system that nothing is
+  decoding yet (it was P25-only there), so the panels rest on that channel
+  instead of the SDR's centre. Checked with tests built on the report's two
+  systems and SDR tunings; not run on that rig.
 - **A control SDR that dropped off USB while its system was locked came back
   and decoded nothing** (#1487). The reopened SDR is tuned to nothing and
   the rebuilt control decoder has no protocol pipeline; both come from a
