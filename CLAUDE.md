@@ -3464,8 +3464,9 @@ confirmation before any close-as-completed.
   point is NaN (the nearest-point search starts at +Inf and a NaN distance never replaces it), so
   the tracker drops non-finite points and reports "no measurement" for a non-finite result; the
   engine stamps only finite metrics; the call log binds NULL for a non-finite value and READS a
-  stored ±Inf as nil (SQLite keeps ±Inf, turns NaN into NULL, which is why the reporter saw
-  `evm_pct = +Inf` with `snr_db` NULL), so existing databases need no repair; and `writeJSON`
+  stored ±Inf as nil (SQLite keeps ±Inf and turns NaN into NULL, so such a call's row is
+  `evm_pct = +Inf` beside a NULL `snr_db`: the SNR estimator returns NaN on the same points; the
+  report gave only the +Inf), so existing databases need no repair; and `writeJSON`
   marshals BEFORE `WriteHeader`, retrying with `scrubNonFinite` on a non-finite float and
   answering 500 otherwise. Any handler that wrote its own header and then encoded has the old
   shape. The symbol scope had the same latch with a different face: a scope never resets its
