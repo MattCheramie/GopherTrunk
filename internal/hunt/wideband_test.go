@@ -101,8 +101,13 @@ func TestDiscoverWidebandGroupsTier3System(t *testing.T) {
 	if sys.Protocol != "dmr" {
 		t.Errorf("system protocol = %q, want dmr", sys.Protocol)
 	}
-	if sys.SystemID != 61760 {
-		t.Errorf("system SystemID = %d, want 61760", sys.SystemID)
+	// 0x4015 is the System Identity Code this site's Aloha carries at CSBK
+	// bits 40-55 (ETSI TS 102 361-4 Table 7.19), and the same value its
+	// C_BCAST announcements carry in their own System Identity Code field
+	// (tier3.TestParseCSBKRealOffAirVectors). The old expectation, 0xF140,
+	// was bits 32-47: Reg, Backoff and the top half of the identity.
+	if sys.SystemID != 0x4015 {
+		t.Errorf("system SystemID = %#04x, want 0x4015", sys.SystemID)
 	}
 	if len(sys.Sites) == 0 {
 		t.Errorf("system has no sites; want at least the camped control-channel site")

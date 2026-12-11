@@ -58,29 +58,78 @@ func ParsePVGrant(p [8]byte) PVGrant {
 	}
 }
 
-// Aloha (CSBKO 0x19, C_ALOHA) — outbound Aloha message advertising the
-// trunked control channel. Payload first nibble is the Site Time Slot
-// (STS) bitmap; the remainder carries CC information. SystemID is the raw
-// 16-bit network/site identity field (not dsd-neo's decoded syscode); the
-// CC state machine uses it as a stable lock key.
+// Aloha (CSBKO 0x19, C_ALOHA) is the TSCC's periodic beacon. Field
+// positions follow ETSI TS 102 361-4 Table 7.19. Counting the CSBK's bits
+// from 0 (LB), the eight payload octets are bits 16..79:
+//
+//	16     Reserved
+//	17     TSCCAS
+//	18     Site Timeslot Synchronization
+//	19-21  Version
+//	22     Offset
+//	23     Active_Connection
+//	24-28  Mask
+//	29-30  Service Function
+//	31-34  NRand_Wait
+//	35     Reg
+//	36-39  Backoff
+//	40-55  System Identity Code
+//	56-79  MS Address
+//
+// SystemID is the 16-bit System Identity Code as sent (model, network,
+// site and PAR are not split out here). The CC state machine uses it as
+// the lock key, so it must not include Reg or Backoff, which change with
+// load.
 type Aloha struct {
-	SyncRandom    uint8 // 4 bits
-	NRandWaits    uint8 // 4 bits
-	BackoffNumber uint8 // 4 bits
-	UplinkActive  bool
-	SystemID      uint16
-	Reserved      uint16
+	TSCCAS           bool   // this TSCC supports a TSCCAS
+	SiteTSSync       bool   // TSCC and payload channels are timeslot synchronized
+	Version          uint8  // 3 bits, document version control
+	OffsetTiming     bool   // false = aligned timing, true = offset timing
+	ActiveConnection bool   // the TS has a connection with the network
+	Mask             uint8  // 5 bits
+	ServiceFunction  uint8  // 2 bits
+	NRandWait        uint8  // 4 bits
+	Reg              bool   // MS must register before becoming active
+	Backoff          uint8  // 4 bits, backoff number
+	SystemID         uint16 // System Identity Code
+	MSAddress        uint32 // 24-bit MS individual address
 }
 
 func ParseAloha(p [8]byte) Aloha {
 	return Aloha{
-		SyncRandom:    p[0] >> 4,
-		NRandWaits:    p[0] & 0x0F,
-		BackoffNumber: p[1] >> 4,
-		UplinkActive:  p[1]&0x08 != 0,
-		SystemID:      binary.BigEndian.Uint16(p[2:4]),
-		Reserved:      binary.BigEndian.Uint16(p[6:8]),
+		TSCCAS:           p[0]&0x40 != 0,
+		SiteTSSync:       p[0]&0x20 != 0,
+		Version:          (p[0] >> 2) & 0x07,
+		OffsetTiming:     p[0]&0x02 != 0,
+		ActiveConnection: p[0]&0x01 != 0,
+		Mask:             p[1] >> 3,
+		ServiceFunction:  (p[1] >> 1) & 0x03,
+		NRandWait:        (p[1]&0x01)<<3 | p[2]>>5,
+		Reg:              p[2]&0x10 != 0,
+		Backoff:          p[2] & 0x0F,
+		SystemID:         binary.BigEndian.Uint16(p[3:5]),
+		MSAddress:        uint32(p[5])<<16 | uint32(p[6])<<8 | uint32(p[7]),
 	}
+}
+
+// Payload is ParseAloha's inverse: the eight C_ALOHA payload octets for
+// a. It exists for the synthetic fixtures; the parser is pinned by a real
+// off-air block, not by a round trip through this.
+func (a Aloha) Payload() [8]byte {
+	var p [8]byte
+	b := func(v bool, mask byte) byte {
+		if v {
+			return mask
+		}
+		return 0
+	}
+	p[0] = b(a.TSCCAS, 0x40) | b(a.SiteTSSync, 0x20) | (a.Version&0x07)<<2 |
+		b(a.OffsetTiming, 0x02) | b(a.ActiveConnection, 0x01)
+	p[1] = (a.Mask&0x1F)<<3 | (a.ServiceFunction&0x03)<<1 | (a.NRandWait>>3)&0x01
+	p[2] = (a.NRandWait&0x07)<<5 | b(a.Reg, 0x10) | a.Backoff&0x0F
+	binary.BigEndian.PutUint16(p[3:5], a.SystemID)
+	p[5], p[6], p[7] = byte(a.MSAddress>>16), byte(a.MSAddress>>8), byte(a.MSAddress)
+	return p
 }
 
 // Broadcast announcement sub-types carried inside C_BCAST (CSBKO 0x28,
