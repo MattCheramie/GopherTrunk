@@ -124,11 +124,10 @@ type ControlChannel struct {
 	// only trace used to be a DEBUG line. See noteUnresolvedGrant.
 	unresolved [16]unresolvedChannelID
 
-	// rotations is the dibit-alphabet rotation set the NID-alignment
-	// search probes. Nil/empty means RotationsAll (the legacy
-	// four-rotation behaviour). The ccdecoder pipeline restricts it
-	// to RotationsC4FM on the C4FM demod path so the search cannot
-	// converge on a non-physical rot 1 / rot 3 miscorrection — issue
+	// rotations is the dibit rotation set the NID-alignment search
+	// probes. Nil/empty means RotationsAll. The ccdecoder pipeline
+	// restricts it to RotationsC4FM on the C4FM demod path so the search
+	// cannot converge on a non-physical rotation's miscorrection — issue
 	// #275, where the post-#321 retest converged on rot=3 on a C4FM
 	// site.
 	rotations RotationSet
@@ -875,7 +874,7 @@ func (c *ControlChannel) Process(dibits []uint8, baseIdx int) int {
 // parseFrame decodes the NID + TSBK of one FSW hit. buf[nidStart:]
 // must hold at least frameLookahead+NIDSearchSpan dibits — the caller
 // guarantees it. fswRot is the FSW-search rotation: the sync detector
-// matched after adding fswRot mod 4 to each input dibit; it seeds the
+// matched after applying rotation code fswRot to each input dibit; it seeds the
 // search and breaks ties so a clean frame binds deterministically.
 //
 // Issue #275: a reliably-detected FSW was followed by a NID that never
@@ -883,8 +882,8 @@ func (c *ControlChannel) Process(dibits []uint8, baseIdx int) int {
 // not correlate otherwise) but mis-aligned by the post-FSW framing.
 // parseFrame therefore does not trust a single fixed read: searchNID
 // probes a bounded grid of alignment hypotheses (NID start ±
-// NIDSearchSpan, status symbols stripped or not, all four dibit
-// rotations) and accepts the one whose NID clears the BCH(63,16,11) +
+// NIDSearchSpan, status symbols stripped or not, every dibit rotation
+// in the set) and accepts the one whose NID clears the BCH(63,16,11) +
 // even-parity gate with the fewest corrections — or, when no NID
 // clears that gate cleanly, a marginal NID whose frame TSBK also
 // decodes. Either way the accepted alignment is validated, not
@@ -1537,17 +1536,17 @@ func (c *ControlChannel) gatherFrameLLRs(start, count, fswStart int, strip bool,
 }
 
 // rotateDibits returns a copy of src with the FSW-search rotation
-// undone. The sync detector reported that adding `rot` mod 4 to each
-// received dibit reproduced the canonical FrameSyncWord, so the
-// canonical NID / TSBK dibits are recovered the same way — by adding
-// `rot` mod 4. rot=0 short-circuits to avoid the copy.
+// undone. The sync detector reported that applying rotation code `rot`
+// (RotateDibit) to each received dibit reproduced the canonical
+// FrameSyncWord, so the canonical NID / TSBK dibits are recovered the
+// same way. rot=0 short-circuits to avoid the copy.
 func rotateDibits(src []uint8, rot uint8) []uint8 {
 	if rot == 0 {
 		return src
 	}
 	out := make([]uint8, len(src))
 	for i, d := range src {
-		out[i] = (d + rot) & 3
+		out[i] = RotateDibit(d, rot)
 	}
 	return out
 }
