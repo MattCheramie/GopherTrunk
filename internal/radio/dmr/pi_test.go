@@ -81,3 +81,26 @@ func TestPIHeaderAlgNames(t *testing.T) {
 		}
 	}
 }
+
+func TestPIHeaderIsHyteraBasicPrivacy(t *testing.T) {
+	cases := []struct {
+		fid, alg, keyID uint8
+		want            bool
+		name            string
+	}{
+		{PIFIDHytera, 0x01, 0, true, "hytera-basic-privacy"}, // FID Hytera, stream slot, key 0
+		{PIFIDHytera, 0x02, 0, false, "hytera-0x02"},         // Hytera Enhanced — must NOT read as BP
+		{PIFIDHytera, 0x01, 3, false, "hytera-0x01"},         // non-zero key id ⇒ not BP
+		{PIFIDDMRA, 0x01, 0, false, "rc4"},                   // DMRA RC4, not Hytera
+		{PIFIDKirisun, 0x01, 0, false, "kirisun-0x01"},       // Kirisun, not Hytera
+	}
+	for _, c := range cases {
+		h := PIHeader{FID: c.fid, AlgID: c.alg, KeyID: c.keyID}
+		if got := h.IsHyteraBasicPrivacy(); got != c.want {
+			t.Errorf("fid %#x alg %#x key %d: IsHyteraBasicPrivacy = %v, want %v", c.fid, c.alg, c.keyID, got, c.want)
+		}
+		if got := h.AlgName(); got != c.name {
+			t.Errorf("fid %#x alg %#x key %d: AlgName = %q, want %q", c.fid, c.alg, c.keyID, got, c.name)
+		}
+	}
+}

@@ -1650,8 +1650,34 @@ func newMotorolaPipeline(opts PipelineOptions) (ProtocolPipeline, error) {
 			"the SmartNet OSW FEC (interleave + parity ECC + CRC-10) always runs",
 			"system", opts.SystemName, "value", v)
 	}
-	plan, ok := motorola.ParseBandPlan(opts.System.MotorolaBandPlan)
-	if !ok {
+	var plan motorola.BandPlan
+	if motorola.IsCustomBandPlan(opts.System.MotorolaBandPlan) {
+		// VHF/UHF (OBT): the channel-number → frequency mapping is not a
+		// fixed formula, so the operator supplies base/high/spacing/offset.
+		cbp := opts.System.MotorolaCustomBandPlan
+		if cbp == nil {
+			opts.Log.Warn("ccdecoder: motorola_band_plan selects the custom VHF/UHF plan but motorola_custom_band_plan is missing; falling back to 800_standard",
+				"system", opts.SystemName, "value", opts.System.MotorolaBandPlan)
+			plan, _ = motorola.ParseBandPlan("")
+		} else if p, err := motorola.NewCustomBandPlan(motorola.CustomBandPlanParams{
+			BaseHz:    cbp.BaseHz,
+			HighHz:    cbp.HighHz,
+			SpacingHz: cbp.SpacingHz,
+			Offset:    cbp.Offset,
+		}); err != nil {
+			opts.Log.Warn("ccdecoder: invalid motorola_custom_band_plan; falling back to 800_standard",
+				"system", opts.SystemName, "err", err)
+			plan, _ = motorola.ParseBandPlan("")
+		} else {
+			plan = p
+			opts.Log.Info("ccdecoder: motorola custom VHF/UHF band plan",
+				"system", opts.SystemName, "base_hz", cbp.BaseHz, "high_hz", cbp.HighHz,
+				"spacing_hz", cbp.SpacingHz, "offset", cbp.Offset)
+		}
+	} else if p, ok := motorola.ParseBandPlan(opts.System.MotorolaBandPlan); ok {
+		plan = p
+	} else {
+		plan = p
 		opts.Log.Warn("ccdecoder: unrecognised motorola_band_plan; falling back to 800_standard",
 			"system", opts.SystemName, "value", opts.System.MotorolaBandPlan)
 	}

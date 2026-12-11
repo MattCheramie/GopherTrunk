@@ -1037,6 +1037,15 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 				})
 			}
 		}
+		var motorolaCustomBandPlan *trunking.MotorolaCustomBandPlan
+		if bp := sys.MotorolaCustomBandPlan; bp != nil {
+			motorolaCustomBandPlan = &trunking.MotorolaCustomBandPlan{
+				BaseHz:    bp.BaseHz,
+				HighHz:    bp.HighHz,
+				SpacingHz: bp.SpacingHz,
+				Offset:    bp.Offset,
+			}
+		}
 		var dmrBandPlan *trunking.DMRBandPlan
 		if bp := sys.DMRBandPlan; bp != nil {
 			dmrBandPlan = &trunking.DMRBandPlan{}
@@ -1146,6 +1155,7 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 			MPT1327CWSCTolerance:    sys.MPT1327CWSCTolerance,
 			MotorolaBCHMode:         sys.MotorolaBCHMode,
 			MotorolaBandPlan:        sys.MotorolaBandPlan,
+			MotorolaCustomBandPlan:  motorolaCustomBandPlan,
 			DStarFECMode:            sys.DStarFECMode,
 		}
 		if err := s.Validate(); err != nil {

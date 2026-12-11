@@ -614,6 +614,26 @@ func validateSystem(i int, s SystemConfig) error {
 			return fmt.Errorf("trunking.systems[%d].p25_band_plan[%d]: slots_per_carrier %d must be 0 or 1 (FDMA), 2 or 4 (TDMA)", i, k, e.SlotsPerCarrier)
 		}
 	}
+	customMotoPlan := motorolaBandPlanIsCustom(s.MotorolaBandPlan)
+	if cbp := s.MotorolaCustomBandPlan; cbp != nil {
+		if !customMotoPlan {
+			return fmt.Errorf("trunking.systems[%d].motorola_custom_band_plan is set but motorola_band_plan (%q) does not select the custom VHF/UHF plan (use \"custom\", \"obt\", \"400\", \"vhf\" or \"uhf\")", i, s.MotorolaBandPlan)
+		}
+		if cbp.SpacingHz == 0 {
+			return fmt.Errorf("trunking.systems[%d].motorola_custom_band_plan: spacing_hz required (nonzero)", i)
+		}
+		if cbp.BaseHz == 0 {
+			return fmt.Errorf("trunking.systems[%d].motorola_custom_band_plan: base_hz required (nonzero)", i)
+		}
+		if cbp.HighHz < cbp.BaseHz {
+			return fmt.Errorf("trunking.systems[%d].motorola_custom_band_plan: high_hz (%d) must be ≥ base_hz (%d)", i, cbp.HighHz, cbp.BaseHz)
+		}
+		if span := (cbp.HighHz - cbp.BaseHz) / cbp.SpacingHz; uint32(cbp.Offset)+span > 0x3FF {
+			return fmt.Errorf("trunking.systems[%d].motorola_custom_band_plan: offset %d + %d channels exceeds the 10-bit SmartNet channel space (0x3FF); check spacing_hz/high_hz", i, cbp.Offset, span)
+		}
+	} else if customMotoPlan {
+		return fmt.Errorf("trunking.systems[%d].motorola_band_plan selects the custom VHF/UHF plan but motorola_custom_band_plan is missing (needs base_hz, high_hz, spacing_hz, offset)", i)
+	}
 	if bp := s.DMRBandPlan; bp != nil {
 		hasLinear := bp.Linear != nil
 		hasTable := len(bp.Table) > 0
@@ -1878,4 +1898,17 @@ func validateGainElements(i int, elements map[string]int) error {
 		}
 	}
 	return nil
+}
+
+// motorolaBandPlanIsCustom reports whether a motorola_band_plan value selects
+// the operator-supplied VHF/UHF (OBT) custom plan. It mirrors
+// motorola.IsCustomBandPlan; the alias set is duplicated here (rather than
+// importing the radio package into config) the same way the DMR / NXDN band
+// plan math is duplicated between config validation and the radio packages.
+func motorolaBandPlanIsCustom(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "custom", "obt", "400", "400_custom", "vhf", "uhf", "vhf_uhf", "vhfuhf", "vhf/uhf":
+		return true
+	}
+	return false
 }

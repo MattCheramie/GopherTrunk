@@ -142,6 +142,23 @@ type P25BandPlanEntry struct {
 	SlotsPerCarrier uint8
 }
 
+// MotorolaCustomBandPlan supplies the base frequency, spacing and
+// base-channel offset for a VHF/UHF (OBT) SmartNet / SmartZone system —
+// systems whose channel-number → frequency mapping is not one of the fixed
+// 800/900 MHz formulas. A channel number ch resolves to
+// BaseHz + SpacingHz × (ch − Offset), valid for Offset ≤ ch ≤ the channel at
+// HighHz. The trunking package keeps its own shape (rather than importing
+// internal/radio/motorola) the same way DMRBandPlan mirrors tier3's resolver;
+// the ccdecoder connector builds motorola.NewCustomBandPlan from it. Populated
+// only when MotorolaBandPlan selects the custom plan (enforced by config
+// validation).
+type MotorolaCustomBandPlan struct {
+	BaseHz    uint32
+	HighHz    uint32
+	SpacingHz uint32
+	Offset    uint16
+}
+
 // DMRBandPlan maps the 12-bit Logical (Physical) Channel Number (LCN)
 // carried in a DMR Tier III voice-grant CSBK to its downlink
 // frequency. T3 grants
@@ -536,10 +553,16 @@ type System struct {
 	// frequency table for Motorola Type II systems. Recognised
 	// values (case-insensitive): "" / "800" / "800_standard" (the
 	// default), "800_rebanded" / "800_reband", "800_splinter",
-	// "900". Parsed via motorola.ParseBandPlan by the ccdecoder
-	// connector; unknown values warn-log and fall back to the
-	// default.
+	// "900", and the custom VHF/UHF plan ("custom" / "obt" / "400" /
+	// "400_custom" / "vhf" / "uhf"). Parsed via motorola.ParseBandPlan
+	// (or, for the custom aliases, motorola.NewCustomBandPlan with
+	// MotorolaCustomBandPlan) by the ccdecoder connector; unknown values
+	// warn-log and fall back to the default.
 	MotorolaBandPlan string
+	// MotorolaCustomBandPlan carries the VHF/UHF (OBT) band-plan
+	// parameters when MotorolaBandPlan selects the custom plan. nil
+	// otherwise. See MotorolaCustomBandPlan.
+	MotorolaCustomBandPlan *MotorolaCustomBandPlan
 	// DStarFECMode selects how the D-STAR header is read (see
 	// config.SystemConfig.DStarFECMode): "" / "on" → FECOn, the
 	// on-air format and the default; "off" → FECOff, unencoded bits.
