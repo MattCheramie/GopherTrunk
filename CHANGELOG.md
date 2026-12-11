@@ -67,6 +67,25 @@ for tagged releases.
   panel was driven in Chromium against a daemon replaying a synthetic IQ
   recording; this has not been run on an SDR. Modes and limits:
   [`docs/spectrum.md`](docs/spectrum.md#listen).
+- **`gophertrunk listen`: hear one frequency from a terminal** (#1483). The
+  console half of the Spectrum panel's Listen control, in the manner of
+  `rtl_fm`: `gophertrunk listen -f 96.3M -M wbfm` tunes an SDR to a
+  frequency, demodulates it (narrow FM, broadcast FM, AM, USB, LSB) and plays
+  it on this computer's audio output; `-out file.wav` writes a WAV instead,
+  and `-out -` (or a trailing `-`) writes bare signed 16-bit samples to
+  stdout for a pipe, as `rtl_fm` does (`-format wav` for a WAV stream, `-r`
+  to resample to a fixed rate, `-e` to stop after a length of audio). Like
+  `power` and `capture` it opens the SDR itself (a local one, `-rtltcp
+  host:port`, or `-iio addr` for a Pluto / PlutoSky) and reads no config
+  file, so it cannot share an SDR with a running daemon; the web control is
+  for that. The tuner is put a few hundred kilohertz beside the frequency
+  (518 kHz below at 2.4 MS/s; `-offset` changes it) so the tuner's own DC
+  line is not in the channel. There is no squelch, no scanning and no
+  undemodulated mode, and the narrow FM audio is filtered for listening, not
+  for feeding a pager decoder. Run against stand-in SDRs only (a simulated
+  FM transmitter behind the real `rtl_tcp` driver, to a file and through a
+  pipe); not yet on a real SDR, and the speaker path only against a stand-in
+  audio device. [docs/listen.md](docs/listen.md).
 - **Web consoles behind a reverse proxy under a path** (#1472, patch by
   @mmiller7). The console assumed it sat at the root of its host name, so at
   `https://host/sdr-scanner/2/` the connect screen offered `https://host`, the
@@ -218,6 +237,16 @@ for tagged releases.
   for as long as samples keep arriving, until the squelch has had 60 ms of
   signal; a stream that stops still ends it. Found as a test that failed on
   a loaded CI runner, not in a field report.
+- **Go toolchain moved to 1.26.12, `golang.org/x/net` to v0.64.0**, for five
+  advisories published on 8 December that the `vulncheck` CI job began
+  failing every pull request on: GO-2026-7037 and GO-2026-7051 (a request
+  could make `net/http` spend memory or CPU parsing a media type or an
+  internationalised host name), GO-2026-7039 (`mime/multipart` kept large
+  `Content-Disposition` headers in memory), GO-2026-7049 (an HTTPS proxy's
+  HTTP/2 connection reused for another host) and GO-2026-7052 (CPU spent on
+  trailers; this one needs the `x/net` half too, which brings `x/sys` v0.50.0
+  and `x/text` v0.44.0). An older `go` downloads 1.26.12 automatically; CI's
+  `setup-go` pins the same version.
 - **Pluto / PlutoSky (`sdr.iio`, `-iio`): a stopped stream now hands its
   buffer back to the board, and an `OPEN` the board does not answer says
   why** (#1230). The driver ended every stream by dropping the connection

@@ -57,6 +57,10 @@ already receiving, so you can hear what a signal on the waterfall is. The
 daemon demodulates it and the browser plays it; nothing is retuned, and the
 decoders on that SDR keep reading their own copy of the IQ.
 
+To hear a frequency without the daemon or a browser, from a terminal,
+see [`gophertrunk listen`](listen.html): the same demodulators on an SDR the
+command opens and tunes itself.
+
 1. Pick a mode.
 2. Give the frequency: type it in MHz, or **Shift+click** the spectrum. The
    **Pick on spectrum** button makes plain clicks do the same until you turn
@@ -159,6 +163,7 @@ bookmark) to move the centre frequency.
 | `internal/listen/` | The listen receiver: SDR IQ in, mono PCM out, per mode |
 | `internal/api/spectrum_listen.go` | `listen` handler: validation, session limit, WAV stream |
 | `cmd/gophertrunk/spectrum_listen.go` | Listen session on an SDR's IQ fan-out |
+| `cmd/gophertrunk/listen.go` | `gophertrunk listen`, the console command on the same demodulators |
 | `web/src/api/spectrum.ts` | Device list, stream, and tune API client |
 | `web/src/api/listen.ts` | Listen modes, span check and stream URL |
 | `web/src/panels/Spectrum.tsx` | Spectrum-analyzer line plot + scrolling waterfall canvas, Listen row |
