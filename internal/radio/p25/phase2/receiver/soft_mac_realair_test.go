@@ -54,10 +54,11 @@ func decodeMMRSignalling(iq []complex64, soft bool) (pdus [][]byte, erased int, 
 // Reed-Solomon decode cannot correct with the burst's least reliable symbols
 // erased (issue #1364). Measured on the real MMR carrier with white noise
 // added so the wideband SNR (48 kHz) is -1 dB, over 30 noise draws: the hard
-// decode recovers 50 of 161 signalling bursts per 30 draws, the soft retry 76
-// (and, at 0 dB, 125 against 137). Every soft-decoded PDU must also be one
-// the clean capture decodes: the idle carrier repeats a handful of PDUs, so a
-// wrong decode would show up as bytes the clean capture never carries.
+// decode recovers 69 of 180 signaling bursts, the soft retry 95 (52 and 77
+// before the carrier loop lost its proportional phase step, #1438). Every
+// soft-decoded PDU must also be one the clean capture decodes: the idle
+// carrier repeats a handful of PDUs, so a wrong decode would show up as
+// bytes the clean capture never carries.
 //
 // The soft path also slices exactly the hard path's dibits (checked here on
 // the clean capture), which is what lets every production receiver run it.
