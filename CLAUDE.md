@@ -2005,7 +2005,9 @@ confirmation before any close-as-completed.
     could fire (the #815 WARN is advisory). Fixes: (1) `carrierAFC.track` re-primes after 3
     consecutive rejects that agree with each other (`afc_reprime_test.go`); (2) a second
     payload heartbeat (`LastPayloadNano`, stamped on CRC-clean SCH/F, SCH/HD, or the SB's
-    SCH/HD-coded BNCH) drives `checkPayloadResync`: 12 s of signal with a live lock and no
+    SCH/HD-coded BNCH decoded at rotation 0: the BNCH is searched under all four rotations
+    and keeps decoding in the wrong bucket, which until Dec 2026 kept this heartbeat alive and
+    the escape from ever firing) drives `checkPayloadResync`: 12 s of signal with a live lock and no
     payload forces a resync, 3 fruitless resyncs escalate to `MarkLost` → re-hunt (mirrored in
     `widebandt2/tetra.go`). Also: a single mis-corrected BSCH could rewrite the locked MCC/MNC
     (4 bogus "tetra cc locked" flaps, mcc=996 etc.) — identity CHANGES now need 2 consecutive
