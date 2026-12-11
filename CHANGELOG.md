@@ -588,6 +588,16 @@ for tagged releases.
   control-carrier-offset WARN and the scanner status, the symbol scope's
   carrier readout on a Phase 2 carrier, and the new voice diagnostics.
   Decoding was not affected.
+- **P25 Phase 2 decodes weak signals better: the receive filter's
+  roll-off is 1.0, was 0.20.** TIA-102.BBAB 4.2.1 shapes the transmitter
+  with a raised cosine (α = 1) that is 6 dB down at 3.6 kHz and runs to
+  7.2 kHz, and the real carrier in `samples/mmr` follows it. The receive
+  filter was the Phase 1 value and cut the signal off at 3.6 kHz. With
+  white noise 1 dB above the carrier's power (nine files, three noise
+  seeds), 112 of 136 signalling bursts now decode CRC-valid against 58 of
+  136 before; at 0 dB 135 against 105. The clean captures decode the
+  same, timing still acquires from every start phase, and the CPU cost is
+  unchanged.
 
 - **Trunked analog recordings no longer end with seconds of static**
   (#1408). On a Motorola Type II / SmartNet system (and LTR, MPT 1327,

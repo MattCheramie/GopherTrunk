@@ -9,8 +9,9 @@
 //	  → canonicalise to TIA-102 dibit convention (issue #813)
 //	  → phase2.DibitSink
 //
-// P25 Phase 2 uses H-DQPSK at 6000 sym/s with α = 0.20 RRC pulse
-// shaping. The constellation is rotated by π/8 from the standard
+// P25 Phase 2 uses H-DQPSK at 6000 sym/s. The transmit filter is a raised
+// cosine (α = 1), 6 dB down at 3.6 kHz (TIA-102.BBAB 4.2.1); see
+// RolloffAlpha for the receive filter. The constellation is rotated by π/8 from the standard
 // π/4-DQPSK reference, which is what the `rotation` argument on the
 // PiOver4DQPSK helper compensates for.
 //
@@ -42,8 +43,26 @@ const (
 	// one dibit (2 bits) for a total channel capacity of 12 kbps
 	// before TDMA slot multiplexing.
 	SymbolRate = 6000.0
-	// RolloffAlpha is the RRC pulse-shape roll-off.
-	RolloffAlpha = 0.20
+	// RolloffAlpha is the roll-off of the receive filter, a root-raised-
+	// cosine at the symbol rate. It was 0.20, the Phase 1 C4FM value.
+	//
+	// TIA-102.BBAB 4.2.1 shapes the transmitter with one filter, a raised
+	// cosine (α = 1) in amplitude, 6 dB down at 3.6 kHz and zero at 7.2 kHz
+	// (equation 6). The real carrier in samples/mmr follows its square
+	// within 0.1 dB from 4 to 6 kHz. That pulse already has almost no
+	// intersymbol interference at 6000 symbols/s (2.7 % at the neighbouring
+	// symbols), so the standard names no receive filter and this one only
+	// has to limit noise without adding interference. Against that pulse a
+	// 0.20 root-raised-cosine cuts the signal off at 3.6 kHz (0.46 dB below
+	// the matched-filter bound) and adds 16 % peak interference; 1.0 loses
+	// 0.02 dB and adds 6 %.
+	//
+	// With white noise in the 48 kHz channel 1 dB above the carrier's power
+	// (nine files, three seeds) the 1.0 filter decodes 107 of 135 signalling
+	// bursts CRC-valid, 0.75 105, 0.20 56 of 137, and the clean captures
+	// decode the same. The span, not the roll-off, sets the filter length,
+	// so the cost per sample is unchanged.
+	RolloffAlpha = 1.0
 	// PulseSpanSymbols is the half-span of the RRC pulse on each
 	// side of the symbol time.
 	PulseSpanSymbols = 8
@@ -110,6 +129,14 @@ const (
 	// Costas loop then acquires the (necessarily in-range) true offset.
 	// Same threshold as cqpskSeedMaxModulusCV.
 	seedMaxModulusCV = 0.24
+	// seedGateAlpha is the roll-off of the filter the multipath gate measures
+	// the modulus through. It stays at the value seedMaxModulusCV was set
+	// with, whatever the receive filter's roll-off is: on the synthetic
+	// simulcast channel the worst window reads 0.242 through this filter and
+	// 0.237 through a 1.0 one, either side of the threshold, and since
+	// issue #1438 one window that passes is enough to apply a seed. A real
+	// carrier reads 0.11 through this filter and 0.10 through 1.0.
+	seedGateAlpha = 0.20
 	// agc* normalise the matched-filter output ahead of the amplitude-
 	// sensitive Gardner timing-error detector (the issue #275 lesson on the
 	// CQPSK path). Same values as the CQPSK path — gain normalisation is
@@ -176,7 +203,9 @@ type Options struct {
 	// PulseSpanSymbols overrides the RRC half-span. <= 0 uses
 	// PulseSpanSymbols.
 	PulseSpanSymbols int
-	// Alpha overrides the RRC roll-off. <= 0 uses RolloffAlpha.
+	// Alpha overrides the receive filter's RRC roll-off. <= 0 uses
+	// RolloffAlpha. The coarse carrier seed's multipath gate has its own
+	// filter (seedGateAlpha).
 	Alpha float64
 	// ClockMode selects the symbol-time recovery strategy. See
 	// the ClockMode type doc for the trade-offs. Zero value is
@@ -343,8 +372,7 @@ func ParseClockMode(s string) (ClockMode, bool) {
 type Receiver struct {
 	dq           *demod.PiOver4DQPSK
 	sps          int
-	span         int     // RRC half-span, kept for the seed's multipath gate
-	alpha        float64 // RRC roll-off, kept for the seed's multipath gate
+	span         int // RRC half-span, kept for the seed's multipath gate
 	dibitSink    phase2.DibitSink
 	softSink     phase2.SoftDibitSink
 	softDecision bool
@@ -476,7 +504,6 @@ func New(opts Options) *Receiver {
 		// stream's samples, not the input's.
 		spsExact:     fs / SymbolRate,
 		span:         span,
-		alpha:        alpha,
 		dibitSink:    opts.DibitSink,
 		softSink:     opts.SoftSink,
 		softDecision: opts.SoftDecision,
@@ -1024,7 +1051,7 @@ func (r *Receiver) seedModulusCV(x []complex64, slopeRadPerSample float64) float
 		xr, xi := float64(real(x[n])), float64(imag(x[n]))
 		der[n] = complex(float32(xr*cs-xi*sn), float32(xr*sn+xi*cs))
 	}
-	mf := demod.NewPiOver4DQPSK(r.sps, r.span, r.alpha, Rotation)
+	mf := demod.NewPiOver4DQPSK(r.sps, r.span, seedGateAlpha, Rotation)
 	y := mf.MatchedFilter(nil, der)
 	if len(y) < r.sps {
 		return 0
