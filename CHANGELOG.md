@@ -588,6 +588,16 @@ for tagged releases.
   control-carrier-offset WARN and the scanner status, the symbol scope's
   carrier readout on a Phase 2 carrier, and the new voice diagnostics.
   Decoding was not affected.
+- **P25 uplink frequencies from a 700/800/900 MHz band plan had the wrong
+  sign.** The Transmit Offset of the Identifier Update (TSBK 0x3D and
+  Phase 2 MAC 0x7D) is a high/low flag plus an 8-bit magnitude in
+  250 kHz steps (TIA-102.AABC-D 2.3.35), and was read as a two's complement
+  number. An 800 MHz site sending "45 MHz below" showed its uplinks 45 MHz
+  above the downlink, and a 700 MHz "+30 MHz" read as -34 MHz. Only the
+  transmit offset and the uplinks derived from it (network report, hunt
+  report and export, Systems and Hunt panels) change; downlink and voice
+  frequencies were never affected. The VHF/UHF and TDMA forms and
+  `p25_band_plan` entries were already right.
 
 - **Trunked analog recordings no longer end with seconds of static**
   (#1408). On a Motorola Type II / SmartNet system (and LTR, MPT 1327,
