@@ -588,6 +588,13 @@ for tagged releases.
   control-carrier-offset WARN and the scanner status, the symbol scope's
   carrier readout on a Phase 2 carrier, and the new voice diagnostics.
   Decoding was not affected.
+- **A DMR Tier III grant naming LPCN 4095 is no longer sent to a bogus
+  frequency.** ETSI TS 102 361-4 reserves that channel number to mean "the
+  absolute Tx/Rx frequencies follow in an appended MBC block"; it was resolved
+  through the band plan like any channel (base + 4094 x spacing, about 51 MHz
+  up on a 12.5 kHz plan) and fed to the band-plan learner. Such grants are
+  now dropped with a rate-limited WARN, since the appended block is not
+  decoded yet.
 
 - **Trunked analog recordings no longer end with seconds of static**
   (#1408). On a Motorola Type II / SmartNet system (and LTR, MPT 1327,
