@@ -11,6 +11,7 @@ import {
   SignalQualityChip,
   SignalLevelBar,
   SymbolQualityChip,
+  SymbolSnrText,
 } from "../components/SignalHealth";
 import { useSymbolQualityStream } from "../hooks/useSignalQuality";
 import { useSpectrumDevices } from "../hooks/useSpectrumDevices";
@@ -259,11 +260,18 @@ interface ConfirmRequest {
 
 // SystemSymbolChip opens one /diag/symbols stream for a single locked system's
 // control channel (its own SDR + offset) and renders the SYMBOL-quality chip
-// from it, so each system row reports its own reading. A null target (no in-band
-// SDR yet) opens no stream and the chip reads "acquiring…".
+// from it, with the SNR it was judged on as a number beside it (#1496: the
+// Dashboard's per-system rows showed the number, these did not). Each system
+// row reports its own reading. A null target (no in-band SDR yet) opens no
+// stream and the chip reads "acquiring…".
 function SystemSymbolChip({ target }: { target: SymbolTarget | null }) {
   const { quality } = useSymbolQualityStream(target);
-  return <SymbolQualityChip quality={quality} />;
+  return (
+    <>
+      <SymbolQualityChip quality={quality} />
+      <SymbolSnrText quality={quality} />
+    </>
+  );
 }
 
 function Hunt({

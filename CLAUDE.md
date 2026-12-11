@@ -1190,6 +1190,25 @@ confirmation before any close-as-completed.
   the FULL input rate plus a receiver (`internal/scanner/symbolscope/scope.go`), nothing is
   pooled, and Dashboard + Scanner + Plots each mount `useSignalQuality` while Histogram opens a
   fourth. Several open tabs = several full DSP chains. Pooling them is still open work.
+- **The web symbol SNR for P25 CQPSK is M2M4 on the stream's `sym_i` / `sym_q` points, for
+  `p25-cqpsk` ONLY, and "the symbols look like noise" is its own reading (#1496).** Measured through
+  the production symbol scope before anything was built (Es/N0 → reading, dibit errors): 25 → 22.2;
+  20 → 18.1; 15 → 13.4 (0.04 %); 12 → 10.3 (1.2 %); 10 → 8.2 (4.9 %); 8 → 5.9 (13.5 %); 27.6 on a
+  noiseless input. Two things the measurements decided. (1) M2M4 has no answer when
+  2·M2² − M4 ≤ 0, which is what noise gives, and the usual convention is to return the maximum
+  there (Go's `metrics.SNRM2M4Constellation` returns 99, the reporter's patch 60): an empty channel
+  would read as a perfect one. `constellationSnr` (`web/src/lib/signalQuality.ts`) returns
+  `noSignal` instead, the chip reads poor and the text "no signal". (2) TETRA and P25 Phase 2
+  points are differential products (s·conj(prev)), not points on a circle: M2M4 reads ~3.5 dB low
+  on them and falls into the no-answer region from ~5 dB Es/N0 down, so they keep the balance
+  reading (`constantModulusSymbols`). A decision-directed cluster MER tracks them well (measured)
+  and is NOT built. Tests: `symbolscope/cqpsk_points_test.go` holds the reading to the receiver's
+  output at four levels and on noise, and writes `web/src/lib/testdata/p25_cqpsk_symbol_points.json`
+  (`GT_WRITE_SYMBOL_FIXTURE=1`), so the web estimator is tested on real receiver points, not on a
+  model of them. Trap in a web test: a help text that mentions "dB" breaks a `getByText(/dB/)`
+  matcher elsewhere in the panel's tests; match the whole value. Found, NOT fixed: the per-call
+  SNR in History uses the Go estimator, so a CQPSK call measured on an empty channel can record
+  the maximum. Synthetic only (#764/#771).
 - **`GET /api/v1/scanner` `systems` came ONLY from the cchunt supervisor, so a wideband-only rig
   (no `role: control` SDR ⇒ no hunter) listed `systems: []` and every decode chip read
   `decode: —` beside a cleanly decoding CC (PR #1384's notes).** `widebandt2.Engine.ChannelHealth`

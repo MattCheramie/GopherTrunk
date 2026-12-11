@@ -8,6 +8,35 @@ for tagged releases.
 ## [Unreleased]
 
 ### Added
+- **A live symbol SNR for P25 CQPSK systems, and the SNR on the Scanner
+  page** (#1496, requested with a patch by @mmiller7). The symbol reading
+  beside a system (Dashboard, Scanner, Histogram) had an SNR for C4FM only;
+  a CQPSK system showed a symbol balance and no number. The console now
+  works one out from the equalized symbol points the daemon already
+  streams, with a fourth-moment (M2M4) estimate that needs no decisions.
+  - Measured through the production CQPSK receiver, the reading is about
+    2 dB under the channel's Es/N0 from 10 to 20 dB (20 dB reads 18, 15
+    reads 13, 10 reads 8), 3 dB under at 25, and levels off near 27 dB on
+    a clean signal. The chip turns from clean to marginal under 18 dB and to
+    poor under 10 dB, the same limits as C4FM. Those limits are a guide,
+    not a decode threshold: the receiver had 0.04 % symbol errors at a
+    reading of 13 dB and 5 % at 8 dB.
+  - On an empty channel it says **no signal** and the chip reads poor. The
+    estimate has no answer when the symbols look like noise, and the usual
+    convention of returning the maximum there would show an empty channel
+    as a perfect one.
+  - TETRA and P25 Phase 2 keep their balance reading. Their points are
+    products of two consecutive symbols, so this estimate reads 3 to 4 dB
+    low on them and has no answer below about 5 dB, where it is needed
+    most.
+  - The Scanner page shows the SNR beside each system's symbol chip, as
+    the Dashboard does. It showed the chip alone.
+
+  The number is computed in the browser; nothing changes in the daemon, the
+  API or the per-call EVM / SNR in History. Checked against the receiver on
+  synthetic signals, not on a CQPSK site. On a build without the #1492
+  fix an empty CQPSK channel stops the symbol stream within seconds, so
+  "no signal" shows only once both are in.
 - **A warning when voice calls receive no samples at all** (#1487). When
   three calls in a row on one SDR end without a single IQ sample having
   reached their voice chain, the daemon logs one WARN naming the SDR and
