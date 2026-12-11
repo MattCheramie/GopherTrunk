@@ -1319,13 +1319,13 @@ func (p *dmrPipeline) TopologySnapshot() *trunking.TopologySnapshot {
 	t := p.cc.Topology()
 	snap := &trunking.TopologySnapshot{
 		SystemID:  uint32(t.SystemID),
-		RFSS:      t.RFSS,
-		Site:      t.Site,
 		ColorCode: t.ColorCode,
 	}
 	for _, n := range t.Neighbors {
+		// A Tier III adjacent site is named only by the top 14 bits of its
+		// System Identity Code; there is no RFSS or site number to fill.
 		ref := trunking.TopoNeighborRef{
-			Site:          uint8(n.SiteID),
+			SystemID:      uint32(n.SystemIdentity),
 			ChannelNumber: n.LCN,
 		}
 		if hz, ok := p.cc.NeighborFrequency(n.LCN); ok {
