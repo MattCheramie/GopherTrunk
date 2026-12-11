@@ -588,6 +588,16 @@ for tagged releases.
   control-carrier-offset WARN and the scanner status, the symbol scope's
   carrier readout on a Phase 2 carrier, and the new voice diagnostics.
   Decoding was not affected.
+- **Encrypted P25 control messages are no longer read as clear ones.** A
+  Phase 1 TSBK and a Phase 2 MAC PDU carry a Protected (P) bit that says
+  their contents are encrypted. GopherTrunk ignored it and parsed the
+  ciphertext by opcode, so a protected message could become a grant, a band
+  plan entry, a neighbor site, a talker or the end of a transmission. A
+  protected MAC PDU is now discarded, as TIA-102.BBAD-A section 4.3
+  requires, and a protected TSBK is treated the same way: they still count
+  as decoded frames and keep the lock alive, and each control channel or
+  call logs the first one. Phase 1 adds a `TSBKProtected`
+  counter. No protected message appears in the committed MMR captures.
 
 - **Trunked analog recordings no longer end with seconds of static**
   (#1408). On a Motorola Type II / SmartNet system (and LTR, MPT 1327,
