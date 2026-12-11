@@ -588,6 +588,29 @@ for tagged releases.
   control-carrier-offset WARN and the scanner status, the symbol scope's
   carrier readout on a Phase 2 carrier, and the new voice diagnostics.
   Decoding was not affected.
+- **DMR BPTC(196,96) blocks are accepted on whether they decoded, not on
+  how the decode went.** Every CSBK, Voice LC Header, Terminator with LC,
+  PI header, data header and idle burst goes through this decoder, and its
+  accept rule was wrong at both ends. It rejected a block if any row or
+  column decode failed in any pass, even when a later pass repaired it (two
+  errors in one column: 180 of the 19,110 two-bit error patterns on a
+  codeword), and it never checked that the result was a codeword, so it
+  accepted 9.6 % of random noise as a valid block. A block is now accepted
+  when every data row checks, at most one column does not, and the
+  codeword of the decoded data is within 14 bits of what was received; the
+  returned count is that distance, so 0 still means the block arrived
+  clean. Operators should see fewer phantom control bursts decoded from
+  noise between transmissions (the Tier II terminator fallback, idle
+  beacons and CSBKs lean on this verdict), and more headers, CSBKs and
+  terminators decoded on weak DMR signals.
+  Measured on 100,000 blocks per bit error rate, right / wrong decodes at
+  1, 2, 3 and 5 %: 98,283 / 58, 92,912 / 914, 83,384 / 3,864 and
+  54,200 / 16,814 before; 99,882 / 20, 98,280 / 305, 92,478 / 1,368 and
+  64,724 / 4,285 after. Random words accepted: 9.6 % before, none of 2
+  million after. Verified by Monte Carlo, every one- and two-bit error
+  pattern on one codeword, and the committed off-air DMR blocks and
+  captures (whose counts did not change); not yet measured on a live
+  weak-signal capture.
 
 - **Trunked analog recordings no longer end with seconds of static**
   (#1408). On a Motorola Type II / SmartNet system (and LTR, MPT 1327,
