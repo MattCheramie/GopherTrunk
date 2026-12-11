@@ -9,12 +9,13 @@ import (
 // P25 Terminator-with-Link-Control (TDULC, DUID 0xF) link-control
 // extraction.
 //
-// A TDULC carries the same 72-bit Link Control word as an LDU1, but in
-// the terminator data unit and behind a different FEC: the 72-bit LCW
-// is an outer RS(24,12,13) codeword of 24 six-bit symbols (144 bits),
-// inner-protected by 12 Golay(24,12,8) codewords (288 bits) — each
-// Golay codeword's 12 data bits carry two RS symbols. The region sits
-// immediately after FS+NID in the status-stripped payload.
+// A TDULC carries the same 72-bit Link Control word as an LDU1, behind
+// a different FEC (TIA-102.BAAA-B 4.5.1): the 72-bit LCW is an outer
+// RS(24,12,13) codeword of 24 six-bit symbols (144 bits); the symbols
+// are taken in pairs and each pair is encoded with the (24,12,8)
+// extended Golay code of BAAA-B 4.7 Table 3 (golay24.go), 288 bits.
+// The region sits immediately after FS+NID in the status-stripped
+// payload, and the 12 codewords follow one another with no interleave.
 //
 // #376: SDRTrunk ground truth on Victorian MMR shows Motorola talker
 // aliases (LCO 0x15 header / 0x17 data) ride primarily in the TDULC,
@@ -23,14 +24,11 @@ import (
 // 9 LC octets feed the existing carriage-independent
 // MotorolaTalkerAliasBuf unchanged.
 //
-// CAVEAT (#376, air-unverified): the on-air TDULC bit interleaving is
-// not reachable from the post-FEC SDRTrunk dumps and no IQ fixture is
-// committed, so this reads the 12 Golay codewords sequentially across
-// the LC region without a separate de-interleave pass. The RS/Golay
-// math is exact and round-trip-tested; if a fixture later shows an
-// interleave, only tdulcDeinterleave below changes. A wrong layout
-// fails safe — the outer RS flags the word uncorrectable (or the LCO
-// byte isn't a talker-alias opcode), so no junk alias is surfaced.
+// Verified on real air (#1438): on the two captures attached to that
+// issue, GopherTrunk's C4FM receiver hands the sink 864 TDULCs and 863
+// decode (all 569 of one capture with zero corrections). Until then this
+// file used framing.GolayDecode24_12, a different (24,12) code, and
+// decoded none.
 
 const (
 	// tdulcLCOffsetBits is the bit offset of the TDULC link-control
@@ -38,7 +36,7 @@ const (
 	// Frame Sync and NID.
 	tdulcLCOffsetBits = LDUFrameSyncBits + LDUNIDBits // 112
 
-	// tdulcGolayCodewords is the number of Golay(24,12,8) inner
+	// tdulcGolayCodewords is the number of (24,12,8) Golay inner
 	// codewords protecting the TDULC LCW.
 	tdulcGolayCodewords = 12
 
@@ -76,7 +74,6 @@ func ExtractTDULCLinkControl(ldu []byte) (lcf uint8, content [lcContentOctets]by
 		return 0, content, 0, ErrTDULCLength
 	}
 	region := payload[tdulcLCOffsetBits : tdulcLCOffsetBits+tdulcLCRegionBits]
-	region = tdulcDeinterleave(region)
 
 	// Inner Golay layer: 12 codewords → 24 RS symbols (6 bits each).
 	var sym [lcesSymbolCount]byte
@@ -87,7 +84,7 @@ func ExtractTDULCLinkControl(ldu []byte) (lcf uint8, content [lcContentOctets]by
 		for _, b := range cwBits {
 			cw = cw<<1 | uint32(b&1)
 		}
-		data, ge := framing.GolayDecode24_12(cw)
+		data, ge := golay24Decode(cw)
 		if ge < 0 {
 			// Beyond the Golay correction radius; count as a heavy
 			// error and let the outer RS try to recover the symbol.
@@ -112,13 +109,6 @@ func ExtractTDULCLinkControl(ldu []byte) (lcf uint8, content [lcContentOctets]by
 	return content[0], content, totalErrs, nil
 }
 
-// tdulcDeinterleave is the identity for now: the on-air TDULC bit
-// interleaving is air-unverified (see file header). It exists as the
-// single seam to change once a fixture confirms the layout, and keeps
-// encodeTDULCLCRegion a faithful inverse so the round-trip test stays
-// meaningful.
-func tdulcDeinterleave(region []byte) []byte { return region }
-
 // encodeTDULCLCRegion is the inverse of the inner+outer decode: it
 // builds the 288-bit Golay-coded LC region for a 9-octet LC content
 // word, computing the RS(24,12,13) parity so the region round-trips
@@ -139,7 +129,7 @@ func encodeTDULCLCRegion(content [lcContentOctets]byte) []byte {
 	out := make([]byte, tdulcLCRegionBits)
 	for i := 0; i < tdulcGolayCodewords; i++ {
 		data := uint16(cw[i*2])<<6 | uint16(cw[i*2+1]&0x3F)
-		enc := framing.GolayEncode24_12(data)
+		enc := golay24Encode(data)
 		for b := 0; b < tdulcGolayBits; b++ {
 			out[i*tdulcGolayBits+b] = byte((enc >> uint(tdulcGolayBits-1-b)) & 1)
 		}
