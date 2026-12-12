@@ -3486,6 +3486,36 @@ confirmation before any close-as-completed.
   of this changes Defender's verdict is NOT known: no scanner was run. Signing is the real remedy
   and needs a certificate the project does not have. Triage for the next report: ask for the
   detection name and the affected file from Protection history before anything else.
+- **The P25 Phase 1 CQPSK receiver latched NaN on any level step, and that is where an
+  infinite per-call EVM came from (#1492).** The History endpoint's "200 with an empty body" was
+  only the last link. `equalizer.FSE`'s CMA update is cubic in amplitude; its AGC (τ ≈ 1000 samples)
+  lets a key-up through tens of dB hot for ~20 ms, the taps overflow float32, Inf − Inf makes NaN,
+  and a NaN tap stays NaN. One NaN symbol then put NaN into `QPSKCostas`'s frequency and phase
+  integrators for good. A voice chain starts at the grant and has no receiver reset, so a
+  transmitter that keyed up after it decoded 0 of 108 frames (now 90; 99 with no noise ahead), and
+  on noise alone the equalizer diverged in 0.4 to 6 s. The CC pipeline hid it behind its 2 s
+  decode-drought `rx.Reset()`. Fix: FSE re-seeds to the centre spike when |y|² > 1000·R² or is
+  NaN, and returns the centre-tap input sample so the differential decoder still gets a symbol
+  (`Diverged()`, `Receiver.CQPSKEqualizerReseeds()`, `equalizer_reseeds` in the call's quality
+  line); Costas treats a NaN error as 0. Both are bit-exact on healthy streams
+  (`fse_diverge_test.go` keeps the unguarded FSE as the reference). The C4FM path ran the same
+  scenarios with no non-finite output. Downstream of that: the EVM estimators return +Inf when a
+  point is NaN (the nearest-point search starts at +Inf and a NaN distance never replaces it), so
+  the tracker drops non-finite points and reports "no measurement" for a non-finite result; the
+  engine stamps only finite metrics; the call log binds NULL for a non-finite value and READS a
+  stored ±Inf as nil (SQLite keeps ±Inf and turns NaN into NULL, so such a call's row is
+  `evm_pct = +Inf` beside a NULL `snr_db`: the SNR estimator returns NaN on the same points; the
+  report gave only the +Inf), so existing databases need no repair; and `writeJSON`
+  marshals BEFORE `WriteHeader`, retrying with `scrubNonFinite` on a non-finite float and
+  answering 500 otherwise. Any handler that wrote its own header and then encoded has the old
+  shape. The symbol scope had the same latch with a different face: a scope never resets its
+  receiver, and `api/symbols.go` drops a frame `json.Marshal` refuses (DEBUG only), so the CQPSK
+  symbol panels opened on an empty channel went stale within seconds (845 of 902 frames in 12 s;
+  `symbolscope/cqpsk_empty_channel_test.go`). NOT fixed: the per-call EVM / SNR is measured on the call's FIRST 8192 symbols after a
+  256-symbol skip, so a chain that starts before key-up measures the empty channel into it; and
+  the CQPSK coarse carrier seed is a one-shot on the first samples (the #1438 Phase 2 lesson), so
+  a call that starts on noise gets no seed and only the Costas loop's ±600 Hz. Synthetic only: no
+  CQPSK site has run this (#764/#771).
 - **A reopened SDR is a blank receiver, and only a hunt round fills it in (#1487).** After a USB
   drop the control retry loop reopens the SDR (`Pool.Reacquire`: sample rate, ppm, gain; NO
   frequency) and rebuilds the decoder (no pipeline until a `HuntProgress` names a system and

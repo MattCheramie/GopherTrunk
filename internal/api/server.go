@@ -1962,13 +1962,71 @@ func (s *Server) gate(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// writeJSON sends body as a JSON response with the given status.
+//
+// The body is encoded BEFORE the status line goes out. It used to be encoded
+// straight into the connection after WriteHeader, with the encoder's error
+// dropped, so a value encoding/json refuses (a NaN or ±Inf float, which several
+// measured fields can become on a marginal carrier) left the client with the
+// requested status and an empty body: issue #1492, where one call row with an
+// infinite EVM turned the whole History response into "200, zero bytes" and
+// the web console into a JSON parse error.
+//
+// A body that fails on a non-finite float is encoded again with those floats
+// replaced by zero (scrubNonFinite, the rule the event stream already follows),
+// so the request is still answered; the occurrence is logged, because the
+// handler should not have let the value through. A body that cannot be encoded
+// at all answers 500 with the standard error envelope, never an empty success.
 func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
 	if body == nil {
+		w.WriteHeader(status)
 		return
 	}
-	_ = json.NewEncoder(w).Encode(body)
+	b, err := encodeJSONBody(body)
+	if err != nil {
+		slog.Error("api: a response could not be encoded as JSON; answering 500", "err", err)
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":"the response could not be encoded as JSON"}` + "\n"))
+		return
+	}
+	w.WriteHeader(status)
+	_, _ = w.Write(b)
+}
+
+// encodeJSONBody is the encoding half of writeJSON: body as one line of JSON,
+// newline included, exactly what json.Encoder wrote before.
+func encodeJSONBody(body any) ([]byte, error) {
+	b, err := json.Marshal(body)
+	var unsupported *json.UnsupportedValueError
+	if errors.As(err, &unsupported) {
+		noteNonFiniteResponse(unsupported.Str)
+		b, err = json.Marshal(scrubNonFinite(body))
+	}
+	if err != nil {
+		return nil, err
+	}
+	return append(b, '\n'), nil
+}
+
+// lastNonFiniteWarn is when noteNonFiniteResponse last logged, in Unix
+// nanoseconds; a polled endpoint would otherwise repeat the line every poll.
+var lastNonFiniteWarn atomic.Int64
+
+// nonFiniteWarnEvery is the least interval between those lines.
+const nonFiniteWarnEvery = time.Minute
+
+func noteNonFiniteResponse(value string) {
+	now := time.Now().UnixNano()
+	last := lastNonFiniteWarn.Load()
+	if last != 0 && now-last < int64(nonFiniteWarnEvery) {
+		return
+	}
+	if !lastNonFiniteWarn.CompareAndSwap(last, now) {
+		return
+	}
+	slog.Warn("api: a response carried a number JSON cannot represent; it was sent as 0",
+		"value", value)
 }
 
 // writeError emits the standard {"error": "..."} JSON envelope. When
