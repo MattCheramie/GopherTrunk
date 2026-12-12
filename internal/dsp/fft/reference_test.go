@@ -317,3 +317,57 @@ func TestToneLandsInItsBin(t *testing.T) {
 		t.Errorf("tone peak at bin %d (|X|=%.3f), want bin %d with |X|≈%d", best, cmplx.Abs(complex128(x[best])), bin, n)
 	}
 }
+
+// New hands out one shared plan per length, and the cache stays bounded:
+// lengths over maxCachedPlanSize are never kept, and once the cached lengths
+// add up to maxCachedPlanPoints further lengths get a plan of their own.
+// Either way the plan transforms correctly.
+func TestNewSharesPlansWithinBounds(t *testing.T) {
+	if New(256) != New(256) {
+		t.Error("New(256) built a second plan for a cached length")
+	}
+	big := maxCachedPlanSize * 2
+	if New(big) == New(big) {
+		t.Errorf("New(%d) shared a plan over the cached size limit", big)
+	}
+
+	planCache.mu.Lock()
+	saved, savedPoints := planCache.plans, planCache.points
+	planCache.plans, planCache.points = map[int]*plan{}, maxCachedPlanPoints-100
+	planCache.mu.Unlock()
+	defer func() {
+		planCache.mu.Lock()
+		planCache.plans, planCache.points = saved, savedPoints
+		planCache.mu.Unlock()
+	}()
+	if New(64) != New(64) {
+		t.Error("New(64) not shared while the cache had room")
+	}
+	a, b := New(96), New(96) // 64 + 96 > the 100 points left
+	if a == b {
+		t.Error("New(96) was cached past maxCachedPlanPoints")
+	}
+	in := make([]complex128, 96)
+	in[1] = 1
+	out := a.Forward(nil, in)
+	want := naiveDFT(in, -1)
+	for i := range out {
+		if cmplx.Abs(out[i]-want[i]) > 1e-12 {
+			t.Fatalf("uncached plan bin %d = %v, want %v", i, out[i], want[i])
+		}
+	}
+
+	// Concurrent first use of one length ends with a single shared plan.
+	var wg sync.WaitGroup
+	got := make([]Plan, 8)
+	for i := range got {
+		wg.Add(1)
+		go func() { defer wg.Done(); got[i] = New(32) }() // 64 + 32 fits
+	}
+	wg.Wait()
+	for i, p := range got {
+		if p != got[0] {
+			t.Errorf("concurrent first use: caller %d got its own New(32) plan", i)
+		}
+	}
+}
