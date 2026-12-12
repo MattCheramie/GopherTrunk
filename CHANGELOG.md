@@ -205,6 +205,14 @@ for tagged releases.
   not been run on a radio.
 
 ### Changed
+- **Go 1.27 is now required, and macOS 13 (Ventura) is the oldest supported
+  macOS.** `go.mod` moves to `go 1.27.1` with the toolchain pinned to
+  1.27.5 (the newest patch release, as before for the stdlib advisories),
+  and CI, the release workflows and the Docker builder follow. Go 1.26 was
+  the last Go release to support macOS 12, so the macOS binaries are now
+  supported on macOS 13 or later; the README, download page and macOS
+  install guide say so. Building from source needs Go 1.27.1 or later (an
+  older `go` downloads the pinned toolchain).
 - **Windows `gophertrunk.exe` carries a version resource and an application
   manifest** (#1460). Microsoft Defender removed the v1.4.8 portable `.zip`
   on download while accepting the installer from the same release. The
