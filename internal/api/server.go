@@ -310,6 +310,14 @@ type SystemHuntStatusDTO struct {
 	// WidebandGroup is the sdr.groups entry WidebandSerial belongs to, when
 	// the dongle is a member of one.
 	WidebandGroup string `json:"wideband_group,omitempty"`
+	// SymbolProto is the /diag/symbols receiver this system's channels are
+	// demodulated with ("p25-c4fm", "p25-cqpsk", "p25-phase2", "tetra",
+	// "dmr", "nxdn"), from the system's own configuration; "" when its
+	// protocol has no symbol receiver. Always present, so a client can tell
+	// "none" from a daemon too old to say. A per-system meter reads this
+	// rather than the SDR's symbol_proto: an SDR's row names one receiver,
+	// and one wideband SDR can carry a C4FM and a CQPSK system (#1495).
+	SymbolProto string `json:"symbol_proto"`
 }
 
 // ConvScannerStatusDTO is the conventional FM scanner's read shape.

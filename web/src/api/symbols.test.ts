@@ -138,6 +138,59 @@ describe("symbolTargetForSystem", () => {
     expect(target).toEqual({ serial: "T", proto: "tetra", offset: 0 });
   });
 
+  // #1495: a 10 MS/s SDR whose passband holds a C4FM system's control channel
+  // and a CQPSK system's. Its row can name one receiver; whichever it names,
+  // each system's meter must open that system's own.
+  describe("when one SDR's passband holds two systems", () => {
+    const kg = sys({ name: "KG", protocol: "p25", locked_freq_hz: 769_606_250, symbol_proto: "p25-c4fm" });
+    const stafford = sys({
+      name: "Stafford",
+      protocol: "p25",
+      locked_freq_hz: 774_181_250,
+      symbol_proto: "p25-cqpsk",
+    });
+
+    it("opens each system's own receiver, whatever the SDR's row says", () => {
+      for (const deviceProto of ["p25-c4fm", "p25-cqpsk"]) {
+        const devices = [
+          dev({ serial: "R2", center_hz: 772_500_000, sample_rate_hz: 10_000_000, symbol_proto: deviceProto }),
+        ];
+        expect(symbolTargetForSystem(devices, kg)?.proto).toBe("p25-c4fm");
+        expect(symbolTargetForSystem(devices, stafford)?.proto).toBe("p25-cqpsk");
+      }
+    });
+
+    it("opens no stream for a system the daemon says has no symbol receiver", () => {
+      const devices = [
+        dev({ serial: "R2", center_hz: 170_000_000, sample_rate_hz: 10_000_000, symbol_proto: "p25-c4fm" }),
+      ];
+      expect(
+        symbolTargetForSystem(
+          devices,
+          sys({ name: "MPT", protocol: "mpt1327", locked_freq_hz: 170_000_000, symbol_proto: "" }),
+        ),
+      ).toBeNull();
+    });
+
+    it("reads the SDR that decodes the system, not a nearer one that only spans it", () => {
+      const devices = [
+        dev({ serial: "NEAR", center_hz: 774_000_000, sample_rate_hz: 6_000_000, symbol_proto: "p25-c4fm" }),
+        dev({ serial: "R2", center_hz: 772_500_000, sample_rate_hz: 10_000_000, symbol_proto: "p25-cqpsk" }),
+      ];
+      const target = symbolTargetForSystem(devices, { ...stafford, wideband_serial: "R2" });
+      expect(target).toEqual({ serial: "R2", proto: "p25-cqpsk", offset: 1_681_250 });
+    });
+
+    it("falls back to the nearest SDR when the decoding one is not listed", () => {
+      const devices = [
+        dev({ serial: "NEAR", center_hz: 774_000_000, sample_rate_hz: 6_000_000, symbol_proto: "p25-c4fm" }),
+      ];
+      const target = symbolTargetForSystem(devices, { ...stafford, wideband_serial: "GONE" });
+      expect(target?.serial).toBe("NEAR");
+      expect(target?.proto).toBe("p25-cqpsk");
+    });
+  });
+
   it("gives two wideband-hosted systems distinct per-SDR targets", () => {
     // The concurrent case: two systems on two wideband taps → two meters, each
     // on its own serial, rather than one shared reading.

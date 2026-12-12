@@ -41,12 +41,12 @@ type spectrumProvider struct {
 	// each device with the P25 Phase 1 modulation it is decoding so the
 	// web panels can auto-select C4FM vs CQPSK.
 	systems []trunking.System
-	// lockedCCs reports the control channels being decoded right now
-	// (scannerCockpit.LockedControlChannels: the hunter's lock and the
-	// wideband channels decoding), fresh per call; nil in tests and
-	// capture-only builds. Config alone cannot say which of several
-	// in-band CCs is the live one.
-	lockedCCs func() []uint32
+	// liveCCs reports the control channels the decoders are on right now
+	// (scannerCockpit.LiveControlChannels: the hunter's lock and every
+	// wideband control tap, with the SDR each is decoded from), fresh per
+	// call; nil in tests and capture-only builds. Config alone cannot say
+	// which of several in-band CCs an SDR is decoding.
+	liveCCs func() []liveControlChannel
 	// groups is the sdr.groups plans: each group is listed as one stitched
 	// device (group:<name>) whose frames combine its members' spectra.
 	groups []config.SDRGroupPlan
@@ -69,6 +69,7 @@ func (p *spectrumProvider) Devices() []api.SpectrumDevice {
 		return nil
 	}
 	entries := p.pool.Entries()
+	live := p.live()
 	out := make([]api.SpectrumDevice, 0, len(entries))
 	for _, e := range entries {
 		br, ok := p.brokers[e.Info.Serial]
@@ -77,6 +78,7 @@ func (p *spectrumProvider) Devices() []api.SpectrumDevice {
 		}
 		centerHz := br.CenterHz()
 		sampleRateHz := br.SampleRateHz()
+		ctl := resolveDeviceControl(p.systems, live, e.Info.Serial, centerHz, sampleRateHz)
 		out = append(out, api.SpectrumDevice{
 			Serial:           e.Info.Serial,
 			Driver:           e.Info.Driver,
@@ -84,120 +86,208 @@ func (p *spectrumProvider) Devices() []api.SpectrumDevice {
 			Role:             e.Role.String(),
 			CenterHz:         centerHz,
 			SampleRateHz:     sampleRateHz,
-			P25Modulation:    p25ModulationFor(p.systems, centerHz, sampleRateHz),
-			SymbolProto:      symbolProtoFor(p.systems, centerHz, sampleRateHz),
-			ControlChannelHz: controlChannelFor(p.systems, p.locked(), centerHz, sampleRateHz),
+			P25Modulation:    ctl.P25Modulation,
+			SymbolProto:      ctl.SymbolProto,
+			ControlChannelHz: ctl.ControlChannelHz,
 		})
 	}
 	return out
 }
 
-// p25ModulationFor reports the P25 Phase 1 demod mode ("c4fm"/"cqpsk")
-// of the system the device at (centerHz, sampleRateHz) is decoding, or
-// "" when no P25 Phase 1 system applies. A system matches when one of
-// its control channels falls inside the device passband
-// (|cc - centre| <= sample_rate/2) — the control SDR's centre sits on a
-// CC exactly, and a voice SDR's wideband front end usually still spans
-// it. For P25 Phase 1 the voice channels share the control channel's
-// modulation, so one per-device value is correct for both the CC and any
-// followed voice call. When no CC matches but exactly one P25 Phase 1
-// system is configured (the common single-system deployment), fall back
-// to it.
-func p25ModulationFor(systems []trunking.System, centerHz, sampleRateHz uint32) string {
-	var only *trunking.System
-	count := 0
-	for i := range systems {
-		if systems[i].Protocol != trunking.ProtocolP25 {
-			continue
-		}
-		count++
-		only = &systems[i]
-		half := int64(sampleRateHz) / 2
-		for _, cc := range systems[i].ControlChannels {
-			delta := int64(cc) - int64(centerHz)
-			if delta < 0 {
-				delta = -delta
-			}
-			if delta <= half {
-				return demodModeName(systems[i].P25Phase1DemodMode)
-			}
-		}
-	}
-	if count == 1 {
-		return demodModeName(only.P25Phase1DemodMode)
-	}
-	return ""
+// liveControlChannel is one control channel a decoder is on right now: which
+// configured system it belongs to, where it is, and which SDR it is decoded
+// from.
+type liveControlChannel struct {
+	// Serial is the SDR the channel is decoded from: the control SDR for the
+	// hunter's lock, the wideband dongle for one of its taps. "" when the
+	// source cannot say.
+	Serial string
+	// System is the configured system's name.
+	System string
+	FreqHz uint32
+	// Decoding is true while frames decode on the channel: the hunter holds
+	// its lock, or a wideband tap decoded a frame within the last 15 s. A
+	// wideband tap that is listening or walking a control hunt is reported
+	// with Decoding false.
+	Decoding bool
 }
 
-// controlChannelFor reports the configured P25 control channel that the
-// device at (centerHz, sampleRateHz) can see — the in-band CC closest to
-// centre when several fall inside the passband (|cc - centre| <=
-// sample_rate/2) — or 0 when none does. The web Plots panels rest their
-// view on it (#557): a control SDR parked on its CC yields that CC at
-// offset ~0, and a voice SDR that still spans the CC rests there too.
+// deviceControl is what one SDR's row says about the control channel its
+// symbol panels open: the channel, and how to demodulate it.
+type deviceControl struct {
+	// ControlChannelHz is the channel the panels rest on; 0 when the SDR
+	// can see none, which keeps the panels on the SDR's centre.
+	ControlChannelHz uint32
+	// P25Modulation is "c4fm" / "cqpsk" when the channel's system is P25
+	// Phase 1, otherwise "".
+	P25Modulation string
+	// SymbolProto is the /diag/symbols receiver for the channel's system;
+	// "" when that protocol has no symbol receiver.
+	SymbolProto string
+}
+
+// resolveDeviceControl answers, for the SDR `serial` tuned to (centerHz,
+// sampleRateHz), which control channel its symbol panels should show and how
+// that channel is modulated.
 //
-// Unlike p25ModulationFor there is deliberately no single-system fallback:
-// an out-of-band CC would mix beyond Nyquist (the panel clamps it to the
-// band edge), resting the view on a frequency the SDR cannot see. Absent
-// (0) instead keeps the old centre default for devices that can't see a CC.
-// Closest-to-centre (rather than first-match) is used because a wideband
-// voice SDR can span several CCs of one system; the nearest one is the
-// deterministic, operator-intuitive choice — but only among the control
-// channels being decoded right now, when any of those are in band. A locked
-// channel of any protocol counts; the configured fallback is P25-only, as
-// before.
-func controlChannelFor(systems []trunking.System, locked []uint32, centerHz, sampleRateHz uint32) uint32 {
-	// A locked CC wins outright. On a role: wideband SDR the passband can
-	// hold dozens of configured CCs — a site list imported from
-	// RadioReference puts every frequency of every site in the config —
-	// and closest-to-centre then picks whichever entry happens to sit
-	// nearest the tuner rather than the one being decoded. The symbol
-	// panels rest their whole view on this field, so that opens the
-	// scopes on dead air while the real CC decodes cleanly a few hundred
-	// kHz away.
-	if cc := nearestInBand(locked, centerHz, sampleRateHz); cc != 0 {
-		return cc
-	}
-	var configured []uint32
-	for i := range systems {
-		if systems[i].Protocol != trunking.ProtocolP25 {
-			continue
-		}
-		configured = append(configured, systems[i].ControlChannels...)
-	}
-	return nearestInBand(configured, centerHz, sampleRateHz)
-}
-
-// nearestInBand returns the frequency in freqs closest to centreHz that
-// still falls inside the passband (|delta| <= sample_rate/2), or 0 when
-// none does.
-func nearestInBand(freqs []uint32, centerHz, sampleRateHz uint32) uint32 {
-	var best uint32
-	var bestDelta int64 = -1
+// The three fields are ONE answer (#1495). The web panels open a SymbolProto
+// receiver at ControlChannelHz, and the three used to be resolved separately:
+// the channel as the nearest one being decoded anywhere in the daemon, the two
+// labels as the first configured system with a control channel in the
+// passband. On a wideband SDR whose passband holds two systems that gave a
+// CQPSK system's SDR the C4FM label of the system listed first, and the
+// channel of whichever system another SDR happened to be decoding.
+//
+// Order, each step taking the candidate nearest the SDR's centre and only
+// channels inside its passband (|f - centre| <= sample_rate/2):
+//
+//  1. a channel this SDR is decoding;
+//  2. a channel this SDR is tapped on but is not decoding (listening, or a
+//     control hunt's current candidate): what this SDR is for, even while it
+//     is silent;
+//  3. a channel another SDR is decoding (a voice SDR that still spans the
+//     control channel rests on it);
+//  4. the nearest configured control channel, among the systems that have a
+//     symbol receiver;
+//  5. nothing in band: no channel (the panels stay on the centre; an
+//     out-of-band channel would mix beyond Nyquist), and the labels of the
+//     only configured system when there is exactly one.
+//
+// A live channel of any protocol counts in steps 1 to 3; one whose system has
+// no symbol receiver gets a channel and empty labels.
+func resolveDeviceControl(systems []trunking.System, live []liveControlChannel, serial string, centerHz, sampleRateHz uint32) deviceControl {
 	half := int64(sampleRateHz) / 2
-	for _, f := range freqs {
+	distance := func(f uint32) (int64, bool) {
 		if f == 0 {
-			continue
+			return 0, false
 		}
-		delta := int64(f) - int64(centerHz)
-		if delta < 0 {
-			delta = -delta
+		d := int64(f) - int64(centerHz)
+		if d < 0 {
+			d = -d
 		}
-		if delta <= half && (bestDelta < 0 || delta < bestDelta) {
-			best = f
-			bestDelta = delta
+		return d, d <= half
+	}
+	nearestLive := func(want func(liveControlChannel) bool) (liveControlChannel, bool) {
+		var best liveControlChannel
+		var bestDelta int64 = -1
+		for _, l := range live {
+			d, inBand := distance(l.FreqHz)
+			if !inBand || !want(l) {
+				continue
+			}
+			if bestDelta < 0 || d < bestDelta {
+				best, bestDelta = l, d
+			}
+		}
+		return best, bestDelta >= 0
+	}
+	own := func(l liveControlChannel) bool { return serial != "" && l.Serial == serial }
+
+	for _, want := range []func(liveControlChannel) bool{
+		func(l liveControlChannel) bool { return own(l) && l.Decoding },
+		func(l liveControlChannel) bool { return own(l) && !l.Decoding },
+		func(l liveControlChannel) bool { return !own(l) && l.Decoding },
+	} {
+		if l, ok := nearestLive(want); ok {
+			return controlOf(systemOfLiveChannel(systems, l), l.FreqHz)
 		}
 	}
-	return best
+
+	var best *trunking.System
+	var bestHz uint32
+	var bestDelta int64 = -1
+	for i := range systems {
+		if symbolProtoOf(systems[i]) == "" {
+			continue
+		}
+		for _, cc := range systems[i].ControlChannels {
+			d, inBand := distance(cc)
+			if inBand && (bestDelta < 0 || d < bestDelta) {
+				best, bestHz, bestDelta = &systems[i], cc, d
+			}
+		}
+	}
+	if best != nil {
+		return controlOf(best, bestHz)
+	}
+
+	// Nothing in band. A single-system rig keeps its labels, so a voice SDR
+	// tuned away from the control channel still demodulates a followed call
+	// with the right receiver; the two counts are separate because the P25
+	// label only ever described P25 Phase 1 systems.
+	var out deviceControl
+	var onlyP25, onlyProto *trunking.System
+	p25s, protos := 0, 0
+	for i := range systems {
+		if systems[i].Protocol == trunking.ProtocolP25 {
+			p25s++
+			onlyP25 = &systems[i]
+		}
+		if symbolProtoOf(systems[i]) != "" {
+			protos++
+			onlyProto = &systems[i]
+		}
+	}
+	if p25s == 1 {
+		out.P25Modulation = demodModeName(onlyP25.P25Phase1DemodMode)
+	}
+	if protos == 1 {
+		out.SymbolProto = symbolProtoOf(*onlyProto)
+	}
+	return out
 }
 
-// locked snapshots the engine's locked control channels, or nil when no
-// source is wired.
-func (p *spectrumProvider) locked() []uint32 {
-	if p == nil || p.lockedCCs == nil {
+// controlOf is the row for a control channel of sys at freqHz; a nil sys (a
+// live channel no configured system accounts for) gets the channel and no
+// labels.
+func controlOf(sys *trunking.System, freqHz uint32) deviceControl {
+	out := deviceControl{ControlChannelHz: freqHz}
+	if sys == nil {
+		return out
+	}
+	if sys.Protocol == trunking.ProtocolP25 {
+		out.P25Modulation = demodModeName(sys.P25Phase1DemodMode)
+	}
+	out.SymbolProto = symbolProtoOf(*sys)
+	return out
+}
+
+// systemOfLiveChannel finds the configured system a live channel belongs to:
+// by name, else the system that lists its frequency as a control channel.
+func systemOfLiveChannel(systems []trunking.System, l liveControlChannel) *trunking.System {
+	if s := systemByName(systems, l.System); s != nil {
+		return s
+	}
+	for i := range systems {
+		for _, cc := range systems[i].ControlChannels {
+			if cc == l.FreqHz {
+				return &systems[i]
+			}
+		}
+	}
+	return nil
+}
+
+// systemByName returns the configured system called name, or nil.
+func systemByName(systems []trunking.System, name string) *trunking.System {
+	if name == "" {
 		return nil
 	}
-	return p.lockedCCs()
+	for i := range systems {
+		if systems[i].Name == name {
+			return &systems[i]
+		}
+	}
+	return nil
+}
+
+// live snapshots the decoders' control channels, or nil when no source is
+// wired.
+func (p *spectrumProvider) live() []liveControlChannel {
+	if p == nil || p.liveCCs == nil {
+		return nil
+	}
+	return p.liveCCs()
 }
 
 // demodModeName canonicalises a configured demod-mode string to the
@@ -210,77 +300,43 @@ func demodModeName(cfg string) string {
 	return mode.String()
 }
 
-// symbolProtoFor reports which symbol-scope receiver the device at
-// (centerHz, sampleRateHz) should be demodulated with — one of the
-// selectors WS /api/v1/diag/symbols accepts ("p25-c4fm", "p25-cqpsk",
-// "p25-phase2", "tetra", "dmr", "nxdn") — or "" when no configured system
-// matches, in which
-// case the panels keep their existing default.
+// symbolProtoOf reports which symbol-scope receiver demodulates a system's
+// channels: one of the selectors WS /api/v1/diag/symbols accepts ("p25-c4fm",
+// "p25-cqpsk", "p25-phase2", "tetra", "dmr", "nxdn"), or "" when the protocol
+// has no symbol receiver, in which case the panels keep their default.
 //
-// This exists because p25ModulationFor only inspects P25 Phase 1
-// systems, so a TETRA-, DMO- or DMR-only rig reported "" and the web
-// panels' "Auto" mode fell back to p25-c4fm. That opened a full P25
-// C4FM receiver on a π/4-DQPSK carrier: the 4-level soft track it
-// produces there is meaningless, but it is non-empty, so the symbol
-// panels computed an MER-like SNR from it (~9 dB on a healthy TETRA
-// control channel) and latched "symbol: poor" permanently while the
-// decode-health chip correctly read "decode: clean". It also burned a
-// whole extra receiver per open panel.
-//
-// Matching follows p25ModulationFor: a system matches when one of its
-// control channels falls inside the device passband, with a fallback to
-// the sole configured system when exactly one exists.
-func symbolProtoFor(systems []trunking.System, centerHz, sampleRateHz uint32) string {
-	proto := func(s trunking.System) string {
-		switch s.Protocol {
-		case trunking.ProtocolP25:
-			// P25 Phase 1 voice shares the CC's modulation, so one value
-			// covers both the control channel and any followed call.
-			if demodModeName(s.P25Phase1DemodMode) == "cqpsk" {
-				return "p25-cqpsk"
-			}
-			return "p25-c4fm"
-		case trunking.ProtocolTETRA, trunking.ProtocolTETRADMO:
-			// DMO reuses the TMO physical layer (π/4-DQPSK at 18 ksym/s),
-			// so the same receiver applies.
-			return "tetra"
-		case trunking.ProtocolDMR, trunking.ProtocolDMRTier2, trunking.ProtocolDMRTier1:
-			return "dmr"
-		case trunking.ProtocolNXDN:
-			return "nxdn"
-		case trunking.ProtocolP25Phase2:
-			return "p25-phase2"
-		default:
-			// MPT1327, EDACS, … have no symbol-scope receiver yet; ""
-			// leaves the panel on its default rather than asserting a
-			// wrong one.
-			return ""
+// The selector follows the SYSTEM's protocol, not only the P25 demod mode: a
+// TETRA, DMO or DMR rig once reported nothing here, the web panels' "Auto"
+// mode fell back to p25-c4fm, and that opened a full P25 C4FM receiver on a
+// π/4-DQPSK carrier. The 4-level soft track it produces there is meaningless
+// but non-empty, so the symbol panels computed an MER-like SNR from it (~9 dB
+// on a healthy TETRA control channel) and latched "symbol: poor" while the
+// decode-health chip correctly read "decode: clean".
+func symbolProtoOf(s trunking.System) string {
+	switch s.Protocol {
+	case trunking.ProtocolP25:
+		// P25 Phase 1 voice shares the CC's modulation, so one value
+		// covers both the control channel and any followed call.
+		if demodModeName(s.P25Phase1DemodMode) == "cqpsk" {
+			return "p25-cqpsk"
 		}
+		return "p25-c4fm"
+	case trunking.ProtocolTETRA, trunking.ProtocolTETRADMO:
+		// DMO reuses the TMO physical layer (π/4-DQPSK at 18 ksym/s),
+		// so the same receiver applies.
+		return "tetra"
+	case trunking.ProtocolDMR, trunking.ProtocolDMRTier2, trunking.ProtocolDMRTier1:
+		return "dmr"
+	case trunking.ProtocolNXDN:
+		return "nxdn"
+	case trunking.ProtocolP25Phase2:
+		return "p25-phase2"
+	default:
+		// MPT1327, EDACS, … have no symbol-scope receiver yet; ""
+		// leaves the panel on its default rather than asserting a
+		// wrong one.
+		return ""
 	}
-
-	var only *trunking.System
-	count := 0
-	for i := range systems {
-		if proto(systems[i]) == "" {
-			continue
-		}
-		count++
-		only = &systems[i]
-		half := int64(sampleRateHz) / 2
-		for _, cc := range systems[i].ControlChannels {
-			delta := int64(cc) - int64(centerHz)
-			if delta < 0 {
-				delta = -delta
-			}
-			if delta <= half {
-				return proto(systems[i])
-			}
-		}
-	}
-	if count == 1 {
-		return proto(*only)
-	}
-	return ""
 }
 
 // Tune programs the named SDR's centre frequency. Routes through

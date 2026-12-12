@@ -1198,8 +1198,28 @@ confirmation before any close-as-completed.
   TETRA BSCH only, ccdecoder's 1 % / 5 % / 20-attempt limits) and `mergeWidebandSystems` adds one
   row per system (`wideband_serial`, state `locked` / `listening` / `camped`; hunt controls hidden).
   The spectrum devices' `control_channel_hz` (where the symbol panels rest, #1384) reads the same
-  live set via `scannerCockpit.LockedControlChannels` — never the `SiteTracker`, whose entries
+  live set via `scannerCockpit.LiveControlChannels` — never the `SiteTracker`, whose entries
   NEVER expire: as a "locked" source it kept the panels on a CC that decoded once and went quiet.
+- **A spectrum device row's channel, `p25_modulation` and `symbol_proto` are ONE answer about ONE
+  system, worked out per SDR (#1495).** They used to be three lookups: the channel from the live
+  set of the WHOLE daemon (nearest to this SDR's centre, whoever decodes it), the two labels from
+  the first configured system with a control channel in the passband. With two P25 systems in one
+  passband (the report: a C4FM site 2.9 MHz and a CQPSK site 1.7 MHz from a 10 MS/s Airspy's
+  centre, the CQPSK system on that SDR, the C4FM one on another) the row named the other SDR's
+  channel and called it C4FM, and the panels opened a C4FM receiver on the CQPSK system. Now
+  `resolveDeviceControl` (`cmd/gophertrunk/spectrum_provider.go`) takes, in order, nearest centre
+  and in band at each step: a channel THIS SDR decodes; one this SDR is tapped on, not decoding;
+  one another SDR decodes; a configured CC of a system that has a symbol receiver; else no channel
+  and the sole-system labels. `liveControlChannel` carries `Serial` and `System` for that (hunter
+  lock = `d.controlSerial`). A device row is still one row, so the same answer is also on the
+  SYSTEM: `SystemHuntStatusDTO.symbol_proto` (always present; "" = no symbol receiver), and the
+  web's `symbolTargetForSystem` prefers it, and the SDR in `wideband_serial`, over the device row.
+  Behaviour change: `control_channel_hz` now also falls back to a configured CC of a TETRA / DMR /
+  NXDN system nothing is decoding (it was P25 only). Test trap: the SDR driver registry is global
+  to the test binary, so `pool.Open(rate, nil)` in a `cmd/gophertrunk` unit test also opens the
+  devices of drivers earlier tests registered; it passed alone and failed in `make test`. Open
+  with `PoolOpenOptions{Strict: true, Hints: …}` by serial. Engine- and web-tested on the report's
+  frequencies; not run on that rig (#764/#771).
 - **"Spectrum waterfall works on the example config, blank after saving my own" (Discord,
   Oct 2026) = no decoder was streaming the SDR, NOT the API mutation/auth settings.** An iqtap
   broker only fans IQ to subscribers while a PRIMARY `StreamIQ` session runs; the example

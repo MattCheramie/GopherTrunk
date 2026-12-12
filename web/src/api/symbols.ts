@@ -98,10 +98,9 @@ export interface SymbolTarget {
 
 // symbolProtoForProtocol maps a trunking system's protocol string (as sent in
 // SystemHuntStatusDTO.protocol) to the /diag/symbols receiver selector, so a
-// per-system meter can pick a receiver from the SYSTEM's own protocol when the
-// device it sits on can't say (a wideband SDR shared by several systems reports
-// only one symbol_proto). Mirrors the daemon's symbolProtoFor
-// (cmd/gophertrunk/spectrum_provider.go). Returns "" for protocols with no
+// per-system meter can pick a receiver from the SYSTEM's own protocol when
+// neither the system's row nor the device it sits on can say (an older daemon).
+// Mirrors the daemon's symbolProtoOf (cmd/gophertrunk/spectrum_provider.go). Returns "" for protocols with no
 // symbol-scope receiver, so the caller opens no stream rather than a wrong one.
 //
 // P25 Phase 1 can't distinguish C4FM from CQPSK by protocol alone (the demod
@@ -142,11 +141,19 @@ export function symbolProtoForProtocol(protocol: string): string {
 // caller opens NO stream (so an idle/hunting system never spins up a DSP chain,
 // and on a shared control tuner only the currently-decoding system streams).
 //
-// Matching mirrors the daemon's system↔device association (a control channel is
-// in a device's passband when |cc − centre| ≤ sample_rate/2), choosing the
-// nearest-centre device when several span it. The receiver comes from the
-// matched device's protocol-aware symbol_proto when present (it carries the
-// resolved P25 C4FM/CQPSK), falling back to the system's own protocol.
+// The SDR is the one decoding the system when the daemon names it (a wideband
+// system's wideband_serial) and its passband holds the channel: the meter then
+// reads the signal the decoder reads, not a neighbour's. Otherwise matching
+// mirrors the daemon's system↔device association (a control channel is in a
+// device's passband when |cc − centre| ≤ sample_rate/2), choosing the
+// nearest-centre device when several span it.
+//
+// The receiver is the system's own (symbol_proto on its row, from its
+// configuration). An SDR's row names only one receiver, so taking it from the
+// SDR gave a CQPSK system a C4FM receiver whenever its SDR was labelled for a
+// C4FM system in the same passband (#1495). The SDR's selector, then the
+// protocol's default, remain the fallback for a daemon too old to send the
+// system's.
 export function symbolTargetForSystem(
   devices: SpectrumDevice[],
   system: SystemHuntStatusDTO,
@@ -155,19 +162,34 @@ export function symbolTargetForSystem(
   const freq = system.locked_freq_hz;
   if (!freq) return null;
 
+  const spans = (d: SpectrumDevice): boolean =>
+    !!d.sample_rate_hz &&
+    !!d.center_hz &&
+    Math.abs(freq - d.center_hz) <= d.sample_rate_hz / 2;
+
   let best: SpectrumDevice | null = null;
-  let bestDelta = Infinity;
-  for (const d of devices) {
-    if (!d.sample_rate_hz || !d.center_hz) continue;
-    const delta = Math.abs(freq - d.center_hz);
-    if (delta <= d.sample_rate_hz / 2 && delta < bestDelta) {
-      best = d;
-      bestDelta = delta;
+  if (system.wideband_serial) {
+    best =
+      devices.find((d) => d.serial === system.wideband_serial && spans(d)) ??
+      null;
+  }
+  if (!best) {
+    let bestDelta = Infinity;
+    for (const d of devices) {
+      if (!spans(d)) continue;
+      const delta = Math.abs(freq - d.center_hz);
+      if (delta < bestDelta) {
+        best = d;
+        bestDelta = delta;
+      }
     }
   }
   if (!best) return null;
 
-  const proto = best.symbol_proto || symbolProtoForProtocol(system.protocol);
+  const proto =
+    system.symbol_proto !== undefined
+      ? system.symbol_proto
+      : best.symbol_proto || symbolProtoForProtocol(system.protocol);
   if (!proto) return null;
   return { serial: best.serial, proto, offset: freq - best.center_hz };
 }
