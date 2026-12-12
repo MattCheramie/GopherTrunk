@@ -238,10 +238,12 @@ for tagged releases.
   spectrum 2.2× / 3.8×, IMBE / AMBE unvoiced synthesis 4× / 7× per frame,
   the polyphase channelizer bank 1.0 to 1.2× / 1.2 to 1.4×. On the same VM
   as a 32-bit build, where the library has no assembly: Welch 1.9×,
-  unvoiced synthesis 5×, but **a `power` hop 7 to 25 % slower** than the
-  radix-2 transform it replaces. Not measured on a 32-bit ARM phone, which
-  gets the same plain-Go code; a sweep that cannot keep up holds its interval
-  by averaging fewer frames per hop, as before (#1230).
+  unvoiced synthesis 5×. `gophertrunk power` is the exception there: with
+  the library a hop measured 7 to 25 % slower than the radix-2 transform
+  written for the #1230 phones, so on architectures other than arm64 and
+  amd64 the sweep keeps that transform (now internal to
+  `internal/dsp/fft`) and runs at its old speed. Not measured on a 32-bit
+  ARM phone.
 - **Windows `gophertrunk.exe` carries a version resource and an application
   manifest** (#1460). Microsoft Defender removed the v1.4.8 portable `.zip`
   on download while accepting the installer from the same release. The
