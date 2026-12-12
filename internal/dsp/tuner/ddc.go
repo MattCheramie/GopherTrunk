@@ -343,10 +343,11 @@ func (b *DDCBank) Process(src []complex64) {
 //
 // The products are spelled out in float32: Go evaluates a complex64 multiply
 // through float64 (widen, multiply, narrow), which on 32-bit and small ARM
-// cores is the slow part of this loop (the fft.Radix2 lesson). The float32
-// phasor recursion rounds differently from the complex64 one, so the mixed
-// stream is not bit-identical to the pre-#1321 one; the NCO's periodic
-// renormalisation bounds the drift exactly as before.
+// cores is the slow part of this loop (the lesson of the float32 FFT in
+// `gophertrunk power`, #1230). The float32 phasor recursion rounds
+// differently from the complex64 one, so the mixed stream is not
+// bit-identical to the pre-#1321 one; the NCO's periodic renormalisation
+// bounds the drift exactly as before.
 func mixInto(dst, src []complex64, n *nco) {
 	pr, pi := real(n.phasor), imag(n.phasor)
 	sr, si := real(n.step), imag(n.step)

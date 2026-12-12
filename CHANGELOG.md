@@ -213,6 +213,25 @@ for tagged releases.
   supported on macOS 13 or later; the README, download page and macOS
   install guide say so. Building from source needs Go 1.27.1 or later (an
   older `go` downloads the pinned toolchain).
+- **Every FFT now comes from the go-fft library** (`github.com/go-fft/fft`,
+  pure Go, BSD-3-Clause). `internal/dsp/fft` was a thin wrapper over gonum's
+  `complex128` FFT, with a hand-written `complex64` radix-2 transform beside
+  it for `gophertrunk power`, and the cryptolab spectral randomness test and
+  band inversion carried FFTs of their own. All of them now go through
+  `internal/dsp/fft`, backed by go-fft: the spectrum and waterfall, Welch
+  and averaged spectra, hunt and survey sweeps, the polyphase channelizers,
+  LoRa demodulation, AM carrier tracking and squelch, the DMR LCN onset
+  detector, the symbol scope mixer, Signal Lab, the SDR group seam check,
+  the IMBE / AMBE unvoiced synthesis and the `power` sweep. The transforms
+  keep their conventions (forward unnormalized, inverse divided by the
+  length) and agree with a direct DFT to 1e-12 (double precision) at every
+  length tested, primes included; results differ from before only in the
+  last bits. go-fft's plans are safe to share between goroutines, which
+  gonum's were not. Measured on one Apple M4 Pro core: a 1024-point
+  `complex128` transform 8.9 → 1.3 µs, a `power` hop about 2.1× faster at
+  512 to 16384 points, a 4096-point Welch spectrum 2.2× faster, and the
+  polyphase channelizer bank 8–24 % faster. Not yet measured on a 32-bit
+  ARM phone.
 - **Windows `gophertrunk.exe` carries a version resource and an application
   manifest** (#1460). Microsoft Defender removed the v1.4.8 portable `.zip`
   on download while accepting the installer from the same release. The

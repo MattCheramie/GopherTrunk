@@ -10,8 +10,8 @@ import (
 	"github.com/MattCheramie/GopherTrunk/internal/dsp/window"
 )
 
-// The accumulator runs on fft.Radix2 in float32 for speed (#1230). It must
-// read the same spectrum as the float64 gonum periodogram it replaced: same
+// The accumulator runs on a complex64 fft.Plan32 for speed (#1230). It must
+// read the same spectrum as a float64 complex128 periodogram: same
 // Hann window, normalisation and FFT shift, to well under what a dB display
 // shows, at every bin of a tone-plus-noise input and at several sizes.
 func TestAccumulatorMatchesFloat64Reference(t *testing.T) {

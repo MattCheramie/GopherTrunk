@@ -1,62 +1,110 @@
-// Package fft provides a swappable FFT abstraction. The default backend wraps
-// gonum's fourier.CmplxFFT; future backends (FFTW, hand-rolled SIMD) can
-// implement the Plan interface without disturbing call sites.
+// Package fft is the one place GopherTrunk takes its Fourier transforms
+// from. Every transform is backed by github.com/go-fft/fft, a pure-Go
+// (cgo-free) library that serves any length: mixed-radix passes for lengths
+// with small prime factors, Rader's or Bluestein's algorithm otherwise.
+// Call sites see only this package, so the backend can change without
+// disturbing them.
+//
+// Three entry points:
+//
+//   - New: a complex128 plan of any length behind the Plan interface.
+//     Forward is unnormalized, Inverse divides by the length.
+//   - New32: a complex64 plan for hot paths that keep their samples in
+//     float32 (the `power` sweep, #1230), forward only, in place or not.
+//   - RealForward: the non-redundant half spectrum of a real sequence.
+//
+// The library's plans are immutable once built and safe for concurrent use
+// by several goroutines, so one Plan or Plan32 may be shared. (The gonum
+// plan this package used to wrap was not; call sites that lock around a
+// plan were written for it and keep their locks.)
 package fft
 
 import (
-	"gonum.org/v1/gonum/dsp/fourier"
+	gofft "github.com/go-fft/fft"
 )
 
+// Plan is a complex128 transform of a fixed length.
 type Plan interface {
+	// Size is the transform length.
 	Size() int
+	// Forward writes X[k] = Σ x[n]·e^(−2πikn/N) of in to out and returns
+	// it. in must hold exactly Size() samples. out is reused when its
+	// capacity is at least Size() (it may be in itself) and allocated
+	// otherwise.
 	Forward(out, in []complex128) []complex128
+	// Inverse writes the inverse transform of in, divided by Size(), to
+	// out and returns it, with the same length and out rules as Forward.
 	Inverse(out, in []complex128) []complex128
 }
 
-type gonumPlan struct {
-	n   int
-	fft *fourier.CmplxFFT
+type plan struct {
+	n int
+	p *gofft.Plan
 }
 
+// New plans an n-point complex128 transform. Any n ≥ 0 is accepted.
 func New(n int) Plan {
-	return &gonumPlan{n: n, fft: fourier.NewCmplxFFT(n)}
+	return &plan{n: n, p: gofft.NewPlan(n)}
 }
 
-func (p *gonumPlan) Size() int { return p.n }
+func (p *plan) Size() int { return p.n }
 
-func (p *gonumPlan) Forward(out, in []complex128) []complex128 {
+func (p *plan) prepare(out, in []complex128) []complex128 {
 	if len(in) != p.n {
 		panic("fft: input length != plan size")
 	}
 	if cap(out) < p.n {
-		out = make([]complex128, p.n)
-	} else {
-		out = out[:p.n]
+		return make([]complex128, p.n)
 	}
-	res := p.fft.Coefficients(out, in)
-	return res
+	return out[:p.n]
 }
 
-func (p *gonumPlan) Inverse(out, in []complex128) []complex128 {
-	if len(in) != p.n {
+func (p *plan) Forward(out, in []complex128) []complex128 {
+	out = p.prepare(out, in)
+	return p.p.FFT(out, in)
+}
+
+func (p *plan) Inverse(out, in []complex128) []complex128 {
+	out = p.prepare(out, in)
+	return p.p.IFFT(out, in)
+}
+
+// Plan32 is a forward complex64 transform of a fixed length. Its arithmetic
+// is float32 throughout, with tables computed in float64 and rounded once,
+// so the error is about 1e-6 of the vector's norm at the sizes a power
+// spectrum uses: far below anything a dB display shows.
+type Plan32 struct {
+	n int
+	p *gofft.Plan32
+}
+
+// New32 plans an n-point complex64 transform. Any n ≥ 0 is accepted.
+func New32(n int) *Plan32 {
+	return &Plan32{n: n, p: gofft.NewPlan32(n)}
+}
+
+// Size is the transform length.
+func (p *Plan32) Size() int { return p.n }
+
+// Forward writes X[k] = Σ x[n]·e^(−2πikn/N) of src to dst, both of length
+// Size(), unnormalized. dst may be src itself (an in-place transform); src
+// is otherwise left unchanged. It panics on a length other than Size().
+func (p *Plan32) Forward(dst, src []complex64) {
+	if len(src) != p.n || len(dst) != p.n {
 		panic("fft: input length != plan size")
 	}
-	if cap(out) < p.n {
-		out = make([]complex128, p.n)
-	} else {
-		out = out[:p.n]
-	}
-	res := p.fft.Sequence(out, in)
-	// gonum's inverse returns N*x; normalize.
-	scale := complex(1/float64(p.n), 0)
-	for i := range res {
-		res[i] *= scale
-	}
-	return res
+	p.p.FFT(dst, src)
+}
+
+// RealForward returns the first len(x)/2+1 bins (0 … N/2) of the
+// unnormalized forward transform of the real sequence x; the rest are their
+// conjugate mirror. x is not modified.
+func RealForward(x []float64) []complex128 {
+	return gofft.RFFT(x)
 }
 
 // Cmplx64ToCmplx128 / Cmplx128ToCmplx64 are convenience converters for the
-// IQ pipeline (which is complex64) at FFT boundaries (gonum is complex128).
+// IQ pipeline (which is complex64) at the boundary of a complex128 Plan.
 func Cmplx64ToCmplx128(dst []complex128, src []complex64) []complex128 {
 	if cap(dst) < len(src) {
 		dst = make([]complex128, len(src))
