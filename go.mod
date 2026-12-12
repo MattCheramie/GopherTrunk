@@ -15,14 +15,14 @@ go 1.27.1
 // proxy's HTTP/2 connection reused for another host, ReverseProxy trailers)
 // only in 1.26.12 / 1.27.5. golang.org/x/net v0.64.0 carries the x/net half
 // of GO-2026-7051 / 7052; x/net has needed go 1.26 since v0.60.0 (the October
-// advisories' x/net half). The go directive is 1.27.1, which also sets the
-// supported macOS floor at 13 (Go 1.26 was the last release for macOS 12).
+// advisories' x/net half). The go directive is 1.27.1 because
+// github.com/go-fft/fft (internal/dsp/fft's backend) requires it; that also
+// sets the supported macOS floor at 13 (Go 1.26 was the last release for
+// macOS 12).
 // The toolchain directive auto-downloads 1.27.5 on a build host running an
 // older Go; CI's setup-go is pinned to the same version so the toolchain
 // download doesn't run at every CI step.
 toolchain go1.27.5
-
-require gopkg.in/yaml.v3 v3.0.1
 
 require (
 	github.com/braheezy/shine-mp3 v0.1.0
@@ -33,6 +33,7 @@ require (
 	github.com/charmbracelet/x/term v0.2.2
 	github.com/ebitengine/oto/v3 v3.3.3
 	github.com/ebitengine/purego v0.10.0
+	github.com/go-fft/fft v0.55.3
 	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
 	github.com/ledongthuc/pdf v0.0.0-20250511090121-5959a4027728
 	github.com/mattn/go-isatty v0.0.20
@@ -43,6 +44,7 @@ require (
 	gonum.org/v1/gonum v0.17.0
 	google.golang.org/grpc v1.83.2
 	google.golang.org/protobuf v1.36.11
+	gopkg.in/yaml.v3 v3.0.1
 	modernc.org/sqlite v1.50.0
 )
 
@@ -61,6 +63,7 @@ require (
 	github.com/clipperhouse/uax29/v2 v2.5.0 // indirect
 	github.com/dustin/go-humanize v1.0.1 // indirect
 	github.com/erikgeiser/coninput v0.0.0-20211004153227-1c3628e74d0f // indirect
+	github.com/go-simd/floats v0.40.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/icza/bitio v1.1.0 // indirect
 	github.com/kr/text v0.2.0 // indirect

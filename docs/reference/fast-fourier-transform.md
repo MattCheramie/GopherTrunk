@@ -76,7 +76,11 @@ exactly the [overlap-add and overlap-save](/reference/overlap-add-overlap-save/)
 
 The FFT drives the spectrum and waterfall displays used to find signals and spot a steady
 [control channel](/reference/control-channel/), and GopherTrunk relies on it for band
-surveys and inside polyphase channelizers. It is also the heart of
+surveys and inside polyphase channelizers. Every transform in the tree goes through
+`internal/dsp/fft`, which is backed by the pure-Go
+[go-fft](https://github.com/go-fft/fft) library: any length, mixed-radix passes for
+lengths with small prime factors and Rader's or Bluestein's algorithm for the rest, in
+double or (for the `power` sweep) single precision. It is also the heart of
 [OFDM](/reference/ofdm/): systems such as Wi-Fi, LTE, 5G NR, DVB-T, and DAB transmit data on
 thousands of orthogonal subcarriers, and the receiver recovers them all with a single FFT
 per symbol — the algorithm that makes wideband digital broadcasting economical.

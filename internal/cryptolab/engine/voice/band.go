@@ -3,14 +3,17 @@ package voice
 import (
 	"math"
 	"math/cmplx"
+
+	"github.com/MattCheramie/GopherTrunk/internal/dsp/fft"
 )
 
 // This file adds frequency-domain descramblers beyond the full-band
 // SpectralInvert in voice.go: split-band inversion (invert sub-bands
 // independently) and rolling inversion (a per-frame schedule), plus a
 // best-effort detector for which frames are inverted. All operate offline on
-// a whole clip via an internal radix-2 FFT; at power-of-two lengths they are
-// exact involutions (run twice to undo), and approximately so otherwise.
+// a whole clip, zero-padded to a power of two and transformed with the tree's
+// FFT (internal/dsp/fft); at power-of-two lengths they are exact involutions
+// (run twice to undo), and approximately so otherwise.
 
 func nextPow2(n int) int {
 	m := 1
@@ -18,45 +21,6 @@ func nextPow2(n int) int {
 		m <<= 1
 	}
 	return m
-}
-
-// fft does an in-place iterative radix-2 transform; inverse normalizes by n.
-func fft(x []complex128, inverse bool) {
-	n := len(x)
-	for i, j := 1, 0; i < n; i++ {
-		bit := n >> 1
-		for ; j&bit != 0; bit >>= 1 {
-			j ^= bit
-		}
-		j ^= bit
-		if i < j {
-			x[i], x[j] = x[j], x[i]
-		}
-	}
-	for length := 2; length <= n; length <<= 1 {
-		ang := 2 * math.Pi / float64(length)
-		if !inverse {
-			ang = -ang
-		}
-		wlen := cmplx.Exp(complex(0, ang))
-		for i := 0; i < n; i += length {
-			w := complex(1, 0)
-			half := length >> 1
-			for k := 0; k < half; k++ {
-				u := x[i+k]
-				v := x[i+k+half] * w
-				x[i+k] = u + v
-				x[i+k+half] = u - v
-				w *= wlen
-			}
-		}
-	}
-	if inverse {
-		nc := complex(float64(n), 0)
-		for i := range x {
-			x[i] /= nc
-		}
-	}
 }
 
 // invertBinBands mirrors (spectrally inverts) each given positive-half bin
@@ -74,7 +38,8 @@ func invertBinBands(samples []float64, bands [][2]int) []float64 {
 	for i, s := range samples {
 		x[i] = complex(s, 0)
 	}
-	fft(x, false)
+	plan := fft.New(m)
+	plan.Forward(x, x)
 
 	half := m / 2
 	y := make([]complex128, m)
@@ -89,7 +54,7 @@ func invertBinBands(samples []float64, bands [][2]int) []float64 {
 	for k := 1; k < half; k++ {
 		y[m-k] = cmplx.Conj(y[k])
 	}
-	fft(y, true)
+	plan.Inverse(y, y)
 	out := make([]float64, n)
 	for i := range out {
 		out[i] = real(y[i])
