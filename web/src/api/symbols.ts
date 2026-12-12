@@ -85,6 +85,21 @@ export function demodModeToProto(mod: string | undefined | null): string {
   }
 }
 
+// constantModulusSymbols reports whether a receiver's sym_i / sym_q points are
+// the symbols themselves, all on one circle, which is what the constellation
+// SNR estimate (lib/signalQuality.ts) assumes. Only P25 CQPSK is: its points
+// are the equalized, de-rotated π/4-DQPSK symbols.
+//
+// TETRA and P25 Phase 2 also send points, but theirs are the DIFFERENCE
+// between consecutive symbols (s·conj(previous)). Measured through the
+// daemon's receivers, the estimate on those reads about 3.5 dB low on a good
+// signal and, from roughly 5 dB Es/N0 down to pure noise, lands in the region
+// the formula treats as noise-free. They keep the level-balance verdict until
+// they have an estimator of their own.
+export function constantModulusSymbols(proto: string | null | undefined): boolean {
+  return proto === "p25-cqpsk";
+}
+
 // SymbolTarget names the one /diag/symbols receiver a symbol-quality stream
 // should open: which SDR (serial), which receiver to demodulate it with
 // (proto), and the control-channel offset from the SDR's centre (Hz). A

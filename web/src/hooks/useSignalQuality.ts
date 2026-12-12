@@ -8,10 +8,12 @@ import {
 } from "../api/spectrum";
 import {
   autoProtoFor,
+  constantModulusSymbols,
   openSymbolStream,
   type SymbolTarget,
 } from "../api/symbols";
 import {
+  appendWindow,
   computeQuality,
   WINDOW_SYMBOLS,
   type Quality,
@@ -53,6 +55,10 @@ export function useSymbolQualityStream(
   const [quality, setQuality] = useState<Quality | null>(null);
   const dibitsRef = useRef<number[]>([]);
   const softRef = useRef<number[]>([]);
+  // Symbol points, kept only for a receiver whose points the constellation
+  // SNR is valid on (P25 CQPSK).
+  const symIRef = useRef<number[]>([]);
+  const symQRef = useRef<number[]>([]);
   // Keep the latest onGone without re-subscribing the stream when the caller
   // passes a fresh closure each render.
   const goneRef = useRef(onGone);
@@ -70,7 +76,10 @@ export function useSymbolQualityStream(
     }
     dibitsRef.current = [];
     softRef.current = [];
+    symIRef.current = [];
+    symQRef.current = [];
     setQuality(null);
+    const usePoints = constantModulusSymbols(proto);
     const stream = openSymbolStream(cfg, {
       serial,
       proto,
@@ -85,10 +94,20 @@ export function useSymbolQualityStream(
         softRef.current =
           sb.length === db.length ? sb.slice(Math.max(0, sb.length - WINDOW_SYMBOLS)) : [];
         dibitsRef.current = db.slice(Math.max(0, db.length - WINDOW_SYMBOLS));
+        if (usePoints && f.sym_i?.length && f.sym_i.length === f.sym_q?.length) {
+          symIRef.current = appendWindow(symIRef.current, f.sym_i);
+          symQRef.current = appendWindow(symQRef.current, f.sym_q);
+        }
       },
     });
     const t = window.setInterval(() => {
-      setQuality(computeQuality(dibitsRef.current, softRef.current));
+      setQuality(
+        computeQuality(
+          dibitsRef.current,
+          softRef.current,
+          usePoints ? { i: symIRef.current, q: symQRef.current } : null,
+        ),
+      );
     }, 1000);
     return () => {
       stream.close();

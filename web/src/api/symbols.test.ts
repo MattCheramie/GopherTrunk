@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   autoProtoFor,
+  constantModulusSymbols,
   demodModeToProto,
   symbolProtoForProtocol,
   symbolTargetForSystem,
@@ -58,6 +59,18 @@ function dev(p: Partial<SpectrumDevice>): SpectrumDevice {
 function sys(p: Partial<SystemHuntStatusDTO>): SystemHuntStatusDTO {
   return { name: "Sys", protocol: "p25", state: "locked", ...p };
 }
+
+describe("constantModulusSymbols", () => {
+  // Only P25 CQPSK sends the symbols themselves. TETRA and P25 Phase 2 send
+  // the difference between consecutive symbols, on which the constellation SNR
+  // reads low and then, on a weak signal or noise, its noise-free maximum.
+  it("is true for P25 CQPSK only", () => {
+    expect(constantModulusSymbols("p25-cqpsk")).toBe(true);
+    for (const proto of ["p25-c4fm", "tetra", "p25-phase2", "dmr", "nxdn", "", null, undefined]) {
+      expect(constantModulusSymbols(proto)).toBe(false);
+    }
+  });
+});
 
 describe("symbolProtoForProtocol", () => {
   it("maps each protocol to its /diag/symbols receiver", () => {
