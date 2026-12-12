@@ -226,12 +226,22 @@ for tagged releases.
   keep their conventions (forward unnormalized, inverse divided by the
   length) and agree with a direct DFT to 1e-12 (double precision) at every
   length tested, primes included; results differ from before only in the
-  last bits. go-fft's plans are safe to share between goroutines, which
-  gonum's were not. Measured on one Apple M4 Pro core: a 1024-point
-  `complex128` transform 8.9 → 1.3 µs, a `power` hop about 2.1× faster at
-  512 to 16384 points, a 4096-point Welch spectrum 2.2× faster, and the
-  polyphase channelizer bank 8–24 % faster. Not yet measured on a 32-bit
-  ARM phone.
+  last bits, and on amd64 those bits can differ between CPUs (the library
+  uses FMA where the CPU has it). go-fft's plans are safe to share between
+  goroutines, which gonum's were not, and `fft.New` now hands out one shared
+  plan per length, so call sites that asked for a plan on every call (the
+  vocoders, once per frame) no longer build one each time. go-fft runs its
+  inner passes in assembly on arm64 (NEON) and amd64 (AVX2). Measured on
+  one core, Apple M4 Pro / a
+  2-vCPU AMD Zen 2 VM (64-bit): a 1024-point `complex128` transform
+  7× / 12× faster, a `power` hop 2× / 3.4 to 4.5×, a 4096-point Welch
+  spectrum 2.2× / 3.8×, IMBE / AMBE unvoiced synthesis 4× / 7× per frame,
+  the polyphase channelizer bank 1.0 to 1.2× / 1.2 to 1.4×. On the same VM
+  as a 32-bit build, where the library has no assembly: Welch 1.9×,
+  unvoiced synthesis 5×, but **a `power` hop 7 to 25 % slower** than the
+  radix-2 transform it replaces. Not measured on a 32-bit ARM phone, which
+  gets the same plain-Go code; a sweep that cannot keep up holds its interval
+  by averaging fewer frames per hop, as before (#1230).
 - **Windows `gophertrunk.exe` carries a version resource and an application
   manifest** (#1460). Microsoft Defender removed the v1.4.8 portable `.zip`
   on download while accepting the installer from the same release. The

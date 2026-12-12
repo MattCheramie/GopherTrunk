@@ -20,6 +20,8 @@
 package fft
 
 import (
+	"sync"
+
 	gofft "github.com/go-fft/fft"
 )
 
@@ -42,10 +44,49 @@ type plan struct {
 	p *gofft.Plan
 }
 
-// New plans an n-point complex128 transform. Any n ≥ 0 is accepted.
+// New returns an n-point complex128 plan. Any n ≥ 0 is accepted.
+//
+// Plans are immutable, so New hands out one shared plan per length instead
+// of building a new one each time: several call sites ask for a plan on
+// every call (the vocoders' unvoiced synthesis does once per 20 ms frame),
+// and building a plan costs more than the transform at those sizes. The
+// cache is bounded (lengths up to maxCachedPlanSize, maxCachedPlanPoints in
+// total), so a caller that asks for many different lengths, as a capture of
+// arbitrary length does, cannot grow it without limit; past the bound New
+// builds a plan the caller owns.
 func New(n int) Plan {
-	return &plan{n: n, p: gofft.NewPlan(n)}
+	if n > maxCachedPlanSize {
+		return &plan{n: n, p: gofft.NewPlan(n)}
+	}
+	planCache.mu.RLock()
+	p := planCache.plans[n]
+	planCache.mu.RUnlock()
+	if p != nil {
+		return p
+	}
+	p = &plan{n: n, p: gofft.NewPlan(n)}
+	planCache.mu.Lock()
+	defer planCache.mu.Unlock()
+	if q := planCache.plans[n]; q != nil {
+		return q
+	}
+	if planCache.points+n <= maxCachedPlanPoints {
+		planCache.plans[n] = p
+		planCache.points += n
+	}
+	return p
 }
+
+const (
+	maxCachedPlanSize   = 1 << 14
+	maxCachedPlanPoints = 1 << 18
+)
+
+var planCache = struct {
+	mu     sync.RWMutex
+	plans  map[int]*plan
+	points int
+}{plans: map[int]*plan{}}
 
 func (p *plan) Size() int { return p.n }
 
