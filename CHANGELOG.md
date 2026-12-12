@@ -331,6 +331,12 @@ for tagged releases.
   [Per-call voice diagnostics](docs/voice-diagnostics.md).
 
 ### Fixed
+- **A wideband engine no longer hangs when it restarts after its SDR is
+  reacquired.** The engine closed its tuner bank's worker pool when `Run`
+  stopped, and the daemon then ran the same engine again, so its first chunk
+  waited for workers that had exited. This hit DDC banks with two or more
+  channels and polyphase banks with 16 or more, on hosts with at least four
+  CPUs. A bank now starts its workers again on the next chunk after a close.
 - **The History page no longer fails with a JSON parse error** (#1492,
   reported by @mmiller7). `GET /api/v1/calls/history` answered `200` with an
   empty body as soon as one call in the result had an infinite EVM, SNR or
