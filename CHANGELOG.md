@@ -7,6 +7,8 @@ for tagged releases.
 
 ## [Unreleased]
 
+## [v1.5.0] — 2026-12-12
+
 ### Added
 - **VHF/UHF SmartNet / SmartZone band plans.** The Motorola decoder knew
   only the fixed 800/900 MHz channel→frequency formulas; VHF (136–174 MHz)
