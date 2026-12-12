@@ -473,9 +473,9 @@ func Sweep(ctx context.Context, src Source, p Plan, in Integration, stamp time.T
 // window and normalisation as spectrum.PowerDB (a unit-amplitude tone reads
 // ~0 dBFS in its bin).
 //
-// The transform is a complex64 fft.Plan32, transformed in place: on the
-// #1230 reporter's 32-bit phones a complex128 transform could not keep up
-// with a 2.4 MS/s dongle.
+// The transform is a complex64 fft.Plan32, which windows and transforms in
+// one call: on the #1230 reporter's 32-bit phones a complex128 transform
+// could not keep up with a 2.4 MS/s dongle.
 //
 // # The tuner's DC line
 //
@@ -679,11 +679,7 @@ func (a *accumulator) add(iq []complex64) {
 	lowSum, highSum := a.sum[half:], a.sum[:half]
 	for off := 0; off+a.n <= len(iq); off += a.n {
 		frame := iq[off : off+a.n]
-		for i, w := range win {
-			s := frame[i]
-			buf[i] = complex(real(s)*w, imag(s)*w)
-		}
-		a.plan.Forward(buf, buf)
+		a.plan.ForwardWindowed(buf, frame, win)
 		for i, v := range buf[:half] {
 			re, im := float64(real(v)), float64(imag(v))
 			lowSum[i] += (re*re + im*im) * a.norm

@@ -11,6 +11,8 @@
 //     Forward is unnormalized, Inverse divides by the length.
 //   - New32: a complex64 plan for hot paths that keep their samples in
 //     float32 (the `power` sweep, #1230), forward only, in place or not.
+//     On architectures where the library has no float32 assembly it uses
+//     the in-tree radix-2 transform for power-of-two sizes.
 //   - RealForward: the non-redundant half spectrum of a real sequence.
 //
 // The library's plans are immutable once built and safe for concurrent use
@@ -114,13 +116,27 @@ func (p *plan) Inverse(out, in []complex128) []complex128 {
 // is float32 throughout, with tables computed in float64 and rounded once,
 // so the error is about 1e-6 of the vector's norm at the sizes a power
 // spectrum uses: far below anything a dB display shows.
+//
+// The go-fft library serves it wherever that library has assembly for its
+// float32 passes (simdFloat32). Elsewhere a power-of-two size is served by
+// the in-tree radix-2 transform, which on those targets is as fast or
+// faster in a windowed power spectrum (measured on 32-bit x86: the library
+// 7 to 25 % slower per `power` hop).
 type Plan32 struct {
 	n int
-	p *gofft.Plan32
+	p *gofft.Plan32 // nil when r serves the plan
+	r *radix2
 }
 
 // New32 plans an n-point complex64 transform. Any n ≥ 0 is accepted.
-func New32(n int) *Plan32 {
+func New32(n int) *Plan32 { return newPlan32(n, !simdFloat32) }
+
+// newPlan32 is New32 with the backend choice explicit, so tests cover both
+// on every architecture.
+func newPlan32(n int, preferRadix2 bool) *Plan32 {
+	if preferRadix2 && isPow2(n) {
+		return &Plan32{n: n, r: newRadix2(n)}
+	}
 	return &Plan32{n: n, p: gofft.NewPlan32(n)}
 }
 
@@ -134,7 +150,43 @@ func (p *Plan32) Forward(dst, src []complex64) {
 	if len(src) != p.n || len(dst) != p.n {
 		panic("fft: input length != plan size")
 	}
-	p.p.FFT(dst, src)
+	if p.r == nil {
+		p.p.FFT(dst, src)
+		return
+	}
+	if &dst[0] == &src[0] {
+		p.r.permute(dst)
+	} else {
+		for i, s := range src {
+			dst[p.r.rev[i]] = s
+		}
+	}
+	p.r.transformBitReversed(dst)
+}
+
+// ForwardWindowed writes the unnormalized forward transform of src[i]·win[i]
+// to dst: the windowed transform a power spectrum takes, as one call so each
+// backend can fold the window into its own first pass over the samples. All
+// three slices have length Size() (it panics otherwise); src is left
+// unchanged and dst must not be src.
+func (p *Plan32) ForwardWindowed(dst, src []complex64, win []float32) {
+	if len(src) != p.n || len(dst) != p.n || len(win) != p.n {
+		panic("fft: input length != plan size")
+	}
+	if p.r == nil {
+		for i, w := range win {
+			s := src[i]
+			dst[i] = complex(real(s)*w, imag(s)*w)
+		}
+		p.p.FFT(dst, dst)
+		return
+	}
+	rev := p.r.rev[:len(win)]
+	for i, w := range win {
+		s := src[i]
+		dst[rev[i]] = complex(real(s)*w, imag(s)*w)
+	}
+	p.r.transformBitReversed(dst)
 }
 
 // RealForward returns the first len(x)/2+1 bins (0 … N/2) of the
