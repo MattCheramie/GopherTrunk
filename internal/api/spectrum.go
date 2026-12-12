@@ -20,27 +20,31 @@ type SpectrumDevice struct {
 	Role         string `json:"role"`
 	CenterHz     uint32 `json:"center_hz"`
 	SampleRateHz uint32 `json:"sample_rate_hz"`
-	// P25Modulation is the configured P25 Phase 1 demod mode of the
-	// system this SDR is decoding ("c4fm" or "cqpsk"), resolved by
-	// matching the device's tuning against the configured systems. Lets
-	// the web symbol/constellation panels auto-select the right mode
-	// instead of asking the operator to pick it. Empty when no P25
-	// Phase 1 system matches (e.g. a DMR-only device).
+	// ControlChannelHz, SymbolProto and P25Modulation are ONE answer: the
+	// control channel this SDR's symbol panels open, and how that channel
+	// is demodulated. The channel is the one this SDR is decoding (then
+	// one it is tapped on but not decoding, then one another SDR is
+	// decoding inside this passband, then the configured control channel
+	// nearest the centre), and the two labels are that channel's system.
+	// They were once resolved separately, which labelled a CQPSK system's
+	// SDR C4FM when a C4FM system's control channel shared its passband
+	// (#1495).
+	//
+	// P25Modulation is the P25 Phase 1 demod mode of that system ("c4fm"
+	// or "cqpsk"); empty when it is not a P25 Phase 1 system. Older
+	// clients read it; newer ones read SymbolProto.
 	P25Modulation string `json:"p25_modulation,omitempty"`
 	// SymbolProto is the WS /api/v1/diag/symbols receiver selector for
-	// the system this SDR is decoding — "p25-c4fm", "p25-cqpsk",
-	// "tetra" or "dmr" — or empty when no configured system matches.
-	// P25Modulation only ever describes P25 Phase 1 systems, so on a
-	// TETRA/DMO/DMR rig the web panels' "Auto" mode fell back to
-	// p25-c4fm and demodulated the carrier with the wrong receiver;
-	// this field is protocol-aware so they pick the right one. Kept
-	// separate from P25Modulation, which older clients still read.
+	// that system ("p25-c4fm", "p25-cqpsk", "p25-phase2", "tetra", "dmr",
+	// "nxdn"), or empty when its protocol has no symbol receiver or no
+	// configured system matches. An SDR carrying several systems can name
+	// only one here: a per-system reading takes the receiver from the
+	// system's own row in GET /api/v1/scanner.
 	SymbolProto string `json:"symbol_proto,omitempty"`
-	// ControlChannelHz is the configured control-channel frequency that
-	// falls inside this SDR's passband (the one closest to centre when
-	// several are in band), or 0 when none matches. The web Plots panels
-	// rest their view on it so they default off the centre DC spike onto a
-	// decodable channel instead of the useless SDR centre. (#557)
+	// ControlChannelHz is that channel's frequency, or 0 when the SDR can
+	// see none. The web Plots panels rest their view on it so they default
+	// off the centre DC spike onto a decodable channel instead of the
+	// useless SDR centre. (#557)
 	ControlChannelHz uint32 `json:"control_channel_hz,omitempty"`
 	// Group marks an sdr.groups entry: several SDRs whose spectra the
 	// stream stitches into one panorama (Serial is "group:<name>").

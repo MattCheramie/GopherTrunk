@@ -30,6 +30,35 @@ for tagged releases.
   claimed. The gate fails safe — on any algorithm octet other than the
   expected one, Basic Privacy does not engage and the call records as
   ciphertext. See `docs/dmr-encryption.md`.
+- **A live symbol SNR for P25 CQPSK systems, and the SNR on the Scanner
+  page** (#1496, requested with a patch by @mmiller7). The symbol reading
+  beside a system (Dashboard, Scanner, Histogram) had an SNR for C4FM only;
+  a CQPSK system showed a symbol balance and no number. The console now
+  works one out from the equalized symbol points the daemon already
+  streams, with a fourth-moment (M2M4) estimate that needs no decisions.
+  - Measured through the production CQPSK receiver, the reading is about
+    2 dB under the channel's Es/N0 from 10 to 20 dB (20 dB reads 18, 15
+    reads 13, 10 reads 8), 3 dB under at 25, and levels off near 27 dB on
+    a clean signal. The chip turns from clean to marginal under 18 dB and to
+    poor under 10 dB, the same limits as C4FM. Those limits are a guide,
+    not a decode threshold: the receiver had 0.04 % symbol errors at a
+    reading of 13 dB and 5 % at 8 dB.
+  - On an empty channel it says **no signal** and the chip reads poor. The
+    estimate has no answer when the symbols look like noise, and the usual
+    convention of returning the maximum there would show an empty channel
+    as a perfect one.
+  - TETRA and P25 Phase 2 keep their balance reading. Their points are
+    products of two consecutive symbols, so this estimate reads 3 to 4 dB
+    low on them and has no answer below about 5 dB, where it is needed
+    most.
+  - The Scanner page shows the SNR beside each system's symbol chip, as
+    the Dashboard does. It showed the chip alone.
+
+  The number is computed in the browser; nothing changes in the daemon, the
+  API or the per-call EVM / SNR in History. Checked against the receiver on
+  synthetic signals, not on a CQPSK site. On a build without the #1492
+  fix an empty CQPSK channel stops the symbol stream within seconds, so
+  "no signal" shows only once both are in.
 - **A warning when voice calls receive no samples at all** (#1487). When
   three calls in a row on one SDR end without a single IQ sample having
   reached their voice chain, the daemon logs one WARN naming the SDR and
@@ -260,6 +289,45 @@ for tagged releases.
   [Per-call voice diagnostics](docs/voice-diagnostics.md).
 
 ### Fixed
+- **The History page no longer fails with a JSON parse error** (#1492,
+  reported by @mmiller7). `GET /api/v1/calls/history` answered `200` with an
+  empty body as soon as one call in the result had an infinite EVM, SNR or
+  signal level, and the web console showed `JSON.parse: unexpected end of
+  data`. Four things changed. A call's measured level and demod quality are
+  stamped only when they are finite numbers, so a call that could not be
+  measured reads as unmeasured. The call log stores no non-finite value, and
+  reads one that an earlier version stored as unmeasured, so a database that
+  already holds such rows works without any repair (the CSV export shows an
+  empty cell there). Every JSON response is now encoded before its status
+  line is sent: a value JSON cannot represent is sent as 0 and logged, and a
+  body that cannot be encoded at all answers `500` with an error message.
+  Before, any endpoint that met such a value answered with its success
+  status and no body.
+- **P25 Phase 1 CQPSK: a call no longer goes silent after the transmitter
+  keys up** (found while tracing #1492). On a `p25_phase1_demod_mode: cqpsk`
+  system the receiver's blind equalizer overflowed whenever the signal level
+  jumped by a few tens of dB, and on an empty channel within seconds. Its
+  state then stayed invalid: the receiver produced nothing usable until it
+  was rebuilt, which for a voice call means until the call ended. A voice
+  chain starts at the grant, so a transmitter that keyed up after it hit
+  this in every case tested, and a later over of the same call after a
+  pause is exposed the same way. In a test of the first case the chain
+  decoded 0 of 108 voice frames before and 90 after (99 when the same call
+  has no empty channel ahead of it), and such
+  calls were the source of the infinite EVM values above. The equalizer now
+  detects that it has diverged and starts again from pass-through, and the
+  carrier loop ignores a symbol that is not a number. The first voice frames
+  after a key-up can still be lost while the level control and the equalizer
+  settle. A control channel came back only when its decoder was reset after
+  two seconds without a decode; it now recovers by itself. The call's
+  `composer: p25p1 decode quality` line gains `equalizer_reseeds`. The web
+  console's symbol panels had the same fault on a CQPSK system: opened on a
+  channel with nothing on it, the constellation, eye and histogram stopped
+  updating within seconds and stayed that way until the panel was opened
+  again, because no frame after the overflow could be sent (845 of 902 in a
+  12 second test; none now). Checked on synthetic signals only, not on a
+  CQPSK site. The default C4FM path was tested the same way and never had
+  the fault.
 - **A wideband SDR that dropped off USB could take the voice path with it
   until the daemon was restarted by hand** (#1487). After an IQ stream
   death the retry loop waits and reopens the SDR. When that reopen did not
@@ -274,6 +342,37 @@ for tagged releases.
   restarted engine that fails for any reason is retried too, and an SDR that
   stays away for the whole budget ends the daemon with a fatal so a process
   supervisor restarts it, as the control path already did.
+- **A CQPSK system is no longer shown with a C4FM symbol reading when
+  another system's control channel is in the same SDR's passband** (#1495,
+  reported with a patch by @mmiller7). An SDR's row in
+  `GET /api/v1/spectrum/devices` took its `p25_modulation` and
+  `symbol_proto` from the first configured system with a control channel in
+  the passband, and its `control_channel_hz` from the nearest control channel
+  being decoded anywhere in the daemon. With a C4FM system at 769.60625 MHz
+  listed ahead of a CQPSK one at 774.18125 MHz, the CQPSK system's 10 MS/s
+  SDR was labelled C4FM, and while its own channel was not decoding it was
+  also handed the other system's channel. The Dashboard then opened a C4FM
+  receiver for the CQPSK system and showed an SNR for it; the constellation,
+  eye, symbol-scope and mixer panels could open the wrong receiver the same
+  way. Decoding and audio were never affected. Three changes:
+  - The three fields are resolved together, per SDR: a channel that SDR is
+    decoding, then one it is tapped on but not decoding, then one another
+    SDR is decoding inside the passband, then the configured control channel
+    nearest the centre (the reporter's rule). The receiver is always that
+    channel's system's.
+  - Every system row in `GET /api/v1/scanner` carries its own
+    `symbol_proto`, from its configuration, and the per-system signal meters
+    on the Dashboard and Scanner read that. An SDR's row can name only one
+    receiver, so one wideband SDR carrying both systems (`control_hunts`)
+    could not have been labelled right for both.
+  - A wideband system's meter reads the SDR that decodes it
+    (`wideband_serial`), not whichever SDR's centre is nearest its channel.
+
+  One difference outside P25: `control_channel_hz` is now also set from a
+  configured control channel of a TETRA, DMR or NXDN system that nothing is
+  decoding yet (it was P25-only there), so the panels rest on that channel
+  instead of the SDR's centre. Checked with tests built on the report's two
+  systems and SDR tunings; not run on that rig.
 - **A control SDR that dropped off USB while its system was locked came back
   and decoded nothing** (#1487). The reopened SDR is tuned to nothing and
   the rebuilt control decoder has no protocol pipeline; both come from a

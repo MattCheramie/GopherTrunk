@@ -2,6 +2,7 @@ package trunking
 
 import (
 	"errors"
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -414,7 +415,13 @@ func (p *VoicePool) TouchGrant(serial string, now time.Time) {
 // UpdateSignal stamps the call's measured received channel power (dBFS)
 // onto the ActiveCall bound to serial. No-op when no call is bound. A
 // fresh pointer is stored per update so the value is stable once released.
+//
+// A value that is not finite is not a measurement and is dropped: it would
+// reach the call log and every JSON consumer of the call's end (issue #1492).
 func (p *VoicePool) UpdateSignal(serial string, dbfs float64) {
+	if !finiteMetric(dbfs) {
+		return
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if ac, ok := p.active[serial]; ok {
@@ -423,15 +430,33 @@ func (p *VoicePool) UpdateSignal(serial string, dbfs float64) {
 	}
 }
 
+// finiteMetric reports whether a measured call metric is a number a call
+// record can carry: neither NaN nor ±Inf.
+func finiteMetric(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
 // UpdateDemod stamps the call's demod quality (RMS EVM % and estimated SNR dB)
 // onto the ActiveCall bound to serial. No-op when no call is bound. Fresh
 // pointers are stored per update so the values are stable once released.
+// Each value is stamped only when it is finite (see UpdateSignal).
 func (p *VoicePool) UpdateDemod(serial string, evmPct, snrDB float64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if ac, ok := p.active[serial]; ok {
-		evm, snr := evmPct, snrDB
+		stampDemod(ac, evmPct, snrDB)
+	}
+}
+
+// stampDemod sets the call's demod quality from the finite ones of the two
+// values, with a fresh pointer for each.
+func stampDemod(ac *ActiveCall, evmPct, snrDB float64) {
+	if finiteMetric(evmPct) {
+		evm := evmPct
 		ac.EVMPct = &evm
+	}
+	if finiteMetric(snrDB) {
+		snr := snrDB
 		ac.SNRDb = &snr
 	}
 }

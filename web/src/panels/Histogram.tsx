@@ -18,8 +18,17 @@ import {
   parentSerial,
   type SpectrumDevice,
 } from "../api/spectrum";
-import { openSymbolStream, type SymbolFrame } from "../api/symbols";
-import { computeQuality, WINDOW_SYMBOLS } from "../lib/signalQuality";
+import {
+  constantModulusSymbols,
+  openSymbolStream,
+  type SymbolFrame,
+} from "../api/symbols";
+import {
+  appendWindow,
+  computeQuality,
+  formatSymbolSnr,
+  WINDOW_SYMBOLS,
+} from "../lib/signalQuality";
 import { selectClientConfig, useShared } from "../store/shared";
 import { prefs } from "../store/prefs";
 import { useActiveCallsPoll } from "../hooks/useActiveCallsPoll";
@@ -39,7 +48,8 @@ ChartJS.register(
 // is scrambled, so its symbols are evenly spread: each of the 4 (C4FM /
 // CQPSK) levels should sit near 25%. A collapsed slicer shows an empty or
 // single-dominant bin. For C4FM the soft samples also give a per-level
-// mean/spread and an MER-like SNR estimate (a "level meter").
+// mean/spread and an MER-like SNR estimate (a "level meter"); for P25 CQPSK
+// the SNR comes from the equalized symbol points.
 
 const PROTOS: { value: string; label: string }[] = [
   { value: "p25-c4fm", label: "P25 C4FM" },
@@ -81,12 +91,21 @@ export function Histogram() {
   );
   const [hold, setHold] = useState<boolean>(() => prefs.histogramHold());
 
-  const [win, setWin] = useState<{ soft: number[]; dibits: number[] }>({
+  const [win, setWin] = useState<{
+    soft: number[];
+    dibits: number[];
+    symI: number[];
+    symQ: number[];
+  }>({
     soft: [],
     dibits: [],
+    symI: [],
+    symQ: [],
   });
   const softRef = useRef<number[]>([]);
   const dibitRef = useRef<number[]>([]);
+  const symIRef = useRef<number[]>([]);
+  const symQRef = useRef<number[]>([]);
 
   useEffect(() => {
     let cancel = false;
@@ -164,7 +183,11 @@ export function Histogram() {
     if (!selected) return;
     softRef.current = [];
     dibitRef.current = [];
-    setWin({ soft: [], dibits: [] });
+    symIRef.current = [];
+    symQRef.current = [];
+    setWin({ soft: [], dibits: [], symI: [], symQ: [] });
+    // Symbol points feed the SNR only where the estimate is valid on them.
+    const usePoints = constantModulusSymbols(proto);
     setLatest(null);
 
     const stream = openSymbolStream(cfg, {
@@ -180,7 +203,16 @@ export function Histogram() {
           ? sb.slice(Math.max(0, sb.length - WINDOW_SYMBOLS))
           : [];
         dibitRef.current = db.slice(Math.max(0, db.length - WINDOW_SYMBOLS));
-        setWin({ soft: softRef.current, dibits: dibitRef.current });
+        if (usePoints && f.sym_i?.length && f.sym_i.length === f.sym_q?.length) {
+          symIRef.current = appendWindow(symIRef.current, f.sym_i);
+          symQRef.current = appendWindow(symQRef.current, f.sym_q);
+        }
+        setWin({
+          soft: softRef.current,
+          dibits: dibitRef.current,
+          symI: symIRef.current,
+          symQ: symQRef.current,
+        });
       },
       onStatus: setConn,
       onGone: () => setDeviceEpoch((n) => n + 1),
@@ -189,7 +221,12 @@ export function Histogram() {
   }, [cfg, selected, proto, clampedOffsetKHz]);
 
   const quality = useMemo(
-    () => computeQuality(win.dibits, win.soft),
+    () =>
+      computeQuality(
+        win.dibits,
+        win.soft,
+        win.symI.length > 0 ? { i: win.symI, q: win.symQ } : null,
+      ),
     [win],
   );
 
@@ -338,8 +375,16 @@ export function Histogram() {
         />
         <Meter
           label="SNR (MER)"
-          value={quality.snrDb != null ? `${quality.snrDb.toFixed(1)} dB` : "—"}
-          sub={quality.snrDb == null ? "C4FM only" : undefined}
+          value={formatSymbolSnr(quality) ?? "—"}
+          sub={
+            quality.noSignal
+              ? "the symbols look like noise"
+              : quality.snrDb == null
+                ? "C4FM and P25 CQPSK only"
+                : quality.snrSource === "constellation"
+                  ? "from the symbol points"
+                  : undefined
+          }
         />
         <Meter label="Symbols" value={quality.total > 0 ? String(quality.total) : "—"} />
       </div>
@@ -349,9 +394,12 @@ export function Histogram() {
         channel spreads evenly, so each bin should sit near 25% — a low{" "}
         <strong>Balance</strong> deviation means a healthy slicer; a
         dominant or empty bin means a collapsed eye. <strong>SNR (MER)</strong>{" "}
-        is an estimate from the C4FM soft levels (level separation vs
-        within-level spread); higher is cleaner. Dial the <em>Offset</em>{" "}
-        onto a locked channel.
+        is an estimate: on C4FM from the soft levels (level separation vs
+        within-level spread), on P25 CQPSK from how far the equalized symbol
+        points stray from one circle. Higher is cleaner; 18 dB and up is
+        clean, under 10 dB is poor. On CQPSK it reads about 2 dB under the
+        channel's Es/N0, and an empty channel reads <em>no signal</em>. Dial
+        the <em>Offset</em> onto a locked channel.
       </div>
     </div>
   );

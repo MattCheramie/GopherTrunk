@@ -27,7 +27,22 @@ vi.mock("../api/write", () => ({
   },
 }));
 
+// The per-system symbol chip: the SDR list it maps a system onto, and the
+// symbol stream it opens there.
+vi.mock("../api/spectrum", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/spectrum")>()),
+  fetchSpectrumDevices: vi.fn(),
+}));
+
+vi.mock("../api/symbols", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/symbols")>()),
+  openSymbolStream: vi.fn(),
+}));
+
 import { api } from "../api/client";
+import { fetchSpectrumDevices } from "../api/spectrum";
+import { openSymbolStream, type SymbolFrame } from "../api/symbols";
+import cqpskPoints from "../lib/testdata/p25_cqpsk_symbol_points.json";
 import type { ScannerStatusDTO } from "../api/types";
 import { useShared } from "../store/shared";
 import { Scanner } from "./Scanner";
@@ -43,10 +58,116 @@ function resetStore() {
   });
 }
 
+// One symbol frame; the caller fills in the track its receiver sends.
+function symbolFrame(part: Partial<SymbolFrame>): SymbolFrame {
+  return {
+    ts_ns: 1,
+    symbol_rate_hz: 4800,
+    center_hz: 851_012_500,
+    offset_hz: 0,
+    soft: [],
+    sym_i: [],
+    sym_q: [],
+    eye_soft: [],
+    eye_sps: 0,
+    dibits: [],
+    is_bits: false,
+    base_idx: 0,
+    carrier_offset_hz: 0,
+    agc_level: 0,
+    agc_target: 0,
+    clock_mu: 0,
+    clock_sps: 10,
+    cma_error: 0,
+    ...part,
+  };
+}
+
+// lockedSystemOn renders the Scanner with one locked P25 system whose control
+// channel sits on an SDR labelled with `proto`, and a symbol stream that
+// delivers `frame`.
+function lockedSystemOn(proto: string, frame: SymbolFrame) {
+  vi.mocked(fetchSpectrumDevices).mockResolvedValue([
+    {
+      serial: "rtl-1",
+      driver: "rtlsdr",
+      role: "control",
+      center_hz: 851_012_500,
+      sample_rate_hz: 2_048_000,
+      symbol_proto: proto,
+    },
+  ] as never);
+  vi.mocked(openSymbolStream).mockImplementation((_cfg, opts) => {
+    opts.onStatus?.("open");
+    opts.onFrame(frame);
+    return { close: vi.fn() };
+  });
+  vi.mocked(api.scanner).mockResolvedValue({
+    scan_mode: "all",
+    systems: [
+      {
+        name: "County",
+        protocol: "p25",
+        state: "locked",
+        locked_freq_hz: 851_012_500,
+      },
+    ],
+    conventional: { enabled: false, channels: [] },
+    tg_scan_count: 0,
+    tg_total: 0,
+  } as unknown as ScannerStatusDTO);
+  render(<Scanner />);
+}
+
 describe("Scanner panel", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resetStore();
+    vi.mocked(fetchSpectrumDevices).mockResolvedValue([]);
+    vi.mocked(openSymbolStream).mockReturnValue({ close: vi.fn() });
+  });
+
+  // #1496 follow-up: the Dashboard's per-system rows showed the symbol SNR as
+  // a number; the same rows here showed only the clean / marginal / poor chip.
+  // The reading is refreshed once a second, hence the longer waits.
+  it("shows a C4FM system's symbol SNR beside its symbol chip", async () => {
+    const dibits = Array.from({ length: 400 }, (_, k) => k % 4);
+    const soft = dibits.map((d, k) => [-3, -1, 1, 3][d] + ((k % 3) - 1) * 0.1);
+    lockedSystemOn("p25-c4fm", symbolFrame({ dibits, soft }));
+
+    expect(
+      await screen.findByText(/^SNR \d+\.\d dB$/, {}, { timeout: 4000 }),
+    ).toBeInTheDocument();
+    expect(openSymbolStream).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ serial: "rtl-1", proto: "p25-c4fm" }),
+    );
+  });
+
+  it("shows a CQPSK system's symbol SNR, from its symbol points", async () => {
+    const c = cqpskPoints.cases.find((x) => x.name === "es_n0_20db")!;
+    lockedSystemOn(
+      "p25-cqpsk",
+      symbolFrame({ dibits: c.sym_i.map((_, k) => k % 4), sym_i: c.sym_i, sym_q: c.sym_q }),
+    );
+
+    const shown = await screen.findByText(/^SNR \d+\.\d dB$/, {}, { timeout: 4000 });
+    const snr = Number.parseFloat((shown.textContent ?? "").replace("SNR ", ""));
+    expect(snr).toBeGreaterThan(16.5);
+    expect(snr).toBeLessThan(19.5);
+  });
+
+  it("says no signal when a CQPSK system's symbol points are noise", async () => {
+    const c = cqpskPoints.cases.find((x) => x.name === "noise")!;
+    lockedSystemOn(
+      "p25-cqpsk",
+      symbolFrame({ dibits: c.sym_i.map((_, k) => k % 4), sym_i: c.sym_i, sym_q: c.sym_q }),
+    );
+
+    expect(
+      await screen.findByText("SNR no signal", {}, { timeout: 4000 }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("symbol: poor")).toBeInTheDocument();
   });
 
   // Regression for the field-reported "reading 'length' of undefined" crash:

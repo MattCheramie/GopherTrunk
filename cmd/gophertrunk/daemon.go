@@ -3238,15 +3238,17 @@ func (d *Daemon) buildAPIServer(cfg config.Config, version string, log *slog.Log
 			sp := newSpectrumProvider(d.pool, d.iqBrokers, d.systems, log)
 			sp.groups = d.sdrGroups
 			sp.viewerIQ = d.acquireViewerIQ
-			// Let the symbol panels rest on the CC being decoded, not
-			// merely the configured one nearest the tuner (#557
-			// follow-up, #1384): the hunter's lock and the wideband
-			// channels decoding now. The hunter and the engines are
-			// built before the API and never replaced.
-			sp.lockedCCs = scannerCockpit{
-				cchunt:   d.cchuntSup,
-				wideband: widebandHealthSources(d.widebandT2),
-			}.LockedControlChannels
+			// Let the symbol panels rest on the CC this SDR is decoding,
+			// not merely the configured one nearest the tuner (#557
+			// follow-up, #1384, #1495): the hunter's lock on the control
+			// SDR and every wideband control tap on its own dongle. The
+			// hunter and the engines are built before the API and never
+			// replaced.
+			sp.liveCCs = scannerCockpit{
+				cchunt:        d.cchuntSup,
+				wideband:      widebandHealthSources(d.widebandT2),
+				controlSerial: d.controlSerial,
+			}.LiveControlChannels
 			opts.Spectrum = sp
 			dp := newDiagProvider(d.pool, d.iqBrokers, cfg.SDR.SampleRate, log)
 			dp.viewerIQ = d.acquireViewerIQ

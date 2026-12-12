@@ -13,7 +13,8 @@ vi.mock("../api/spectrum", async (importOriginal) => ({
   fetchSpectrumDevices: vi.fn(),
 }));
 
-vi.mock("../api/symbols", () => ({
+vi.mock("../api/symbols", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/symbols")>()),
   openSymbolStream: vi.fn(),
 }));
 
@@ -32,7 +33,8 @@ vi.mock("chart.js", () => {
 });
 
 import { fetchSpectrumDevices } from "../api/spectrum";
-import { openSymbolStream } from "../api/symbols";
+import { openSymbolStream, type SymbolFrame } from "../api/symbols";
+import cqpskPoints from "../lib/testdata/p25_cqpsk_symbol_points.json";
 import { useShared } from "../store/shared";
 import { Histogram } from "./Histogram";
 
@@ -64,6 +66,41 @@ const ONE_DEVICE = [
     sample_rate_hz: 2_048_000,
   },
 ];
+
+// A CQPSK-shaped frame: no soft track, dibits and the symbol points of one of
+// the fixture's cases (points the daemon's CQPSK symbol scope emitted).
+function pointFrame(name: string): SymbolFrame {
+  const c = cqpskPoints.cases.find((x) => x.name === name);
+  if (!c) throw new Error(`fixture has no case ${name}`);
+  return {
+    ts_ns: 1,
+    symbol_rate_hz: 4800,
+    center_hz: 851_012_500,
+    offset_hz: 0,
+    soft: [],
+    sym_i: c.sym_i,
+    sym_q: c.sym_q,
+    eye_soft: [],
+    eye_sps: 0,
+    dibits: c.sym_i.map((_, k) => k % 4),
+    is_bits: false,
+    base_idx: 0,
+    carrier_offset_hz: 0,
+    agc_level: 0,
+    agc_target: 0,
+    clock_mu: 0,
+    clock_sps: 10,
+    cma_error: 0,
+  };
+}
+
+function streamOf(frame: SymbolFrame) {
+  vi.mocked(openSymbolStream).mockImplementation((_cfg, opts) => {
+    opts.onStatus?.("open");
+    opts.onFrame(frame);
+    return { close: vi.fn() };
+  });
+}
 
 describe("Histogram panel", () => {
   beforeEach(() => {
@@ -116,7 +153,51 @@ describe("Histogram panel", () => {
       expect(screen.getByText("±0.0%")).toBeInTheDocument();
     });
     // A finite dB SNR readout is shown (clusters separated, zero variance
-    // → very high but finite once rendered).
-    expect(screen.getByText(/dB/)).toBeInTheDocument();
+    // → very high but finite once rendered). Matched as a whole value: the
+    // help text under the meters mentions dB too.
+    expect(screen.getByText(/^-?\d+(\.\d+)? dB$/)).toBeInTheDocument();
+  });
+  // #1496: P25 CQPSK has no soft track, and its SNR read "— C4FM only".
+  it("shows an SNR for P25 CQPSK from the symbol points", async () => {
+    window.localStorage.setItem("gt.histogram.proto", "p25-cqpsk");
+    vi.mocked(fetchSpectrumDevices).mockResolvedValue(ONE_DEVICE as never);
+    streamOf(pointFrame("es_n0_20db"));
+
+    render(<Histogram />);
+    await waitFor(() => {
+      expect(screen.getByText("from the symbol points")).toBeInTheDocument();
+    });
+    const shown = screen.getByText(/^\d+\.\d dB$/).textContent ?? "";
+    const snr = Number.parseFloat(shown);
+    expect(snr).toBeGreaterThan(16.5);
+    expect(snr).toBeLessThan(19.5);
+  });
+
+  it("says no signal for a P25 CQPSK stream of noise", async () => {
+    window.localStorage.setItem("gt.histogram.proto", "p25-cqpsk");
+    vi.mocked(fetchSpectrumDevices).mockResolvedValue(ONE_DEVICE as never);
+    streamOf(pointFrame("noise"));
+
+    render(<Histogram />);
+    await waitFor(() => {
+      expect(screen.getByText("no signal")).toBeInTheDocument();
+    });
+    expect(screen.getByText("the symbols look like noise")).toBeInTheDocument();
+    expect(screen.queryByText(/\d dB$/)).not.toBeInTheDocument();
+  });
+
+  // TETRA's points are differences between symbols, on which the estimate is
+  // not valid: the same points must give no SNR there.
+  it("gives no SNR from the points of another modulation", async () => {
+    window.localStorage.setItem("gt.histogram.proto", "tetra");
+    vi.mocked(fetchSpectrumDevices).mockResolvedValue(ONE_DEVICE as never);
+    streamOf(pointFrame("es_n0_20db"));
+
+    render(<Histogram />);
+    await waitFor(() => {
+      expect(screen.getByText("±0.0%")).toBeInTheDocument();
+    });
+    expect(screen.getByText("C4FM and P25 CQPSK only")).toBeInTheDocument();
+    expect(screen.queryByText(/\d dB$/)).not.toBeInTheDocument();
   });
 });

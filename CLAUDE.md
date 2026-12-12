@@ -1190,6 +1190,25 @@ confirmation before any close-as-completed.
   the FULL input rate plus a receiver (`internal/scanner/symbolscope/scope.go`), nothing is
   pooled, and Dashboard + Scanner + Plots each mount `useSignalQuality` while Histogram opens a
   fourth. Several open tabs = several full DSP chains. Pooling them is still open work.
+- **The web symbol SNR for P25 CQPSK is M2M4 on the stream's `sym_i` / `sym_q` points, for
+  `p25-cqpsk` ONLY, and "the symbols look like noise" is its own reading (#1496).** Measured through
+  the production symbol scope before anything was built (Es/N0 → reading, dibit errors): 25 → 22.2;
+  20 → 18.1; 15 → 13.4 (0.04 %); 12 → 10.3 (1.2 %); 10 → 8.2 (4.9 %); 8 → 5.9 (13.5 %); 27.6 on a
+  noiseless input. Two things the measurements decided. (1) M2M4 has no answer when
+  2·M2² − M4 ≤ 0, which is what noise gives, and the usual convention is to return the maximum
+  there (Go's `metrics.SNRM2M4Constellation` returns 99, the reporter's patch 60): an empty channel
+  would read as a perfect one. `constellationSnr` (`web/src/lib/signalQuality.ts`) returns
+  `noSignal` instead, the chip reads poor and the text "no signal". (2) TETRA and P25 Phase 2
+  points are differential products (s·conj(prev)), not points on a circle: M2M4 reads ~3.5 dB low
+  on them and falls into the no-answer region from ~5 dB Es/N0 down, so they keep the balance
+  reading (`constantModulusSymbols`). A decision-directed cluster MER tracks them well (measured)
+  and is NOT built. Tests: `symbolscope/cqpsk_points_test.go` holds the reading to the receiver's
+  output at four levels and on noise, and writes `web/src/lib/testdata/p25_cqpsk_symbol_points.json`
+  (`GT_WRITE_SYMBOL_FIXTURE=1`), so the web estimator is tested on real receiver points, not on a
+  model of them. Trap in a web test: a help text that mentions "dB" breaks a `getByText(/dB/)`
+  matcher elsewhere in the panel's tests; match the whole value. Found, NOT fixed: the per-call
+  SNR in History uses the Go estimator, so a CQPSK call measured on an empty channel can record
+  the maximum. Synthetic only (#764/#771).
 - **`GET /api/v1/scanner` `systems` came ONLY from the cchunt supervisor, so a wideband-only rig
   (no `role: control` SDR ⇒ no hunter) listed `systems: []` and every decode chip read
   `decode: —` beside a cleanly decoding CC (PR #1384's notes).** `widebandt2.Engine.ChannelHealth`
@@ -1198,8 +1217,28 @@ confirmation before any close-as-completed.
   TETRA BSCH only, ccdecoder's 1 % / 5 % / 20-attempt limits) and `mergeWidebandSystems` adds one
   row per system (`wideband_serial`, state `locked` / `listening` / `camped`; hunt controls hidden).
   The spectrum devices' `control_channel_hz` (where the symbol panels rest, #1384) reads the same
-  live set via `scannerCockpit.LockedControlChannels` — never the `SiteTracker`, whose entries
+  live set via `scannerCockpit.LiveControlChannels` — never the `SiteTracker`, whose entries
   NEVER expire: as a "locked" source it kept the panels on a CC that decoded once and went quiet.
+- **A spectrum device row's channel, `p25_modulation` and `symbol_proto` are ONE answer about ONE
+  system, worked out per SDR (#1495).** They used to be three lookups: the channel from the live
+  set of the WHOLE daemon (nearest to this SDR's centre, whoever decodes it), the two labels from
+  the first configured system with a control channel in the passband. With two P25 systems in one
+  passband (the report: a C4FM site 2.9 MHz and a CQPSK site 1.7 MHz from a 10 MS/s Airspy's
+  centre, the CQPSK system on that SDR, the C4FM one on another) the row named the other SDR's
+  channel and called it C4FM, and the panels opened a C4FM receiver on the CQPSK system. Now
+  `resolveDeviceControl` (`cmd/gophertrunk/spectrum_provider.go`) takes, in order, nearest centre
+  and in band at each step: a channel THIS SDR decodes; one this SDR is tapped on, not decoding;
+  one another SDR decodes; a configured CC of a system that has a symbol receiver; else no channel
+  and the sole-system labels. `liveControlChannel` carries `Serial` and `System` for that (hunter
+  lock = `d.controlSerial`). A device row is still one row, so the same answer is also on the
+  SYSTEM: `SystemHuntStatusDTO.symbol_proto` (always present; "" = no symbol receiver), and the
+  web's `symbolTargetForSystem` prefers it, and the SDR in `wideband_serial`, over the device row.
+  Behaviour change: `control_channel_hz` now also falls back to a configured CC of a TETRA / DMR /
+  NXDN system nothing is decoding (it was P25 only). Test trap: the SDR driver registry is global
+  to the test binary, so `pool.Open(rate, nil)` in a `cmd/gophertrunk` unit test also opens the
+  devices of drivers earlier tests registered; it passed alone and failed in `make test`. Open
+  with `PoolOpenOptions{Strict: true, Hints: …}` by serial. Engine- and web-tested on the report's
+  frequencies; not run on that rig (#764/#771).
 - **"Spectrum waterfall works on the example config, blank after saving my own" (Discord,
   Oct 2026) = no decoder was streaming the SDR, NOT the API mutation/auth settings.** An iqtap
   broker only fans IQ to subscribers while a PRIMARY `StreamIQ` session runs; the example
@@ -3447,6 +3486,36 @@ confirmation before any close-as-completed.
   of this changes Defender's verdict is NOT known: no scanner was run. Signing is the real remedy
   and needs a certificate the project does not have. Triage for the next report: ask for the
   detection name and the affected file from Protection history before anything else.
+- **The P25 Phase 1 CQPSK receiver latched NaN on any level step, and that is where an
+  infinite per-call EVM came from (#1492).** The History endpoint's "200 with an empty body" was
+  only the last link. `equalizer.FSE`'s CMA update is cubic in amplitude; its AGC (τ ≈ 1000 samples)
+  lets a key-up through tens of dB hot for ~20 ms, the taps overflow float32, Inf − Inf makes NaN,
+  and a NaN tap stays NaN. One NaN symbol then put NaN into `QPSKCostas`'s frequency and phase
+  integrators for good. A voice chain starts at the grant and has no receiver reset, so a
+  transmitter that keyed up after it decoded 0 of 108 frames (now 90; 99 with no noise ahead), and
+  on noise alone the equalizer diverged in 0.4 to 6 s. The CC pipeline hid it behind its 2 s
+  decode-drought `rx.Reset()`. Fix: FSE re-seeds to the centre spike when |y|² > 1000·R² or is
+  NaN, and returns the centre-tap input sample so the differential decoder still gets a symbol
+  (`Diverged()`, `Receiver.CQPSKEqualizerReseeds()`, `equalizer_reseeds` in the call's quality
+  line); Costas treats a NaN error as 0. Both are bit-exact on healthy streams
+  (`fse_diverge_test.go` keeps the unguarded FSE as the reference). The C4FM path ran the same
+  scenarios with no non-finite output. Downstream of that: the EVM estimators return +Inf when a
+  point is NaN (the nearest-point search starts at +Inf and a NaN distance never replaces it), so
+  the tracker drops non-finite points and reports "no measurement" for a non-finite result; the
+  engine stamps only finite metrics; the call log binds NULL for a non-finite value and READS a
+  stored ±Inf as nil (SQLite keeps ±Inf and turns NaN into NULL, so such a call's row is
+  `evm_pct = +Inf` beside a NULL `snr_db`: the SNR estimator returns NaN on the same points; the
+  report gave only the +Inf), so existing databases need no repair; and `writeJSON`
+  marshals BEFORE `WriteHeader`, retrying with `scrubNonFinite` on a non-finite float and
+  answering 500 otherwise. Any handler that wrote its own header and then encoded has the old
+  shape. The symbol scope had the same latch with a different face: a scope never resets its
+  receiver, and `api/symbols.go` drops a frame `json.Marshal` refuses (DEBUG only), so the CQPSK
+  symbol panels opened on an empty channel went stale within seconds (845 of 902 frames in 12 s;
+  `symbolscope/cqpsk_empty_channel_test.go`). NOT fixed: the per-call EVM / SNR is measured on the call's FIRST 8192 symbols after a
+  256-symbol skip, so a chain that starts before key-up measures the empty channel into it; and
+  the CQPSK coarse carrier seed is a one-shot on the first samples (the #1438 Phase 2 lesson), so
+  a call that starts on noise gets no seed and only the Costas loop's ±600 Hz. Synthetic only: no
+  CQPSK site has run this (#764/#771).
 - **A reopened SDR is a blank receiver, and only a hunt round fills it in (#1487).** After a USB
   drop the control retry loop reopens the SDR (`Pool.Reacquire`: sample rate, ppm, gain; NO
   frequency) and rebuilds the decoder (no pipeline until a `HuntProgress` names a system and
