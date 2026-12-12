@@ -268,8 +268,14 @@ var fieldMetas = map[string]FieldMeta{
 	"SystemConfig.MPT1327BCHMode":          {Label: "MPT1327 BCH mode", Help: "BCH(63,38) FEC on the MPT1327 codeword. on (default) or off (pre-stripped fixtures). MPT1327 only."},
 	"SystemConfig.MPT1327CWSCTolerance":    {Label: "MPT1327 CWSC tolerance", Help: "Hamming-distance threshold for the MPT1327 sync code. Empty = 2; 0/exact, or 0–15. MPT1327 only."},
 	"SystemConfig.MotorolaBCHMode":         {Label: "Motorola BCH mode", Help: "Obsolete and ignored (issue #1143): the real SmartNet OSW FEC (interleave + parity ECC + CRC-10) always runs. Safe to delete."},
-	"SystemConfig.MotorolaBandPlan":        {Label: "Motorola band plan", Help: "SmartNet channel-number → frequency table: 800_standard (default), 800_rebanded, 800_splinter, or 900. Motorola only."},
+	"SystemConfig.MotorolaBandPlan":        {Label: "Motorola band plan", Help: "SmartNet channel-number → frequency table: 800_standard (default), 800_rebanded, 800_splinter, 900, or custom for VHF/UHF (OBT) — the custom plan needs the fields below. Motorola only."},
+	"SystemConfig.MotorolaCustomBandPlan":  {Label: "Motorola custom VHF/UHF band plan", Help: "Base/spacing/offset for a VHF or UHF (OBT) SmartNet system. Required when the band plan is custom; ignored otherwise."},
 	"SystemConfig.DStarFECMode":            {Label: "D-STAR FEC mode", Help: "How the D-STAR header is read. on (default): the on-air FEC section every radio sends. off: unencoded header bits, for input de-FEC'd elsewhere. D-STAR only."},
+
+	"MotorolaCustomBandPlanConfig.BaseHz":    {Label: "Base frequency", Hz: true, Help: "Downlink frequency of the base channel (the channel numbered by offset)."},
+	"MotorolaCustomBandPlanConfig.HighHz":    {Label: "Highest frequency", Hz: true, Help: "Downlink frequency of the highest channel, inclusive. Bounds which command values read as channels."},
+	"MotorolaCustomBandPlanConfig.SpacingHz": {Label: "Spacing", Hz: true, Help: "Channel step, commonly 12500 or 25000."},
+	"MotorolaCustomBandPlanConfig.Offset":    {Label: "Base channel offset", Help: "Channel number that maps to the base frequency (OBT systems often start at 380, not 0)."},
 
 	"P25BandPlanEntryConfig.ChannelID":       {Help: "4-bit IDEN_UP slot index (0–15)."},
 	"P25BandPlanEntryConfig.BaseHz":          {Label: "Base frequency", Hz: true, Help: "IDEN_UP base frequency for this slot."},

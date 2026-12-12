@@ -41,8 +41,16 @@ var webRoundTripAllow = map[string][]string{
 	// through the SystemConfig index signature and the whole Sites array
 	// (each a SiteConfig) is preserved as unknown JSON. Editable in the TUI
 	// and raw YAML; a bespoke web editor is a follow-up.
-	"SystemConfig": {"Sites"},
+	"SystemConfig": {"Sites", "MotorolaCustomBandPlan"},
 	"SiteConfig":   {"RFSS", "Site", "Name"},
+
+	// VHF/UHF (OBT) SmartNet custom band plan: base/spacing/offset for a
+	// system whose channel→frequency mapping is not a fixed 800/900 formula.
+	// Round-trips through the SystemConfig index signature alongside the
+	// MotorolaBandPlan string (both edited via Advanced JSON / the TUI);
+	// the FieldMeta registry supplies labels/help. A bespoke web editor is a
+	// follow-up.
+	"MotorolaCustomBandPlanConfig": {"BaseHz", "HighHz", "SpacingHz", "Offset"},
 
 	// Research/offline cryptolab crypto-frame capture path, and cross-site
 	// duplicate-recording suppression (recordings.dedup) — both round-trip via

@@ -1481,6 +1481,22 @@ trunking:
   #     control_channels: [851_012_500]
   #     motorola_bch_mode: "off"        # pre-stripped 32-bit raw OSWs
   #
+  #   # Motorola SmartNet / SmartZone on VHF or UHF (an "OBT" system).
+  #   # 800/900 MHz use a fixed channel-number -> frequency formula, but
+  #   # VHF (136-174) and UHF (380-512) systems each define their own, so
+  #   # supply base/high/spacing/offset (the same four values RadioReference
+  #   # lists, and that trunk-recorder calls bandplan_base/high/spacing/offset).
+  #   # A channel number ch resolves to base_hz + spacing_hz * (ch - offset).
+  #   - name: "UHF-SmartZone"
+  #     protocol: motorola
+  #     control_channels: [453_500_000]
+  #     motorola_band_plan: custom       # aliases: obt, 400, 400_custom, vhf, uhf
+  #     motorola_custom_band_plan:
+  #       base_hz: 453_000_000           # downlink freq of the base channel
+  #       high_hz: 454_000_000           # downlink freq of the highest channel (inclusive)
+  #       spacing_hz: 12_500             # channel step (commonly 12_500 or 25_000)
+  #       offset: 380                    # channel number that maps to base_hz
+  #
   #   - name: "Legacy-LTR"
   #     protocol: ltr
   #     control_channels: [935_012_500]
@@ -1617,7 +1633,9 @@ trunking:
   # carry in the privacy header / Encryption Sync (a system may rotate
   # between several keys). `key` is hex (40-bit = 10 digits); whitespace
   # and an optional "0x" prefix are ignored. `algorithm` accepts "rc4" /
-  # "arc4" / "adp" — all the same cipher family — "des" / "tdes" / "aes"
+  # "arc4" / "adp" — all the same cipher family — "hytera-bp" for Hytera
+  # Basic Privacy (a 40-bit static voice scramble; reference-derived, not
+  # yet on-air verified — docs/dmr-encryption.md), "des" / "tdes" / "aes"
   # (P25 OFB family), and "scrambler" for the NXDN 15-bit scrambler, whose
   # key is the radio's decimal key 1..32767 (#1261; also accepted per
   # scan-list channel, see scanner.conventional below).
@@ -1630,6 +1648,14 @@ trunking:
   #       - key_id: 1
   #         algorithm: rc4              # rc4 / arc4 / adp
   #         key: "0123456789"           # hex-encoded key
+  #
+  #   - name: "Example-Hytera-BasicPrivacy"
+  #     protocol: dmr
+  #     control_channels: [451_000_000]
+  #     encryption_keys:
+  #       - key_id: 0                   # Hytera Basic Privacy rides key id 0
+  #         algorithm: hytera-bp        # 40-bit static keystream, no MI
+  #         key: "13579BDF02"           # the 40-bit (10 hex digit) key
   #
   #   - name: "Example-P25-ADP"
   #     protocol: p25

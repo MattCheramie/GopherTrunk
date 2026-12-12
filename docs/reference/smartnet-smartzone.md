@@ -94,6 +94,46 @@ precise level of SmartNet/SmartZone tracking is best confirmed on the
 [Status](/status.html) page. Voice-inversion or DES scrambling is not defeated — GopherTrunk
 handles clear and known-key traffic only.
 
+### Band plans (incl. VHF/UHF)
+
+A SmartNet grant is just a group address plus a 10-bit channel number — there is no
+explicit opcode, so the **band plan** that turns a channel number into a frequency is
+load-bearing: it also decides which command values are channels at all. Select it with
+`motorola_band_plan`:
+
+| Value | Band |
+| --- | --- |
+| `800_standard` (default), `800_rebanded`, `800_splinter` | 800 MHz |
+| `900` | 900 MHz |
+| `custom` (aliases `obt`, `400`, `400_custom`, `vhf`, `uhf`) | VHF (136–174) / UHF (380–512) MHz |
+
+The 800/900 plans use fixed formulas. **VHF and UHF SmartNet/SmartZone systems** (sometimes
+called "OBT" — Other Band Trunking) have no fixed channel→frequency mapping: each system
+defines its own, so you supply the parameters with `motorola_custom_band_plan`. A channel
+number `ch` then resolves to `base_hz + spacing_hz × (ch − offset)`:
+
+```yaml
+trunking:
+  systems:
+    - name: "UHF-SmartZone"
+      protocol: motorola
+      control_channels: [453_500_000]
+      motorola_band_plan: custom
+      motorola_custom_band_plan:
+        base_hz: 453_000_000   # downlink frequency of the base channel
+        high_hz: 454_000_000   # downlink frequency of the highest channel (inclusive)
+        spacing_hz: 12_500     # channel step (commonly 12_500 or 25_000)
+        offset: 380            # channel number that maps to base_hz
+```
+
+These are the same four values [RadioReference](https://www.radioreference.com/) publishes
+for a VHF/UHF SmartNet system (and that trunk-recorder calls `bandplan_base` / `bandplan_high`
+/ `bandplan_spacing` / `bandplan_offset`), so a published plan can be copied across. `high_hz`
+bounds the valid channel range — set it to the real top channel's downlink so control-command
+values above it are not mistaken for grants. GopherTrunk treats `high_hz` as the top channel
+**inclusive** (trunk-recorder's bound is exclusive), the one difference to watch when copying a
+value verbatim.
+
 ## Sources
 
 [^type2]: [Motorola Type II](https://en.wikipedia.org/wiki/Motorola_Type_II) — Wikipedia, for the Type II trunking signalling, the 3600-baud control channel, and SmartNet/SmartZone product naming.

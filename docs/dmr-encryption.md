@@ -9,7 +9,9 @@ nav_group: Reference
 
 This page covers the air-interface encryptions GopherTrunk can decrypt
 in-process with an operator-supplied key: DMR **Enhanced Privacy**
-(below), P25 **ADP** ([P25 ADP](#p25-adp-rc4-algid-0xaa), verified on
+(below), DMR **Hytera Basic Privacy**
+([Hytera Basic Privacy](#dmr-hytera-basic-privacy), reference-derived,
+on-air-gated), P25 **ADP** ([P25 ADP](#p25-adp-rc4-algid-0xaa), verified on
 air), P25 [DES-OFB / TDES / AES](#p25-des-ofb-tdes-and-aes-algids-0x81--0x83--0x86--0x85--0x84--0x89),
 and the [NXDN 15-bit scrambler](#nxdn-scrambler-cipher-type-1-15-bit-key)
 (verified on two known-key captures). All are configured with the same
@@ -63,8 +65,8 @@ Each entry has three fields, plus an optional fourth:
 | Field | Meaning |
 | --- | --- |
 | `key_id` | The key identifier the radios advertise in the Privacy Indicator header. A system that rotates between several keys resolves to the right one by ID. |
-| `algorithm` | The cipher: `rc4` (aliases `arc4`, `adp`) for DMR Enhanced Privacy and P25 ADP, `des` / `tdes` / `aes` for the P25 OFB family, `scrambler` (alias `nxdn`) for the NXDN 15-bit scrambler. Anything else is rejected at config load. |
-| `key` | The raw key, hex-encoded (Enhanced Privacy keys are 40 bits = 10 hex digits). Surrounding whitespace, internal spaces and an optional `0x`/`0X` prefix are tolerated. 1–32 bytes. A `scrambler` key is the radio's decimal 15-bit key, 1..32767, as the codeplug shows it. |
+| `algorithm` | The cipher: `rc4` (aliases `arc4`, `adp`) for DMR Enhanced Privacy and P25 ADP, `hytera-bp` (aliases `hyterabp`, `hyterabasicprivacy`) for DMR Hytera Basic Privacy, `des` / `tdes` / `aes` for the P25 OFB family, `scrambler` (alias `nxdn`) for the NXDN 15-bit scrambler. Anything else is rejected at config load. |
+| `key` | The raw key, hex-encoded (Enhanced Privacy keys are 40 bits = 10 hex digits; a Hytera Basic Privacy key is 40 bits = 10 hex digits too, 1..5 bytes). Surrounding whitespace, internal spaces and an optional `0x`/`0X` prefix are tolerated. 1–32 bytes. A `scrambler` key is the radio's decimal 15-bit key, 1..32767, as the codeplug shows it. |
 | `talkgroup` | Optional. Scopes the entry to calls on one talkgroup, for systems that program every talkgroup with the **same key ID but a different key** (see [Keys per talkgroup](#keys-per-talkgroup)). A talkgroup entry wins over an entry without one for the same `key_id`; omitted or `0` matches every talkgroup. |
 
 The config is validated when the daemon loads it: an unknown
@@ -249,6 +251,67 @@ When in doubt, record IQ with `gophertrunk capture`. Listen to the WAV: intellig
 speech is the confirmation; a flat hiss with everything else decoding
 points at the key / key ID / construction, and the header lines are the
 evidence to post.
+
+## DMR Hytera Basic Privacy
+
+Hytera **Basic Privacy** is a vendor voice scramble, not an ETSI/DMRA
+cipher. It is a **40-bit static keystream** XORed onto the FEC-decoded
+AMBE+2 vocoder payload: there is **no Message Indicator** and no key
+schedule, so the keystream depends only on the key, repeats with a fixed
+40-bit period, and resets at the start of every voice superframe — every
+superframe of a call descrambles identically. It is the weakest of the
+DMR privacy schemes and the one the feature request named.
+
+Configure it like any other key, under the DMR system, with
+`algorithm: hytera-bp`:
+
+```yaml
+trunking:
+  systems:
+    - name: "Example-Hytera"
+      protocol: dmr
+      control_channels: [451_000_000]
+      encryption_keys:
+        - key_id: 0             # Hytera Basic Privacy rides key ID 0
+          algorithm: hytera-bp
+          key: "13579BDF02"     # the 40-bit (10 hex digit) Basic Privacy key
+```
+
+The PI header of a Basic Privacy call carries feature-set ID `0x68`
+(Hytera), algorithm octet `0x01` (the stream-cipher slot) and key ID 0 —
+that triple is the gate (`PIHeader.IsHyteraBasicPrivacy`). The composer
+resolves a `hytera-bp` key for it, descrambles each superframe in place
+(`dmr/voice.DescrambleSuperframeHyteraBP`) and records clear audio;
+without a matching key the frames are recorded as ciphertext exactly as
+for Enhanced Privacy, and the header surfaces in the `call.encryption`
+event and the log.
+
+> **Verification status: reference-derived, NOT yet on-air verified
+> (#764/#771).** The keystream construction is taken from DSD-FME's own
+> decoder (`src/dsd_mbe.c`, the `dmr_fid == 0x68` Hytera BP block,
+> ISC-licensed), and the implementation is pinned against that construction
+> by hand in `internal/radio/dmr/voice/hytera_bp_test.go` — a self-consistent
+> round trip would pass whether or not the bit mapping is right, so the test
+> reproduces DSD-FME's full `T_Key`/`pN` keystream the long way and asserts
+> the production formula equals it. What is **not** yet confirmed is a live
+> Hytera Basic Privacy call, with a key the operator holds, recording
+> intelligible audio. Two caveats follow from that:
+>
+> - The exact algorithm octet is reference-derived. The gate requires the
+>   low three bits to be `0x01`; if a real BP capture turns out to carry a
+>   different octet, Basic Privacy simply **does not engage** (the call
+>   records as ciphertext and the no-decoder log prints the octet) rather
+>   than mis-applying the keystream and garbling the audio. It fails safe.
+> - Only the 40-bit Basic Privacy key is implemented. The longer 128-/256-bit
+>   Hytera "Enhanced-BP" variants pack the DSD-FME `K1..K4` table with a
+>   vendor alignment whose key-loading code is outside DSD-FME's decode path;
+>   those are deliberately not claimed here.
+>
+> To verify it on air, please contribute a known-key Hytera Basic Privacy
+> capture the same way as an Enhanced Privacy one
+> ([above](#contributing-a-known-key-capture)) — an IQ capture or a
+> discriminator-audio WAV, the key and the radio model — so the descramble
+> can be confirmed and this note updated.
 
 ## P25 ADP (RC4, ALGID 0xAA)
 
@@ -617,9 +680,12 @@ configured key it holds the *encrypted* frames.
 
 ## What is not implemented
 
-- **Hytera Enhanced Privacy** (FID 0x68, a 40-bit MI and a vendor key
-  schedule) and **Kirisun** privacy are recognised in the PI header and
-  logged, but not decrypted.
+- **Hytera Enhanced Privacy** (FID 0x68, algorithm 0x02 — a 40-bit MI and
+  a vendor key schedule) and **Kirisun** privacy are recognised in the PI
+  header and logged, but not decrypted. (Hytera **Basic** Privacy, FID 0x68
+  algorithm 0x01, *is* decrypted — [section above](#dmr-hytera-basic-privacy).)
+- The longer **128-/256-bit Hytera "Enhanced-BP"** variants (`K1..K4`):
+  only the 40-bit Basic Privacy key is decrypted.
 - **DES / AES** DMRA algorithms on DMR: the cryptolab keystream generator
   realises the cores, but the DMR voice path does not apply them (no
   capture to validate the IV expansion against). On P25 they are applied
@@ -634,10 +700,11 @@ configured key it holds the *encrypted* frames.
 - SDRTrunk (Apache-2.0): `EncryptionParameters`, `PiHeader`,
   `VoiceSuperFrameProcessor`, `Golay24` — header layout, embedded-IV
   fragment positions and reassembly, CRC-4.
-- DSD-FME (GPL — read for the protocol conventions only, nothing
+- DSD-FME (GPL/ISC — read for the protocol conventions only, nothing
   ported): `dmr_pi.c` (header fields, MI LFSR), `dmr_le.c` (late-entry
   MI), `dsd_mbe.c` / `crypt-rc4.c` (key‖MI, 256-byte drop, 7 bytes per
-  frame, silence passthrough).
+  frame, silence passthrough), and `dsd_mbe.c`'s `dmr_fid == 0x68` Hytera
+  Basic Privacy block (`T_Key`/`pN` static keystream, silence passthrough).
 - The AMBE+2 FEC is ported, with bit layouts preserved 1:1, from
   mbelib and szechyjs/dsd (ISC) — attribution in `THIRD_PARTY_LICENSES.md`.
 
