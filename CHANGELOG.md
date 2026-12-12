@@ -8,6 +8,28 @@ for tagged releases.
 ## [Unreleased]
 
 ### Added
+- **VHF/UHF SmartNet / SmartZone band plans.** The Motorola decoder knew
+  only the fixed 800/900 MHz channel→frequency formulas; VHF (136–174 MHz)
+  and UHF (380–512 MHz) SmartNet systems each define their own, so an
+  operator can now supply it: `motorola_band_plan: custom` (aliases `obt`,
+  `400`, `vhf`, `uhf`) plus a `motorola_custom_band_plan` block with
+  `base_hz`, `high_hz`, `spacing_hz` and `offset`. A channel number `ch`
+  resolves to `base_hz + spacing_hz × (ch − offset)`; `high_hz` bounds which
+  command values read as channel numbers, since a SmartNet grant is
+  "group + channel" with no opcode. Verified end to end against a modulated
+  OSW stream. See `docs/reference/smartnet-smartzone.md`.
+- **DMR Hytera Basic Privacy decryption** (known-key). A 40-bit static
+  keystream XORed onto the FEC-decoded AMBE+2 payload — no Message Indicator,
+  re-anchored per superframe. Configured like any other key with
+  `algorithm: hytera-bp` under a DMR system's `encryption_keys`; without a
+  matching key the call still records as ciphertext and its privacy header is
+  surfaced. GopherTrunk performs no key recovery — the operator supplies a key
+  they hold. **Reference-derived from DSD-FME and pinned against its keystream
+  construction, but not yet verified on air** (#764/#771): a known-key Hytera
+  Basic Privacy capture is needed to confirm it, and only the 40-bit key is
+  claimed. The gate fails safe — on any algorithm octet other than the
+  expected one, Basic Privacy does not engage and the call records as
+  ciphertext. See `docs/dmr-encryption.md`.
 - **A warning when voice calls receive no samples at all** (#1487). When
   three calls in a row on one SDR end without a single IQ sample having
   reached their voice chain, the daemon logs one WARN naming the SDR and
