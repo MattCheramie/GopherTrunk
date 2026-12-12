@@ -205,6 +205,45 @@ for tagged releases.
   not been run on a radio.
 
 ### Changed
+- **Go 1.27 is now required, and macOS 13 (Ventura) is the oldest supported
+  macOS.** `go.mod` moves to `go 1.27.1` with the toolchain pinned to
+  1.27.5 (the newest patch release, as before for the stdlib advisories),
+  and CI, the release workflows and the Docker builder follow. Go 1.26 was
+  the last Go release to support macOS 12, so the macOS binaries are now
+  supported on macOS 13 or later; the README, download page and macOS
+  install guide say so. Building from source needs Go 1.27.1 or later (an
+  older `go` downloads the pinned toolchain).
+- **Every FFT now comes from the go-fft library** (`github.com/go-fft/fft`,
+  pure Go, BSD-3-Clause). `internal/dsp/fft` was a thin wrapper over gonum's
+  `complex128` FFT, with a hand-written `complex64` radix-2 transform beside
+  it for `gophertrunk power`, and the cryptolab spectral randomness test and
+  band inversion carried FFTs of their own. All of them now go through
+  `internal/dsp/fft`, backed by go-fft: the spectrum and waterfall, Welch
+  and averaged spectra, hunt and survey sweeps, the polyphase channelizers,
+  LoRa demodulation, AM carrier tracking and squelch, the DMR LCN onset
+  detector, the symbol scope mixer, Signal Lab, the SDR group seam check,
+  the IMBE / AMBE unvoiced synthesis and the `power` sweep. The transforms
+  keep their conventions (forward unnormalized, inverse divided by the
+  length) and agree with a direct DFT to 1e-12 (double precision) at every
+  length tested, primes included; results differ from before only in the
+  last bits, and on amd64 those bits can differ between CPUs (the library
+  uses FMA where the CPU has it). go-fft's plans are safe to share between
+  goroutines, which gonum's were not, and `fft.New` now hands out one shared
+  plan per length, so call sites that asked for a plan on every call (the
+  vocoders, once per frame) no longer build one each time. go-fft runs its
+  inner passes in assembly on arm64 (NEON) and amd64 (AVX2). Measured on
+  one core, Apple M4 Pro / a
+  2-vCPU AMD Zen 2 VM (64-bit): a 1024-point `complex128` transform
+  7× / 12× faster, a `power` hop 2× / 3.4 to 4.5×, a 4096-point Welch
+  spectrum 2.2× / 3.8×, IMBE / AMBE unvoiced synthesis 4× / 7× per frame,
+  the polyphase channelizer bank 1.0 to 1.2× / 1.2 to 1.4×. On the same VM
+  as a 32-bit build, where the library has no assembly: Welch 1.9×,
+  unvoiced synthesis 5×. `gophertrunk power` is the exception there: with
+  the library a hop measured 7 to 25 % slower than the radix-2 transform
+  written for the #1230 phones, so on architectures other than arm64 and
+  amd64 the sweep keeps that transform (now internal to
+  `internal/dsp/fft`) and runs at its old speed. Not measured on a 32-bit
+  ARM phone.
 - **Windows `gophertrunk.exe` carries a version resource and an application
   manifest** (#1460). Microsoft Defender removed the v1.4.8 portable `.zip`
   on download while accepting the installer from the same release. The

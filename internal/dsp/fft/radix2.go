@@ -1,36 +1,35 @@
 package fft
 
 import (
-	"fmt"
 	"math"
 	"math/bits"
 )
 
-// Radix2 is an in-place, iterative radix-2 forward FFT on complex64 for
-// power-of-two sizes. It exists for throughput, not generality: the gonum
-// backend (New) converts every sample to complex128 and walks FFTPACK's
-// accessor abstractions, which on a 32-bit Android phone could not keep up
-// with a 2.4 MS/s RTL-SDR in `gophertrunk power` (#1230). Radix2 keeps the
-// samples in float32, precomputes every twiddle once, and lets the caller
-// write its (windowed) input straight into bit-reversed order via Rev, so
-// the transform itself is a single pass of butterflies per stage.
+// radix2 is an in-place, iterative radix-2 forward FFT on complex64 for
+// power-of-two sizes. It backs Plan32 on architectures where the go-fft
+// library has no assembly for its float32 passes (see simdFloat32): there
+// the library's plain-Go transform is about as fast as this one, and this
+// one lets the caller write its windowed input straight into bit-reversed
+// order, which saves a pass over the buffer. That matters on the 32-bit
+// Android phones `gophertrunk power` was tuned for (#1230).
 //
+// It keeps the samples in float32 and precomputes every twiddle once.
 // Twiddles are computed in float64 and rounded once, so the error is that of
 // float32 butterflies: about 1e-6 relative for the sizes a power spectrum
 // uses — far below anything a dB display can show.
-type Radix2 struct {
+type radix2 struct {
 	n   int
 	rev []int32
 	tw  []complex64 // stage h (h = 1, 2, 4, …, n/2) at tw[h-1 : 2h-1]
 }
 
-// NewRadix2 plans an n-point transform; n must be a power of two ≥ 2.
-func NewRadix2(n int) (*Radix2, error) {
-	if n < 2 || n&(n-1) != 0 {
-		return nil, fmt.Errorf("fft: radix-2 size %d is not a power of two ≥ 2", n)
-	}
+// isPow2 reports whether n is a power of two ≥ 2, the sizes radix2 serves.
+func isPow2(n int) bool { return n >= 2 && n&(n-1) == 0 }
+
+// newRadix2 plans an n-point transform; n must satisfy isPow2.
+func newRadix2(n int) *radix2 {
 	logN := bits.TrailingZeros(uint(n))
-	p := &Radix2{n: n, rev: make([]int32, n), tw: make([]complex64, n-1)}
+	p := &radix2{n: n, rev: make([]int32, n), tw: make([]complex64, n-1)}
 	for i := range p.rev {
 		p.rev[i] = int32(bits.Reverse32(uint32(i)) >> (32 - logN))
 	}
@@ -40,25 +39,24 @@ func NewRadix2(n int) (*Radix2, error) {
 			p.tw[h-1+k] = complex(float32(c), float32(s))
 		}
 	}
-	return p, nil
+	return p
 }
 
-// Size is the transform length.
-func (p *Radix2) Size() int { return p.n }
-
-// Rev maps a natural-order input index to its slot in the bit-reversed
-// buffer TransformBitReversed expects: write x[i] to buf[Rev()[i]].
-func (p *Radix2) Rev() []int32 { return p.rev }
-
-// TransformBitReversed runs the forward DFT, X[k] = Σ x[n]·e^(−2πikn/N), in
-// place on x, which must hold the input in bit-reversed order (see Rev). On
-// return x holds the spectrum in natural order. It panics if len(x) is not
-// the plan size.
-func (p *Radix2) TransformBitReversed(x []complex64) {
-	n := p.n
-	if len(x) != n {
-		panic("fft: radix-2 input length != plan size")
+// permute puts x, held in natural order, into bit-reversed order in place.
+func (p *radix2) permute(x []complex64) {
+	for i, j := range p.rev {
+		if int(j) > i {
+			x[i], x[j] = x[j], x[i]
+		}
 	}
+}
+
+// transformBitReversed runs the forward DFT, X[k] = Σ x[n]·e^(−2πikn/N), in
+// place on x, which must hold the input in bit-reversed order (x[i] at
+// rev[i]). On return x holds the spectrum in natural order.
+func (p *radix2) transformBitReversed(x []complex64) {
+	n := p.n
+	x = x[:n]
 	// Stage 1: every twiddle is 1.
 	for i := 0; i+1 < n; i += 2 {
 		a, b := x[i], x[i+1]
@@ -96,16 +94,4 @@ func (p *Radix2) TransformBitReversed(x []complex64) {
 			}
 		}
 	}
-}
-
-// Forward writes the DFT of src to dst (both natural order, length Size),
-// using dst as the working buffer. src is left unchanged.
-func (p *Radix2) Forward(dst, src []complex64) {
-	if len(src) != p.n || len(dst) != p.n {
-		panic("fft: radix-2 input length != plan size")
-	}
-	for i, s := range src {
-		dst[p.rev[i]] = s
-	}
-	p.TransformBitReversed(dst)
 }

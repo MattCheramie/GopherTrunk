@@ -41,7 +41,7 @@ variables persist into this page's scope after the include.
       <a class="btn btn--primary" href="{{ rel_url }}/gophertrunk-{{ ver }}-darwin-arm64.tar.gz">Apple Silicon (.tar.gz)</a>
       <a class="btn btn--primary" href="{{ rel_url }}/gophertrunk-{{ ver }}-darwin-amd64.tar.gz">Intel (.tar.gz)</a>
     </div>
-    <p class="download-card__note">Requires macOS 12 (Monterey) or later. Full walkthrough: <a href="{{ '/install-macos.html' | relative_url }}">macOS install guide</a>. Builds are unsigned — right-click → Open the first time, or run <code>xattr -dr com.apple.quarantine gophertrunk</code>.</p>
+    <p class="download-card__note">Requires macOS 13 (Ventura) or later. Full walkthrough: <a href="{{ '/install-macos.html' | relative_url }}">macOS install guide</a>. Builds are unsigned — right-click → Open the first time, or run <code>xattr -dr com.apple.quarantine gophertrunk</code>.</p>
   </div>
 
   <div class="download-card" data-platform="windows">
@@ -94,8 +94,9 @@ For a systemd-managed install, copy [`gophertrunk.service`](https://github.com/M
 
 ### macOS
 
-Requires **macOS 12 (Monterey) or later** (Apple Silicon or Intel). On
-older releases the binary aborts at launch with `dyld: Symbol not
+Requires **macOS 13 (Ventura) or later** (Apple Silicon or Intel); the
+binaries are built with Go 1.27, which no longer supports macOS 12. On
+macOS 11 and older the binary aborts at launch with `dyld: Symbol not
 found` — see the [macOS install guide]({{ '/install-macos.html' | relative_url }}#troubleshooting).
 
 ```sh
@@ -169,7 +170,7 @@ make test                # unit tests
 make integration         # daemon end-to-end (no SDR required)
 ```
 
-Requires Go 1.26+ — the project's `go.mod` pins the toolchain to 1.26.12 (closes the stdlib CVEs in earlier releases; an older `go` downloads it automatically). See **[`CONTRIBUTING.md`](https://github.com/MattCheramie/GopherTrunk/blob/main/CONTRIBUTING.md)** for the full dev setup.
+Requires Go 1.27.1+ — the project's `go.mod` pins the toolchain to 1.27.5 (closes the stdlib CVEs in earlier releases; an older `go` downloads it automatically). See **[`CONTRIBUTING.md`](https://github.com/MattCheramie/GopherTrunk/blob/main/CONTRIBUTING.md)** for the full dev setup.
 
 ## Docker
 
