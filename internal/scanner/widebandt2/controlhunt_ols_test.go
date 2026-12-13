@@ -13,7 +13,9 @@ import (
 // The #1412 rotating-control-channel walk on the overlap-save bank: the
 // hunt retunes its overlap-save tap in place and follows the live control
 // channel exactly as it does on a DDC tap (same cc.locked / cc.lost
-// sequence, same retune and loss counts).
+// sequence, same retune and loss counts), with a shared tap opened ahead of
+// the run sitting after the hunt's tap in the bank so the hunt's index is
+// unaffected.
 func TestControlHuntFollowsARotatingControlChannelOnOverlapSave(t *testing.T) {
 	const (
 		rate     = 2_048_000
@@ -58,6 +60,15 @@ func TestControlHuntFollowsARotatingControlChannelOnOverlapSave(t *testing.T) {
 	if !ok || ols.TapCount() != 1 {
 		t.Fatalf("bank = %T (strategy %s); a hunt with tuner_strategy ols must run one overlap-save tap", e.bank, e.strategyTag)
 	}
+	shared, err := e.OpenSharedTap(-300_000, 48_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer shared.Close()
+	go func() {
+		for range shared.C() { //nolint:revive // drain
+		}
+	}()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()

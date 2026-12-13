@@ -377,6 +377,13 @@ type Engine struct {
 	// Read on the pump goroutine; set via Suspend/Resume from another goroutine.
 	suspended atomic.Bool
 
+	// sharedTaps counts the open shared taps (OpenSharedTap) on the
+	// overlap-save bank; bankIdle is set by the pump while a channel-less
+	// engine skipped the bank, so the first chunk after a shared tap opens
+	// starts the bank from a clean history (Reset) instead of a stale one.
+	sharedTaps atomic.Int64
+	bankIdle   bool
+
 	// health is the per-channel decode-health snapshot ChannelHealth serves
 	// (the web console's decode chip). Written by the pump once per
 	// diagnostics window, read from the API goroutine under its mutex.
@@ -1543,8 +1550,17 @@ func (e *Engine) Run(ctx context.Context) error {
 			e.foldInputClip(chunk)
 			if len(e.channels) == 0 {
 				// A channel-less group member: it streams only for the
-				// subscribers on its broker (voice taps, spectrum).
-				continue
+				// subscribers on its broker (voice taps, spectrum), and
+				// for shared taps on its overlap-save bank when any are
+				// open.
+				if e.sharedTaps.Load() == 0 {
+					e.bankIdle = true
+					continue
+				}
+				if e.bankIdle {
+					e.bank.Reset()
+					e.bankIdle = false
+				}
 			}
 			e.bank.Process(chunk)
 			e.stepControlHunts(len(chunk))
@@ -1997,7 +2013,9 @@ func pickStrategy(requested string, channelCount int) (kind, tag string) {
 
 // retunableBank is a bank that can move a tap in place: what a control hunt
 // needs (DDCBank, and the overlap-save bank). Taps are addressed by AddTap
-// order.
+// order; a hunt's taps are the bank's first, and the overlap-save bank's
+// shared taps (added later, possibly removed) come after them, so the
+// hunts' indices never move.
 type retunableBank interface {
 	RetuneTap(index int, offsetHz float64) error
 	OffsetInBand(offsetHz float64) bool
