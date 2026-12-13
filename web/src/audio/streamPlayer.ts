@@ -379,7 +379,8 @@ export function createStreamPlayer(
   };
 
   const run = async () => {
-    abort = new AbortController();
+    const request = new AbortController();
+    abort = request;
     opts.onStateChange("connecting");
     let res: Response;
     try {
@@ -388,7 +389,7 @@ export function createStreamPlayer(
           ? { Authorization: `Bearer ${opts.token}` }
           : {},
         credentials: "include",
-        signal: abort.signal,
+        signal: request.signal,
       });
     } catch (err) {
       if (isAbort(err)) return;
@@ -396,7 +397,11 @@ export function createStreamPlayer(
       return;
     }
     if (!res.ok) {
-      fail(`stream HTTP ${res.status}`);
+      const msg = await httpFailure(res);
+      // Reading the reason took a moment: a stop or a switch to another
+      // URL in that time has made this request's fate irrelevant.
+      if (request.signal.aborted) return;
+      fail(msg);
       return;
     }
     if (!res.body) {
@@ -544,6 +549,21 @@ function limiterFor(ctx: AudioContext): AudioNode {
   lim.release.value = 0.1;
   lim.connect(ctx.destination);
   return lim;
+}
+
+// httpFailure words a stream request the daemon refused: the status and,
+// when the body is the daemon's {"error": "..."} envelope, the reason in it.
+// The reason is the useful half ("433.5000 MHz is outside what rtl-1 is
+// receiving …"); a body that is not that envelope leaves the status alone.
+export async function httpFailure(res: Response): Promise<string> {
+  let reason = "";
+  try {
+    const body = (await res.json()) as { error?: unknown } | null;
+    if (body && typeof body.error === "string") reason = body.error;
+  } catch {
+    // Not JSON, or no body to read.
+  }
+  return reason ? `stream HTTP ${res.status}: ${reason}` : `stream HTTP ${res.status}`;
 }
 
 function isAbort(err: unknown): boolean {

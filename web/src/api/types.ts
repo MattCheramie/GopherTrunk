@@ -501,6 +501,13 @@ export interface SystemHuntStatusDTO {
   wideband_serial?: string;
   // sdr.groups entry the wideband dongle belongs to, when it is a member.
   wideband_group?: string;
+  // The /diag/symbols receiver this system's channels are demodulated with
+  // ("p25-c4fm", "p25-cqpsk", "tetra", ...), from the system's own
+  // configuration. "" = the protocol has no symbol receiver; absent = a daemon
+  // too old to say. A per-system meter reads this rather than the SDR's
+  // symbol_proto: an SDR's row names one receiver, and one wideband SDR can
+  // carry a C4FM and a CQPSK system (#1495).
+  symbol_proto?: string;
 }
 
 export interface ConvScannerStatusDTO {

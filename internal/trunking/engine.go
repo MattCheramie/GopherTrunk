@@ -1358,7 +1358,7 @@ func (e *Engine) Touch(deviceSerial string) {
 func (e *Engine) UpdateSignal(deviceSerial string, dbfs float64) {
 	e.pool.UpdateSignal(deviceSerial, dbfs)
 	e.mu.Lock()
-	if ac, ok := e.synthetic[deviceSerial]; ok {
+	if ac, ok := e.synthetic[deviceSerial]; ok && finiteMetric(dbfs) {
 		v := dbfs
 		ac.SignalDbFS = &v
 	}
@@ -1373,9 +1373,7 @@ func (e *Engine) UpdateDemod(deviceSerial string, evmPct, snrDB float64) {
 	e.pool.UpdateDemod(deviceSerial, evmPct, snrDB)
 	e.mu.Lock()
 	if ac, ok := e.synthetic[deviceSerial]; ok {
-		evm, snr := evmPct, snrDB
-		ac.EVMPct = &evm
-		ac.SNRDb = &snr
+		stampDemod(ac, evmPct, snrDB)
 	}
 	e.mu.Unlock()
 }

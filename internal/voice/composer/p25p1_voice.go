@@ -580,7 +580,7 @@ func (c *Composer) runP25Phase1VoiceChain(ctx context.Context, serial, system st
 	// diagnostic record's decode half (issue #1438).
 	decodeAttrs := func() []any {
 		shortLDUs, missing := rx.FrameSlips()
-		return []any{
+		attrs := []any{
 			"serial", serial, "demod_mode", mode,
 			"ldus", frames.Load(), "uncorrectable_ldus", uncorrectableLDUs.Load(),
 			"gated_ldus", gatedLDUs.Load(),
@@ -589,6 +589,13 @@ func (c *Composer) runP25Phase1VoiceChain(ctx context.Context, serial, system st
 			"ess_rs_uncorrectable", essRSUncorrectable.Load(),
 			"short_ldus", shortLDUs, "missing_symbols", missing,
 		}
+		if mode == p25p1rx.DemodCQPSK {
+			// How often the blind equalizer was lost and put back to
+			// pass-through (issue #1492): a few per key-up is normal, a count
+			// that keeps climbing means the signal is too poor for it.
+			attrs = append(attrs, "equalizer_reseeds", rx.CQPSKEqualizerReseeds())
+		}
+		return attrs
 	}
 	logDecodeQuality := func(final bool) {
 		n := frames.Load()

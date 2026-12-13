@@ -83,7 +83,8 @@ when it named one), `serial` (the voice source the call was bound to),
 |---|---|
 | `serial`, `rate_hz` | the source and the sample rate the chain was built for |
 | `shared` | a same-carrier TETRA call: its IQ is the control carrier's stream, shared with the other calls on it, and the counts are that stream's during this call |
-| `ddc` (`physical_serial`, `physical_center_hz`, `target_hz`, `offset_hz`, `in_rate_hz`, `out_rate_hz`) | for a wideband voice tap: the SDR it is carved from, that SDR's centre, the channel, the down-converter offset between them, and the rates either side |
+| `ddc` (`physical_serial`, `physical_center_hz`, `target_hz`, `offset_hz`, `in_rate_hz`, `out_rate_hz`) | for a wideband voice tap: the SDR it is carved from, that SDR's centre, the channel, the nominal down-converter offset between them, and the rates either side |
+| `ddc.clock_correction_hz`, `ddc.clock_ppm` | present when the tap was moved to [follow the SDR's clock error](#voice-taps-that-follow-the-clock-error): how many Hz were added to `offset_hz` for this call, and the error that came from |
 | `chunks`, `samples`, `seconds` | the IQ that reached the chain |
 | `dropped_chunks` | chunks lost on the way (a lagging subscriber, or the SDR driver); `unknown` / null when the source cannot say |
 | `rms_dbfs`, `peak_dbfs` | mean power and strongest sample over the whole call |
@@ -102,9 +103,10 @@ stops decoding while the control channel still locks (issue
 |---|---|
 | `serial` | the physical SDR the call's IQ came from: the parent SDR of a wideband voice tap, otherwise the voice source |
 | `ppm_configured` | the `sdr.ppm` that SDR was opened with; `unknown` / null when the daemon does not hold it (a same-carrier TETRA tap) |
-| `carrier_offset_hz` | the received carrier's offset from the grant frequency, positive above it, as the voice chain's receiver measured it; null when it measured none |
+| `carrier_offset_hz` | the received carrier's offset from the grant frequency as this SDR receives it, positive above it; null when the voice chain's receiver measured none. It is the receiver's measurement plus `carrier_tap_hz` where there is one |
 | `carrier_offset_ppm` | the same in ppm of the grant frequency |
-| `carrier_coarse_hz`, `carrier_afc_hz` | the two stages the offset was removed in, where the receiver has two: what its one-shot acquisition took out, and where its tracking loop sat on top of that. Their sum is `carrier_offset_hz` |
+| `carrier_tap_hz` | present when the call's wideband tap was moved to [follow the SDR's clock error](#voice-taps-that-follow-the-clock-error): the part of the offset the tap took out before the receiver saw the stream |
+| `carrier_coarse_hz`, `carrier_afc_hz` | the two stages the receiver removed the rest in, where it has two: what its one-shot acquisition took out, and where its tracking loop sat on top of that. Their sum, with `carrier_tap_hz`, is `carrier_offset_hz` |
 | `symbol_timing_ppm` | the received symbol rate against the nominal one, in ppm, positive when symbols arrive faster than this SDR's sample clock says they should |
 | `symbol_timing_err_ppm` | the reading's own error estimate: `symbol_timing_ppm` is not known better than this. See [how far to trust it](#how-far-to-trust-a-symbol-timing-reading) |
 | `symbol_timing_span_s` | the seconds of decoded signal that reading was fitted over |
@@ -395,6 +397,73 @@ carrier (P25 Phase 1 and Phase 2, DMR, TETRA, NXDN, dPMR) and by P25
 control channels. An SDR that only ever carries YSF, D-STAR or analog voice
 gets none.
 
+## Voice taps that follow the clock error
+
+An SDR whose clock is off still locks its control channel: the wideband
+P25 Phase 1 control tap decodes the same with its carrier anywhere from
+8 kHz below to 8 kHz above the configured frequency (measured on a real
+capture), and it reads the offset to within a few Hz while it does. Voice
+is less forgiving. A voice chain starts at the grant and has to find the
+carrier afresh at every key-up, and the P25 Phase 2 chain finds one only to
+about 3.4 kHz, which is 4.4 ppm at 770 MHz. Past that, calls record nothing
+while the control channel on the same SDR looks healthy.
+
+So on a `role: wideband` SDR the voice taps use what the control channel
+has measured. Once a control channel on the SDR shows its carrier and its
+symbol rate off by the same ppm (the
+[second witness](#the-second-witness-symbol-timing) above, over at least
+10 s of lock), every call bound to one of that SDR's `voice_taps` or
+`signalling_taps` from then on has its tap moved by the channel's own
+frequency times that error. The voice chain is handed a centred carrier, as
+it would be from a calibrated SDR. Nothing is written to the hardware.
+
+```
+level=INFO msg="sdr: this SDR's clock is off, and its voice taps now follow the error its control channel measures: ..."
+  sdr=0123456789ABCDEF control_mhz=770.10625 carrier_offset_hz=3391 carrier_offset_ppm=4.4
+  symbol_timing_ppm=4.3 symbol_timing_err_ppm=0.3 clock_ppm=4.4
+```
+
+What to know about it:
+
+- **It needs both witnesses to start.** A control channel typed off its
+  frequency reads the same carrier offset, and moving every voice tap by a
+  typing error would mistune channels that were right. Only a carrier and a
+  symbol rate that agree start a correction, so it needs a control channel
+  whose symbol timing is measured (P25 Phase 1 C4FM, P25 Phase 2) and an
+  error of about 3 ppm or more. Below that the two readings cannot be told
+  apart, and every voice chain pulls that much in by itself.
+- **Once started it follows the control channel**, down to zero if the SDR
+  drifts back as it warms up. The estimate is the median of the control
+  channel's last three readings (one every 5 s), so one odd reading moves
+  nothing. A change of 0.5 ppm or more is logged (`clock error has moved`).
+  While the control channel is not decoding the estimate is held.
+- **It stops** when two readings in a row have the symbol rate disagree
+  with the carrier (`voice taps on this SDR are back on their nominal
+  frequencies`).
+- **A call takes the estimate when it is bound.** A call already running
+  keeps the offset it started with.
+- **The records still show the SDR's whole error.** `carrier_offset_hz` is
+  the offset from the grant frequency as the SDR receives it, so the record
+  and the [clock warning](#the-sdr-clock-warning) read the same with the
+  correction on or off; `carrier_tap_hz` and `tap.ddc.clock_correction_hz`
+  say how much of it the tap removed. The warning still appears, with a
+  sentence saying the taps follow: the SDR itself should still be corrected,
+  because nothing else it feeds is.
+- **`sdr.clock_correction: false`** leaves every tap on its nominal
+  frequency. The key is applied on a config reload, so it can be switched
+  while a symptom is live.
+
+Not covered: a `role: voice` SDR (it has its own reference, and no control
+channel of its own to measure it by), an SDR whose control channel is not
+P25, and the first seconds after a control channel locks (the symbol timing
+needs 10 s before it is trusted).
+
+`sdr.autotune` is a different mechanism: it averages the carrier residual
+of the single-tuner control decoder and of P25 Phase 1 voice calls and
+pre-rotates the next call by it, takes nothing larger than 1.5 kHz, and is
+off by default. With both on, autotune works on what the clock correction
+leaves.
+
 ## Reading a record
 
 Some patterns:
@@ -526,7 +595,10 @@ and the symbol timing is near zero the frequency is wrong.
   control channels get no carrier line.
 - Symbol timing is measured on P25 Phase 1 C4FM and P25 Phase 2 only. A
   control channel of any other protocol cannot settle a clock error alone,
-  so an SDR that hosts only a TETRA or DMR control channel is not judged.
+  so an SDR that hosts only a TETRA or DMR control channel is not judged,
+  and its voice taps are not moved for a clock error.
+- The clock correction of wideband voice taps has been run on synthetic
+  signals only. No SDR with a known clock error has been through it.
 - A P25 Phase 1 voice call seldom settles a small clock error by its symbol
   timing: over a few seconds of a weak or middling signal the reading's
   error estimate is wider than the 1.5 ppm the warning needs. Phase 2
