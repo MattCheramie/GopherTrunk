@@ -10,7 +10,8 @@ import (
 )
 
 // What iiod does with a client that vanishes is read from libiio v0.25
-// iiod/ops.c (the version on the #1230 reporter's board; v0.26's is the same file):
+// iiod/ops.c (the #1230 reporter's board has reported iiod 0.25 and, on newer
+// firmware, 0.26; the file is the same in both):
 //
 //   - rw_thd sends a READBUF's samples to each client with the device's
 //     thdlist_lock held, and its write waits for the socket to become

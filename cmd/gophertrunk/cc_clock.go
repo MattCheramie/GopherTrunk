@@ -6,6 +6,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/MattCheramie/GopherTrunk/internal/config"
 	"github.com/MattCheramie/GopherTrunk/internal/voice/composer"
 )
 
@@ -56,6 +57,12 @@ type controlCarrierReading struct {
 	// symSpanS seconds of lock, known to about symErrPPM (haveSym).
 	symPPM, symSpanS, symErrPPM float64
 	haveSym                     bool
+	// wideband: the control channel is a tap on a wideband SDR, whose voice
+	// taps share its reference. (A single-tuner control SDR has no voice
+	// taps of its own to correct.) Its tap sits on the configured frequency
+	// with nothing corrected ahead of the receiver, so offsetHz is the
+	// whole error.
+	wideband bool
 }
 
 type controlCarrierKey struct {
@@ -85,7 +92,11 @@ type controlCarrierWatch struct {
 	// note hands a settled reading to the composer's clock watcher (sym
 	// nil when the symbol timing has not read); nil when the daemon has no
 	// composer.
-	note  func(serial string, freqHz uint32, offsetHz float64, sym *composer.ControlSymbolTiming)
+	note func(serial string, freqHz uint32, offsetHz float64, sym *composer.ControlSymbolTiming)
+	// track hands the same settled reading to the clock-correction tracker,
+	// whose estimate the SDR's wideband voice taps follow; nil in tests
+	// that do not need it.
+	track func(serial string, freqHz uint32, offsetHz float64, sym *composer.ControlSymbolTiming, now time.Time)
 	locks map[controlCarrierKey]*controlCarrierState
 }
 
@@ -112,12 +123,19 @@ func (w *controlCarrierWatch) poll(readings []controlCarrierReading, now time.Ti
 		if st.polls < 2 {
 			continue // the first reading can still be the loops pulling in
 		}
-		if w.note != nil {
+		if w.note != nil || w.track != nil {
 			var sym *composer.ControlSymbolTiming
 			if r.haveSym {
 				sym = &composer.ControlSymbolTiming{PPM: r.symPPM, SpanSeconds: r.symSpanS, ErrPPM: r.symErrPPM}
 			}
-			w.note(r.serial, r.freqHz, r.offsetHz, sym)
+			// The tracker first, so a warning the reading raises can say
+			// that the SDR's taps already follow the error.
+			if w.track != nil && r.wideband {
+				w.track(r.serial, r.freqHz, r.offsetHz, sym, now)
+			}
+			if w.note != nil {
+				w.note(r.serial, r.freqHz, r.offsetHz, sym)
+			}
 		}
 		moveBy := math.Max(controlCarrierMoveHz, controlCarrierMovePPM*float64(r.freqHz)/1e6)
 		moved := false
@@ -190,7 +208,7 @@ func (d *Daemon) controlCarrierReadings() []controlCarrierReading {
 			}
 			out = append(out, controlCarrierReading{serial: h.Serial, system: h.System, freqHz: h.FreqHz,
 				offsetHz: h.CarrierOffsetHz, symPPM: h.SymbolTimingPPM, symSpanS: h.SymbolTimingSpanS,
-				symErrPPM: h.SymbolTimingErrPPM, haveSym: h.HasSymbolTiming})
+				symErrPPM: h.SymbolTimingErrPPM, haveSym: h.HasSymbolTiming, wideband: true})
 		}
 	}
 	return out
@@ -198,7 +216,7 @@ func (d *Daemon) controlCarrierReadings() []controlCarrierReading {
 
 // runControlCarrierWatch polls the locked control channels until ctx ends.
 func (d *Daemon) runControlCarrierWatch(ctx context.Context) error {
-	w := &controlCarrierWatch{log: d.log, ppm: d.sdrPPM}
+	w := &controlCarrierWatch{log: d.log, ppm: d.sdrPPM, track: d.clockCorr.NoteControl}
 	if d.composer != nil {
 		w.note = d.composer.NoteControlCarrier
 	}
@@ -212,4 +230,24 @@ func (d *Daemon) runControlCarrierWatch(ctx context.Context) error {
 			w.poll(d.controlCarrierReadings(), now)
 		}
 	}
+}
+
+// clockCorrectionOn reports whether sdr.clock_correction is on: unless it is
+// set false.
+func clockCorrectionOn(cfg config.Config) bool {
+	return cfg.SDR.ClockCorrection == nil || *cfg.SDR.ClockCorrection
+}
+
+// newClockCorrection builds the daemon's clock-correction tracker, switched
+// as the config says.
+func newClockCorrection(cfg config.Config, log *slog.Logger) *composer.ClockCorrection {
+	c := composer.NewClockCorrection(log)
+	c.SetEnabled(clockCorrectionOn(cfg))
+	return c
+}
+
+// clockErrorOf returns the source a wideband SDR's taps ask for that SDR's
+// established clock error (wbvoice.Options.ClockErrorPPM).
+func (d *Daemon) clockErrorOf(serial string) func() (float64, bool) {
+	return func() (float64, bool) { return d.clockCorr.PPM(serial) }
 }
