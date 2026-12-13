@@ -85,6 +85,8 @@ func main() {
 		runCapture(os.Args[2:])
 	case "power":
 		runPower(os.Args[2:])
+	case "listen":
+		runListen(os.Args[2:])
 	case "wmbus":
 		runWMBus(os.Args[2:])
 	case "iio":
@@ -163,6 +165,7 @@ USAGE:
   gophertrunk gen [flags]             synthesize a test IQ capture + metadata for a protocol
   gophertrunk capture [flags]         record raw IQ off a live SDR to a .cfile + metadata sidecar
   gophertrunk power [flags]           rtl_power-style sweep logger (CSV) for a local or rtl_tcp SDR
+  gophertrunk listen [flags]          rtl_fm-style receiver: one frequency (FM / AM / SSB) to the speakers, a file or a pipe
   gophertrunk iio probe [flags]       check a Pluto / PlutoSky (iiod) board read-only and save its device list
   gophertrunk wmbus [flags]           Wireless M-Bus (868 MHz utility meter) telegram decoder, live or from a capture
   gophertrunk ekc <cmd> [flags]       KFDtool key containers (.ekc): list|create|add|remove|passwd|import (no key material printed)
@@ -186,7 +189,7 @@ var commandHelp = map[string]func([]string){
 	"decode": runDecode, "replay": runReplay, "analyze": runAnalyze,
 	"identify": runIdentify, "spectrum": runSpectrum, "hunt": runHunt,
 	"rfscope": runRFScope, "gen": runGen, "capture": runCapture,
-	"power": runPower, "wmbus": runWMBus, "ekc": runEKC, "test": runSiglabTest,
+	"power": runPower, "listen": runListen, "wmbus": runWMBus, "ekc": runEKC, "test": runSiglabTest,
 	"import-pdf": runImport, "tui": runTUI,
 }
 

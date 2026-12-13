@@ -1,0 +1,53 @@
+{
+  "RT_MANIFEST": {
+    "#1": {
+      "0409": {
+        "identity": {
+          "name": "GopherTrunk.gophertrunk",
+          "version": "@FIXED@"
+        },
+        "description": "GopherTrunk SDR trunking scanner and decoder",
+        "minimum-os": "win10",
+        "execution-level": "as invoker",
+        "ui-access": false,
+        "auto-elevate": false,
+        "dpi-awareness": "system",
+        "disable-theming": false,
+        "disable-window-filtering": false,
+        "high-resolution-scrolling-aware": false,
+        "ultra-high-resolution-scrolling-aware": false,
+        "long-path-aware": true,
+        "printer-driver-isolation": false,
+        "gdi-scaling": false,
+        "segment-heap": false,
+        "use-common-controls-v6": false
+      }
+    }
+  },
+  "RT_VERSION": {
+    "#1": {
+      "0000": {
+        "fixed": {
+          "file_version": "@FIXED@",
+          "product_version": "@FIXED@"
+        },
+        "info": {
+          "0409": {
+            "Comments": "Open source (Apache-2.0). Source: https://github.com/MattCheramie/GopherTrunk",
+            "CompanyName": "GopherTrunk contributors",
+            "FileDescription": "GopherTrunk SDR trunking scanner and decoder",
+            "FileVersion": "@VERSION@",
+            "InternalName": "gophertrunk",
+            "LegalCopyright": "Copyright GopherTrunk contributors. Licensed under the Apache License 2.0.",
+            "LegalTrademarks": "",
+            "OriginalFilename": "gophertrunk.exe",
+            "PrivateBuild": "",
+            "ProductName": "GopherTrunk",
+            "ProductVersion": "@VERSION@",
+            "SpecialBuild": ""
+          }
+        }
+      }
+    }
+  }
+}
