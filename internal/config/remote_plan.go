@@ -72,7 +72,7 @@ func (c Config) RemoteSources() []RemoteSource {
 // but one whose serial matches a network source is that radio's PLAN instead:
 // it carries everything sdr.devices can say about a radio — role (including
 // wideband), center_freq_hz, channels, conventional, voice_taps,
-// signalling_taps, tuner_strategy, control_hunt, group, sample_rate,
+// signalling_taps, tuner_strategy, control_hunt, control_hunts, group, sample_rate,
 // dc_avoid, iq_correct, iq_invert, autotune — while the network entry keeps
 // how to reach it (addr, driver, format, antennas, …). The two are one radio:
 // the pool gets one hint for it. Like any sdr.devices entry it keeps the

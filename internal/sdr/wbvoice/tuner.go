@@ -91,6 +91,13 @@ type VirtualTuner struct {
 
 	tunerMu  sync.Mutex
 	targetHz uint32 // 0 ⇒ no SetCenterFreq yet
+
+	// clockPPM reports the SDR's measured clock error (Options.ClockErrorPPM);
+	// nil when the tap is never corrected. corrHz and corrPPM are what
+	// SetCenterFreq took from it for the current target (guarded by tunerMu).
+	clockPPM func() (ppm float64, ok bool)
+	corrHz   float64
+	corrPPM  float64
 }
 
 // Options bundle the per-tap inputs the daemon supplies at startup.
@@ -112,6 +119,15 @@ type Options struct {
 	// to size the DDC's decimation ratio and to validate the
 	// requested centre frequency against the usable IQ window.
 	SDRSampleRateHz uint32
+	// ClockErrorPPM, when set, reports the wideband SDR's measured clock
+	// error in parts per million (positive: the SDR receives every carrier
+	// above its nominal frequency), and false while none is established.
+	// An SDR whose reference is off puts every channel it receives off
+	// frequency by the same ppm, so the tap mixes by that much more and
+	// the voice chain is handed a centred carrier instead of having to
+	// find one a few kHz away at every key-up (issue #1438). Asked once
+	// per SetCenterFreq. Optional: nil never corrects.
+	ClockErrorPPM func() (ppm float64, ok bool)
 	// Log labels diagnostics. Optional; defaults to slog.Default().
 	Log *slog.Logger
 }
@@ -154,6 +170,7 @@ func New(opts Options) (*VirtualTuner, error) {
 		widebandHz:  opts.WidebandCenterHz,
 		inRateHz:    opts.SDRSampleRateHz,
 		actualOutHz: actualOutHz,
+		clockPPM:    opts.ClockErrorPPM,
 	}, nil
 }
 
@@ -196,6 +213,7 @@ func (v *VirtualTuner) SampleRateExactHz() float64 {
 func (v *VirtualTuner) TapGeometry() sdr.TapGeometry {
 	v.tunerMu.Lock()
 	target, outHz := v.targetHz, v.actualOutHz
+	corrHz, corrPPM := v.corrHz, v.corrPPM
 	v.tunerMu.Unlock()
 	g := sdr.TapGeometry{
 		PhysicalSerial:   v.broker.Info().Serial,
@@ -206,6 +224,7 @@ func (v *VirtualTuner) TapGeometry() sdr.TapGeometry {
 	}
 	if target != 0 {
 		g.OffsetHz = float64(target) - float64(v.widebandHz)
+		g.ClockCorrectionHz, g.ClockPPM = corrHz, corrPPM
 	}
 	return g
 }
@@ -229,9 +248,13 @@ func (v *VirtualTuner) ddcBankFor(offsetHz float64) *tuner.DDCBank {
 // SetCenterFreq so an out-of-window voice grant falls through to a
 // physical voice SDR (if configured) without producing a Bind error.
 func (v *VirtualTuner) CanTune(hz uint32) bool {
+	return v.inWindow(float64(hz) - float64(v.widebandHz))
+}
+
+// inWindow reports whether a tap offset lies inside the usable IQ window.
+func (v *VirtualTuner) inWindow(offsetHz float64) bool {
 	half := float64(v.inRateHz) * (0.5 - GuardFrac)
-	offset := float64(hz) - float64(v.widebandHz)
-	return offset >= -half && offset <= half
+	return offsetHz >= -half && offsetHz <= half
 }
 
 // SetCenterFreq stores the desired tap centre. Returns ErrOutOfBand
@@ -251,16 +274,51 @@ func (v *VirtualTuner) SetCenterFreq(hz uint32) error {
 		return ErrOutOfBand
 	}
 	offset := float64(hz) - float64(v.widebandHz)
+	// The SDR's clock error moves this channel by its own frequency times
+	// the error, whatever the tap's offset from the SDR's centre: a
+	// reference that is off mistunes the SDR and stretches its sample
+	// clock by the same fraction, and the two add up to that (issue #1438).
+	// Taken once here, so the call's stream and its reported geometry agree.
+	corrHz, corrPPM := v.clockCorrection(hz)
+	if !v.inWindow(offset + corrHz) {
+		// A channel at the very edge of the window: the nominal offset
+		// passed CanTune, so the call goes ahead uncorrected.
+		corrHz, corrPPM = 0, 0
+	}
 	// Recompute the exact emitted rate for this offset from the same
 	// span-aware bank StreamIQ will build, so the composer clocks symbol
 	// recovery at the true rate (issue #550). The bank build is cheap
 	// (no per-tap Kaiser prototype until AddTap, which we skip here).
-	outHz := v.ddcBankFor(offset).OutputRateHz()
+	outHz := v.ddcBankFor(offset + corrHz).OutputRateHz()
 	v.tunerMu.Lock()
 	v.targetHz = hz
 	v.actualOutHz = outHz
+	v.corrHz, v.corrPPM = corrHz, corrPPM
 	v.tunerMu.Unlock()
 	return nil
+}
+
+// maxClockCorrectionPPM bounds the clock error a tap will act on. Crystals
+// are tens of ppm off at worst; anything past this is not a clock error and
+// is ignored.
+const maxClockCorrectionPPM = 100.0
+
+// clockCorrection is the shift, in whole Hz, the SDR's measured clock error
+// puts on a channel at hz, and the error it comes from; zeros when no error
+// is established (or the tap has no source for one).
+func (v *VirtualTuner) clockCorrection(hz uint32) (corrHz, ppm float64) {
+	if v.clockPPM == nil {
+		return 0, 0
+	}
+	ppm, ok := v.clockPPM()
+	if !ok || math.IsNaN(ppm) || math.Abs(ppm) > maxClockCorrectionPPM {
+		return 0, 0
+	}
+	corrHz = math.Round(float64(hz) * ppm * 1e-6)
+	if corrHz == 0 {
+		return 0, 0
+	}
+	return corrHz, ppm
 }
 
 // StreamIQ subscribes to the wideband broker, builds a single-tap
@@ -287,12 +345,14 @@ func (v *VirtualTuner) StreamIQ(ctx context.Context) (<-chan []complex64, error)
 // partial (issue #1288).
 func (v *VirtualTuner) StreamIQWithLoss(ctx context.Context) (<-chan []complex64, func() uint64, error) {
 	v.tunerMu.Lock()
-	target := v.targetHz
+	target, corrHz := v.targetHz, v.corrHz
 	v.tunerMu.Unlock()
 	if target == 0 {
 		return nil, nil, errors.New("wbvoice: StreamIQ called before SetCenterFreq")
 	}
-	offset := float64(target) - float64(v.widebandHz)
+	// The tap sits where the SDR receives the channel: its nominal offset
+	// plus what the SDR's clock error adds (0 when none is established).
+	offset := float64(target) - float64(v.widebandHz) + corrHz
 
 	out := make(chan []complex64, 16)
 

@@ -141,8 +141,8 @@ func (c Config) validateSDR() []error {
 			errs = append(errs, err)
 			continue
 		}
-		if (d.ControlHunt || d.ControlSystem != "" || d.ControlDwellMs != 0) && d.Role != "wideband" {
-			errs = append(errs, fmt.Errorf("sdr.devices[%d]: control_hunt / control_system / control_dwell_ms apply only to role: wideband (a role: control SDR already hunts its system's control channels)", i))
+		if (d.ControlHunt || d.ControlSystem != "" || d.ControlDwellMs != 0 || len(d.ControlHunts) > 0) && d.Role != "wideband" {
+			errs = append(errs, fmt.Errorf("sdr.devices[%d]: control_hunt / control_hunts / control_system / control_dwell_ms apply only to role: wideband (a role: control SDR already hunts its system's control channels)", i))
 			continue
 		}
 		if d.Role == "wideband" && strings.TrimSpace(d.Group) == "" {
@@ -577,6 +577,13 @@ func validateSystem(i int, s SystemConfig) error {
 	if err != nil {
 		return fmt.Errorf("trunking.systems[%d]: %w", i, err)
 	}
+	// The system's own scan mode (issue #1476): the two values of
+	// scanner.scan_mode, or empty to use that one.
+	switch s.ScanMode {
+	case "", "all", "list":
+	default:
+		return fmt.Errorf("trunking.systems[%d].scan_mode: %q is not \"all\" or \"list\" (leave it out to use scanner.scan_mode)", i, s.ScanMode)
+	}
 	if s.DMRColorCode != nil {
 		if *s.DMRColorCode > 15 {
 			return fmt.Errorf("trunking.systems[%d].color_code: %d outside 0..15", i, *s.DMRColorCode)
@@ -606,6 +613,26 @@ func validateSystem(i int, s SystemConfig) error {
 		default:
 			return fmt.Errorf("trunking.systems[%d].p25_band_plan[%d]: slots_per_carrier %d must be 0 or 1 (FDMA), 2 or 4 (TDMA)", i, k, e.SlotsPerCarrier)
 		}
+	}
+	customMotoPlan := motorolaBandPlanIsCustom(s.MotorolaBandPlan)
+	if cbp := s.MotorolaCustomBandPlan; cbp != nil {
+		if !customMotoPlan {
+			return fmt.Errorf("trunking.systems[%d].motorola_custom_band_plan is set but motorola_band_plan (%q) does not select the custom VHF/UHF plan (use \"custom\", \"obt\", \"400\", \"vhf\" or \"uhf\")", i, s.MotorolaBandPlan)
+		}
+		if cbp.SpacingHz == 0 {
+			return fmt.Errorf("trunking.systems[%d].motorola_custom_band_plan: spacing_hz required (nonzero)", i)
+		}
+		if cbp.BaseHz == 0 {
+			return fmt.Errorf("trunking.systems[%d].motorola_custom_band_plan: base_hz required (nonzero)", i)
+		}
+		if cbp.HighHz < cbp.BaseHz {
+			return fmt.Errorf("trunking.systems[%d].motorola_custom_band_plan: high_hz (%d) must be ≥ base_hz (%d)", i, cbp.HighHz, cbp.BaseHz)
+		}
+		if span := (cbp.HighHz - cbp.BaseHz) / cbp.SpacingHz; uint32(cbp.Offset)+span > 0x3FF {
+			return fmt.Errorf("trunking.systems[%d].motorola_custom_band_plan: offset %d + %d channels exceeds the 10-bit SmartNet channel space (0x3FF); check spacing_hz/high_hz", i, cbp.Offset, span)
+		}
+	} else if customMotoPlan {
+		return fmt.Errorf("trunking.systems[%d].motorola_band_plan selects the custom VHF/UHF plan but motorola_custom_band_plan is missing (needs base_hz, high_hz, spacing_hz, offset)", i)
 	}
 	if bp := s.DMRBandPlan; bp != nil {
 		hasLinear := bp.Linear != nil
@@ -707,6 +734,9 @@ func validateSystem(i int, s SystemConfig) error {
 	}
 	if s.EncryptedCalls.MetadataFollowMs < 0 {
 		return fmt.Errorf("trunking.systems[%d].encrypted_calls.metadata_follow_ms: %d ms must be ≥ 0", i, s.EncryptedCalls.MetadataFollowMs)
+	}
+	if s.EncryptedCalls.RecheckMs < -1 {
+		return fmt.Errorf("trunking.systems[%d].encrypted_calls.recheck_ms: %d must be ≥ 0, or -1 to follow every repeated grant again", i, s.EncryptedCalls.RecheckMs)
 	}
 	switch s.DataCalls.Mode {
 	case "", "follow", "metadata", "ignore":
@@ -1211,8 +1241,8 @@ func validateWidebandDevice(idx int, d DeviceConfig, sampleRateHz uint32, system
 	// A voice-only wideband device (voice_taps > 0, no channels) records the
 	// grants a separate control SDR decodes (#1411): its engine streams the
 	// dongle so the virtual voice taps have IQ, and decodes nothing itself.
-	if len(d.Channels) == 0 && len(d.Conventional) == 0 && !member && d.VoiceTaps == 0 && !d.ControlHunt {
-		return fmt.Errorf("sdr.devices[%d]: role: wideband requires at least one channel (channels: or conventional:), voice_taps > 0 for a voice-only device beside a separate control SDR, or control_hunt: true", idx)
+	if len(d.Channels) == 0 && len(d.Conventional) == 0 && !member && d.VoiceTaps == 0 && !d.ControlHunt && len(d.ControlHunts) == 0 {
+		return fmt.Errorf("sdr.devices[%d]: role: wideband requires at least one channel (channels: or conventional:), voice_taps > 0 for a voice-only device beside a separate control SDR, or a control hunt (control_hunt: true, or control_hunts:)", idx)
 	}
 	rate := sampleRateHz
 	if rate == 0 {
@@ -1684,6 +1714,35 @@ func validateDedicatedRole(path, serial, role string, c Config) error {
 // the system must not also have a fixed tap here — the hunt owns its control
 // channels.
 func validateControlHunt(idx int, d DeviceConfig, usableHalfBand float64, rate uint32, systems []SystemConfig) error {
+	if len(d.ControlHunts) > 0 {
+		if d.ControlHunt || d.ControlSystem != "" || d.ControlDwellMs != 0 {
+			return fmt.Errorf("sdr.devices[%d]: control_hunts is mutually exclusive with control_hunt / control_system / control_dwell_ms", idx)
+		}
+		if strings.TrimSpace(d.Group) != "" {
+			return fmt.Errorf("sdr.devices[%d]: control_hunts cannot be used on an sdr.groups member", idx)
+		}
+		if d.TunerStrategy == "polyphase" {
+			return fmt.Errorf("sdr.devices[%d]: control_hunts needs tuner_strategy auto or ddc (it retunes one DDC tap per hunt), not polyphase", idx)
+		}
+		seen := make(map[string]bool, len(d.ControlHunts))
+		for j, h := range d.ControlHunts {
+			name := strings.TrimSpace(h.System)
+			if name == "" {
+				return fmt.Errorf("sdr.devices[%d].control_hunts[%d]: system is required", idx, j)
+			}
+			if seen[name] {
+				return fmt.Errorf("sdr.devices[%d].control_hunts[%d]: system %q is listed more than once", idx, j, name)
+			}
+			seen[name] = true
+			if h.DwellMs < 0 {
+				return fmt.Errorf("sdr.devices[%d].control_hunts[%d].dwell_ms must be >= 0 (0 = 5000)", idx, j)
+			}
+			if err := validateOneControlHunt(idx, fmt.Sprintf("control_hunts[%d]", j), name, d.CenterFreqHz, usableHalfBand, rate, systems, d.Channels); err != nil {
+				return err
+			}
+		}
+		return validateControlHuntFrequencies(idx, d, systems)
+	}
 	if !d.ControlHunt {
 		if d.ControlSystem != "" || d.ControlDwellMs != 0 {
 			return fmt.Errorf("sdr.devices[%d]: control_system / control_dwell_ms need control_hunt: true", idx)
@@ -1739,6 +1798,73 @@ func validateControlHunt(idx int, d DeviceConfig, usableHalfBand float64, rate u
 	return nil
 }
 
+// validateOneControlHunt checks one per-system hunt entry on a multi-hunt
+// wideband device. label names the entry (control_hunts[j]) for errors.
+func validateOneControlHunt(idx int, label, name string, centerHz uint32, usableHalfBand float64, rate uint32, systems []SystemConfig, channels []DeviceChannelConfig) error {
+	var sys *SystemConfig
+	for i := range systems {
+		if systems[i].Name == name {
+			sys = &systems[i]
+			break
+		}
+	}
+	if sys == nil {
+		return fmt.Errorf("sdr.devices[%d]: %s %q is not declared in trunking.systems", idx, label, name)
+	}
+	switch sys.Protocol {
+	case "p25", "p25-phase2", "p25_phase2", "p25p2":
+	default:
+		return fmt.Errorf("sdr.devices[%d]: %s supports P25 Phase 1 / Phase 2 systems; %q is %q", idx, label, name, sys.Protocol)
+	}
+	if len(sys.ControlChannels) == 0 {
+		return fmt.Errorf("sdr.devices[%d]: %s %q has no control_channels", idx, label, name)
+	}
+	for _, cc := range sys.ControlChannels {
+		off := math.Abs(float64(cc) - float64(centerHz))
+		if off > usableHalfBand {
+			return fmt.Errorf("sdr.devices[%d]: %s candidate %d Hz of %q is %.1f kHz from center_freq_hz, outside this device's usable ±%.1f kHz at %d S/s",
+				idx, label, cc, name, off/1000, usableHalfBand/1000, rate)
+		}
+	}
+	for j, ch := range channels {
+		if ch.System == name {
+			return fmt.Errorf("sdr.devices[%d].channels[%d]: %q is hunted by control_hunt/control_hunts on this device; remove its fixed channel", idx, j, name)
+		}
+	}
+	return nil
+}
+
+// validateControlHuntFrequencies rejects a carrier that two control taps of
+// one device would share. A P25 control tap parks on any control channel that
+// decodes at its frequency and files what it hears under its own system, so a
+// frequency two hunted systems both list, or one a hunted system shares with
+// another system's fixed tap, would publish one site's grants under two names.
+// Every entry has passed validateOneControlHunt, so each system exists.
+func validateControlHuntFrequencies(idx int, d DeviceConfig, systems []SystemConfig) error {
+	owner := make(map[uint32]string)
+	for _, h := range d.ControlHunts {
+		name := strings.TrimSpace(h.System)
+		for i := range systems {
+			if systems[i].Name != name {
+				continue
+			}
+			for _, cc := range systems[i].ControlChannels {
+				if other, taken := owner[cc]; taken && other != name {
+					return fmt.Errorf("sdr.devices[%d]: control_hunts: %d Hz is a control channel of both %q and %q; two hunt taps on one carrier cannot tell the systems apart — remove it from one system's control_channels", idx, cc, other, name)
+				}
+				owner[cc] = name
+			}
+			break
+		}
+	}
+	for j, ch := range d.Channels {
+		if name, taken := owner[ch.FrequencyHz]; taken {
+			return fmt.Errorf("sdr.devices[%d].channels[%d]: %d Hz is a control_hunts candidate of %q; a fixed tap for %q on the same carrier would decode it under both names", idx, j, ch.FrequencyHz, name, ch.System)
+		}
+	}
+	return nil
+}
+
 // planSampleRate is the rate a network source runs at: its sdr.devices plan's
 // own sample_rate when it has one (#1404), else sdr.sample_rate.
 func (c Config) planSampleRate(serial string) uint32 {
@@ -1772,4 +1898,17 @@ func validateGainElements(i int, elements map[string]int) error {
 		}
 	}
 	return nil
+}
+
+// motorolaBandPlanIsCustom reports whether a motorola_band_plan value selects
+// the operator-supplied VHF/UHF (OBT) custom plan. It mirrors
+// motorola.IsCustomBandPlan; the alias set is duplicated here (rather than
+// importing the radio package into config) the same way the DMR / NXDN band
+// plan math is duplicated between config validation and the radio packages.
+func motorolaBandPlanIsCustom(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "custom", "obt", "400", "400_custom", "vhf", "uhf", "vhf_uhf", "vhfuhf", "vhf/uhf":
+		return true
+	}
+	return false
 }
