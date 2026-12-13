@@ -134,7 +134,8 @@ depends on the path:
   ```
 
   Leave the system out of `channels:` (the hunt owns its control channels), and
-  use `tuner_strategy` `auto` or `ddc`. P25 Phase 1 and Phase 2 only. While it
+  use `tuner_strategy` `auto`, `ddc` or `ols` (not `polyphase`, which cannot
+  retune a tap). P25 Phase 1 and Phase 2 only. While it
   walks, `GET /api/v1/scanner` reports the system as `hunting` with
   `attempted_freq_hz`, `attempt_index` and `total_candidates`, as for a hunted
   system; once it parks, `locked`.

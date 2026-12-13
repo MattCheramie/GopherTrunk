@@ -589,9 +589,9 @@ func (c Config) validateSDRGroups() []error {
 			errs = append(errs, fmt.Errorf("%s: voice_taps and signalling_taps must be >= 0", path))
 		}
 		switch g.TunerStrategy {
-		case "", "auto", "ddc", "polyphase":
+		case "", "auto", "ddc", "polyphase", "ols":
 		default:
-			errs = append(errs, fmt.Errorf("%s: tuner_strategy must be auto|ddc|polyphase, got %q", path, g.TunerStrategy))
+			errs = append(errs, fmt.Errorf("%s: tuner_strategy must be auto|ddc|polyphase|ols, got %q", path, g.TunerStrategy))
 		}
 		// The channel rules (system exists, protocol supported, trunked
 		// channel on a declared control channel, conventional field rules,

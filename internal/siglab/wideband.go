@@ -64,7 +64,7 @@ type WidebandConfig struct {
 	GuardFrac          float64             // band-edge guard; 0 ⇒ 0.05
 	PeakThresholdDb    float32             // 0 ⇒ 10
 	MinSpacingHz       uint32              // 0 ⇒ 6.25 kHz
-	TunerStrategy      string              // "" | "auto" | "ddc" | "polyphase"
+	TunerStrategy      string              // "" | "auto" | "ddc" | "polyphase" | "ols"
 	Candidates         []trunking.Protocol // per-carrier identify set; nil ⇒ all
 	IdentifyMaxSamples int64               // per-carrier identify cap; 0 ⇒ whole carrier
 	MaxCarriers        int                 // defensive cap on taps; 0 ⇒ no cap
@@ -422,8 +422,17 @@ func detectCarriers(iq []complex64, cfg WidebandConfig, fftSize int, guard float
 }
 
 // newBank builds the per-carrier channelizer, mirroring widebandt2.pickStrategy
-// (DDC ≤ 6 taps, polyphase above; explicit override honored).
+// (DDC ≤ 6 taps, polyphase above; explicit override honored). "ols" is never
+// auto-picked; when the rates do not fit its block geometry it falls back to
+// the DDC, as the engine does.
 func newBank(strategy string, nTaps int, inRateHz, outRateHz, guardFrac float64) (tuner.Bank, string) {
+	if strategy == "ols" {
+		b, err := tuner.NewOverlapSaveBank(inRateHz, outRateHz, guardFrac)
+		if err == nil && b.SupportsRate(outRateHz) {
+			return b, "ols(overlap-save)"
+		}
+		return tuner.NewDDCBank(inRateHz, outRateHz, guardFrac), "ddc(overlap-save-fallback)"
+	}
 	usePoly := false
 	switch strategy {
 	case "polyphase":

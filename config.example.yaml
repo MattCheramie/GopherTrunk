@@ -543,6 +543,15 @@ sdr:
     #   auto       (default) - ddc for ≤ 6 channels, polyphase above
     #   ddc        - one NCO mixer + rational resampler per channel
     #   polyphase  - shared polyphase channelizer + fine-tune DDC
+    #   ols        - overlap-save: one shared FFT per 20 ms block, each
+    #                channel a small inverse FFT.
+    #                Opt-in only; auto never picks it. Output comes in
+    #                20 ms blocks plus a 2.5 ms filter delay. Needs
+    #                sample_rate/40 to be a whole number with only factors
+    #                2, 3 and 5 (2.4 MS/s works, 2.048 MS/s works, 2.4002
+    #                does not); otherwise it warns and uses ddc. On air
+    #                so far for minutes only (P25 Phase 1 on an Airspy
+    #                R2).
     #
     # - serial: "00000003"
     #   role: wideband
@@ -804,7 +813,7 @@ sdr:
   #     overlap_hz: 0              # 0 = auto
   #     voice_taps: 2              # allocated on EVERY member
   #     signalling_taps: 0         # P25 Phase 2 alias harvesters, per member
-  #     tuner_strategy: auto
+  #     tuner_strategy: auto       # auto | ddc | polyphase | ols
   #     channels:                  # same entries as a wideband device's
   #       - frequency_hz: 851_012_500
   #         system: "Metro P25"
