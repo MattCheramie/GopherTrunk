@@ -188,7 +188,11 @@ Silicon and Intel. Full per-OS recipes at
   `internal/sdr/iqtap` multi-consumer fan-out lets future
   trunking-adjacent decoders (paging, AIS, ADS-B, ...) tap the
   same source without disturbing CC decode. `GET /api/v1/spectrum/devices`
-  + `WS /api/v1/spectrum/stream`; web panel under `/spectrum`.
+  + `WS /api/v1/spectrum/stream`; web panel under `/spectrum`. The panel's
+  **Listen** row plays one frequency inside the span an SDR is already
+  receiving (NFM, broadcast FM, AM, USB, LSB) without retuning it:
+  `GET /api/v1/spectrum/listen`, an open-ended WAV stream. See
+  [docs/spectrum.md](docs/spectrum.md).
 - **CC Activity panel** — focused web view of the trunked control-
   channel chatter (grants, affiliations, registrations, patches,
   talker aliases, CC lock / loss). Pure filter over the events

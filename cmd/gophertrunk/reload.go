@@ -89,6 +89,13 @@ func (d *Daemon) reloadFrom(path string) (applied, restartRequired []string, err
 		}
 		applied = append(applied, "log.voice_diagnostics")
 	}
+	if on := clockCorrectionOn(newCfg); on != clockCorrectionOn(old) {
+		// Takes effect from the next call a wideband tap is bound for
+		// (issue #1438); switched off, what was established is forgotten.
+		d.clockCorr.SetEnabled(on)
+		d.log.Info("sdr: clock correction of wideband voice taps reloaded", "enabled", on)
+		applied = append(applied, "sdr.clock_correction")
+	}
 	if newCfg.Audio.Volume != old.Audio.Volume {
 		app.SetAudioVolume(newCfg.Audio.Volume)
 		applied = append(applied, "audio.volume")

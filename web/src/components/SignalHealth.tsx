@@ -1,5 +1,9 @@
 import { Badge } from "./ui/Badge";
-import { qualityVerdict, type Quality } from "../lib/signalQuality";
+import {
+  formatSymbolSnr,
+  qualityVerdict,
+  type Quality,
+} from "../lib/signalQuality";
 import { useSymbolQualityStream } from "../hooks/useSignalQuality";
 import type { SymbolTarget } from "../api/symbols";
 import type { SystemHuntStatusDTO } from "../api/types";
@@ -49,10 +53,11 @@ export function SignalQualityChip({
 }
 
 // SymbolQualityChip is the SYMBOL-quality indicator: the clean/marginal/poor
-// verdict from the raw recovered-symbol distribution (MER-like SNR on the C4FM
-// soft track, level balance otherwise). It reads the constellation/eye the DSP
-// actually sees, so it can say "poor" while the control channel still decodes
-// cleanly (decode: clean) — the two are deliberately distinct axes.
+// verdict from the raw recovered symbols (an MER-like SNR on the C4FM soft
+// track or the P25 CQPSK symbol points, level balance otherwise). It reads the
+// constellation/eye the DSP actually sees, so it can say "poor" while the
+// control channel still decodes cleanly (decode: clean) — the two are
+// deliberately distinct axes.
 export function SymbolQualityChip({ quality }: { quality: Quality | null }) {
   const verdict = qualityVerdict(quality);
   const tone =
@@ -63,15 +68,19 @@ export function SymbolQualityChip({ quality }: { quality: Quality | null }) {
         : verdict === "poor"
           ? "err"
           : "neutral";
-  // Say WHICH measurement produced the verdict. The MER-like SNR only exists on
-  // a 4-level (C4FM) soft track; on TETRA / π-4-DQPSK there is no such track and
-  // the verdict comes from level balance instead. Naming it avoids the confusion
-  // of a "poor" chip with no visible reason next to a clean decode.
-  const detail =
-    quality?.snrDb != null
-      ? ` from level SNR (MER) ${quality.snrDb.toFixed(1)} dB`
+  // Say WHICH measurement produced the verdict. The MER-like SNR exists on a
+  // 4-level (C4FM) soft track and on P25 CQPSK symbol points; on TETRA and P25
+  // Phase 2 there is neither and the verdict comes from level balance instead.
+  // Naming it avoids the confusion of a "poor" chip with no visible reason next
+  // to a clean decode.
+  const detail = quality?.noSignal
+    ? " — the symbol points look like noise (no steady carrier under them)"
+    : quality?.snrDb != null
+      ? quality.snrSource === "constellation"
+        ? ` from symbol SNR (MER) ${quality.snrDb.toFixed(1)} dB, measured on the symbol points`
+        : ` from level SNR (MER) ${quality.snrDb.toFixed(1)} dB`
       : quality
-        ? ` from level balance ±${quality.balanceDev.toFixed(1)}% (no 4-level soft track on this modulation)`
+        ? ` from level balance ±${quality.balanceDev.toFixed(1)}% (no symbol SNR estimate for this modulation)`
         : "";
   return (
     <span
@@ -80,6 +89,22 @@ export function SymbolQualityChip({ quality }: { quality: Quality | null }) {
       <Badge tone={tone}>
         symbol: {verdict === "unknown" ? "acquiring…" : verdict}
       </Badge>
+    </span>
+  );
+}
+
+// SymbolSnrText is the symbol SNR as a number beside the chip ("SNR 14.2 dB",
+// or "SNR no signal" when the symbol points look like noise). It renders
+// nothing for a stream with no SNR estimate, so a TETRA row stays as it was.
+export function SymbolSnrText({ quality }: { quality: Quality | null }) {
+  const text = formatSymbolSnr(quality);
+  if (text == null) return null;
+  return (
+    <span
+      className="font-mono text-xs text-muted"
+      title="Symbol SNR (MER-like) of the recovered symbols: 18 dB and up is clean, under 10 dB is poor"
+    >
+      SNR {text}
     </span>
   );
 }
@@ -202,11 +227,7 @@ export function SignalSummary({
         </span>
       )}
       <SymbolQualityChip quality={symbolQuality} />
-      {symbolQuality?.snrDb != null && (
-        <span className="font-mono text-xs text-muted">
-          SNR {symbolQuality.snrDb.toFixed(1)} dB
-        </span>
-      )}
+      <SymbolSnrText quality={symbolQuality} />
       {symbolQuality && (
         <span className="font-mono text-xs text-muted">
           balance ±{symbolQuality.balanceDev.toFixed(1)}%

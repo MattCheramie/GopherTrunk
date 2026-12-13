@@ -159,11 +159,20 @@ type VoiceDiagSDR struct {
 	// of the grant frequency.
 	CarrierOffsetHz  *float64 `json:"carrier_offset_hz"`
 	CarrierOffsetPPM *float64 `json:"carrier_offset_ppm"`
+	// CarrierTapHz is what the call's tap took out for the SDR's measured
+	// clock error before the chain's receiver saw the stream (issue #1438):
+	// a wideband voice tap is moved by the error the SDR's control channel
+	// established, so the receiver is handed a centred carrier.
+	// CarrierOffsetHz includes it: it stays the offset from the grant
+	// frequency as the SDR receives the carrier. Nil when the tap was not
+	// moved.
+	CarrierTapHz *float64 `json:"carrier_tap_hz,omitempty"`
 	// CarrierCoarseHz and CarrierAFCHz split the offset for a receiver that
 	// removes it in two stages: what its one-shot coarse acquisition (or the
 	// chain's autotune) took out, and where its tracking loop sits on top
-	// of that. Their sum is CarrierOffsetHz. Nil for a receiver with one
-	// tracker, and for a chain that measured no carrier.
+	// of that. Their sum, with CarrierTapHz where there is one, is
+	// CarrierOffsetHz. Nil for a receiver with one tracker, and for a chain
+	// that measured no carrier.
 	CarrierCoarseHz *float64 `json:"carrier_coarse_hz"`
 	CarrierAFCHz    *float64 `json:"carrier_afc_hz"`
 	// SymbolTimingPPM is the received symbol rate against the nominal one
@@ -446,6 +455,10 @@ func (d *callDiag) finish(ce trunking.CallEnd, lost func() uint64, carrier carri
 		t.DroppedChunks = &n
 	}
 
+	if t.DDC != nil && t.DDC.ClockCorrectionHz != 0 {
+		tap := t.DDC.ClockCorrectionHz
+		r.SDR.CarrierTapHz = &tap
+	}
 	if carrier.have {
 		hz := math.Round(carrier.hz)
 		r.SDR.CarrierOffsetHz = &hz
@@ -557,6 +570,9 @@ func (r VoiceDiagRecord) logAttrs() []any {
 	// The split and the symbol timing only where the chain measured them:
 	// most receivers have one carrier tracker, and most calls are too
 	// short for a symbol-rate reading.
+	if r.SDR.CarrierTapHz != nil {
+		sdrAttrs = append(sdrAttrs, "carrier_tap_hz", *r.SDR.CarrierTapHz)
+	}
 	if r.SDR.CarrierCoarseHz != nil && r.SDR.CarrierAFCHz != nil {
 		sdrAttrs = append(sdrAttrs, "carrier_coarse_hz", *r.SDR.CarrierCoarseHz, "carrier_afc_hz", *r.SDR.CarrierAFCHz)
 	}
