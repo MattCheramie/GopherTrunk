@@ -38,6 +38,12 @@ type scannerCockpit struct {
 	wideband   []channelHealthSource
 	engine     *trunking.Engine
 	talkgroups *trunking.TalkgroupDB
+	// systems is the configured trunking systems: a system's row carries
+	// the symbol receiver its own configuration calls for.
+	systems []trunking.System
+	// controlSerial is the SDR the hunter tunes ("" on a rig with no
+	// control SDR), so its lock can be placed on that SDR.
+	controlSerial string
 }
 
 // channelHealthSource is the part of a widebandt2.Engine the cockpit reads.
@@ -67,6 +73,10 @@ func (d *Daemon) newScannerCockpit() scannerCockpit {
 		wideband:   widebandHealthSources(d.widebandT2),
 		engine:     d.engine,
 		talkgroups: d.talkgroups,
+		systems:    d.systems,
+		// Read when the cockpit is built: the control SDR is chosen
+		// before the API server asks for one.
+		controlSerial: d.controlSerial,
 	}
 }
 
@@ -107,6 +117,14 @@ func (c scannerCockpit) Status() api.ScannerStatus {
 		}
 	}
 	st.Systems = mergeWidebandSystems(st.Systems, c.widebandChannelHealth())
+	for i := range st.Systems {
+		// The receiver comes from the system's own configuration (#1495):
+		// an SDR's row can only name one, and a wideband SDR can carry a
+		// C4FM and a CQPSK system at once.
+		if sys := systemByName(c.systems, st.Systems[i].Name); sys != nil {
+			st.Systems[i].SymbolProto = symbolProtoOf(*sys)
+		}
+	}
 	if len(c.convs) > 0 {
 		st.Conventional.Enabled = true
 		states := map[conventional.State]bool{}
@@ -437,28 +455,40 @@ func wbConvHealth(h widebandt2.ChannelIQHealth, ok bool, now time.Time) string {
 	}
 }
 
-// LockedControlChannels returns the frequency of every control channel being
-// decoded right now: each system the hunter holds locked (its lock frequency
-// is cleared on cc.lost and kept while the system is held), and each wideband
-// control channel that decoded a frame within the last 15 seconds. These are
-// the two sources the scanner endpoint's decode chip reads, so the symbol
-// panels rest on the same channel the chip reports. A channel that decoded
-// once and has since gone quiet is not in the list; the site table behind
-// GET /api/v1/sites keeps every site ever seen, which is right for that
-// listing and wrong for "decoding now". Every protocol counts.
-func (c scannerCockpit) LockedControlChannels() []uint32 {
-	var out []uint32
+// LiveControlChannels returns every control channel a decoder is on right
+// now, with the system it belongs to and the SDR it is decoded from: each
+// system the hunter holds locked (its lock frequency is cleared on cc.lost
+// and kept while the system is held), on the control SDR, and each wideband
+// control tap on its own dongle. A wideband tap is Decoding while it decoded
+// a frame within the last 15 seconds; one that is listening, or walking a
+// control hunt, is listed with Decoding false, because it still says what
+// that dongle is tuned for. These are the two sources the scanner endpoint's
+// decode chip reads, so the symbol panels rest on the same channel the chip
+// reports. A channel that decoded once and has since gone quiet is not
+// Decoding; the site table behind GET /api/v1/sites keeps every site ever
+// seen, which is right for that listing and wrong for "decoding now". Every
+// protocol counts.
+func (c scannerCockpit) LiveControlChannels() []liveControlChannel {
+	var out []liveControlChannel
 	if c.cchunt != nil {
 		for _, ss := range c.cchunt.Snapshot() {
 			if ss.LockedFreqHz != 0 {
-				out = append(out, ss.LockedFreqHz)
+				out = append(out, liveControlChannel{
+					Serial:   c.controlSerial,
+					System:   ss.Name,
+					FreqHz:   ss.LockedFreqHz,
+					Decoding: true,
+				})
 			}
 		}
 	}
 	for _, ch := range c.widebandChannelHealth() {
-		if ch.Decoding {
-			out = append(out, ch.FreqHz)
-		}
+		out = append(out, liveControlChannel{
+			Serial:   ch.Serial,
+			System:   ch.System,
+			FreqHz:   ch.FreqHz,
+			Decoding: ch.Decoding,
+		})
 	}
 	return out
 }
