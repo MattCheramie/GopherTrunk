@@ -1060,6 +1060,35 @@ scanner:
 Cycle at runtime from the TUI Scanner panel (`m`) or via
 `PATCH /api/v1/scanner` body `{"scan_mode":"list"}`.
 
+A trunking system can set its own mode with `scan_mode` under its
+`trunking.systems` entry. Use it when several systems share a rig and
+only some have a curated scan list:
+
+```yaml
+trunking:
+  systems:
+    - name: County A
+      talkgroup_file: "county-a.csv"
+      scan_mode: list      # only County A's Scan talkgroups
+    - name: County B
+      scan_mode: all       # everything on County B
+    - name: County C       # no scan_mode: uses scanner.scan_mode
+scanner:
+  scan_mode: list
+```
+
+- A system with its own `scan_mode` keeps it when the mode is cycled at
+  runtime. The cycle changes `scanner.scan_mode`, which only the systems
+  without their own value use. The TUI and the web console name the
+  systems that keep their own.
+- To change a system's own mode, edit the config file and restart the
+  daemon (Windows has no `SIGHUP` reload).
+- A talkgroup heard for the first time gets `Scan` off on a `list`
+  system and on on an `all` system.
+- The talkgroup catalogue is one table for all systems, keyed by
+  talkgroup ID. An ID that two systems share has one entry (the
+  `talkgroup_file` loaded last wins) and so one `Scan` flag for both.
+
 ### `cc_hunt`
 
 Multi-system control-channel hunter. When enabled, the daemon
@@ -1788,6 +1817,7 @@ nssm remove GopherTrunk confirm
 | `usb: device disconnected` mid-stream | The DVB driver re-attached itself, or Windows USB selective-suspend kicked in. Re-run Zadig; in Device Manager, disable "Allow the computer to turn off this device" under the USB hub's Power Management tab. |
 | `WinUsb_Initialize` fails | The dongle is bound to the wrong driver — re-run Zadig and pick **WinUSB**. |
 | SmartScreen blocks the installer | Right-click → Properties → Unblock, or **More info → Run anyway**. |
+| Microsoft Defender removes the portable `.zip` after the download | The builds are unsigned and each release is new to Defender. Use the installer, or restore the file from **Protection history** and check it against `SHA256SUMS`: see [If Microsoft Defender removes the download]({{ '/install-windows.html#if-microsoft-defender-removes-the-download' | relative_url }}). |
 | Audio plays as silence | `audio.enabled: false` by default — set `true` in config. Confirm the device name in `gophertrunk audio list`. |
 | No audio in the web player **and** no recordings | Nothing is being decoded, so there is nothing to play or write. The web player's status reads `no decoded audio yet` and `GET /api/v1/audio` reports `stream_samples_total: 0`. Check the Dashboard for a control-channel lock and an attached voice SDR, and the log for `call started` lines. Also check the player's **REC** button: red means recording is on; grey means it is off and no files are written. |
 | `daemon unreachable` in the TUI | Daemon isn't running, or the `-server` URL points at the wrong host / port. Run `curl.exe http://127.0.0.1:8080/api/v1/health` to confirm. |

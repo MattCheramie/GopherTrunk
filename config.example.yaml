@@ -347,6 +347,16 @@ sdr:
   # ppm/error value you can paste into the device block. Off by default;
   # safe to leave on (the correction stays near zero on a good crystal).
   autotune: false
+  # clock_correction: a `role: wideband` SDR whose clock is a few ppm off
+  # receives every channel off frequency by the same ppm. Its control channel
+  # still locks (and measures the error); voice has to find the carrier afresh
+  # at every key-up and P25 Phase 2 voice gives out about 3.4 kHz off. With
+  # this on (the default), once a P25 control channel on the SDR shows its
+  # carrier AND its symbol rate off by the same ppm, that SDR's voice_taps and
+  # signalling_taps are moved by each channel's frequency times that error, so
+  # voice arrives centred. No hardware setting changes; calibrating the SDR is
+  # still the real fix. Set false to keep every tap on its nominal frequency.
+  # clock_correction: true
   devices:
     - serial: "00000001"   # match `gophertrunk sdr list`; first-found wins when blank
       role: control        # control | voice | auto | wideband | dedicated
@@ -645,6 +655,25 @@ sdr:
     #   control_hunt: true
     #   control_system: "regional-p25"
     #   # control_dwell_ms: 5000
+    #
+    # `control_hunts:` (#1467) is the same for TWO OR MORE systems on one
+    # dongle: a list, one retunable control tap per listed system, each
+    # walking only its own system's control_channels and each parking,
+    # losing and re-hunting by itself. Use it INSTEAD of control_hunt /
+    # control_system / control_dwell_ms (both on one device is refused).
+    # A listed system has no `channels:` entry here, two listed systems
+    # may not share a control channel frequency, and every candidate of
+    # every listed system must be inside the IQ window. Each hunt is one
+    # more always-on tap; the voice taps are shared by all the systems.
+    # - serial: "00000007"
+    #   role: wideband
+    #   sample_rate: 10_000_000
+    #   center_freq_hz: 771_875_000
+    #   voice_taps: 4
+    #   control_hunts:
+    #     - system: "county-north-p25"
+    #     - system: "county-south-p25"
+    #       dwell_ms: 3000        # optional, per system; 0 or absent = 5000
     #
     # - serial: "00000005"
     #   role: wideband
@@ -1260,6 +1289,22 @@ trunking:
         - 851_000_000
         - 852_000_000
       talkgroup_file: "../config/talkgroups-p25.csv"
+      # Optional: this system's own scan mode. "all" follows every grant
+      # on this system that is not locked out; "list" follows only the
+      # talkgroups whose Scan flag is set. Leave it out to use
+      # scanner.scan_mode (below). Use it when several systems run on one
+      # rig and only some of them have a curated scan list.
+      #   * A value here is not changed by the runtime scan-mode toggle
+      #     (TUI `m`, the web console's flip, PATCH /api/v1/scanner): that
+      #     flips scanner.scan_mode, which only systems without their own
+      #     value use. Change it here and reload the config with SIGHUP
+      #     (no restart needed; on Windows, restart the daemon).
+      #   * A talkgroup heard for the first time gets Scan off on a
+      #     "list" system and Scan on on an "all" system.
+      #   * The talkgroup catalogue is one table for all systems, keyed by
+      #     talkgroup ID: an ID two systems share has one entry (the
+      #     talkgroup_file loaded last wins) and so one Scan flag for both.
+      # scan_mode: list       # all | list
       # Optional per-system radio-ID alias catalogue — the per-RID
       # equivalent of talkgroup_file. CSV (Decimal/DEC/ID column +
       # optional Alias/Description/Tag/Group/Owner/Priority/Lockout/
@@ -1327,6 +1372,16 @@ trunking:
       #     voice SDR. 0 uses the engine default (1500 ms). On P25 Phase 2 the
       #     talker alias arrives during call hangtime, so allow 1500-2000 ms
       #     to catch the full alias block sequence.
+      #   recheck_ms: metadata / ignore modes, P25 only — how long (ms) a
+      #     transmission found encrypted is remembered. A P25 control channel
+      #     repeats a call's grant while the call is up, mostly in a form that
+      #     does not say whether it is encrypted; while the transmission is
+      #     remembered those repeats are not followed again (each used to
+      #     start a new sub-second call). When the time is up the next grant
+      #     is followed, which picks up a clear reply nothing announced. A
+      #     grant that names another radio, or says the call is clear, is
+      #     followed at once. 0 uses the engine default (4000 ms); -1 turns
+      #     the memory off (every repeat is followed again).
       # A call whose key_id matches a configured encryption_keys entry below
       # is exempt and always followed (you intend to capture / decode it).
       # DMR rc4 (Enhanced Privacy) and P25 ADP (RC4, ALGID 0xAA) keys are
@@ -1335,6 +1390,7 @@ trunking:
       # encrypted_calls:
       #   mode: metadata
       #   metadata_follow_ms: 1500
+      #   recheck_ms: 4000
       #
       # data_calls: whether data (non-voice) grants on THIS system take a
       # voice SDR (issue #1429). Today only P25 Phase 1 flags data grants
@@ -1424,6 +1480,22 @@ trunking:
   #     protocol: motorola
   #     control_channels: [851_012_500]
   #     motorola_bch_mode: "off"        # pre-stripped 32-bit raw OSWs
+  #
+  #   # Motorola SmartNet / SmartZone on VHF or UHF (an "OBT" system).
+  #   # 800/900 MHz use a fixed channel-number -> frequency formula, but
+  #   # VHF (136-174) and UHF (380-512) systems each define their own, so
+  #   # supply base/high/spacing/offset (the same four values RadioReference
+  #   # lists, and that trunk-recorder calls bandplan_base/high/spacing/offset).
+  #   # A channel number ch resolves to base_hz + spacing_hz * (ch - offset).
+  #   - name: "UHF-SmartZone"
+  #     protocol: motorola
+  #     control_channels: [453_500_000]
+  #     motorola_band_plan: custom       # aliases: obt, 400, 400_custom, vhf, uhf
+  #     motorola_custom_band_plan:
+  #       base_hz: 453_000_000           # downlink freq of the base channel
+  #       high_hz: 454_000_000           # downlink freq of the highest channel (inclusive)
+  #       spacing_hz: 12_500             # channel step (commonly 12_500 or 25_000)
+  #       offset: 380                    # channel number that maps to base_hz
   #
   #   - name: "Legacy-LTR"
   #     protocol: ltr
@@ -1561,7 +1633,9 @@ trunking:
   # carry in the privacy header / Encryption Sync (a system may rotate
   # between several keys). `key` is hex (40-bit = 10 digits); whitespace
   # and an optional "0x" prefix are ignored. `algorithm` accepts "rc4" /
-  # "arc4" / "adp" — all the same cipher family — "des" / "tdes" / "aes"
+  # "arc4" / "adp" — all the same cipher family — "hytera-bp" for Hytera
+  # Basic Privacy (a 40-bit static voice scramble; reference-derived, not
+  # yet on-air verified — docs/dmr-encryption.md), "des" / "tdes" / "aes"
   # (P25 OFB family), and "scrambler" for the NXDN 15-bit scrambler, whose
   # key is the radio's decimal key 1..32767 (#1261; also accepted per
   # scan-list channel, see scanner.conventional below).
@@ -1574,6 +1648,14 @@ trunking:
   #       - key_id: 1
   #         algorithm: rc4              # rc4 / arc4 / adp
   #         key: "0123456789"           # hex-encoded key
+  #
+  #   - name: "Example-Hytera-BasicPrivacy"
+  #     protocol: dmr
+  #     control_channels: [451_000_000]
+  #     encryption_keys:
+  #       - key_id: 0                   # Hytera Basic Privacy rides key id 0
+  #         algorithm: hytera-bp        # 40-bit static keystream, no MI
+  #         key: "13579BDF02"           # the 40-bit (10 hex digit) key
   #
   #   - name: "Example-P25-ADP"
   #     protocol: p25
@@ -1624,6 +1706,8 @@ trunking:
 #   - scan_mode controls the engine's per-grant gate. "all" follows every
 #     non-locked-out grant (the original behavior). "list" only follows
 #     grants whose talkgroup carries Scan=true; Emergency grants bypass.
+#     A system can set its own with trunking.systems[].scan_mode; this
+#     one is the mode of every system that does not.
 #   - cc_hunt is the multi-system control-channel scanner. Operator can
 #     hold/resume/force-retune any system from the TUI Scanner panel.
 #   - conventional is the fixed-frequency analog FM scan list. Requires
