@@ -19,6 +19,12 @@
 // per-call chain then opens StreamIQ and consumes the decimated
 // narrow-band stream until the call ends.
 //
+// When the wideband engine on the same SDR runs the overlap-save bank
+// (tuner_strategy: ols), the daemon gives each VirtualTuner a
+// SharedTapProvider and the call's stream is a tap on that bank instead of a
+// DDC of the tuner's own: the engine has already transformed the block, so
+// the call costs one small inverse FFT per 20 ms block.
+//
 // Out-of-window grants (the requested centre frequency falls outside
 // the wideband dongle's IQ band, minus a 5 % guard) return
 // ErrOutOfBand from SetCenterFreq. The trunking engine treats that
@@ -98,6 +104,34 @@ type VirtualTuner struct {
 	clockPPM func() (ppm float64, ok bool)
 	corrHz   float64
 	corrPPM  float64
+
+	// shared, when set, serves the stream from a tap on the wideband
+	// engine's own overlap-save bank instead of a DDC of this tuner's own
+	// (guarded by tunerMu; see SharedTapProvider).
+	shared SharedTapProvider
+}
+
+// SharedTap is a narrowband stream on a wideband engine's bank (the
+// widebandt2 overlap-save shared tap): C delivers IQ at RateHz, Dropped
+// counts deliveries lost to a full C, Close removes the tap and closes C.
+type SharedTap interface {
+	C() <-chan []complex64
+	Dropped() uint64
+	RateHz() float64
+	Close()
+}
+
+// SharedTapProvider opens taps on the wideband engine that already
+// channelizes this tuner's SDR. When a VirtualTuner has one, its stream is a
+// shared tap (one small inverse FFT per block on the engine's bank) instead
+// of a DDC over the raw wideband IQ, and its reported rate is the shared
+// tap's. Defined here so wbvoice does not depend on widebandt2.
+type SharedTapProvider interface {
+	// SharedTapRateHz is the exact rate OpenSharedTap(…, outRateHz) will
+	// emit, or why it cannot open one.
+	SharedTapRateHz(outRateHz float64) (float64, error)
+	// OpenSharedTap opens a tap offsetHz from the SDR's centre.
+	OpenSharedTap(offsetHz, outRateHz float64) (SharedTap, error)
 }
 
 // Options bundle the per-tap inputs the daemon supplies at startup.
@@ -128,6 +162,10 @@ type Options struct {
 	// find one a few kHz away at every key-up (issue #1438). Asked once
 	// per SetCenterFreq. Optional: nil never corrects.
 	ClockErrorPPM func() (ppm float64, ok bool)
+	// SharedTaps, when set, serves every stream from a tap on the wideband
+	// engine's overlap-save bank (see SharedTapProvider). Optional: nil
+	// runs this tuner's own DDC, as before. SetSharedTaps sets it later.
+	SharedTaps SharedTapProvider
 	// Log labels diagnostics. Optional; defaults to slog.Default().
 	Log *slog.Logger
 }
@@ -162,6 +200,11 @@ func New(opts Options) (*VirtualTuner, error) {
 	actualOutHz := tuner.NewDDCBank(
 		float64(opts.SDRSampleRateHz), float64(NarrowbandRateHz), GuardFrac,
 	).OutputRateHz()
+	if opts.SharedTaps != nil {
+		if r, err := opts.SharedTaps.SharedTapRateHz(NarrowbandRateHz); err == nil {
+			actualOutHz = r
+		}
+	}
 
 	return &VirtualTuner{
 		serial:      opts.Serial,
@@ -171,7 +214,45 @@ func New(opts Options) (*VirtualTuner, error) {
 		inRateHz:    opts.SDRSampleRateHz,
 		actualOutHz: actualOutHz,
 		clockPPM:    opts.ClockErrorPPM,
+		shared:      opts.SharedTaps,
 	}, nil
+}
+
+// SetSharedTaps switches the tuner's later streams to taps on a wideband
+// engine's overlap-save bank (nil: back to its own DDC). The daemon calls it
+// once the engine is built, which is after the tuner (the voice pool needs
+// the tuner first). A stream already open is not affected. It returns the
+// provider's error, and leaves the tuner unchanged, when the provider cannot
+// open a tap at NarrowbandRateHz.
+func (v *VirtualTuner) SetSharedTaps(p SharedTapProvider) error {
+	var rate float64
+	if p != nil {
+		r, err := p.SharedTapRateHz(NarrowbandRateHz)
+		if err != nil {
+			return err
+		}
+		rate = r
+	}
+	v.tunerMu.Lock()
+	defer v.tunerMu.Unlock()
+	v.shared = p
+	switch {
+	case p != nil:
+		v.actualOutHz = rate
+	case v.targetHz != 0:
+		offset := float64(v.targetHz) - float64(v.widebandHz) + v.corrHz
+		v.actualOutHz = v.ddcBankFor(offset).OutputRateHz()
+	default:
+		v.actualOutHz = tuner.NewDDCBank(float64(v.inRateHz), float64(NarrowbandRateHz), GuardFrac).OutputRateHz()
+	}
+	return nil
+}
+
+// UsesSharedTaps reports whether the tuner's streams come from a shared tap.
+func (v *VirtualTuner) UsesSharedTaps() bool {
+	v.tunerMu.Lock()
+	defer v.tunerMu.Unlock()
+	return v.shared != nil
 }
 
 // Serial returns the virtual tuner's identity. Matches the serial the
@@ -206,14 +287,16 @@ func (v *VirtualTuner) SampleRateExactHz() float64 {
 }
 
 // TapGeometry reports where the tap sits for the frequency SetCenterFreq last
-// stored: the wideband SDR it reads, the target, the offset the DDC mixes by,
-// and the rates in and out of it. The composer's per-call voice diagnostic
+// stored: the wideband SDR it reads, the target, the offset the DDC (or the
+// shared tap on the engine's overlap-save bank) mixes by, and the rates in
+// and out of it. The composer's per-call voice diagnostic
 // record carries it (issue #1438). Before SetCenterFreq the target and offset
 // read 0.
 func (v *VirtualTuner) TapGeometry() sdr.TapGeometry {
 	v.tunerMu.Lock()
 	target, outHz := v.targetHz, v.actualOutHz
 	corrHz, corrPPM := v.corrHz, v.corrPPM
+	shared := v.shared != nil
 	v.tunerMu.Unlock()
 	g := sdr.TapGeometry{
 		PhysicalSerial:   v.broker.Info().Serial,
@@ -221,6 +304,12 @@ func (v *VirtualTuner) TapGeometry() sdr.TapGeometry {
 		TargetHz:         target,
 		InRateHz:         float64(v.inRateHz),
 		OutRateHz:        outHz,
+	}
+	if shared {
+		// The engine's bank opens the tap at the same offset + correction
+		// and emits the rate actualOutHz already holds (SetCenterFreq took
+		// it from the provider); only the converter differs.
+		g.Converter = sdr.ConverterOverlapSave
 	}
 	if target != 0 {
 		g.OffsetHz = float64(target) - float64(v.widebandHz)
@@ -285,11 +374,25 @@ func (v *VirtualTuner) SetCenterFreq(hz uint32) error {
 		// passed CanTune, so the call goes ahead uncorrected.
 		corrHz, corrPPM = 0, 0
 	}
-	// Recompute the exact emitted rate for this offset from the same
-	// span-aware bank StreamIQ will build, so the composer clocks symbol
-	// recovery at the true rate (issue #550). The bank build is cheap
-	// (no per-tap Kaiser prototype until AddTap, which we skip here).
-	outHz := v.ddcBankFor(offset + corrHz).OutputRateHz()
+	v.tunerMu.Lock()
+	shared := v.shared
+	v.tunerMu.Unlock()
+	var outHz float64
+	if shared != nil {
+		// A shared tap's rate does not depend on the offset.
+		r, err := shared.SharedTapRateHz(NarrowbandRateHz)
+		if err != nil {
+			return fmt.Errorf("wbvoice: shared tap: %w", err)
+		}
+		outHz = r
+	} else {
+		// Recompute the exact emitted rate for this offset from the same
+		// span-aware bank StreamIQ will build, so the composer clocks
+		// symbol recovery at the true rate (issue #550). The bank build is
+		// cheap (no per-tap Kaiser prototype until AddTap, which we skip
+		// here).
+		outHz = v.ddcBankFor(offset + corrHz).OutputRateHz()
+	}
 	v.tunerMu.Lock()
 	v.targetHz = hz
 	v.actualOutHz = outHz
@@ -346,6 +449,7 @@ func (v *VirtualTuner) StreamIQ(ctx context.Context) (<-chan []complex64, error)
 func (v *VirtualTuner) StreamIQWithLoss(ctx context.Context) (<-chan []complex64, func() uint64, error) {
 	v.tunerMu.Lock()
 	target, corrHz := v.targetHz, v.corrHz
+	shared, wantHz := v.shared, v.actualOutHz
 	v.tunerMu.Unlock()
 	if target == 0 {
 		return nil, nil, errors.New("wbvoice: StreamIQ called before SetCenterFreq")
@@ -353,6 +457,9 @@ func (v *VirtualTuner) StreamIQWithLoss(ctx context.Context) (<-chan []complex64
 	// The tap sits where the SDR receives the channel: its nominal offset
 	// plus what the SDR's clock error adds (0 when none is established).
 	offset := float64(target) - float64(v.widebandHz) + corrHz
+	if shared != nil {
+		return v.streamShared(ctx, shared, target, offset, wantHz)
+	}
 
 	out := make(chan []complex64, 16)
 
@@ -407,4 +514,50 @@ func (v *VirtualTuner) StreamIQWithLoss(ctx context.Context) (<-chan []complex64
 		}
 	}()
 	return out, func() uint64 { return sub.Dropped() + (sdr.IQDropCount(physical) - base) }, nil
+}
+
+// streamShared is StreamIQWithLoss on a shared tap: the engine's bank already
+// channelizes the SDR, so the tap's blocks are forwarded as they come. It
+// never falls back to a DDC: the rate the composer was told (wantHz) is the
+// shared tap's, and a DDC would emit a different one, so a tap that cannot
+// open is an error.
+func (v *VirtualTuner) streamShared(ctx context.Context, p SharedTapProvider, target uint32, offset, wantHz float64) (<-chan []complex64, func() uint64, error) {
+	physical := v.broker.Info().Serial
+	base := sdr.IQDropCount(physical)
+	tap, err := p.OpenSharedTap(offset, NarrowbandRateHz)
+	if err != nil {
+		return nil, nil, fmt.Errorf("wbvoice: shared tap offset=%.0f Hz: %w", offset, err)
+	}
+	if got := tap.RateHz(); got != wantHz {
+		tap.Close()
+		return nil, nil, fmt.Errorf("wbvoice: shared tap emits %.3f Hz, the tuner reported %.3f Hz", got, wantHz)
+	}
+	out := make(chan []complex64, 16)
+	go func() {
+		defer close(out)
+		defer tap.Close()
+		defer func() {
+			if d := tap.Dropped(); d > 0 {
+				v.log.Warn("wbvoice: voice tap dropped narrowband IQ — the call's audio has gaps; the voice chain fell behind its shared tap (reduce CPU load)",
+					"target_hz", target, "dropped_blocks", d)
+			}
+		}()
+		in := tap.C()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case chunk, ok := <-in:
+				if !ok {
+					return
+				}
+				select {
+				case out <- chunk:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+	}()
+	return out, func() uint64 { return tap.Dropped() + (sdr.IQDropCount(physical) - base) }, nil
 }

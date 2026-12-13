@@ -706,8 +706,12 @@ message that names the offending entry.
   each channel is then a small inverse FFT of the bins around it, so the
   cost grows little with the number of channels. It helps when one
   wideband SDR carries several channels, and TETRA channels (which force
-  `ddc` otherwise). Voice and signalling taps still run their own
-  down-converter, as with the other strategies. The cost is latency:
+  `ddc` otherwise). The device's voice taps and P25 Phase 2 signalling
+  taps read the same transform: a call costs one small inverse FFT per
+  block instead of its own down-converter over the whole wide stream. The
+  SDR clock correction, the voice diagnostics record (`tap.converter:
+  overlap-save`) and the lost-IQ count work as they do on the
+  down-converter. The cost is latency:
   output comes in 20 ms blocks, plus a 2.5 ms filter delay. It works
   with `control_hunt` / `control_hunts` and with TETRA channels.
 
