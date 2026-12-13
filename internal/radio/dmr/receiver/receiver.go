@@ -169,6 +169,10 @@ type Receiver struct {
 	chanFilt *filter.FIR
 	filtered []complex64
 
+	// afcHzPerUnit converts the post-clock AFC's bias, which is in
+	// matched-filter output units, to hertz (see AFCOffsetHz).
+	afcHzPerUnit float64
+
 	// Feed-forward symbol-timing acquisition at a new transmission's onset
 	// (issue #836, gate path only). See observeTimingAcq.
 	sps         float64
@@ -307,15 +311,30 @@ func New(opts Options) *Receiver {
 		}
 	}
 
+	// The matched filter is unit-energy, not unit-DC: a constant
+	// discriminator bias (a carrier offset) comes out of it scaled by the
+	// sum of its taps. Dividing that back out is what turns the post-clock
+	// AFC's bias into hertz.
+	mfTaps := filter.RootRaisedCosine(int(sps+0.5), span, alpha)
+	var mfDC float64
+	for _, t := range mfTaps {
+		mfDC += float64(t)
+	}
+	afcHzPerUnit := 0.0
+	if mfDC != 0 {
+		afcHzPerUnit = opts.SampleRateHz / (2 * math.Pi * mfDC)
+	}
+
 	return &Receiver{
-		fm:       demod.NewFM(),
-		mf:       demod.NewC4FM(int(sps+0.5), span, alpha, slicerScale),
-		clock:    sync.NewMuellerMuller(sps, gain),
-		afc:      afc,
-		acq:      acq,
-		gate:     gate,
-		chanFilt: chanFilt,
-		sps:      sps,
+		fm:           demod.NewFM(),
+		mf:           demod.NewC4FMWithTaps(mfTaps, slicerScale),
+		clock:        sync.NewMuellerMuller(sps, gain),
+		afc:          afc,
+		acq:          acq,
+		gate:         gate,
+		chanFilt:     chanFilt,
+		sps:          sps,
+		afcHzPerUnit: afcHzPerUnit,
 		// Feed-forward timing acquisition rides the gate's presence flags.
 		// It arms only after an absence, so a stream that is present from
 		// its first sample (the continuous-carrier fixtures that pin the
@@ -572,6 +591,31 @@ func (r *Receiver) CoarseCarrierOffsetHz() float64 {
 		return 0
 	}
 	return r.acq.OffsetHz()
+}
+
+// AFCOffsetHz reports the carrier offset the post-clock AFC is holding, in
+// hertz: what is left of the offset after the coarse stage's de-rotation
+// (all of it while that stage is dormant). The AFC tracks the mean of the
+// recovered symbols, which is in matched-filter output units, so the
+// filter's DC gain is divided back out. Its 64-symbol average follows the
+// symbol stream's own mean as well as the carrier: on random symbols one
+// reading moves by about 120 Hz (one sigma) around the carrier, so a caller
+// that reports a carrier offset should average readings over a
+// transmission (TestCarrierOffsetHzReadsTheWholeOffset). 0 on the legacy
+// pre-scaled-fixture path (no AFC).
+func (r *Receiver) AFCOffsetHz() float64 {
+	if r.afc == nil {
+		return 0
+	}
+	return r.afc.Offset() * r.afcHzPerUnit
+}
+
+// CarrierOffsetHz reports the received carrier's offset from the tuned
+// frequency, in hertz, positive when the carrier sits above it: the coarse
+// stage's frozen correction plus what the post-clock AFC holds on top
+// (issue #1438). Diagnostics only.
+func (r *Receiver) CarrierOffsetHz() float64 {
+	return r.CoarseCarrierOffsetHz() + r.AFCOffsetHz()
 }
 
 // RejectCoarseCarrierOffset tells the pre-clock acquirer that a correction it

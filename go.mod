@@ -9,12 +9,17 @@ go 1.26.0
 // 1.26.9 / 1.27.2, GO-2026-6809 (crypto/x509 intermediate-certificate
 // denylist) only in 1.26.10 / 1.27.3, and GO-2026-6859 (net/http HTTP/1 server
 // crash from the MaxBytesReader "Connection: close" header race) only in
-// 1.26.11 / 1.27.4. golang.org/x/net v0.60.0 (the October advisories' x/net
-// half) requires go 1.26, hence the go directive above. The toolchain
-// directive auto-downloads 1.26.11 on a build host running an older Go; CI's
+// 1.26.11 / 1.27.4, and the December 2026 advisories (GO-2026-7037, 7039,
+// 7049, 7051, 7052: the cost of media-type and IDNA parsing in net/http,
+// Content-Disposition headers held in memory by mime/multipart, an HTTPS
+// proxy's HTTP/2 connection reused for another host, ReverseProxy trailers)
+// only in 1.26.12 / 1.27.5. golang.org/x/net v0.64.0 carries the x/net half
+// of GO-2026-7051 / 7052; x/net has needed go 1.26 since v0.60.0 (the October
+// advisories' x/net half), hence the go directive above. The toolchain
+// directive auto-downloads 1.26.12 on a build host running an older Go; CI's
 // setup-go is pinned to the same version so the toolchain download doesn't
 // run at every CI step.
-toolchain go1.26.11
+toolchain go1.26.12
 
 require gopkg.in/yaml.v3 v3.0.1
 
@@ -32,8 +37,8 @@ require (
 	github.com/mattn/go-isatty v0.0.20
 	github.com/mewkiz/flac v1.0.14
 	github.com/prometheus/client_golang v1.23.2
-	golang.org/x/sys v0.48.0
-	golang.org/x/text v0.42.0
+	golang.org/x/sys v0.50.0
+	golang.org/x/text v0.44.0
 	gonum.org/v1/gonum v0.17.0
 	google.golang.org/grpc v1.83.2
 	google.golang.org/protobuf v1.36.11
@@ -76,7 +81,7 @@ require (
 	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/xo/terminfo v0.0.0-20220910002029-abceb7e1c41e // indirect
 	go.yaml.in/yaml/v2 v2.4.2 // indirect
-	golang.org/x/net v0.60.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260526163538-3dc84a4a5aaa // indirect
 	modernc.org/libc v1.72.0 // indirect
 	modernc.org/mathutil v1.7.1 // indirect

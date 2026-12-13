@@ -1,5 +1,9 @@
 // TypeScript mirrors of the rfscope JSON DTOs (internal/rfscope/scene.go) and a
-// tiny fetch client for the rfscope web API.
+// tiny fetch client for the rfscope web API. The API paths are taken under the
+// daemon's root, which a reverse proxy may serve under a path prefix (#1472,
+// see ./mount.ts).
+
+import { daemonPath } from "./mount";
 
 export interface HierStats {
   emitter_count: number;
@@ -98,14 +102,17 @@ async function asError(res: Response): Promise<never> {
 }
 
 export async function analyzers(): Promise<AnalyzerInfo[]> {
-  const res = await fetch("/api/v1/rfscope/analyzers");
+  const res = await fetch(daemonPath("rfscope", "/api/v1/rfscope/analyzers"));
   if (!res.ok) return asError(res);
   const body = (await res.json()) as { analyzers: AnalyzerInfo[] };
   return body.analyzers ?? [];
 }
 
 export async function analyze(form: FormData): Promise<AnalyzeResponse> {
-  const res = await fetch("/api/v1/rfscope/analyze", { method: "POST", body: form });
+  const res = await fetch(daemonPath("rfscope", "/api/v1/rfscope/analyze"), {
+    method: "POST",
+    body: form,
+  });
   if (!res.ok) return asError(res);
   return (await res.json()) as AnalyzeResponse;
 }

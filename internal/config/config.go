@@ -851,8 +851,22 @@ type SDRConfig struct {
 	// (issue #815). Zero selects the built-in default (4000 Hz); raise it for a
 	// high-drift dongle whose legitimate crystal error would otherwise trip the
 	// warning. Advisory only — it never changes tuning or decode.
-	CarrierOffsetWarnHz uint32         `yaml:"carrier_offset_warn_hz"`
-	Devices             []DeviceConfig `yaml:"devices"`
+	CarrierOffsetWarnHz uint32 `yaml:"carrier_offset_warn_hz"`
+	// ClockCorrection lets a wideband SDR's voice and signalling taps
+	// follow the clock error its own control channel has measured (issue
+	// #1438). An SDR whose reference is off receives every channel off
+	// frequency by the same parts per million; the control channel's
+	// receiver tolerates that and measures it, while a voice chain has to
+	// find the carrier afresh at every key-up and gives out a few kHz off.
+	// The correction is established only when the control channel's
+	// carrier AND its symbol rate are off by the same ppm (a wrong
+	// frequency moves the carrier alone), which needs a P25 control
+	// channel on the same SDR; each tap is then moved by its channel's
+	// frequency times that error. It changes no hardware setting and
+	// nothing but those taps. Unset = on; set false to keep every tap on
+	// its nominal frequency.
+	ClockCorrection *bool          `yaml:"clock_correction,omitempty"`
+	Devices         []DeviceConfig `yaml:"devices"`
 	// Groups gang several role: wideband SDRs into one logical wideband
 	// receiver covering more spectrum than one of them can (see
 	// SDRGroupConfig and docs/sdr-groups.md). Members name their group
@@ -1461,6 +1475,17 @@ type DeviceConfig struct {
 	// milliseconds of signal. 0 = 5000.
 	ControlDwellMs int `yaml:"control_dwell_ms"`
 
+	// ControlHunts is the multi-system form of ControlHunt: one
+	// independent retunable control tap per listed trunking system on
+	// this same wideband device. Each entry walks only that system's
+	// control_channels, so two systems on one dongle each get their own
+	// hunt instead of one hunting and the other needing a fixed tap.
+	// Every system must be P25 Phase 1 / Phase 2, every candidate must
+	// sit inside this device's IQ window, and no listed system may also
+	// have a fixed channels: entry. Mutually exclusive with
+	// control_hunt/control_system/control_dwell_ms.
+	ControlHunts []ControlHuntConfig `yaml:"control_hunts"`
+
 	// IQCorrect enables blind I/Q-imbalance correction on this device's
 	// raw IQ before decimation (issue #402). Off by default. An
 	// uncorrected RTL-SDR I/Q imbalance distorts the demodulated symbol
@@ -1506,6 +1531,14 @@ type DeviceConfig struct {
 	// at/below the channel rate (no room to offset). Applies to control and
 	// voice roles alike.
 	DCAvoidOffsetHz int `yaml:"dc_avoid_offset_hz"`
+}
+
+// ControlHuntConfig is one system's independent control hunt on a
+// multi-hunt wideband device. DwellMs is per-hunt; 0 means 5000 ms. The
+// list form has no separate global control_dwell_ms.
+type ControlHuntConfig struct {
+	System  string `yaml:"system"`
+	DwellMs int    `yaml:"dwell_ms,omitempty"`
 }
 
 // DeviceChannelConfig is one repeater carrier carried by a
@@ -1614,6 +1647,19 @@ type EncryptedCallsConfig struct {
 	// the engine default (1500 ms). Negative values are rejected by
 	// Validate. Ignored in "follow" / "ignore" modes.
 	MetadataFollowMs int `yaml:"metadata_follow_ms"`
+
+	// RecheckMs is how long (milliseconds) a P25 transmission that
+	// "metadata" or "ignore" turned away as encrypted is remembered. The
+	// control channel repeats a call's grant for as long as the call is up,
+	// mostly in a form that does not say whether it is encrypted; while the
+	// transmission is remembered those repeats are not followed again. When
+	// the time is up the next grant is followed, which is how a clear reply
+	// that nothing announced is picked up. A grant that names another radio,
+	// or says the call is clear, is followed at once whatever is remembered.
+	// 0 uses the engine default (4000 ms); -1 turns the memory off, so every
+	// repeat is followed again as before issue #1475. Any other negative
+	// value is rejected by Validate. Ignored in "follow" mode.
+	RecheckMs int `yaml:"recheck_ms"`
 }
 
 // DataCallsConfig configures how data (non-voice) grants are handled on a
@@ -1657,6 +1703,14 @@ type SystemConfig struct {
 	Protocol        string   `yaml:"protocol"`
 	ControlChannels []uint32 `yaml:"control_channels"`
 	TalkgroupFile   string   `yaml:"talkgroup_file"`
+	// ScanMode is this system's own scan mode (issue #1476): "all"
+	// follows every grant on the system that is not locked out, "list"
+	// follows only talkgroups whose Scan flag is set. Empty (the default)
+	// uses scanner.scan_mode. A value set here is not changed by a
+	// runtime flip of the global mode (TUI / web / PATCH /api/v1/scanner
+	// / scanner_scan_mode); it changes with the config file, and a
+	// reload applies it without a restart.
+	ScanMode string `yaml:"scan_mode"`
 	// RIDAliasFile is the optional path to a per-system CSV or JSON
 	// catalogue of radio-ID (subscriber unit) aliases — the per-RID
 	// equivalent of TalkgroupFile. CSV format: a Decimal/DEC/ID column
@@ -1965,9 +2019,17 @@ type SystemConfig struct {
 	// frequency table for Motorola Type II systems. Recognised
 	// values (case-insensitive): "" / "800" / "800_standard" (the
 	// default — the domestic 800 MHz plan), "800_rebanded" /
-	// "800_reband", "800_splinter", "900". Ignored for non-Motorola
-	// protocols.
+	// "800_reband", "800_splinter", "900", and the custom VHF/UHF plan
+	// ("custom" / "obt" / "400" / "400_custom" / "vhf" / "uhf" — all
+	// aliases). The custom plan requires MotorolaCustomBandPlan. Ignored
+	// for non-Motorola protocols.
 	MotorolaBandPlan string `yaml:"motorola_band_plan"`
+	// MotorolaCustomBandPlan supplies the base frequency, spacing and
+	// base-channel offset for a VHF/UHF (OBT) SmartNet / SmartZone system,
+	// whose channel-number → frequency mapping is not a fixed formula.
+	// REQUIRED when MotorolaBandPlan selects the custom plan; ignored
+	// otherwise. See MotorolaCustomBandPlanConfig.
+	MotorolaCustomBandPlan *MotorolaCustomBandPlanConfig `yaml:"motorola_custom_band_plan"`
 	// DStarFECMode selects how the D-STAR header after each frame
 	// sync is read. "" / "on" / "true" / "1" (the default since
 	// #1261): the 660-bit on-air FEC section (K=3 rate-1/2 code,
@@ -2052,6 +2114,30 @@ type P25BandPlanEntryConfig struct {
 	TxOffsetHz      int64  `yaml:"tx_offset_hz"`
 	BandwidthHz     uint32 `yaml:"bandwidth_hz"`
 	SlotsPerCarrier uint8  `yaml:"slots_per_carrier"`
+}
+
+// MotorolaCustomBandPlanConfig is the operator-supplied VHF/UHF (OBT —
+// "Other Band Trunking") SmartNet / SmartZone band plan. On 800/900 MHz the
+// channel-number → frequency mapping is a fixed formula, but VHF (136–174 MHz)
+// and UHF (380–512 MHz) SmartNet systems each define their own, so the operator
+// supplies the base frequency, channel spacing and base-channel offset — the
+// same four values RadioReference publishes and trunk-recorder's SmartnetParser
+// consumes. A channel number ch resolves to base_hz + spacing_hz × (ch − offset).
+// REQUIRED when motorola_band_plan selects the custom plan.
+type MotorolaCustomBandPlanConfig struct {
+	// BaseHz is the downlink frequency of the base channel (the channel
+	// numbered Offset).
+	BaseHz uint32 `yaml:"base_hz"`
+	// HighHz is the downlink frequency of the highest channel in the plan,
+	// inclusive. It bounds which command values read as channel numbers — a
+	// SmartNet grant is "group + channel" with no opcode, so too wide a range
+	// makes control commands decode as bogus grants.
+	HighHz uint32 `yaml:"high_hz"`
+	// SpacingHz is the channel step, commonly 12500 or 25000.
+	SpacingHz uint32 `yaml:"spacing_hz"`
+	// Offset is the channel number that maps to BaseHz. OBT systems rarely
+	// number from 0; 380 is a common base offset.
+	Offset uint16 `yaml:"offset"`
 }
 
 // DMRBandPlanConfig is the operator-supplied DMR Tier III LCN→frequency
@@ -2224,10 +2310,20 @@ func (k EncryptionKeyConfig) Validate() error {
 		}
 		_, err := parseScramblerKey(k.Key)
 		return err
+	case "hytera-bp":
+		// Hytera DMR "Basic Privacy": a 40-bit (5-byte) static-keystream key.
+		b, err := decodeHexKey(k.Key)
+		if err != nil {
+			return err
+		}
+		if len(b) == 0 || len(b) > 5 {
+			return fmt.Errorf("a hytera-bp key is 1..5 bytes (40-bit Basic Privacy; 2..10 hex digits), got %d bytes", len(b))
+		}
+		return nil
 	case "":
-		return fmt.Errorf("algorithm is required (use \"rc4\", \"adp\", \"des\", \"tdes\", \"aes\" or \"scrambler\")")
+		return fmt.Errorf("algorithm is required (use \"rc4\", \"adp\", \"des\", \"tdes\", \"aes\", \"scrambler\" or \"hytera-bp\")")
 	default:
-		return fmt.Errorf("unknown algorithm %q (use \"rc4\", \"adp\", \"des\", \"tdes\", \"aes\" or \"scrambler\")", k.Algorithm)
+		return fmt.Errorf("unknown algorithm %q (use \"rc4\", \"adp\", \"des\", \"tdes\", \"aes\", \"scrambler\" or \"hytera-bp\")", k.Algorithm)
 	}
 	b, err := decodeHexKey(k.Key)
 	if err != nil {
@@ -2262,7 +2358,9 @@ func (k EncryptionKeyConfig) Validate() error {
 //     "aes-128", "aes-256", "aes128", "aes256" — the key length picks the
 //     variant);
 //   - "scrambler" for the NXDN 15-bit voice scrambler (SACCH VCALL cipher
-//     type 1; "scrambler", "nxdn", "nxdn-scrambler", "type1").
+//     type 1; "scrambler", "nxdn", "nxdn-scrambler", "type1");
+//   - "hytera-bp" for Hytera DMR "Basic Privacy" — a 40-bit static-keystream
+//     voice scramble ("hytera-bp", "hytera-basic-privacy", "hytera-basic").
 func (k EncryptionKeyConfig) NormalizedAlgorithm() string {
 	a := strings.ToLower(strings.TrimSpace(k.Algorithm))
 	a = strings.NewReplacer("-", "", "_", "", " ", "").Replace(a)
@@ -2277,6 +2375,8 @@ func (k EncryptionKeyConfig) NormalizedAlgorithm() string {
 		return "aes"
 	case "scrambler", "nxdn", "nxdnscrambler", "type1", "nxdntype1", "scramble":
 		return "scrambler"
+	case "hyterabp", "hyterabasicprivacy", "hyterabasic", "hyterabpdmr":
+		return "hytera-bp"
 	default:
 		return a
 	}

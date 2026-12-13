@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -170,20 +171,15 @@ func (c *CallLog) recordEnd(ce trunking.CallEnd) error {
 	// when the call carried no measurement, so a non-composer end (watchdog
 	// timeout, preemption, shutdown) never clobbers a value an earlier
 	// composer stamp may have written. nil → NULL → keeps the existing cell.
-	var sig sql.NullFloat64
-	if ce.SignalDbFS != nil {
-		sig = sql.NullFloat64{Float64: *ce.SignalDbFS, Valid: true}
-	}
+	//
+	// A value that is not finite binds NULL as well (finiteNull): SQLite
+	// stores ±Inf as it is given, and one such cell made every JSON reader of
+	// the row fail (issue #1492).
+	sig := finiteNull(ce.SignalDbFS)
 	// evm_pct / snr_db use the same COALESCE(?, col) never-clobber discipline
 	// as signal_dbfs: a non-composer end (or a non-Phase-1 chain) carries no
 	// measurement, so a NULL bind keeps whatever an earlier composer stamp wrote.
-	var evm, snr sql.NullFloat64
-	if ce.EVMPct != nil {
-		evm = sql.NullFloat64{Float64: *ce.EVMPct, Valid: true}
-	}
-	if ce.SNRDb != nil {
-		snr = sql.NullFloat64{Float64: *ce.SNRDb, Valid: true}
-	}
+	evm, snr := finiteNull(ce.EVMPct), finiteNull(ce.SNRDb)
 	const q = `
 UPDATE call_log
    SET ended_at = ?,
@@ -462,18 +458,11 @@ func (d *DB) History(ctx context.Context, f HistoryFilter) ([]CallRow, error) {
 		if srcAlpha.Valid {
 			r.SourceAlpha = srcAlpha.String
 		}
-		if sig.Valid {
-			v := sig.Float64
-			r.SignalDbFS = &v
-		}
-		if evm.Valid {
-			v := evm.Float64
-			r.EVMPct = &v
-		}
-		if snr.Valid {
-			v := snr.Float64
-			r.SNRDb = &v
-		}
+		// finitePtr: a database written before issue #1492 was fixed can
+		// hold ±Inf in these columns. Such a cell reads as unmeasured.
+		r.SignalDbFS = finitePtr(sig)
+		r.EVMPct = finitePtr(evm)
+		r.SNRDb = finitePtr(snr)
 		out = append(out, r)
 	}
 	if err := rows.Err(); err != nil {
@@ -835,4 +824,23 @@ func (d *DB) RecordingPathByRecordingID(ctx context.Context, id int64) (string, 
 		return "", nil
 	}
 	return p, err
+}
+
+// finiteNull turns an optional measured value into its bind: NULL when the
+// call carried no measurement or the value is NaN or ±Inf, the value otherwise.
+func finiteNull(p *float64) sql.NullFloat64 {
+	if p == nil || math.IsNaN(*p) || math.IsInf(*p, 0) {
+		return sql.NullFloat64{}
+	}
+	return sql.NullFloat64{Float64: *p, Valid: true}
+}
+
+// finitePtr is the read side of finiteNull: nil for a NULL cell and for one
+// that holds NaN or ±Inf, a pointer to the value otherwise.
+func finitePtr(n sql.NullFloat64) *float64 {
+	if !n.Valid || math.IsNaN(n.Float64) || math.IsInf(n.Float64, 0) {
+		return nil
+	}
+	v := n.Float64
+	return &v
 }

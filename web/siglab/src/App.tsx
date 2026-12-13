@@ -9,6 +9,7 @@ import { Wideband } from "./panels/Wideband";
 import { Compare } from "./panels/Compare";
 import { Bundle } from "./panels/Bundle";
 import { ConsoleNav } from "./ConsoleNav";
+import { daemonPath } from "./mount";
 
 const baseTabs = [
   { to: "/captures", label: "Captures" },
@@ -30,7 +31,7 @@ export function App() {
       /* surfaced lazily in the forms */
     });
     let alive = true;
-    fetch("/api/v1/runtime")
+    fetch(daemonPath("siglab", "/api/v1/runtime"))
       .then((r) => (r.ok ? r.json() : null))
       .then((j) => {
         if (alive && j && typeof j === "object" && j.bundle === true) setBundleEnabled(true);

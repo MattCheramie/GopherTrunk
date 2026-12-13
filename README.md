@@ -44,7 +44,7 @@ this exist? Read **[The Story of GopherTrunk](https://gophertrunk.org/story.html
 
 ```sh
 # Linux x86_64 — see https://gophertrunk.org/downloads.html for macOS, Windows, ARM64.
-VERSION=v1.4.8
+VERSION=v1.4.9
 curl -L -o gophertrunk.tar.gz \
   https://github.com/MattCheramie/GopherTrunk/releases/download/${VERSION}/gophertrunk-${VERSION}-linux-amd64.tar.gz
 tar xzf gophertrunk.tar.gz && cd gophertrunk-${VERSION}-linux-amd64
@@ -188,7 +188,11 @@ Silicon and Intel. Full per-OS recipes at
   `internal/sdr/iqtap` multi-consumer fan-out lets future
   trunking-adjacent decoders (paging, AIS, ADS-B, ...) tap the
   same source without disturbing CC decode. `GET /api/v1/spectrum/devices`
-  + `WS /api/v1/spectrum/stream`; web panel under `/spectrum`.
+  + `WS /api/v1/spectrum/stream`; web panel under `/spectrum`. The panel's
+  **Listen** row plays one frequency inside the span an SDR is already
+  receiving (NFM, broadcast FM, AM, USB, LSB) without retuning it:
+  `GET /api/v1/spectrum/listen`, an open-ended WAV stream. See
+  [docs/spectrum.md](docs/spectrum.md).
 - **CC Activity panel** — focused web view of the trunked control-
   channel chatter (grants, affiliations, registrations, patches,
   talker aliases, CC lock / loss). Pure filter over the events

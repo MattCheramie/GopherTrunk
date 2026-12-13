@@ -28,6 +28,9 @@ type fakeIIOD struct {
 	cmds     []string
 	attrs    map[string]string // "dev chn attr" → value for READ
 	failWith map[string]int    // command prefix → negative errno to answer
+	// hang lists command prefixes the server reads and never answers, like
+	// an iiod whose OPEN is waiting on a lock (#1230).
+	hang map[string]bool
 	// readbuf serves one READBUF: it must write the whole reply itself.
 	readbuf func(w io.Writer, dev string, n int, call int)
 	rbCalls int
@@ -51,6 +54,7 @@ func newFakeIIOD(t *testing.T) *fakeIIOD {
 			"iio:device3 voltage0 sampling_frequency":     "2400000",
 		},
 		failWith: map[string]int{},
+		hang:     map[string]bool{},
 	}
 	go f.serve()
 	t.Cleanup(func() {
@@ -102,6 +106,17 @@ func (f *fakeIIOD) errnoFor(cmd string) int {
 	return 0
 }
 
+func (f *fakeIIOD) hangs(cmd string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for p := range f.hang {
+		if strings.HasPrefix(cmd, p) {
+			return true
+		}
+	}
+	return false
+}
+
 func (f *fakeIIOD) handle(c net.Conn) {
 	defer c.Close()
 	r := bufio.NewReader(c)
@@ -124,6 +139,11 @@ func (f *fakeIIOD) handle(c net.Conn) {
 			rec += string(payload)
 		}
 		f.record(rec)
+		if f.hangs(line) {
+			// Say nothing until the client gives up and hangs up.
+			io.Copy(io.Discard, r)
+			return
+		}
 		if e := f.errnoFor(line); e != 0 {
 			fmt.Fprintf(c, "%d\n", e)
 			continue
