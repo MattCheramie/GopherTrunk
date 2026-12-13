@@ -39,6 +39,7 @@ type dmrEPState struct {
 	haveHeader bool
 	header     dmr.PIHeader
 	key        []byte
+	hyteraBP   bool // the resolved key is Hytera Basic Privacy (static keystream, no MI)
 	tracker    dmrvoice.EPTracker
 
 	// Instruments for the decode-quality log / the next field report.
@@ -85,9 +86,18 @@ func (s *dmrEPState) onPIHeader(h dmr.PIHeader) {
 		return
 	}
 	s.key = nil
+	s.hyteraBP = false
 	if s.c.keyResolver != nil && h.IsRC4() {
 		if k, ok := s.c.keyResolver(s.system, "rc4", uint16(h.KeyID), s.groupID); ok && len(k) > 0 {
 			s.key = k
+		}
+	} else if s.c.keyResolver != nil && h.IsHyteraBasicPrivacy() {
+		// Hytera Basic Privacy: a static keystream (no Message Indicator),
+		// so no tracker is seeded and the key alone descrambles every
+		// superframe (see superframe()).
+		if k, ok := s.c.keyResolver(s.system, "hytera-bp", uint16(h.KeyID), s.groupID); ok && len(k) > 0 {
+			s.key = k
+			s.hyteraBP = true
 		}
 	}
 	s.c.log.Info("composer: dmr PI header — call is encrypted",
@@ -97,10 +107,14 @@ func (s *dmrEPState) onPIHeader(h dmr.PIHeader) {
 		"key_configured", s.key != nil, "raw", hex.EncodeToString(h.Raw[:]))
 	if s.key == nil && !s.loggedNoKey {
 		s.loggedNoKey = true
-		if h.IsRC4() {
+		switch {
+		case h.IsRC4():
 			s.c.log.Info("composer: dmr enhanced privacy — no encryption_keys entry for this key id; recording ciphertext (docs/dmr-encryption.md)",
 				"system", s.system, "serial", s.serial, "key_id", h.KeyID)
-		} else {
+		case h.IsHyteraBasicPrivacy():
+			s.c.log.Info("composer: dmr hytera basic privacy — no hytera-bp encryption_keys entry; recording ciphertext (docs/dmr-encryption.md)",
+				"system", s.system, "serial", s.serial, "key_id", h.KeyID)
+		default:
 			s.c.log.Info("composer: dmr privacy algorithm has no in-process decoder; recording ciphertext",
 				"system", s.system, "serial", s.serial, "algorithm", h.AlgName())
 		}
@@ -130,6 +144,25 @@ func (s *dmrEPState) onPIHeader(h dmr.PIHeader) {
 // bridge when one is configured, and descrambles IN PLACE when a key is
 // known — so the frames the caller then hands the recorder are clear.
 func (s *dmrEPState) superframe(sf dmrvoice.VoiceSuperframe, infos [][]byte) {
+	// Hytera Basic Privacy is a static keystream with no Message Indicator:
+	// there is no embedded IV to extract and no chain to track — every
+	// superframe descrambles with the key alone (dmrvoice.DescrambleSuperframe
+	// HyteraBP). Handled before the RC4/MI path below.
+	if s.hyteraBP {
+		s.superframes++
+		if s.key == nil {
+			s.noKey++
+			return
+		}
+		n, sil, err := dmrvoice.DescrambleSuperframeHyteraBP(s.key, infos)
+		if err != nil {
+			s.c.log.Debug("composer: dmr hytera basic privacy descramble failed", "serial", s.serial, "err", err)
+			return
+		}
+		s.descrambled += n
+		s.silence += sil
+		return
+	}
 	iv, corrected, ivOK := dmrvoice.ExtractEmbeddedIV(sf.Frames)
 	if !s.encrypted {
 		// No header, no flag: only a perfectly clean embedded IV (three exact
@@ -206,7 +239,7 @@ func (s *dmrEPState) logQuality(final bool) {
 		return
 	}
 	s.c.log.Debug("composer: dmr enhanced privacy",
-		"serial", s.serial, "final", final,
+		"serial", s.serial, "final", final, "hytera_bp", s.hyteraBP,
 		"pi_headers", s.headers, "key_configured", s.key != nil,
 		"superframes", s.superframes, "iv_verified", s.ivVerified,
 		"mi_predicted", s.tracker.Predicted, "mi_mismatches", s.tracker.Mismatches,

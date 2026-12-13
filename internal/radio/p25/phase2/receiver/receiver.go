@@ -129,10 +129,50 @@ const (
 	costasDamping  = 0.707
 )
 
+// Channel-rate handling (issue #1438). Everything below the top of Process
+// is built on a whole number of samples per symbol: the matched filter, the
+// timing acquisition's windows, the stride of the carrier seed's modulus
+// gate. The rate the receiver is handed is not always one. A dedicated voice
+// SDR's front end divides the SDR rate by a whole number, so 2.048, 2.5, 3
+// and 10 MS/s give 48762, 48077, 48387 and 48077 Hz (8.127, 8.013 and 8.065
+// samples per symbol), and a wideband tap whose resampling ratio had to be
+// approximated lands a fraction of a percent off 48 kHz. Such a stream used
+// to be demodulated as if it had the rounded count: the timing loop, which
+// holds about 40 ppm of rate error at the voice chain's gain, slipped
+// continuously and at 3 MS/s no burst was framed. It is now resampled, first
+// thing, to the nearest whole number of samples per symbol, so every stage
+// below runs as it does at 48 kHz.
+const (
+	// resampleMinOffset is the rate offset from a whole number of samples
+	// per symbol above which the stream is resampled. Below it the whole-
+	// number stages are unaffected (the modulus gate's 512-symbol window
+	// drifts under a sample) and the timing loop takes the exact period
+	// instead, so an on-rate stream is processed exactly as before.
+	resampleMinOffset = 200e-6
+	// resampleMaxTerm bounds both terms of the resampling ratio. Every
+	// offset above resampleMinOffset has a ratio within it (the nearest
+	// (n+1)/n needs n ≤ 5000), and a whole-number SDR rate divided by a
+	// whole number reduces to an exact one (3 MS/s: 124/125; 2.048 MS/s:
+	// 63/64; 2.5, 5 and 10 MS/s: 624/625).
+	resampleMaxTerm = 8192
+	// resampleTapsPerBranch and resampleKaiserBeta shape the resampler's
+	// prototype. Measured flat within 0.001 dB across the H-DQPSK channel
+	// (±3.6 kHz) at 124/125 and 63/64, and at 5/6 and 6/5 near the 12 kHz
+	// minimum rate.
+	resampleTapsPerBranch = 16
+	resampleKaiserBeta    = 7.0
+)
+
+// nearRatio is dsp.NearRatio, where it moved when the TETRA receiver came to
+// need it too.
+func nearRatio(x float64, limit int) (l, m int) { return dsp.NearRatio(x, limit) }
+
 // Options configures a Receiver.
 type Options struct {
 	// SampleRateHz is the IQ sample rate after any upstream
-	// channelization. Required; must be ≥ 2 × SymbolRate (12 kHz).
+	// channelization. Required; must be ≥ 2 × SymbolRate (12 kHz). It need
+	// not be a whole number of samples per symbol: the receiver resamples a
+	// stream that is not (see the channel-rate const block).
 	SampleRateHz float64
 	// DibitSink receives the raw dibit stream the receiver decodes
 	// from IQ. Required.
@@ -321,6 +361,11 @@ type Receiver struct {
 
 	clockMode ClockMode
 	gardner   *sync.Gardner
+	// symCount is how many symbols the Gardner loop has emitted since New
+	// or the last Reset (SymbolClock). spsExact is the symbol period in
+	// samples at the configured rate; the loop is built for it rounded.
+	symCount int64
+	spsExact float64
 	// eq is the optional blind CMA equalizer applied to the post-Costas
 	// symbol stream before the differential decode (ClockGardner only; nil
 	// when Options.Equalizer is unset). See Options.Equalizer and issue #915.
@@ -341,10 +386,16 @@ type Receiver struct {
 	// costasFed is true once the Costas loop has seen a symbol, from which
 	// point its offset includes the convention's rotationHz.
 	costasFed bool
-	fs        float64 // IQ sample rate, for the NCO seed and Hz reporting
-	seeded    bool    // coarse carrier seed decided (measured, or given up)
-	seedHz    float64 // coarse carrier offset the NCO removes (Hz)
-	seedBuf   []complex64
+	fs        float64 // rate of the stream being demodulated: the NCO seed, Hz reporting
+	// rs resamples a stream that is not a whole number of samples per symbol
+	// to one that is (nil for one that is; see the channel-rate const
+	// block). inRate is the rate the caller feeds, fs the rate after rs.
+	rs      *dsp.Resampler
+	rsBuf   []complex64
+	inRate  float64
+	seeded  bool    // coarse carrier seed decided (measured, or given up)
+	seedHz  float64 // coarse carrier offset the NCO removes (Hz)
+	seedBuf []complex64
 	// seedMeasured is true when the seed came from a window that held a
 	// carrier, false when the receiver gave up and left the NCO at 0 Hz.
 	// seedAt is the raw IQ sample at which the seed was decided, rawSamples
@@ -395,9 +446,24 @@ func New(opts Options) *Receiver {
 	} else if opts.DibitSink == nil {
 		panic("receiver: DibitSink is required")
 	}
-	sps := opts.SampleRateHz / SymbolRate
-	if sps < 2 {
+	spsIn := opts.SampleRateHz / SymbolRate
+	if spsIn < 2 {
 		panic("receiver: SampleRateHz must be >= 2*SymbolRate (12000 Hz)")
+	}
+	// A stream that is not a whole number of samples per symbol is resampled
+	// to one that is (issue #1438); fs is the rate everything below runs at.
+	sps := int(spsIn + 0.5)
+	fs := opts.SampleRateHz
+	var rs *dsp.Resampler
+	if math.Abs(spsIn/float64(sps)-1) > resampleMinOffset {
+		if l, m := nearRatio(float64(sps)/spsIn, resampleMaxTerm); l != m {
+			rs = dsp.NewResampler(l, m, resampleTapsPerBranch, resampleKaiserBeta)
+			fs = opts.SampleRateHz * float64(l) / float64(m)
+			// An exact ratio lands on the whole number but for rounding.
+			if whole := float64(sps) * SymbolRate; math.Abs(fs/whole-1) < 1e-9 {
+				fs = whole
+			}
+		}
 	}
 	span := opts.PulseSpanSymbols
 	if span <= 0 {
@@ -408,23 +474,32 @@ func New(opts Options) *Receiver {
 		alpha = RolloffAlpha
 	}
 	r := &Receiver{
-		dq:           demod.NewPiOver4DQPSK(int(sps+0.5), span, alpha, Rotation),
-		sps:          int(sps + 0.5),
+		dq:  demod.NewPiOver4DQPSK(sps, span, alpha, Rotation),
+		sps: sps,
+		// The demodulated stream's period: SymbolClock() counts that
+		// stream's samples, not the input's.
+		spsExact:     fs / SymbolRate,
 		span:         span,
 		alpha:        alpha,
 		dibitSink:    opts.DibitSink,
 		softSink:     opts.SoftSink,
 		softDecision: opts.SoftDecision,
 		clockMode:    opts.ClockMode,
+		fs:           fs,
+		rs:           rs,
+		inRate:       opts.SampleRateHz,
 	}
 	if r.clockMode == ClockGardner {
 		gain := opts.GardnerGain
 		if gain <= 0 {
 			gain = 0.03
 		}
-		r.gardner = sync.NewGardner(float64(r.sps), gain)
-		r.fs = opts.SampleRateHz
-		r.nco = dsp.NewNCO(0, opts.SampleRateHz)
+		// The loop's nominal period is the exact one. It is r.sps on a
+		// stream at a whole number of samples per symbol; a stream left a
+		// few ppm off one (under resampleMinOffset, or the resampling
+		// ratio's remainder) is then followed with no standing rate error.
+		r.gardner = sync.NewGardner(fs/SymbolRate, gain)
+		r.nco = dsp.NewNCO(0, fs)
 		r.agc = dsp.NewAGC(agcReference, agcRate, agcMaxGain)
 		// Rotation-aware: H-DQPSK's π/8 constellation locks the detector to
 		// 4·(π/8) = π/2, not the π/4 family's π. The wrong constant would
@@ -454,6 +529,14 @@ func New(opts Options) *Receiver {
 func (r *Receiver) Process(iq []complex64) {
 	if len(iq) == 0 {
 		return
+	}
+	// Bring a stream that is not a whole number of samples per symbol to one
+	// that is (issue #1438). nil (no-op) at 48 kHz.
+	if r.rs != nil {
+		r.rsBuf = r.rs.Process(r.rsBuf, iq)
+		if iq = r.rsBuf; len(iq) == 0 {
+			return
+		}
 	}
 	// Strip a zero-IF front end's static DC spur first, so every downstream
 	// stage — the coarse-seed accumulator included — sees a DC-free stream.
@@ -498,6 +581,7 @@ func (r *Receiver) Process(iq []complex64) {
 		} else {
 			r.symbols = r.gardner.Process(r.symbols, r.matched)
 		}
+		r.symCount += int64(len(r.symbols))
 		// Fine carrier tracking: de-rotate each symbol so the residual
 		// per-symbol rotation the coarse seed left behind is removed before
 		// the differential decode. The loop locks the phase steps onto the
@@ -661,6 +745,9 @@ var canonicalDibitRemap = [4]uint8{0, 1, 3, 2}
 // the DibitSink baseIdx restarts at 0.
 func (r *Receiver) Reset() {
 	r.dibitBase = 0
+	if r.rs != nil {
+		r.rs.Reset()
+	}
 	r.dq.Reset()
 	r.pending = r.pending[:0]
 	r.rxOffset = 0
@@ -694,7 +781,30 @@ func (r *Receiver) Reset() {
 	r.acqBuf = r.acqBuf[:0]
 	r.acqHaveCand = false
 	r.sampleBase = 0
+	r.symCount = 0
 }
+
+// SymbolClock reports where the timing loop stands, for a measurement of the
+// received symbol rate (sync.ClockRate, issue #1438): symbols, how many it
+// has emitted since New or the last Reset, and pos, the matched-filter
+// sample position of its next symbol instant. ok is false without a timing
+// loop (ClockNaive). The pair is only a line on one locked stretch: a
+// caller must start a new stretch when TimingSeeds changes (the loop was
+// re-seeded), when symbols goes backwards (Reset), and whenever the
+// carrier was not there.
+func (r *Receiver) SymbolClock() (symbols int64, pos float64, ok bool) {
+	if r.gardner == nil {
+		return 0, 0, false
+	}
+	return r.symCount, float64(r.sampleBase) + r.gardner.Mu(), true
+}
+
+// SamplesPerSymbol is the nominal symbol period in samples at the configured
+// sample rate. It is not rounded: a source whose rate is a fraction of a
+// percent off 48 kHz (a DDC ratio that could not be hit exactly) has a
+// period that is not a whole number of samples, and the symbol-rate
+// measurement is taken against this, not against the loop's rounded one.
+func (r *Receiver) SamplesPerSymbol() float64 { return r.spsExact }
 
 // Feed-forward symbol-timing acquisition, the DMR (#836) and YSF (#1261)
 // receivers' on the Phase 2 H-DQPSK stream (issue #1364). The Gardner loop
@@ -967,5 +1077,16 @@ func (r *Receiver) CarrierSeed() (hz float64, measured, decided bool) {
 }
 
 // CarrierSeedAtSample is the raw IQ sample (counted from New or the last
-// Reset) at which the carrier seed was decided; 0 while it is undecided.
-func (r *Receiver) CarrierSeedAtSample() int64 { return r.seedAt }
+// Reset, at the rate the caller feeds) at which the carrier seed was decided;
+// 0 while it is undecided.
+func (r *Receiver) CarrierSeedAtSample() int64 {
+	if r.rs == nil {
+		return r.seedAt
+	}
+	return int64(math.Round(float64(r.seedAt) * r.inRate / r.fs))
+}
+
+// DemodRateHz is the rate of the stream the receiver demodulates: the rate
+// it was built for when that is a whole number of samples per symbol, else
+// the nearest such rate, which it resamples to (issue #1438).
+func (r *Receiver) DemodRateHz() float64 { return r.fs }
