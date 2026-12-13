@@ -331,6 +331,12 @@ for tagged releases.
   [Per-call voice diagnostics](docs/voice-diagnostics.md).
 
 ### Fixed
+- **P25 Phase 1 control channels no longer panic on 32-bit ARM** (#1504).
+  The control channel's frame counters were plain `int64` fields updated with
+  `sync/atomic`, at offsets that are not 8-byte aligned on 32-bit platforms,
+  so the `termux-armv7` build stopped with `panic: unaligned 64-bit atomic
+  operation` as soon as a P25 Phase 1 control channel counted a frame. The
+  counters are now `atomic.Int64`, which Go always aligns.
 - **The History page no longer fails with a JSON parse error** (#1492,
   reported by @mmiller7). `GET /api/v1/calls/history` answered `200` with an
   empty body as soon as one call in the result had an infinite EVM, SNR or
