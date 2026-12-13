@@ -12,6 +12,10 @@ import "strings"
 //     whose grant is flagged Emergency, parallel to the Lockout
 //     exception) are dispatched. Unknown talkgroup IDs are dropped
 //     because there's no way to know they're scannable.
+//
+// The mode is resolved per grant: a system that sets its own
+// (trunking.systems[].scan_mode) is gated by that, every other system by
+// the global scanner.scan_mode. See Engine.scanModeFor.
 type ScanMode uint8
 
 const (

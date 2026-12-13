@@ -52,6 +52,8 @@ type fakeIIODBoard struct {
 	n     int64
 	rng   *rand.Rand
 
+	opens    int        // OPEN commands answered
+	closes   int        // CLOSE commands answered
 	manual   bool       // gain_control_mode is "manual"
 	modes    []string   // every gain_control_mode written
 	gainsSet []string   // every hardwaregain written
@@ -154,6 +156,14 @@ func (s *fakeIIODBoard) handle(c net.Conn) {
 			}
 			fmt.Fprintf(c, "%d\n", n)
 		case "OPEN", "CLOSE", "TIMEOUT":
+			s.mu.Lock()
+			switch tok[0] {
+			case "OPEN":
+				s.opens++
+			case "CLOSE":
+				s.closes++
+			}
+			s.mu.Unlock()
 			io.WriteString(c, "0\n")
 		case "READBUF":
 			nbytes, _ := strconv.Atoi(tok[2])
@@ -290,6 +300,54 @@ func TestPowerSweepOverIIO(t *testing.T) {
 // centre bin, and a sample rate read back one hertz low. Their CSV showed a
 // three-bin carrier at the centre of every hop and hop edges a hertz further
 // off each time (91599999, 95199999, 98799998 …).
+// TestPowerHandsThePlutoBufferBackOnExit runs the way `power` and `capture`
+// leave: the stop context is cancelled, then closeSDRBounded closes the
+// device, and the process exits. By then the board must have been sent CLOSE
+// for the buffer the stream opened. Before #1230's fix the stream's
+// connection was dropped in the middle of a transfer and the board was never
+// told; its iiod then goes on sending to the dead client with the lock every
+// OPEN needs held (internal/sdr/iio, endStream).
+func TestPowerHandsThePlutoBufferBackOnExit(t *testing.T) {
+	const rate = 600_000
+	srv := newFakeIIODBoard(t, 1)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	dev, _, err := openPowerDevice("", srv.ln.Addr().String(), "", log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dev.SetSampleRate(rate); err != nil {
+		t.Fatal(err)
+	}
+	if err := dev.SetCenterFreq(100_000_000); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	src, err := newPowerIQSource(ctx, dev, rate, 60*time.Millisecond, log)
+	if err != nil {
+		stop()
+		t.Fatal(err)
+	}
+	if _, err := src.Capture(ctx, 4096); err != nil {
+		stop()
+		t.Fatalf("no IQ from the board: %v", err)
+	}
+
+	// runPower's deferred calls, in the order they run.
+	stop()
+	var warn bytes.Buffer
+	closeSDRBounded(dev, sdrCloseTimeout, &warn, "power")
+
+	srv.mu.Lock()
+	opens, closes := srv.opens, srv.closes
+	srv.mu.Unlock()
+	if opens != 1 || closes != 1 {
+		t.Errorf("the board answered %d OPEN and %d CLOSE; want one of each by the time the tool exits", opens, closes)
+	}
+	if warn.Len() != 0 {
+		t.Errorf("closing the board warned: %s", warn.String())
+	}
+}
+
 func TestPowerSweepOverIIOShowsOnlyWhatIsOnTheAir(t *testing.T) {
 	const rate = 600_000
 	srv := newFakeIIODBoard(t, 1) // no carrier anywhere near the sweep

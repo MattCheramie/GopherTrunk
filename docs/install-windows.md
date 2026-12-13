@@ -32,6 +32,52 @@ anywhere — the contents are the same.
 > **Unblock**. The installer is unsigned today; signing is on the
 > roadmap.
 
+### If Microsoft Defender removes the download
+
+Defender can do more than warn: it has removed the portable `.zip` right
+after the download while accepting the installer from the same release
+(issue [#1460](https://github.com/MattCheramie/GopherTrunk/issues/1460),
+v1.4.8). The builds are not signed, and every release is a file Defender
+has never seen, which is the kind of file its cloud checks are most
+suspicious of. A detection whose name ends in `!ml` is such a guess, not a
+match against known malware.
+
+What to do:
+
+1. **Use the installer** (`…-windows-amd64-setup.exe`) if you have no
+   reason to prefer the folder. It installs the same `gophertrunk.exe`.
+2. **To keep the `.zip`**, open **Windows Security → Virus & threat
+   protection → Protection history**, open the entry for the download,
+   and note the detection name and the file under **Affected items**.
+   Then choose **Actions → Restore** (or **Allow on device**), and
+   check the file before you extract or run anything:
+
+   ```powershell
+   # SHA256SUMS is published with every release, next to the downloads.
+   $expected = (Get-Content SHA256SUMS | Select-String "windows-amd64.zip").ToString().Split(" ")[0]
+   $actual = (Get-FileHash gophertrunk-<version>-windows-amd64.zip -Algorithm SHA256).Hash.ToLower()
+   if ($actual -ne $expected) { throw "checksum mismatch: delete the file" }
+   ```
+
+   A file that matches is the one the release workflow built from the
+   tagged source. Do not switch real-time protection off to get the
+   download through.
+3. **Tell us what Defender called it.** Add the detection name and the
+   affected file (the `.zip` itself, `gophertrunk.exe` or `zadig.exe`
+   inside it) to the issue above. Without the name nobody can tell which
+   file or which rule it was.
+4. **Report it to Microsoft** as a false positive at
+   <https://www.microsoft.com/wdsi/filesubmission> ("Incorrectly detected
+   as malware"). Reports from the people a detection actually hit are
+   what gets it withdrawn.
+
+From the release after v1.4.9, `gophertrunk.exe` carries a version resource
+(right-click → **Properties → Details** shows the product, the version and
+the original file name) and an application manifest. A Go program has
+neither unless they are added, and their absence is one of the things
+that makes an unsigned program look anonymous. Whether that changes
+Defender's verdict is not known; it is not a signature.
+
 ## 2. Run the installer
 
 Double-click `setup.exe` and accept the defaults. After the license
