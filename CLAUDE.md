@@ -1824,6 +1824,21 @@ confirmation before any close-as-completed.
   is only -12 dB there) does become the floor; `-no-gate` is the A/B. `wm.2.log` in the archive DOES
   end with its "stopped after" line: the reporter's "no final message" was a copy taken earlier, not
   a bug. Not run on a phone (#764/#771).
+- **wM-Bus (#1256, 13 Dec): the 11 Dec walk's low yield (87 of 171 live) was BURST NOISE, not weak
+  meters, and the CRC repair now ranks bits by x²/e, not |x|.** Same meter models decoded far worse at
+  the same SNR than on the 1 Dec walk (Qundis at 16-20 dB: 2 of 8 vs 15 of 15); the noise between
+  telegrams had a fourth-moment ratio E|y|⁴/E|y|²² of 4.5 (2 = Gaussian; earlier walks 2.5-2.7) and
+  came in ~5 µs bursts mostly 175 µs apart, as strong outside the channel as in it, about 3600 a
+  second against 1000-1500 on every earlier walk (the phone's screen was kept on for that walk; the
+  source is NOT measured). Known bit errors (failed Qundis telegrams vs the same meter's valid ones)
+  sat on a burst 48 % of the time vs 15 % by chance. `chipReliability` = x²/e (x = tone-energy
+  difference, e = sum): a two-tone chip ranks lower at the same margin. Five walks (2,306 telegrams):
+  1758 / 1782 → 1800 / 1835 cold / live, every walk up, two lost on 8 Nov; new decodes match the
+  phone's live repairs byte for byte where it had one. Measured and NOT taken: |x|³/e² (same within
+  noise); leaving detected bursts out of the tone correlators (a second-difference detector fires on
+  the telegram's own chip transitions too, and dropping those samples lost most telegrams); zeroing
+  bursts in the IQ (2 of 171). Pinned by `TestReceiverRealAirBurstNoise`. Instruments: per-snippet
+  noise kurtosis and burst rate (scratch scripts; worth a progress-line field if it recurs).
 - **SoapyRemote RPC opcodes are an upstream enum, and a fake server cannot check them.**
   `callSetAntenna` was **600**, which is `HAS_DC_OFFSET_MODE`; `SET_ANTENNA` is **501**
   (`pothosware/SoapyRemote common/SoapyRemoteDefs.hpp`). The wire carries no schema, so the

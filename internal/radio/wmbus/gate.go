@@ -255,6 +255,7 @@ func (r *Receiver) skip(inputSamples int64) {
 	r.level = false
 	r.vPrev = 0
 	r.hist = [len(r.hist)]float64{}
+	r.histE = [len(r.histE)]float64{}
 	// The chip clock restarts on the next transition, and no chip is
 	// decided for the gap.
 	r.lastCross = math.Inf(-1)
