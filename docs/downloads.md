@@ -62,7 +62,7 @@ variables persist into this page's scope after the include.
 </p>
 
 <p class="downloads-jump">
-  Every release archive includes the standalone browser console at <code>gophertrunk-web/</code> alongside the daemon binary — open <code>index.html</code> in any browser to operate from a laptop, tablet, or phone on the LAN. Setup walkthrough: <a href="{{ '/web.html' | relative_url }}">Web console quick start</a>.
+  The daemon serves the browser console itself — open its address from a laptop, tablet, or phone on the LAN. For a standalone copy to open from disk or host elsewhere, the Linux and macOS archives include it at <code>gophertrunk-web/</code>, and <code>gophertrunk-&lt;version&gt;-web-consoles.zip</code> on the releases page holds it on its own (the Windows portable ZIP leaves it out, <a href="{{ '/install-windows.html#the-web-consoles-in-the-portable-zip' | relative_url }}">why</a>). Setup walkthrough: <a href="{{ '/web.html' | relative_url }}">Web console quick start</a>.
 </p>
 
 [releases]: https://github.com/MattCheramie/GopherTrunk/releases
