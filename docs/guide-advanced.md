@@ -102,6 +102,14 @@ depends on the path:
   Other protocols do not count their failures, so their chip stays `decode: —`
   while the state reads `locked`. Hold, resume and retune do not apply to a
   wideband system: nothing hunts it.
+  Every system row also carries `symbol_proto`, the symbol receiver its own
+  configuration calls for (`p25-c4fm`, `p25-cqpsk`, `tetra`, ...; empty for a
+  protocol with no symbol receiver). The per-system signal meters read it, so
+  a C4FM and a CQPSK system whose control channels share one SDR's passband
+  each get their own receiver. An SDR's row in `GET /api/v1/spectrum/devices`
+  can name only one system: the one that SDR is decoding, with
+  `control_channel_hz`, `symbol_proto` and `p25_modulation` all describing
+  that same channel.
 - **A P25 system whose control channel rotates, on one wideband SDR.** A
   `channels:` entry is a tap that runs all the time, so following a site that
   moves its control channel among eleven frequencies took eleven taps to listen

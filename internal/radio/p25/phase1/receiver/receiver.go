@@ -954,6 +954,21 @@ func (r *Receiver) CMAError() float64 {
 	return float64(r.cq.cmaErr)
 }
 
+// CQPSKEqualizerReseeds returns how many times the CQPSK path's blind
+// equalizer has diverged and been put back to pass-through since the receiver
+// was built (Reset does not clear it). A level step far beyond what the AGC
+// ahead of the equalizer has followed does it (a transmitter keying up on a
+// channel the receiver was already listening to), and so does an empty
+// channel, where the equalizer adapts to noise. A handful per call is what a
+// key-up costs; a count that climbs through a transmission means the signal is
+// too poor for the equalizer to hold. Returns 0 on the C4FM path.
+func (r *Receiver) CQPSKEqualizerReseeds() uint64 {
+	if r.cq == nil {
+		return 0
+	}
+	return r.cq.fse.Diverged()
+}
+
 // CQPSKCarrierOffsetHz returns the CQPSK carrier-recovery loop's current
 // estimate of the residual carrier-frequency offset in Hz (the coarse
 // block seed plus the tracking loop's residual). A static tuner error of

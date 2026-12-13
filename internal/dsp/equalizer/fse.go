@@ -34,7 +34,17 @@ type FSE struct {
 	target   float32     // R²
 	leak     float32     // per-update leakage toward zero (0 = vanilla CMA)
 	center   int         // on-time centre-tap index (phase pin / output alignment)
+	diverged uint64      // times the divergence guard re-seeded the taps
 }
+
+// fseDivergedFactor is how far past the constant-modulus target R² an output
+// |y|² may go before the taps are judged to have diverged: 1000× in power, 31×
+// in amplitude. A converged or converging equalizer on a level-controlled
+// signal stays within a few times R² (a unit-modulus symbol plus noise), and
+// noise at the target level passes 1000·R² with probability e⁻¹⁰⁰⁰, so the
+// guard never fires on a stream the equalizer is coping with and its output is
+// bit-identical there.
+const fseDivergedFactor = 1000
 
 // NewFSE builds a T/2 fractionally-spaced CMA equalizer. symbolSpan is the
 // equalizer length in symbols; the filter holds 2*symbolSpan T/2-spaced taps.
@@ -72,6 +82,56 @@ func (f *FSE) Reset() {
 		f.hist[i] = 0
 	}
 	f.histPos = 0
+}
+
+// Diverged reports how many times the divergence guard has re-seeded the taps
+// since the equalizer was built. Reset does not clear it.
+func (f *FSE) Diverged() uint64 { return f.diverged }
+
+// reseed puts the taps back to the centre spike after the guard in Process
+// judged them diverged, and returns what a centre-spike equalizer puts out for
+// this symbol: the on-time input sample under the centre tap. The input
+// history is kept, so the stream stays aligned (one symbol out per symbol in,
+// same delay) and the equalizer re-converges from pass-through on the next
+// symbols. If that input sample is itself not finite the history is cleared as
+// well and the symbol is reported as zero: a non-finite sample would otherwise
+// sit in the delay line poisoning the next len(taps) outputs.
+//
+// It is counted only when the taps had actually left the centre spike, so an
+// input that is merely far too large (the level ahead of the equalizer has not
+// settled) passes through symbol after symbol without running the count up.
+func (f *FSE) reseed(newest int) complex64 {
+	moved := false
+	for k, t := range f.taps {
+		want := complex64(0)
+		if k == f.center {
+			want = complex(1, 0)
+		}
+		if t != want { // true for a NaN tap as well
+			moved = true
+			f.taps[k] = want
+		}
+	}
+	if moved {
+		f.diverged++
+	}
+	idx := newest - f.center
+	if idx < 0 {
+		idx += len(f.hist)
+	}
+	y := f.hist[idx]
+	if !finite32(real(y)) || !finite32(imag(y)) {
+		for i := range f.hist {
+			f.hist[i] = 0
+		}
+		return 0
+	}
+	return y
+}
+
+// finite32 reports whether v is neither NaN nor ±Inf.
+func finite32(v float32) bool {
+	return !math.IsNaN(float64(v)) && !math.IsInf(float64(v), 0)
 }
 
 // Taps returns a copy of the current weight vector.
@@ -123,6 +183,17 @@ func (f *FSE) Process(mid, on complex64) (complex64, float32) {
 	y := complex(yr, yi)
 
 	mag2 := yr*yr + yi*yi
+	// Divergence guard. The CMA update is cubic in the signal amplitude
+	// (μ·(|y|²−R²)·y·x*), so an input far above the level the step was tuned
+	// for (a transmitter keying up before the AGC ahead of this stage has
+	// caught up, a fade ending, a burst of interference) multiplies the taps by
+	// orders of magnitude in one update. Within a few symbols they overflow
+	// float32, Inf − Inf turns them into NaN, and a NaN tap stays NaN: every
+	// later output is NaN, for good. The comparison is written so that a NaN
+	// |y|² fails it too.
+	if !(mag2 <= f.target*fseDivergedFactor) {
+		return f.reseed(newest), 0
+	}
 	err := mag2 - f.target
 
 	// Leaky CMA weight update: w_k ← (1-leak)·w_k − μ·err·y·conj(x[newest-k]).
