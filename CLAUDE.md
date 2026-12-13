@@ -1833,8 +1833,8 @@ confirmation before any close-as-completed.
   source is NOT measured). Known bit errors (failed Qundis telegrams vs the same meter's valid ones)
   sat on a burst 48 % of the time vs 15 % by chance. `chipReliability` = x²/e (x = tone-energy
   difference, e = sum): a two-tone chip ranks lower at the same margin. Five walks (2,306 telegrams):
-  1758 / 1782 → 1800 / 1835 cold / live, every walk up, two lost on 8 Nov; new decodes match the
-  phone's live repairs byte for byte where it had one. Measured and NOT taken: |x|³/e² (same within
+  1758 / 1782 → 1800 / 1835 cold / live, every walk up, two lost on 8 Nov; 49 of the 55 new live
+  decodes carry IDs decoded elsewhere, and they match the phone's live repairs byte for byte where it had one. Measured and NOT taken: |x|³/e² (same within
   noise); leaving detected bursts out of the tone correlators (a second-difference detector fires on
   the telegram's own chip transitions too, and dropping those samples lost most telegrams); zeroing
   bursts in the IQ (2 of 171). Pinned by `TestReceiverRealAirBurstNoise`. Instruments: per-snippet

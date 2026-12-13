@@ -637,10 +637,11 @@ func (r *Receiver) decide(limit float64) {
 // Replayed one by one / in sequence on five walks (2,306 saved
 // telegrams), x²/e decodes 1800 / 1835 where |x| decoded 1758 / 1782,
 // gaining on every walk (11 Dec 83 / 86 → 86 / 94) and losing two
-// telegrams on one. Every newly decoded frame carries a meter ID the
-// walks also decode elsewhere or one in a numbered run of its
-// neighbours, and where the phone had repaired the same telegram live,
-// from another receiver state, the bytes agree. The repair tries the
+// telegrams on one. 49 of the 55 newly decoded frames carry a meter ID
+// the walks also decode elsewhere; the other six carry the ID the phone
+// read off the same header (two sit between decoded neighbours). Where
+// the phone had repaired the same telegram live, from another receiver
+// state, the bytes agree. The repair tries the
 // same number of candidates, so the chance of passing a damaged block is
 // unchanged (TestRepairGarbageBlockFalseAcceptRate). |x|³/e², and |x|
 // scaled down where e is above its recent mean, measured within a few
