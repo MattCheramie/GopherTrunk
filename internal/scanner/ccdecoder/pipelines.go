@@ -448,6 +448,11 @@ func (p *p25Phase1Pipeline) Reset() {
 }
 func (p *p25Phase1Pipeline) Close() error { return nil }
 
+// DecodedFrames / MarkLost let the decoder end a lock that has stopped
+// decoding (quietloss.go, issue #1487).
+func (p *p25Phase1Pipeline) DecodedFrames() uint64 { return uint64(p.cc.Stats().TSBKDecoded) }
+func (p *p25Phase1Pipeline) MarkLost()             { p.cc.MarkLost() }
+
 // AFCOffsetHz reports the receiver's current estimate of the true carrier
 // offset in Hz, so the decoder's autotune tracker can fold it into the
 // per-dongle running average. 0 on the CQPSK path (no AFC stage). Satisfies
@@ -641,6 +646,10 @@ func (p *p25Phase2Pipeline) Reset() {
 	p.guard.reset()
 }
 func (p *p25Phase2Pipeline) Close() error { return nil }
+
+// DecodedFrames / MarkLost: see quietloss.go (issue #1487).
+func (p *p25Phase2Pipeline) DecodedFrames() uint64 { return p.cc.DecodedFrames() }
+func (p *p25Phase2Pipeline) MarkLost()             { p.cc.MarkLost() }
 
 // AFCOffsetHz reports the receiver's carrier-recovery estimate (coarse seed +
 // Costas residual; 0 under ClockNaive), so the Decoder surfaces
@@ -1226,6 +1235,10 @@ func (p *dpmrPipeline) Reset() {
 
 func (p *dpmrPipeline) Close() error { return nil }
 
+// DecodedFrames / MarkLost: see quietloss.go (issue #1487).
+func (p *dpmrPipeline) DecodedFrames() uint64 { return p.cc.DecodedFrames() }
+func (p *dpmrPipeline) MarkLost()             { p.cc.MarkLost() }
+
 // newDMRTier3Pipeline wires internal/radio/dmr/receiver into
 // dmr/tier3.ControlChannel.Process. The receiver's DibitSink
 // forwards dibits into the adapter (multi-pattern sync detect
@@ -1311,6 +1324,10 @@ func (p *dmrPipeline) Reset() {
 	p.guard.reset()
 }
 func (p *dmrPipeline) Close() error { return nil }
+
+// DecodedFrames / MarkLost: see quietloss.go (issue #1487).
+func (p *dmrPipeline) DecodedFrames() uint64 { return p.cc.DecodedFrames() }
+func (p *dmrPipeline) MarkLost()             { p.cc.MarkLost() }
 
 // TopologySnapshot surfaces the DMR Tier III system topology (identity +
 // adjacent sites) the control channel accumulated, mapped to the neutral
@@ -1558,6 +1575,10 @@ func (p *nxdnPipeline) Reset() {
 }
 func (p *nxdnPipeline) Close() error { return nil }
 
+// DecodedFrames / MarkLost: see quietloss.go (issue #1487).
+func (p *nxdnPipeline) DecodedFrames() uint64 { return p.cc.DecodedFrames() }
+func (p *nxdnPipeline) MarkLost()             { p.cc.MarkLost() }
+
 // TopologySnapshot surfaces the NXDN single-site identity (System/Site/Location)
 // the control channel accumulated. No adjacent sites for NXDN.
 func (p *nxdnPipeline) TopologySnapshot() *trunking.TopologySnapshot {
@@ -1613,6 +1634,10 @@ type edacsPipeline struct {
 func (p *edacsPipeline) Process(iq []complex64) { p.rx.Process(iq) }
 func (p *edacsPipeline) Reset()                 { p.rx.Reset() }
 func (p *edacsPipeline) Close() error           { return nil }
+
+// DecodedFrames / MarkLost: see quietloss.go (issue #1487).
+func (p *edacsPipeline) DecodedFrames() uint64 { return p.cc.DecodedFrames() }
+func (p *edacsPipeline) MarkLost()             { p.cc.MarkLost() }
 
 // TopologySnapshot surfaces the EDACS system identity + adjacent sites the
 // control channel accumulated. EDACS has no RFSS; only SystemID + neighbors.
@@ -1709,6 +1734,10 @@ func (p *motorolaPipeline) Reset() {
 	p.cc.ResetFraming()
 }
 func (p *motorolaPipeline) Close() error { return nil }
+
+// DecodedFrames / MarkLost: see quietloss.go (issue #1487).
+func (p *motorolaPipeline) DecodedFrames() uint64 { return p.cc.DecodedFrames() }
+func (p *motorolaPipeline) MarkLost()             { p.cc.MarkLost() }
 
 // TopologySnapshot surfaces the Motorola system identity plus the
 // alternate/adjacent control channels the OSW stream advertised.
@@ -1841,6 +1870,10 @@ type mpt1327Pipeline struct {
 func (p *mpt1327Pipeline) Process(iq []complex64) { p.rx.Process(iq) }
 func (p *mpt1327Pipeline) Reset()                 { p.rx.Reset() }
 func (p *mpt1327Pipeline) Close() error           { return nil }
+
+// DecodedFrames / MarkLost: see quietloss.go (issue #1487).
+func (p *mpt1327Pipeline) DecodedFrames() uint64 { return p.cc.DecodedFrames() }
+func (p *mpt1327Pipeline) MarkLost()             { p.cc.MarkLost() }
 
 // newDStarPipeline wires internal/radio/dstar/receiver into
 // dstar.ControlChannel.Process. D-STAR is the JARL DV-mode amateur

@@ -1645,20 +1645,40 @@ when samples return. It counts samples, not signal: an empty channel
 still delivers noise, so a weak or absent transmission never sets it
 off.
 
-### Not covered: a control channel that goes quiet with the SDR streaming
+### A control channel that goes quiet with the SDR streaming
 
 Everything above is about an SDR that stops delivering samples. A
 control channel that leaves the air, or moves to another frequency,
-while the SDR keeps streaming is a different case, and on a
-`role: control` SDR only a TETRA control decoder notices it by itself
-(it declares the lock lost after 5 s without a decode, and the hunt
-runs again). A P25, Motorola, EDACS, LTR, MPT 1327, NXDN, DMR or dPMR
-system on a `role: control` SDR stays "locked" on the old frequency
-until the hunt is restarted: the **Retune** button beside the system on
-the Scanner page, or `POST /api/v1/scanner/hunt/{system}/retune`. A
-`role: wideband` SDR with
-`control_hunt` / `control_hunts` does follow a P25 control channel that
-moves (it judges loss on decoded frames).
+while the SDR keeps streaming is a different case. A control decoder
+on a `role: control` SDR notices it from its own decoding: once a
+locked control channel has gone 10 s of received signal without a
+single frame passing its checks, the lock is declared lost and the
+hunt runs again, so a site that moved its control channel is found on
+its next frequency.
+
+```text
+WARN  ccdecoder: control channel is locked but has decoded nothing; declaring it lost so the hunt can
+       find it again (the carrier left the air or moved to another control channel frequency)
+       system=County freq_hz=859237500 silent_s=10.0 frames_decoded=48211
+```
+
+- This covers P25 (Phase 1 and Phase 2), Motorola, EDACS, MPT 1327,
+  NXDN, DMR Tier III and dPMR, whose control channels transmit
+  without pause. TETRA has its own rule (5 s without a decode).
+- It does not apply to channels that are silent between
+  transmissions: conventional DMR (Tier I and II), YSF, D-STAR,
+  TETRA DMO and LTR.
+- The 10 s are counted in signal the decoder processed, not on the
+  clock. A host too busy to keep up, or an SDR that stops delivering,
+  never ends a lock this way; the second is the reacquire path above.
+- A system with one control channel is hunted again on the same
+  frequency, and locks again as soon as the carrier is back.
+
+A `role: wideband` SDR with `control_hunt` / `control_hunts` follows a
+P25 control channel the same way (it judges loss on decoded frames).
+The **Retune** button beside a system on the Scanner page, or
+`POST /api/v1/scanner/hunt/{system}/retune`, still restarts a hunt by
+hand.
 
 ### Operator note
 

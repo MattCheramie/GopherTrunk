@@ -3581,3 +3581,15 @@ confirmation before any close-as-completed.
   same window exists for a pipeline that locks before the tune call returns (not seen; a real lock
   takes tens of milliseconds, and the loop's `isLocked` check only covers a lock that lands AFTER
   the round failed). Not changed.
+  **The "only TETRA declares its own loss" gap is closed (#1487, 13 Dec): `ccdecoder/quietloss.go`.**
+  A pipeline that implements `DecodedFrames()` + `MarkLost()` (P25 P1 TSBKs, P25 P2 MAC PDUs, Motorola
+  OSWs, EDACS CCWs idle ones included, MPT 1327 codewords, NXDN CAC, DMR Tier III, dPMR framesets) is
+  declared lost after `defaultQuietLossWindow` (10 s) of INPUT SAMPLES processed while `d.locked` with the
+  count unchanged: the wideband hunt's rule, in signal time. Motorola / EDACS / MPT 1327 had no counter
+  and got one in `Ingest`. Deliberately left out (silence between transmissions is normal): DMR Tier I/II,
+  YSF, D-STAR, TETRA DMO, LTR; TETRA keeps its own watchdogs. `TestQuietLossCoversEveryContinuousControlChannel`
+  holds that list against the factory map, so a new continuous protocol must be added there AND get the
+  two methods. A single-candidate system is hunted again on the same frequency, `handleProgress` keeps the
+  pipeline (idempotent retune), and the state machine locks again when frames return (pinned for Motorola
+  and P25). Synthetic-only; not seen on air (#764/#771). The wideband engine's restart hang after a
+  stream death (a closed tap worker pool reused) is a separate defect: contributor PR #1503.
