@@ -1694,6 +1694,7 @@ func (c *ControlChannel) dispatchTSBK(t TSBK, nac uint16, metric int) {
 		c.publishVoiceGrant(voiceGrant{
 			groupID: uint32(u.GroupAddress), channelID: u.DownlinkChannelID,
 			channelNumber: u.DownlinkChannelNumber, serviceOptions: u.ServiceOptions,
+			serviceOptionsKnown: true,
 		}, nac)
 	case OpUnitToUnitVoiceChannelGrant:
 		g := ParseUnitToUnitVoiceChannelGrant(t.Payload)
@@ -1725,14 +1726,16 @@ func (c *ControlChannel) dispatchTSBK(t TSBK, nac uint16, metric int) {
 		c.publishVoiceGrant(voiceGrant{
 			groupID: g.TargetID, channelID: g.ChannelID,
 			channelNumber: g.ChannelNumber, serviceOptions: g.ServiceOptions,
-			individual: true,
+			serviceOptionsKnown: true,
+			individual:          true,
 		}, nac)
 	case OpSNDCPDataChannelGrant:
 		g := ParseSNDCPDataChannelGrant(t.Payload)
 		c.publishVoiceGrant(voiceGrant{
 			groupID: g.TargetID, channelID: g.ChannelID,
 			channelNumber: g.ChannelNumber, serviceOptions: g.ServiceOptions,
-			dataCall: true, individual: true,
+			serviceOptionsKnown: true,
+			dataCall:            true, individual: true,
 		}, nac)
 	case OpNetworkStatusBroadcast:
 		atomic.AddInt64(&c.stats.NetStatusSeen, 1)
@@ -2083,7 +2086,12 @@ type voiceGrant struct {
 	channelID      uint8
 	channelNumber  uint16
 	serviceOptions uint8
-	dataCall       bool
+	// serviceOptionsKnown is set by the grant forms that carry service
+	// options. The update forms (opcode 0x02, the Motorola patch update)
+	// carry none, and so does the unit-to-unit grant; for those a zero
+	// serviceOptions says nothing about the call (issue #1475).
+	serviceOptionsKnown bool
+	dataCall            bool
 	// individual marks a unit-to-unit / telephone / SNDCP-data grant whose
 	// groupID is a 24-bit destination unit, not a 16-bit talkgroup. Carried
 	// onto trunking.Grant.Individual so discovery never lists it as a TG.
@@ -2150,25 +2158,26 @@ func (c *ControlChannel) publishVoiceGrant(g voiceGrant, nac uint16) {
 	c.bus.Publish(events.Event{
 		Kind: events.KindGrant,
 		Payload: trunking.Grant{
-			System:             c.systemName,
-			Protocol:           protocol,
-			GroupID:            g.groupID,
-			SourceID:           g.sourceID,
-			FrequencyHz:        freq,
-			ChannelID:          g.channelID,
-			ChannelNum:         g.channelNumber,
-			Timeslot:           c.bandPlan.Timeslot(g.channelID, g.channelNumber),
-			RFSSID:             net.RFSS,
-			SiteID:             net.Site,
-			NAC:                nac,
-			Encrypted:          so.Encrypted(),
-			Emergency:          so.Emergency(),
-			Priority:           so.Priority(),
-			DataCall:           g.dataCall,
-			Individual:         g.individual,
-			P25Phase1DemodMode: c.p25Phase1DemodMode,
-			P25Phase2Decode:    p2dec,
-			At:                 c.now(),
+			System:              c.systemName,
+			Protocol:            protocol,
+			GroupID:             g.groupID,
+			SourceID:            g.sourceID,
+			FrequencyHz:         freq,
+			ChannelID:           g.channelID,
+			ChannelNum:          g.channelNumber,
+			Timeslot:            c.bandPlan.Timeslot(g.channelID, g.channelNumber),
+			RFSSID:              net.RFSS,
+			SiteID:              net.Site,
+			NAC:                 nac,
+			Encrypted:           so.Encrypted(),
+			Emergency:           so.Emergency(),
+			Priority:            so.Priority(),
+			ServiceOptionsKnown: g.serviceOptionsKnown,
+			DataCall:            g.dataCall,
+			Individual:          g.individual,
+			P25Phase1DemodMode:  c.p25Phase1DemodMode,
+			P25Phase2Decode:     p2dec,
+			At:                  c.now(),
 		},
 	})
 	c.log.Debug("p25: grant",
@@ -2344,6 +2353,9 @@ func (c *ControlChannel) publishGroupGrant(g GroupVoiceChannelGrant, nac uint16)
 		channelID:      g.ChannelID,
 		channelNumber:  g.ChannelNumber,
 		serviceOptions: g.ServiceOptions,
+		// Both forms that come through here (opcode 0x00 and the Motorola
+		// patch group grant) carry service options.
+		serviceOptionsKnown: true,
 	}, nac)
 }
 

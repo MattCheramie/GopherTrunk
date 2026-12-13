@@ -2,6 +2,7 @@ package trunking
 
 import (
 	"errors"
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -52,6 +53,13 @@ type ActiveCall struct {
 	Talkgroup   *TalkGroup
 	StartedAt   time.Time
 	LastHeardAt time.Time
+	// GrantSaidClear records that the grant the call was started from said
+	// the call is clear, in a form that carries service options. Grant
+	// itself cannot keep that: its Encrypted flag is raised as soon as the
+	// voice channel shows encryption. The engine uses it when such a call
+	// ends as encrypted, so that the same statement from the control
+	// channel is not believed twice (issue #1475).
+	GrantSaidClear bool
 	// LastGrantAt is when the control channel last granted (or repeated the
 	// grant for) this call: set at Bind and Retune, refreshed by TouchGrant
 	// on every repeat grant. Unlike LastHeardAt, the voice chain's Touch never
@@ -263,12 +271,13 @@ func (p *VoicePool) Bind(d *VoiceDevice, g Grant, tg *TalkGroup, now time.Time) 
 	// the call that previously held this serial.
 	g.CallID = p.callSeq.Add(1)
 	ac := &ActiveCall{
-		Device:      d,
-		Grant:       g,
-		Talkgroup:   tg,
-		StartedAt:   now,
-		LastHeardAt: now,
-		LastGrantAt: now,
+		Device:         d,
+		Grant:          g,
+		Talkgroup:      tg,
+		StartedAt:      now,
+		LastHeardAt:    now,
+		LastGrantAt:    now,
+		GrantSaidClear: g.ServiceOptionsKnown && !g.Encrypted,
 	}
 	p.mu.Lock()
 	p.active[d.Serial] = ac
@@ -279,11 +288,12 @@ func (p *VoicePool) Bind(d *VoiceDevice, g Grant, tg *TalkGroup, now time.Time) 
 // Retune follows an already-bound call to a new frequency without ending it:
 // it retunes the device to g.FrequencyHz and replaces the stored Grant and
 // LastHeardAt, preserving StartedAt so the call's duration and identity stay
-// continuous. The engine calls this when a control channel moves an
-// in-progress call to a new channel (a real handoff, or a P25 band-plan
-// IdentifierUpdate re-mapping the channel) — the call is matched by
-// (System, GroupID, Timeslot), so following it here is what stops a second
-// tuner being bound for the same talkgroup.
+// continuous. The CallID and the encryption state the voice channel has
+// shown are carried into the new Grant. The engine calls this when a
+// control channel moves an in-progress call to a new channel (a real
+// handoff, or a P25 band-plan IdentifierUpdate re-mapping the channel) —
+// the call is matched by (System, GroupID, Timeslot), so following it here
+// is what stops a second tuner being bound for the same talkgroup.
 //
 // The SetReacquire retry applies exactly as in Bind. Returns an error if the
 // device isn't currently bound or the tune fails after the retry; on error the
@@ -318,6 +328,25 @@ func (p *VoicePool) Retune(serial string, g Grant, now time.Time) error {
 	// grant replacement (the new grant from the control channel carries no
 	// CallID of its own).
 	g.CallID = ac.Grant.CallID
+	// The same goes for what the voice channel has shown about the call's
+	// encryption (UpdateEncryption, UpdateSource). The control channel's
+	// grant often does not say, and a voice chain that has reported an
+	// algorithm and key does not report the same pair again. Replacing the
+	// grant wholesale logged an encrypted call as clear, and it took the
+	// key id away, so the encrypted-call policy no longer saw that the
+	// operator holds the key (issue #1475). Encrypted is OR-merged, as
+	// everywhere else; the algorithm and key carry over only when the new
+	// grant names neither. A clear algorithm is not carried into a grant
+	// that itself says the call is encrypted: the two would contradict.
+	grantSaysEncrypted := g.Encrypted
+	if ac.Grant.Encrypted {
+		g.Encrypted = true
+	}
+	if g.AlgorithmID == 0 && g.KeyID == 0 &&
+		!(grantSaysEncrypted && ac.Grant.AlgorithmID == algorithmClear) {
+		g.AlgorithmID = ac.Grant.AlgorithmID
+		g.KeyID = ac.Grant.KeyID
+	}
 	ac.Grant = g
 	ac.LastHeardAt = now
 	ac.LastGrantAt = now
@@ -386,7 +415,13 @@ func (p *VoicePool) TouchGrant(serial string, now time.Time) {
 // UpdateSignal stamps the call's measured received channel power (dBFS)
 // onto the ActiveCall bound to serial. No-op when no call is bound. A
 // fresh pointer is stored per update so the value is stable once released.
+//
+// A value that is not finite is not a measurement and is dropped: it would
+// reach the call log and every JSON consumer of the call's end (issue #1492).
 func (p *VoicePool) UpdateSignal(serial string, dbfs float64) {
+	if !finiteMetric(dbfs) {
+		return
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if ac, ok := p.active[serial]; ok {
@@ -395,15 +430,33 @@ func (p *VoicePool) UpdateSignal(serial string, dbfs float64) {
 	}
 }
 
+// finiteMetric reports whether a measured call metric is a number a call
+// record can carry: neither NaN nor ±Inf.
+func finiteMetric(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
 // UpdateDemod stamps the call's demod quality (RMS EVM % and estimated SNR dB)
 // onto the ActiveCall bound to serial. No-op when no call is bound. Fresh
 // pointers are stored per update so the values are stable once released.
+// Each value is stamped only when it is finite (see UpdateSignal).
 func (p *VoicePool) UpdateDemod(serial string, evmPct, snrDB float64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if ac, ok := p.active[serial]; ok {
-		evm, snr := evmPct, snrDB
+		stampDemod(ac, evmPct, snrDB)
+	}
+}
+
+// stampDemod sets the call's demod quality from the finite ones of the two
+// values, with a fresh pointer for each.
+func stampDemod(ac *ActiveCall, evmPct, snrDB float64) {
+	if finiteMetric(evmPct) {
+		evm := evmPct
 		ac.EVMPct = &evm
+	}
+	if finiteMetric(snrDB) {
+		snr := snrDB
 		ac.SNRDb = &snr
 	}
 }
@@ -476,11 +529,17 @@ func (p *VoicePool) ArmedCallBySource(system string, sourceID uint32) *ActiveCal
 
 // UpdateEncryption backfills ALGID/KID on the active call bound to
 // serial — used by the engine when an in-call Encryption Sync arrives
-// after the original grant (P25 Phase 1 LDU2). Returns a copy of the
-// updated Grant for the caller to publish in an enriched event, plus
-// ok=true when a matching call was found. The mutation runs under the
-// pool's mutex so it stays consistent with concurrent Touch / Release.
-func (p *VoicePool) UpdateEncryption(serial string, algID uint8, keyID uint16) (Grant, bool) {
+// after the original grant (P25 Phase 1 LDU2). encrypted is the
+// caller's reading of that sync (the algorithm is not the clear one)
+// and is OR-merged into Grant.Encrypted, as UpdateSource does: the
+// grant is what the CallEnd carries into the call log, so a call the
+// sync showed to be encrypted must not end still marked clear (issue
+// #1475). A clear sync never takes the mark back. Returns a copy of
+// the updated Grant for the caller to publish in an enriched event,
+// plus ok=true when a matching call was found. The mutation runs under
+// the pool's mutex so it stays consistent with concurrent Touch /
+// Release.
+func (p *VoicePool) UpdateEncryption(serial string, algID uint8, keyID uint16, encrypted bool) (Grant, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	ac, ok := p.active[serial]
@@ -489,6 +548,9 @@ func (p *VoicePool) UpdateEncryption(serial string, algID uint8, keyID uint16) (
 	}
 	ac.Grant.AlgorithmID = algID
 	ac.Grant.KeyID = keyID
+	if encrypted {
+		ac.Grant.Encrypted = true
+	}
 	return ac.Grant, true
 }
 

@@ -2,7 +2,7 @@
 // Same connect/reconnect scaffolding pattern openSpectrumStream
 // (api/spectrum.ts) uses.
 
-import { type ClientConfig } from "./client";
+import { type ClientConfig, webSocketURL } from "./client";
 import {
   openReconnectingSocket,
   type SocketStatus,
@@ -46,12 +46,7 @@ export function diagWebSocketURL(cfg: ClientConfig, opts: IQOptions): string {
   if (opts.rate != null) params.set("rate", String(opts.rate));
   if (opts.offset != null && opts.offset !== 0)
     params.set("offset", String(Math.round(opts.offset)));
-  const u = new URL(
-    `/api/v1/diag/iq?${params.toString()}`,
-    cfg.baseURL || window.location.href,
-  );
-  u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
-  return u.toString();
+  return webSocketURL(cfg, `/api/v1/diag/iq?${params.toString()}`);
 }
 
 export function openIQStream(
