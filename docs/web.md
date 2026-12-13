@@ -85,8 +85,11 @@ launcher's standalone-bundle fallback (below) also still works.
 
 ## 1. Get the bundle
 
-The web console ships as a sibling directory inside every release
-archive — same archive that contains the `gophertrunk` binary:
+The daemon serves the consoles itself from a copy built into the
+binary, so this standalone bundle is only needed to open a console from
+disk or host it on another web server. It ships as a sibling directory
+inside the Linux and macOS release archives, the same archive that
+contains the `gophertrunk` binary:
 
 ```
 gophertrunk-<version>-<os>-<arch>/
@@ -109,6 +112,12 @@ Download the matching release archive from the
 it. That's the only file you need on the device that will run the
 browser; nothing else is installed.
 
+> **Windows portable ZIP:** the `.zip` does not carry this folder (from
+> the release after v1.5.0; Microsoft Defender removed a `.zip` that did,
+> [#1460](https://github.com/MattCheramie/GopherTrunk/issues/1460)).
+> Download `gophertrunk-<version>-web-consoles.zip` from the releases
+> page for the same tree.
+>
 > **Windows installer:** Setup copies this same tree into the `web\`
 > subfolder of your chosen data folder (default
 > `%USERPROFILE%\Documents\GopherTrunk\web`), and adds Start Menu

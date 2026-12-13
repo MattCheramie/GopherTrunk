@@ -7,6 +7,19 @@ for tagged releases.
 
 ## [Unreleased]
 
+### Changed
+- **The Windows portable ZIPs no longer carry the `gophertrunk-web\`
+  folder** (#1460). Microsoft Defender removed the v1.4.8 portable ZIP
+  while it downloaded, as `Program:Script/Wacapew.A!ml`: a machine-learning
+  verdict on script content. The only scripts in that ZIP were the
+  standalone web consoles' JavaScript, and `gophertrunk.exe` already serves
+  the same consoles from its own built-in copy. The standalone copy is now
+  a separate download, `gophertrunk-<version>-web-consoles.zip`; the
+  installer and the Linux and macOS archives still include it. The release
+  build (and the pull-request build) fails if a script file gets back into
+  a portable ZIP. Whether this is enough for Defender is not known: no one
+  has run Defender on the new archive yet.
+
 ### Fixed
 - **A locked control channel that stops decoding is now declared lost and
   hunted again** (#1487). On a `role: control` SDR only TETRA ever ended
