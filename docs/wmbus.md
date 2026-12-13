@@ -308,6 +308,17 @@ heard, where the FM demodulator it replaced decoded 1,190, and it hears
 350 different meters instead of 296. Most of the gain is in telegrams that
 looked strong but were only 8 to 20 dB above that tuner's noise floor.
 
+**Noise from nearby electronics.** A phone or computer next to the dongle can
+add short bursts of broadband noise. The decoder takes those bursts into
+account when it repairs a telegram, but they still cost telegrams: on the
+reporter's 11 Dec walk, with the phone's screen kept on, the noise between
+telegrams came in bursts about every 175 µs, and telegrams decoded about
+6 dB worse than on a walk two weeks earlier at the same signal strength. If
+many telegrams fail with their header OK (`CRC FAILED (block N of M; header
+OK)`), move the dongle away from the phone on a USB extension cable and
+compare a run with the screen off. Which part of the phone the bursts come
+from has not been measured.
+
 **Gain.** `-gain` (on `wmbus` and `capture`) takes tenths of a dB: `-gain 200`
 is 20 dB, `-gain 0` the tuner's minimum, and `auto` lets the tuner's AGC
 choose, which a strong nearby transmitter can drive into clipping. Start

@@ -8,6 +8,18 @@ for tagged releases.
 ## [Unreleased]
 
 ### Changed
+- **`wmbus` repairs more C mode telegrams hit by bursts of noise (#1256).**
+  When a block fails its CRC, the decoder tries flipping the bits it was
+  least sure of. A bit is now counted as less sure when both FSK tones carry
+  energy at its chip, which is what a short burst of noise does, and not
+  only when the two tones' difference is small. On the reporter's 11 Dec
+  walk the noise between telegrams came in bursts about every 175 µs, three
+  times as many as on earlier walks, and telegrams decoded about 6 dB worse
+  than on the 1 Dec walk at the same signal-to-noise ratio. Replayed, that
+  walk's 171 saved telegrams decode 94 in sequence (86 before); over five
+  walks (2,306 telegrams) 1,835 (1,782). The repair tries the same number of
+  candidates as before, so the chance of passing a damaged block is
+  unchanged. Not yet run on a phone.
 - **The Windows portable ZIPs no longer carry the `gophertrunk-web\`
   folder** (#1460). Microsoft Defender removed the v1.4.8 portable ZIP
   while it downloaded, as `Program:Script/Wacapew.A!ml`: a machine-learning
