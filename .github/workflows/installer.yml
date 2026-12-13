@@ -173,6 +173,13 @@ jobs:
           }
           Write-Host "Zadig SHA256 OK: $actual"
 
+      # The release builds the portable ZIP with the same script, which
+      # leaves the web consoles out and fails on any script file in it
+      # (#1460: Defender removed the v1.4.8 ZIP as a script detection).
+      - name: Build the portable ZIP and check it holds no scripts
+        shell: bash
+        run: bash scripts/windows-portable-zip.sh dist/staging "gophertrunk-${{ steps.version.outputs.version }}-windows-amd64"
+
       - name: Build Inno Setup installer
         uses: Minionguyjpro/Inno-Setup-Action@v1.2.5
         with:
