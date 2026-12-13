@@ -445,7 +445,11 @@ func (c *Composer) runDMRVoiceChain(ctx context.Context, serial, system string, 
 		loggedFallback      bool
 		loggedRC            bool
 	)
-	rx := dmrrx.New(dmrrx.Options{
+	// rx is read inside its own dibit sink (the carrier measurement below),
+	// which only runs from rx.Process, after the assignment.
+	var rx *dmrrx.Receiver
+	var afcMean trackSmoother
+	rx = dmrrx.New(dmrrx.Options{
 		SampleRateHz: symbolHz,
 		// DMR spec peak deviation per ETSI TS 102 361-1 §6.3 — matches
 		// the control-channel receiver in internal/scanner/ccdecoder.
@@ -510,6 +514,12 @@ func (c *Composer) runDMRVoiceChain(ctx context.Context, serial, system string, 
 				}
 				superframes.Add(1)
 				bt.onVoice(0)
+				// The carrier this superframe was decoded on (issue #1438):
+				// what the coarse acquirer froze at key-up, and on top of it
+				// the post-clock AFC, steadied over the last superframes
+				// because that loop follows the data (trackSmoother).
+				coarseHz := rx.CoarseCarrierOffsetHz()
+				bt.noteCarrierParts(coarseHz, afcMean.add(coarseHz, rx.AFCOffsetHz()))
 				if sf.HasRC && !loggedRC {
 					// In-call Reverse Channel signalling — control-plane
 					// visibility only (see dmr/rc.go); it does not affect the

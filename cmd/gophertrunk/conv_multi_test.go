@@ -185,14 +185,21 @@ func TestConventionalScannerPerDeviceDaemon(t *testing.T) {
 	st := scannerCockpit{convs: d.convScans}.Status().Conventional
 	type row struct {
 		idx    int
+		tgid   uint32
 		label  string
 		serial string
 	}
 	var got []row
 	for _, ch := range st.Channels {
-		got = append(got, row{ch.Index, ch.Label, ch.DeviceSerial})
+		got = append(got, row{ch.Index, ch.TalkgroupID, ch.Label, ch.DeviceSerial})
 	}
-	want := []row{{0, "AIR", "mock-01"}, {1, "AIR2", "mock-01"}, {2, "VHF", "mock-02"}}
+	// The ID follows the channel's configured scan-list position, not the
+	// cockpit's concatenated index: AIR2 is config index 2, VHF is index 1.
+	want := []row{
+		{0, 0x80000000, "AIR", "mock-01"},
+		{1, 0x80000002, "AIR2", "mock-01"},
+		{2, 0x80000001, "VHF", "mock-02"},
+	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("cockpit channels = %+v, want %+v", got, want)
 	}

@@ -1,6 +1,9 @@
 package motorola
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
 // BandPlan maps a SmartNet 10-bit channel number (an OSW.Command
 // value that falls inside the plan) to its downlink frequency, and
@@ -42,6 +45,103 @@ func ParseBandPlan(s string) (BandPlan, bool) {
 	default:
 		return plan800{name: "800_standard"}, false
 	}
+}
+
+// IsCustomBandPlan reports whether a motorola_band_plan value selects the
+// operator-supplied VHF/UHF (OBT — "Other Band Trunking") custom plan rather
+// than one of the built-in 800/900 MHz tables. SmartNet / SmartZone on VHF
+// (136–174 MHz) and UHF (380–512 MHz) has no fixed channel-number → frequency
+// formula: each system defines its own base frequency, channel spacing and
+// base-channel offset, so the operator must supply them (motorola_custom_band_plan).
+// All these spellings map to the same custom plan; "400_custom" / "400" are
+// trunk-recorder's own names, so an operator can copy a RadioReference entry
+// verbatim.
+func IsCustomBandPlan(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "custom", "obt", "400", "400_custom", "vhf", "uhf", "vhf_uhf", "vhfuhf", "vhf/uhf":
+		return true
+	}
+	return false
+}
+
+// CustomBandPlanParams describe a VHF/UHF (OBT) SmartNet band plan, as
+// RadioReference publishes them and trunk-recorder's SmartnetParser consumes
+// them. A channel number ch resolves to BaseHz + SpacingHz × (ch − Offset),
+// valid for Offset ≤ ch ≤ Offset + (HighHz − BaseHz)/SpacingHz.
+type CustomBandPlanParams struct {
+	// BaseHz is the downlink frequency of the base channel (the channel
+	// numbered Offset).
+	BaseHz uint32
+	// HighHz is the downlink frequency of the HIGHEST channel in the plan,
+	// inclusive. It bounds which command values read as channel numbers —
+	// load-bearing, because a SmartNet grant is just "group + channel" with
+	// no opcode, so an over-wide range makes control commands decode as bogus
+	// grants.
+	HighHz uint32
+	// SpacingHz is the channel step (commonly 12_500 or 25_000).
+	SpacingHz uint32
+	// Offset is the channel number that maps to BaseHz (OBT systems rarely
+	// number from 0; 380 is a common base offset).
+	Offset uint16
+}
+
+// customPlan is a VHF/UHF (OBT) band plan built from CustomBandPlanParams.
+// trunk-recorder SmartnetParser::get_freq computes the identical frequency
+// (freq = bp_base + bp_spacing × (chan − bp_base_offset)); the valid-channel
+// window is Offset ≤ ch ≤ highCh where highCh = Offset + (HighHz − BaseHz) /
+// SpacingHz. (trunk-recorder's bound is the exclusive chan < high_cmd with
+// high_cmd derived the same way; GopherTrunk treats HighHz as the top channel
+// INCLUSIVE, so an operator who sets HighHz to the real top channel's downlink
+// does not silently lose it — the one documented difference.)
+type customPlan struct {
+	baseHz    uint32
+	spacingHz uint32
+	offset    uint16
+	highCh    uint16 // highest valid channel number, inclusive
+}
+
+// maxBandPlanChannel is the widest SmartNet channel number: Command is 10 bits
+// (osw.go), so channel numbers run 0..0x3FF.
+const maxBandPlanChannel = 0x3FF
+
+// NewCustomBandPlan builds a VHF/UHF (OBT) BandPlan, validating the operator's
+// parameters. It returns an error (never a silent default) so the connector can
+// warn and fall back rather than resolve every grant to a wrong frequency.
+func NewCustomBandPlan(p CustomBandPlanParams) (BandPlan, error) {
+	if p.SpacingHz == 0 {
+		return nil, fmt.Errorf("custom band plan: spacing_hz required (nonzero)")
+	}
+	if p.BaseHz == 0 {
+		return nil, fmt.Errorf("custom band plan: base_hz required (nonzero)")
+	}
+	if p.HighHz < p.BaseHz {
+		return nil, fmt.Errorf("custom band plan: high_hz (%d) must be ≥ base_hz (%d)", p.HighHz, p.BaseHz)
+	}
+	span := (p.HighHz - p.BaseHz) / p.SpacingHz
+	highCh := uint32(p.Offset) + span
+	if highCh > maxBandPlanChannel {
+		return nil, fmt.Errorf("custom band plan: offset %d + %d channels exceeds the 10-bit SmartNet channel space (0x3FF); check spacing_hz/high_hz", p.Offset, span)
+	}
+	return customPlan{
+		baseHz:    p.BaseHz,
+		spacingHz: p.SpacingHz,
+		offset:    p.Offset,
+		highCh:    uint16(highCh),
+	}, nil
+}
+
+func (customPlan) Name() string { return "custom" }
+
+func (p customPlan) Frequency(ch uint16) (uint32, bool) {
+	if ch < p.offset || ch > p.highCh {
+		return 0, false
+	}
+	return p.baseHz + p.spacingHz*uint32(ch-p.offset), true
+}
+
+func (p customPlan) IsChannel(ch uint16) bool {
+	_, ok := p.Frequency(ch)
+	return ok
 }
 
 // plan800 covers the domestic 800 MHz plans: standard, rebanded and

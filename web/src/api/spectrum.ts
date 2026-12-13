@@ -3,7 +3,7 @@
 // point for tests. The wire shape is one JSON SpectrumFrame per
 // message; see internal/api/spectrum.go for the server side.
 
-import { type ClientConfig, joinURL } from "./client";
+import { type ClientConfig, joinURL, webSocketURL } from "./client";
 import {
   openReconnectingSocket,
   type SocketStatus,
@@ -124,12 +124,7 @@ export function streamWebSocketURL(cfg: ClientConfig, opts: SpectrumOptions): st
   const params = new URLSearchParams({ device: opts.serial });
   if (opts.bins != null) params.set("bins", String(opts.bins));
   if (opts.fps != null) params.set("fps", String(opts.fps));
-  const u = new URL(
-    `/api/v1/spectrum/stream?${params.toString()}`,
-    cfg.baseURL || window.location.href,
-  );
-  u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
-  return u.toString();
+  return webSocketURL(cfg, `/api/v1/spectrum/stream?${params.toString()}`);
 }
 
 export function openSpectrumStream(

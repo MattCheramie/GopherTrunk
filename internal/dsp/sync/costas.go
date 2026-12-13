@@ -115,6 +115,13 @@ func (c *QPSKCostas) Update(y complex64) complex64 {
 		// wrapped residual of (4·ang − lockPhase)/4 is the leftover
 		// per-symbol carrier rotation, unambiguous over (−π/4, π/4].
 		e := wrapPi(4*ang-c.lockPhase) / 4
+		// A symbol that is not finite (or so large that the products above
+		// overflowed to Inf − Inf) carries no phase information, and its NaN
+		// error would go into both integrators, where it stays: every later
+		// symbol would be de-rotated by a NaN phase. Treat it as no error.
+		if math.IsNaN(e) {
+			e = 0
+		}
 		c.freq += c.ki * e
 		if c.freq > c.maxFreq {
 			c.freq = c.maxFreq
