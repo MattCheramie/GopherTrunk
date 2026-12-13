@@ -122,7 +122,10 @@ intentionally ignored so the bypass isn't forgeable by a hostile
 upstream proxy. If you front the daemon with an authenticating
 reverse proxy (nginx, Caddy, Envoy), point its upstream at the daemon
 on loopback and let the proxy handle auth; `auth.mode: auto` then
-bypasses on the loopback hop.
+bypasses on the loopback hop. The proxy may serve the daemon under a
+path of its host name (`https://host/sdr-scanner/1/`); see
+[Behind a reverse proxy, under a path]({{ '/web.html#behind-a-reverse-proxy-under-a-path-optional' | relative_url }})
+for nginx, Caddy and Apache examples.
 
 ### Migrating from `allow_mutations`
 

@@ -166,6 +166,13 @@ Reed-Solomon health of the signalling words:
 - `ess_rs_uncorrectable` — LDU2 Encryption Sync words the RS(24,16,9)
   layer could not recover (would otherwise surface garbage algorithm IDs).
 
+On a `p25_phase1_demod_mode: cqpsk` system the line also carries
+`equalizer_reseeds`: how many times the CQPSK receiver's blind equalizer
+diverged and was put back to pass-through. A transmitter keying up on a
+channel the chain was already listening to costs a few, and so does a
+stretch of empty channel. A count that keeps climbing while LDUs are
+arriving means the signal is too poor for the equalizer to hold.
+
 Both rising together is the FEC-layer signature of marginal RF: raise or
 lower the voice SDR gain and re-check. Note some SDRs (e.g. UHD/SoapyRemote
 front-ends) reject `set_rx_agc` — the daemon logs `disable agc not

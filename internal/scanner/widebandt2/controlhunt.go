@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"sync"
 	"time"
 
@@ -95,23 +96,50 @@ func (h *controlHunt) publish() {
 	}
 }
 
-// ControlHunt reports the engine's control hunt; ok is false when the engine
-// has none.
+// ControlHunt reports the engine's first control hunt; ok is false when the
+// engine has none. Kept for the single-hunt API and older callers.
 func (e *Engine) ControlHunt() (ControlHuntStatus, bool) {
-	h := e.hunt
-	if h == nil {
+	if len(e.hunts) == 0 {
 		return ControlHuntStatus{}, false
 	}
+	return e.hunts[0].snapshot(), true
+}
+
+// ControlHunts reports every control hunt on the engine, in tap order.
+func (e *Engine) ControlHunts() []ControlHuntStatus {
+	out := make([]ControlHuntStatus, 0, len(e.hunts))
+	for _, h := range e.hunts {
+		out = append(out, h.snapshot())
+	}
+	return out
+}
+
+func (h *controlHunt) snapshot() ControlHuntStatus {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	st := h.status
 	st.Candidates = append([]uint32(nil), h.status.Candidates...)
-	return st, true
+	return st
 }
 
-// controlHuntSystem resolves and checks the hunted system for New.
-func controlHuntSystem(opts Options, systemsByName map[string]trunking.System) (trunking.System, error) {
-	name := opts.ControlHuntSystem
+// controlHuntSpecs normalizes the legacy single-hunt options and the
+// multi-hunt list into one slice. The two forms are mutually exclusive.
+func controlHuntSpecs(opts Options) ([]ControlHuntSpec, error) {
+	if len(opts.ControlHunts) > 0 {
+		if opts.ControlHunt || opts.ControlHuntSystem != "" || opts.ControlHuntDwell != 0 {
+			return nil, errors.New("widebandt2: ControlHunts and ControlHunt/ControlHuntSystem/ControlHuntDwell are mutually exclusive")
+		}
+		return append([]ControlHuntSpec(nil), opts.ControlHunts...), nil
+	}
+	if opts.ControlHunt {
+		return []ControlHuntSpec{{System: opts.ControlHuntSystem, Dwell: opts.ControlHuntDwell}}, nil
+	}
+	return nil, nil
+}
+
+// controlHuntSystem resolves and checks one hunted system for New.
+func controlHuntSystem(name string, opts Options, systemsByName map[string]trunking.System) (trunking.System, error) {
+	name = strings.TrimSpace(name)
 	if name == "" {
 		if len(opts.Systems) != 1 {
 			return trunking.System{}, errors.New("widebandt2: control hunt needs ControlHuntSystem when the engine has more than one system")
@@ -138,10 +166,13 @@ func controlHuntSystem(opts Options, systemsByName map[string]trunking.System) (
 	return sys, nil
 }
 
-// controlHuntDurations converts the hunt's dwell / loss timeouts to input
-// samples at the engine's rate.
-func controlHuntDurations(opts Options) (dwellIn, lossIn uint64) {
-	dwell := opts.ControlHuntDwell
+// controlHuntDurations converts one hunt's dwell / loss timeouts to input
+// samples at the engine's rate. A zero per-hunt dwell falls back to the
+// device default, then the engine default.
+func controlHuntDurations(opts Options, dwell time.Duration) (dwellIn, lossIn uint64) {
+	if dwell <= 0 {
+		dwell = opts.ControlHuntDwell
+	}
 	if dwell <= 0 {
 		dwell = defaultControlHuntDwell
 	}
@@ -155,10 +186,16 @@ func controlHuntDurations(opts Options) (dwellIn, lossIn uint64) {
 	return toSamples(dwell), toSamples(loss)
 }
 
-// stepControlHunt advances the hunt by n input samples, after the bank has
+// stepControlHunts advances every hunt by n input samples, after the bank has
 // processed them. Pump goroutine only.
-func (e *Engine) stepControlHunt(n int) {
-	h := e.hunt
+func (e *Engine) stepControlHunts(n int) {
+	for _, h := range e.hunts {
+		e.stepControlHunt(h, n)
+	}
+}
+
+// stepControlHunt advances one hunt by n input samples.
+func (e *Engine) stepControlHunt(h *controlHunt, n int) {
 	if h == nil {
 		return
 	}
@@ -190,7 +227,7 @@ func (e *Engine) stepControlHunt(n int) {
 			// NAC without the hunt seeing CRC-valid frames yet; leaving
 			// closes that lock so a cc.locked is never left dangling.
 			markLost(ec)
-			e.retuneControlHunt((h.idx + 1) % len(h.candidates))
+			e.retuneControlHunt(h, (h.idx+1)%len(h.candidates))
 		}
 	case ControlHuntLocked:
 		if h.samplesQuiet >= h.lossIn {
@@ -201,7 +238,7 @@ func (e *Engine) stepControlHunt(n int) {
 				"system", h.sys.Name, "freq_hz", ec.freqHz, "serial", e.serial,
 				"silent_s", fmt.Sprintf("%.1f", float64(h.samplesQuiet)/float64(e.sampleRate)))
 			markLost(ec) // cc.lost for the old frequency, while it is still its CC
-			e.retuneControlHunt((h.idx + 1) % len(h.candidates))
+			e.retuneControlHunt(h, (h.idx+1)%len(h.candidates))
 		}
 	}
 }
@@ -213,8 +250,7 @@ func (e *Engine) stepControlHunt(n int) {
 // NAC or band plan from the previous carrier can leak into the next, and every
 // event the new state machine publishes (cc.locked, grants) names the right
 // frequency. Pump goroutine only.
-func (e *Engine) retuneControlHunt(i int) {
-	h := e.hunt
+func (e *Engine) retuneControlHunt(h *controlHunt, i int) {
 	ec := e.channels[h.tapIndex]
 	freq := h.candidates[i]
 	ddc, ok := e.bank.(*tuner.DDCBank)
@@ -266,7 +302,10 @@ func (e *Engine) retuneControlHunt(i int) {
 		"system", h.sys.Name, "freq_hz", freq, "candidate", i+1, "of", len(h.candidates), "serial", e.serial)
 }
 
-func dwellOf(opts Options) time.Duration {
+func dwellOf(opts Options, dwell time.Duration) time.Duration {
+	if dwell > 0 {
+		return dwell
+	}
 	if opts.ControlHuntDwell > 0 {
 		return opts.ControlHuntDwell
 	}

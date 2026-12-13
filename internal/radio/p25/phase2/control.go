@@ -877,6 +877,22 @@ func (c *ControlChannel) publishSiteUpdate() {
 	})
 }
 
+// grantCarriesServiceOptions reports whether the MAC message with opcode op
+// hands publishGrant a real SVC_OPTIONS octet. The group grant (0x40 / 0xC0)
+// and the explicit and multiple grant updates (0xC3, 0x05, 0x25) carry one;
+// the implicit grant update (0x42) does not, and Ingest passes the
+// unit-to-unit grants without theirs.
+func grantCarriesServiceOptions(op Opcode) bool {
+	switch op {
+	case OpGroupVoiceChannelGrant, OpGroupVoiceChannelGrantExplicit,
+		OpGroupVoiceChannelGrantUpdateExplicit,
+		OpGroupVoiceChannelGrantUpdateMultiple,
+		OpGroupVoiceChannelGrantUpdateMultipleExplicit:
+		return true
+	}
+	return false
+}
+
 func (c *ControlChannel) publishGrant(g GroupVoiceChannelGrant, op Opcode, groupID uint32) {
 	if c.bus == nil {
 		return
@@ -916,22 +932,26 @@ func (c *ControlChannel) publishGrant(g GroupVoiceChannelGrant, op Opcode, group
 	c.bus.Publish(events.Event{
 		Kind: events.KindGrant,
 		Payload: trunking.Grant{
-			System:          c.systemName,
-			Protocol:        "p25-phase2",
-			GroupID:         groupID,
-			SourceID:        g.SourceID,
-			FrequencyHz:     freq,
-			ChannelID:       g.ChannelID,
-			ChannelNum:      g.ChannelNumber,
-			Timeslot:        ts,
-			RFSSID:          rfss,
-			SiteID:          site,
-			NAC:             nac,
-			Encrypted:       so.Encrypted(),
-			Emergency:       so.Emergency(),
-			Priority:        so.Priority(),
-			P25Phase2Decode: dec,
-			At:              c.now(),
+			System:      c.systemName,
+			Protocol:    "p25-phase2",
+			GroupID:     groupID,
+			SourceID:    g.SourceID,
+			FrequencyHz: freq,
+			ChannelID:   g.ChannelID,
+			ChannelNum:  g.ChannelNumber,
+			Timeslot:    ts,
+			RFSSID:      rfss,
+			SiteID:      site,
+			NAC:         nac,
+			Encrypted:   so.Encrypted(),
+			Emergency:   so.Emergency(),
+			Priority:    so.Priority(),
+			// The implicit grant update (0x42) and the unit-to-unit grants
+			// reach here with no service options; a zero there says nothing
+			// about the call (issue #1475).
+			ServiceOptionsKnown: grantCarriesServiceOptions(op),
+			P25Phase2Decode:     dec,
+			At:                  c.now(),
 		},
 	})
 	args := []any{

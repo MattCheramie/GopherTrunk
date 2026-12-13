@@ -14,6 +14,11 @@ import (
 // helpers share a typed handle. The schema is migrated on Open.
 type DB struct {
 	sql *sql.DB
+	// repairedEncrypted is how many call_log rows repairEncryptedEndRows
+	// changed when this handle was opened; repairErr is why it could not
+	// run, if it could not.
+	repairedEncrypted int64
+	repairErr         error
 }
 
 // Open creates (or opens) a SQLite database at path and applies the
@@ -52,6 +57,14 @@ func Open(path string) (*DB, error) {
 
 // Close releases the connection.
 func (d *DB) Close() error { return d.sql.Close() }
+
+// EncryptedRepair reports what the one-time call_log repair did when this
+// handle was opened (see repairEncryptedEndRows): how many rows it marked
+// encrypted, and the error if it could not run. Both are zero on every
+// open after the one that ran it.
+func (d *DB) EncryptedRepair() (rows int64, err error) {
+	return d.repairedEncrypted, d.repairErr
+}
 
 // SQL returns the underlying *sql.DB. Exposed so tests and future
 // integrations (an /api/v1/calls/history handler, etc.) can run their
@@ -485,7 +498,58 @@ func (d *DB) migrate() error {
 	// Stamp the current schema version; future migrations check this
 	// row before running.
 	_, _ = d.sql.Exec(`INSERT OR IGNORE INTO schema_version(version) VALUES (2)`)
+	// A repair that cannot run (the database is locked by another process,
+	// or read-only) must not stop the database from opening: nothing
+	// depends on it, and it is tried again at the next open.
+	d.repairedEncrypted, d.repairErr = d.repairEncryptedEndRows()
 	return nil
+}
+
+// callLogEncryptedRepairVersion is the schema_version row that records
+// that repairEncryptedEndRows has run on a database.
+const callLogEncryptedRepairVersion = 3
+
+// repairEncryptedEndRows marks as encrypted the call_log rows stored with
+// end_reason 'encrypted' beside encrypted = 0 (issue #1475), and returns
+// how many it changed. Only the engine's encrypted-call policy writes that
+// reason, on a call it knows to be encrypted, so every such row was an
+// encrypted call. The engine no longer publishes such a call end; this
+// corrects the rows an earlier build left behind.
+//
+// The update has to scan the table (about a quarter of a second per
+// million rows on a desktop), so it runs once per database and a
+// schema_version row records that. A database later written by an older
+// build is not repaired again.
+func (d *DB) repairEncryptedEndRows() (int64, error) {
+	fail := func(err error) (int64, error) {
+		return 0, fmt.Errorf("storage: repair call_log encrypted flag: %w", err)
+	}
+	var done int
+	if err := d.sql.QueryRow(`SELECT COUNT(*) FROM schema_version WHERE version = ?`,
+		callLogEncryptedRepairVersion).Scan(&done); err != nil {
+		return fail(err)
+	}
+	if done > 0 {
+		return 0, nil
+	}
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return fail(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.Exec(`UPDATE call_log SET encrypted = 1 WHERE end_reason = 'encrypted' AND encrypted = 0`)
+	if err != nil {
+		return fail(err)
+	}
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO schema_version(version) VALUES (?)`,
+		callLogEncryptedRepairVersion); err != nil {
+		return fail(err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fail(err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
 }
 
 // ensureCallLogColumns adds call_log columns introduced after the
