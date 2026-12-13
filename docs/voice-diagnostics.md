@@ -84,6 +84,7 @@ when it named one), `serial` (the voice source the call was bound to),
 | `serial`, `rate_hz` | the source and the sample rate the chain was built for |
 | `shared` | a same-carrier TETRA call: its IQ is the control carrier's stream, shared with the other calls on it, and the counts are that stream's during this call |
 | `ddc` (`physical_serial`, `physical_center_hz`, `target_hz`, `offset_hz`, `in_rate_hz`, `out_rate_hz`) | for a wideband voice tap: the SDR it is carved from, that SDR's centre, the channel, the nominal down-converter offset between them, and the rates either side |
+| `ddc.converter` | `overlap-save` when the tap is a shared tap on the wideband engine's overlap-save bank (`tuner_strategy: ols`) instead of a down-converter of its own; absent otherwise. Such a tap delivers its IQ in 20 ms blocks behind a 2.5 ms filter delay, so `first_chunk_ms` and `max_gap_ms` follow that cadence |
 | `ddc.clock_correction_hz`, `ddc.clock_ppm` | present when the tap was moved to [follow the SDR's clock error](#voice-taps-that-follow-the-clock-error): how many Hz were added to `offset_hz` for this call, and the error that came from |
 | `chunks`, `samples`, `seconds` | the IQ that reached the chain |
 | `dropped_chunks` | chunks lost on the way (a lagging subscriber, or the SDR driver); `unknown` / null when the source cannot say |

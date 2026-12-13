@@ -544,7 +544,7 @@ sdr:
     #   ddc        - one NCO mixer + rational resampler per channel
     #   polyphase  - shared polyphase channelizer + fine-tune DDC
     #   ols        - overlap-save: one shared FFT per 20 ms block, each
-    #                channel a small inverse FFT.
+    #                channel (and each voice tap) a small inverse FFT.
     #                Opt-in only; auto never picks it. Output comes in
     #                20 ms blocks plus a 2.5 ms filter delay. Needs
     #                sample_rate/40 to be a whole number with only factors

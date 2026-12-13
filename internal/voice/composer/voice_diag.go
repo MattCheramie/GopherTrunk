@@ -544,6 +544,9 @@ func (r VoiceDiagRecord) logAttrs() []any {
 			"offset_hz", g.OffsetHz,
 			"in_rate_hz", g.InRateHz,
 			"out_rate_hz", g.OutRateHz)
+		if g.Converter != "" {
+			tap = append(tap, "converter", g.Converter)
+		}
 	}
 	tap = append(tap,
 		"chunks", r.Tap.Chunks,
