@@ -182,7 +182,10 @@ type ControlChannel struct {
 	// correlator delivered, how many cleared each acceptance gate"
 	// breakdown — the steady-state shape that distinguishes "demod
 	// is broken" from "demod is fine but one frame in N is corrupt".
-	stats CCStats
+	// atomic.Int64 rather than CCStats's plain int64s: on 32-bit
+	// platforms only atomic.Int64 is guaranteed the 8-byte alignment a
+	// 64-bit atomic needs.
+	stats ccCounters
 
 	// diagSeen counts, per diagnostic key, how many times the key has
 	// been observed, so one-shot census lines fire on the first sight
@@ -252,6 +255,23 @@ type CCStats struct {
 	MBTDecoded       int64
 	MBTHeaderFailed  int64
 	MBTDataCRCFailed int64
+}
+
+// ccCounters is the live, atomically updated form of CCStats.
+type ccCounters struct {
+	NIDTrusted        atomic.Int64
+	NIDMarginal       atomic.Int64
+	NIDFailed         atomic.Int64
+	TSBKDecoded       atomic.Int64
+	TSBKTrellisFailed atomic.Int64
+	TSBKCRCFailed     atomic.Int64
+	NetStatusSeen     atomic.Int64
+	RFSSStatusSeen    atomic.Int64
+	AdjacentSeen      atomic.Int64
+	LocRegSeen        atomic.Int64
+	MBTDecoded        atomic.Int64
+	MBTHeaderFailed   atomic.Int64
+	MBTDataCRCFailed  atomic.Int64
 }
 
 // TSBKErrorRate returns the percentage (0..100) of decode-attempted TSBK
@@ -413,23 +433,23 @@ func (c *ControlChannel) channelRef(ch Channel) *trunking.TopoChannelRef {
 }
 
 // Stats returns a snapshot of the per-frame outcome counters. Safe
-// for concurrent calls — each counter is read with atomic.LoadInt64.
+// for concurrent calls — each counter is read atomically.
 // See CCStats for the meaning of each field. Issue #402.
 func (c *ControlChannel) Stats() CCStats {
 	return CCStats{
-		NIDTrusted:        atomic.LoadInt64(&c.stats.NIDTrusted),
-		NIDMarginal:       atomic.LoadInt64(&c.stats.NIDMarginal),
-		NIDFailed:         atomic.LoadInt64(&c.stats.NIDFailed),
-		TSBKDecoded:       atomic.LoadInt64(&c.stats.TSBKDecoded),
-		TSBKTrellisFailed: atomic.LoadInt64(&c.stats.TSBKTrellisFailed),
-		TSBKCRCFailed:     atomic.LoadInt64(&c.stats.TSBKCRCFailed),
-		NetStatusSeen:     atomic.LoadInt64(&c.stats.NetStatusSeen),
-		RFSSStatusSeen:    atomic.LoadInt64(&c.stats.RFSSStatusSeen),
-		AdjacentSeen:      atomic.LoadInt64(&c.stats.AdjacentSeen),
-		LocRegSeen:        atomic.LoadInt64(&c.stats.LocRegSeen),
-		MBTDecoded:        atomic.LoadInt64(&c.stats.MBTDecoded),
-		MBTHeaderFailed:   atomic.LoadInt64(&c.stats.MBTHeaderFailed),
-		MBTDataCRCFailed:  atomic.LoadInt64(&c.stats.MBTDataCRCFailed),
+		NIDTrusted:        c.stats.NIDTrusted.Load(),
+		NIDMarginal:       c.stats.NIDMarginal.Load(),
+		NIDFailed:         c.stats.NIDFailed.Load(),
+		TSBKDecoded:       c.stats.TSBKDecoded.Load(),
+		TSBKTrellisFailed: c.stats.TSBKTrellisFailed.Load(),
+		TSBKCRCFailed:     c.stats.TSBKCRCFailed.Load(),
+		NetStatusSeen:     c.stats.NetStatusSeen.Load(),
+		RFSSStatusSeen:    c.stats.RFSSStatusSeen.Load(),
+		AdjacentSeen:      c.stats.AdjacentSeen.Load(),
+		LocRegSeen:        c.stats.LocRegSeen.Load(),
+		MBTDecoded:        c.stats.MBTDecoded.Load(),
+		MBTHeaderFailed:   c.stats.MBTHeaderFailed.Load(),
+		MBTDataCRCFailed:  c.stats.MBTDataCRCFailed.Load(),
 	}
 }
 
@@ -896,7 +916,7 @@ func (c *ControlChannel) Process(dibits []uint8, baseIdx int) int {
 func (c *ControlChannel) parseFrame(buf []uint8, nidStart int, fswRot uint8, requireCorroboration bool) (cont pendingHit, more bool) {
 	best, found, diag := c.searchNID(buf, nidStart, fswRot, requireCorroboration)
 	if !found {
-		atomic.AddInt64(&c.stats.NIDFailed, 1)
+		c.stats.NIDFailed.Add(1)
 		c.log.Debug("nid parse failed", "system", c.systemName,
 			"freq_hz", c.freqHz, "diag", diag)
 		c.bus.Publish(events.Event{
@@ -910,9 +930,9 @@ func (c *ControlChannel) parseFrame(buf []uint8, nidStart int, fswRot uint8, req
 	// NIDAcceptErrs BCH corrections was only admitted because the
 	// frame TSBK ALSO verified under the same alignment.
 	if best.errs > NIDAcceptErrs {
-		atomic.AddInt64(&c.stats.NIDMarginal, 1)
+		c.stats.NIDMarginal.Add(1)
 	} else {
-		atomic.AddInt64(&c.stats.NIDTrusted, 1)
+		c.stats.NIDTrusted.Add(1)
 	}
 	if best.errs > 0 {
 		c.log.Debug("nid corrected", "errs", best.errs, "nac", best.nid.NAC,
@@ -1076,9 +1096,9 @@ func (c *ControlChannel) resumeTSBKBlocks(ph *pendingHit) bool {
 		}
 		if err != nil {
 			if errors.Is(err, CRCError) {
-				atomic.AddInt64(&c.stats.TSBKCRCFailed, 1)
+				c.stats.TSBKCRCFailed.Add(1)
 			} else {
-				atomic.AddInt64(&c.stats.TSBKTrellisFailed, 1)
+				c.stats.TSBKTrellisFailed.Add(1)
 			}
 			// Surface the failed block too — a protocol analyzer shows the bad
 			// frames, not just the clean ones. On CRCError ParseTSBK still
@@ -1129,7 +1149,7 @@ func (c *ControlChannel) resumeMBTBlocks(ph *pendingHit) bool {
 		if !ph.mbtHave {
 			h, err := ParseMBTHeader(info)
 			if err != nil {
-				atomic.AddInt64(&c.stats.MBTHeaderFailed, 1)
+				c.stats.MBTHeaderFailed.Add(1)
 				c.log.Debug("p25: MBT PDU header failed", "err", err,
 					"metric", metric, "nac", ph.nac)
 				return false
@@ -1169,7 +1189,7 @@ func (c *ControlChannel) resumeMBTBlocks(ph *pendingHit) bool {
 // the worst data-block Viterbi metric (for the failure diagnostic).
 func (c *ControlChannel) dispatchMBT(h MBTHeader, data []byte, nac uint16, metric int) {
 	if err := ValidateMBTData(data); err != nil {
-		atomic.AddInt64(&c.stats.MBTDataCRCFailed, 1)
+		c.stats.MBTDataCRCFailed.Add(1)
 		// Everything identifying this line (opcode, blocks, nac) comes from
 		// the HEADER block, which passed its own CCITT-16 — only a data
 		// block is corrupt. So this line next to a decoded broadcast with
@@ -1182,7 +1202,7 @@ func (c *ControlChannel) dispatchMBT(h MBTHeader, data []byte, nac uint16, metri
 			"cause", "corrupt data block (header decoded clean; identity fields above are the header's)")
 		return
 	}
-	atomic.AddInt64(&c.stats.MBTDecoded, 1)
+	c.stats.MBTDecoded.Add(1)
 	c.lastActivityNano.Store(c.now().UnixNano())
 	if h.Format != MBTFormatAlternate {
 		// Unconfirmed MBT (0x15) carries its opcode and fields inside the
@@ -1194,7 +1214,7 @@ func (c *ControlChannel) dispatchMBT(h MBTHeader, data []byte, nac uint16, metri
 	}
 	switch h.Opcode {
 	case OpNetworkStatusBroadcast:
-		atomic.AddInt64(&c.stats.NetStatusSeen, 1)
+		c.stats.NetStatusSeen.Add(1)
 		n := ParseMBTNetworkStatusBroadcast(h, data)
 		c.log.Debug("p25: MBT network status broadcast", "nac", nac,
 			"wacn", n.WACN, "sysid", n.SystemID,
@@ -1203,7 +1223,7 @@ func (c *ControlChannel) dispatchMBT(h MBTHeader, data []byte, nac uint16, metri
 		c.netModel.ApplyMBTNetworkStatus(n)
 		c.publishSiteUpdate()
 	case OpRFSSStatusBroadcast:
-		atomic.AddInt64(&c.stats.RFSSStatusSeen, 1)
+		c.stats.RFSSStatusSeen.Add(1)
 		r := ParseMBTRFSSStatusBroadcast(h, data)
 		c.log.Debug("p25: MBT RFSS status broadcast", "nac", nac,
 			"sysid", r.SystemID, "rfss", r.RFSS, "site", r.Site,
@@ -1211,7 +1231,7 @@ func (c *ControlChannel) dispatchMBT(h MBTHeader, data []byte, nac uint16, metri
 		c.netModel.ApplyMBTRFSSStatus(r)
 		c.publishSiteUpdate()
 	case OpAdjacentSiteStatusBroadcast:
-		atomic.AddInt64(&c.stats.AdjacentSeen, 1)
+		c.stats.AdjacentSeen.Add(1)
 		a := ParseMBTAdjacentSiteStatusBroadcast(h, data)
 		c.log.Debug("p25: MBT adjacent site broadcast", "nac", nac,
 			"sysid", a.SystemID, "rfss", a.RFSS, "site", a.Site,
@@ -1619,7 +1639,7 @@ func InjectControlStatusSymbols(stream []uint8) []uint8 {
 // logged at debug but not republished, since they're the bulk of what
 // a busy site emits and would drown signal in noise.
 func (c *ControlChannel) dispatchTSBK(t TSBK, nac uint16, metric int) {
-	atomic.AddInt64(&c.stats.TSBKDecoded, 1)
+	c.stats.TSBKDecoded.Add(1)
 	c.lastActivityNano.Store(c.now().UnixNano())
 	// Manufacturer-specific TSBKs are decoded in the vendor's opcode
 	// namespace (Motorola patch/regroup, Harris regroup, talker alias)
@@ -1739,7 +1759,7 @@ func (c *ControlChannel) dispatchTSBK(t TSBK, nac uint16, metric int) {
 			dataCall:            true, individual: true,
 		}, nac)
 	case OpNetworkStatusBroadcast:
-		atomic.AddInt64(&c.stats.NetStatusSeen, 1)
+		c.stats.NetStatusSeen.Add(1)
 		c.logStatusBroadcast(t, nac)
 		c.netModel.ApplyNetworkStatus(ParseNetworkStatusBroadcast(t.Payload))
 		// 0x3B is the sole carrier of WACN — publish immediately so it
@@ -1747,7 +1767,7 @@ func (c *ControlChannel) dispatchTSBK(t TSBK, nac uint16, metric int) {
 		// waiting for a later RFSS/adjacent broadcast to flush the model.
 		c.publishSiteUpdate()
 	case OpRFSSStatusBroadcast:
-		atomic.AddInt64(&c.stats.RFSSStatusSeen, 1)
+		c.stats.RFSSStatusSeen.Add(1)
 		c.logStatusBroadcast(t, nac)
 		c.netModel.ApplyRFSSStatus(ParseRFSSStatusBroadcast(t.Payload))
 		c.publishSiteUpdate()
@@ -1756,7 +1776,7 @@ func (c *ControlChannel) dispatchTSBK(t TSBK, nac uint16, metric int) {
 	case OpSecondaryControlChannelExpl:
 		c.netModel.ApplySecondaryControlChannelExplicit(ParseSecondaryControlChannelBroadcastExplicit(t.Payload))
 	case OpAdjacentSiteStatusBroadcast:
-		atomic.AddInt64(&c.stats.AdjacentSeen, 1)
+		c.stats.AdjacentSeen.Add(1)
 		c.logStatusBroadcast(t, nac)
 		c.netModel.ApplyAdjacentSite(ParseAdjacentSiteStatusBroadcast(t.Payload))
 		// On systems that never emit 0x3B/0x3A, the adjacent broadcast is
@@ -1770,7 +1790,7 @@ func (c *ControlChannel) dispatchTSBK(t TSBK, nac uint16, metric int) {
 		// The location registration response names the camped site's
 		// RFSS/Site and is emitted far more often than the RFSS Status
 		// Broadcast (0x3A) — frequently the only practical RFSS/Site source.
-		atomic.AddInt64(&c.stats.LocRegSeen, 1)
+		c.stats.LocRegSeen.Add(1)
 		c.netModel.ApplyLocationRegistration(ParseLocationRegistrationResponse(t.Payload))
 		c.publishSiteUpdate()
 	default:
