@@ -108,6 +108,41 @@ func TestScannerPanel_MCyclesScanMode(t *testing.T) {
 	}
 }
 
+// Systems with their own scan_mode in the config (issue #1476) are named
+// under the global mode, and the 'm' confirmation says the flip does not
+// reach them. A status without any reads as before.
+func TestScannerPanelShowsSystemsWithTheirOwnScanMode(t *testing.T) {
+	p := NewScanner()
+	s := mkScannerState()
+	if view := p.View(120, 30, true, s); strings.Contains(view, "own mode") {
+		t.Errorf("view names per-system scan modes with none configured\n%s", view)
+	}
+	_, cmd := p.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("m")}, s)
+	if got := cmd().(WriteActionMsg).Request.Label; got != "set scan_mode=all" {
+		t.Errorf("label with no per-system modes = %q, want the plain one", got)
+	}
+
+	s.Scanner.SystemScanModes = map[string]string{"Bravo": "all", "Alpha": "list"}
+	view := p.View(120, 30, true, s)
+	if !strings.Contains(view, "Alpha=list, Bravo=all") {
+		t.Errorf("view does not name the systems with their own mode, in name order\n%s", view)
+	}
+	if !strings.Contains(view, "mode=list") {
+		t.Errorf("view lost the global mode\n%s", view)
+	}
+	_, cmd = p.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("m")}, s)
+	wa := cmd().(WriteActionMsg)
+	if got, want := wa.Request.Label, "set scan_mode=all (2 systems keep their own mode)"; got != want {
+		t.Errorf("label = %q, want %q", got, want)
+	}
+	if wa.Request.ScannerMode == nil || wa.Request.ScannerMode.Mode != "all" {
+		t.Errorf("mode = %+v, want all", wa.Request.ScannerMode)
+	}
+	if got, want := ScanModeToggleLabel("list", map[string]string{"Alpha": "all"}), "set scan_mode=list (1 system keeps its own mode)"; got != want {
+		t.Errorf("label for one system = %q, want %q", got, want)
+	}
+}
+
 func TestScannerPanel_RetuneConfirms(t *testing.T) {
 	p := NewScanner()
 	s := mkScannerState()

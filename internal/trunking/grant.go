@@ -71,6 +71,15 @@ type Grant struct {
 	Timeslot  uint8
 	Encrypted bool
 	Emergency bool
+	// ServiceOptionsKnown is set when the message that produced the grant
+	// carried service options, so Encrypted, Emergency and Priority are the
+	// control channel's own statement about the call. It is false for the
+	// forms that carry none (the P25 group voice channel update, the
+	// Motorola patch update), where Encrypted == false only means "not
+	// said". The engine reads it to tell a grant that says a call is clear
+	// from one that merely repeats a call it already found to be encrypted
+	// (issue #1475). Set by the P25 control channels only.
+	ServiceOptionsKnown bool
 	// Priority is the call's on-air signalled priority level, on a
 	// protocol-specific scale: the low 3 bits of the P25 / DMR Service
 	// Options octet (0..7), or the 4-bit TETRA CMCE Call priority (0..15,

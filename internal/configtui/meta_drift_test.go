@@ -1,6 +1,7 @@
 package configtui
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -154,5 +155,60 @@ func TestEveryLeafEditable(t *testing.T) {
 	if len(bad) > 0 {
 		t.Errorf("config fields the TUI cannot edit (add a widget kind in kindOf, or metadata, for each):\n  %s",
 			strings.Join(bad, "\n  "))
+	}
+}
+
+// TestEveryRowRendersAndCommits renders and round-trips every row of every
+// config struct on its zero value. TestEveryLeafEditable only asks whether a
+// field has a widget kind; it cannot see a kind that does not fit the field's
+// Go type. DeviceConfig.DCAvoidOffsetHz is an int the metadata marks as a
+// frequency, and the frequency widget read it with reflect.Value.Uint: opening
+// ANY sdr.devices entry panicked the editor (found adding control_hunts,
+// #1467).
+func TestEveryRowRendersAndCommits(t *testing.T) {
+	seen := map[reflect.Type]bool{}
+	var bad []string
+	var walk func(rt reflect.Type)
+	walk = func(rt reflect.Type) {
+		for rt.Kind() == reflect.Ptr {
+			rt = rt.Elem()
+		}
+		if rt.Kind() != reflect.Struct || !strings.HasSuffix(rt.PkgPath(), "internal/config") || seen[rt] {
+			return
+		}
+		seen[rt] = true
+		v := reflect.New(rt).Elem()
+		for _, r := range structRows(rt.Name(), v) {
+			func() {
+				defer func() {
+					if p := recover(); p != nil {
+						bad = append(bad, fmt.Sprintf("%s.%s (%s, widget %v): %v",
+							rt.Name(), r.field, v.FieldByName(r.field).Type(), r.kind, p))
+					}
+				}()
+				fv := v.FieldByName(r.field)
+				_ = displayValue(fv, r)
+				switch r.kind {
+				case kindText, kindNumber, kindNumberPtr, kindHz, kindFreqList, kindStringList, kindNumberList, kindIntMap:
+					// The inline editors: what Enter seeds and what Enter commits.
+					if err := commitText(fv, r, editText(fv, r)); err != nil {
+						bad = append(bad, fmt.Sprintf("%s.%s: committing its own edit text: %v", rt.Name(), r.field, err))
+					}
+					_ = displayValue(fv, r)
+				}
+			}()
+		}
+		for i := 0; i < rt.NumField(); i++ {
+			ft := rt.Field(i).Type
+			for ft.Kind() == reflect.Ptr || ft.Kind() == reflect.Slice ||
+				ft.Kind() == reflect.Array || ft.Kind() == reflect.Map {
+				ft = ft.Elem()
+			}
+			walk(ft)
+		}
+	}
+	walk(reflect.TypeOf(config.Config{}))
+	if len(bad) > 0 {
+		t.Errorf("rows the TUI cannot render or commit:\n  %s", strings.Join(bad, "\n  "))
 	}
 }
