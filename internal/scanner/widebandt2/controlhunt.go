@@ -8,7 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/MattCheramie/GopherTrunk/internal/dsp/tuner"
 	"github.com/MattCheramie/GopherTrunk/internal/trunking"
 )
 
@@ -243,8 +242,9 @@ func (e *Engine) stepControlHunt(h *controlHunt, n int) {
 	}
 }
 
-// retuneControlHunt moves the control tap to candidate i: the DDC tap's NCO
-// moves, and the channel's receiver and control-channel state machine are
+// retuneControlHunt moves the control tap to candidate i: the tap moves (a
+// DDC tap's NCO at once; an overlap-save tap at the bank's next block, which
+// is the next Process call either way), and the channel's receiver and control-channel state machine are
 // rebuilt for the new frequency, exactly as a fixed tap there would have been
 // built. Rebuilding rather than resetting means no frame state, symbol timing,
 // NAC or band plan from the previous carrier can leak into the next, and every
@@ -253,14 +253,14 @@ func (e *Engine) stepControlHunt(h *controlHunt, n int) {
 func (e *Engine) retuneControlHunt(h *controlHunt, i int) {
 	ec := e.channels[h.tapIndex]
 	freq := h.candidates[i]
-	ddc, ok := e.bank.(*tuner.DDCBank)
+	rb, ok := e.bank.(retunableBank)
 	if !ok {
-		// New forces the DDC strategy for a hunt; this cannot happen.
-		e.log.Error("widebandt2: control hunt needs the DDC tuner strategy", "serial", e.serial)
+		// New admits a hunt only on a retunable bank; this cannot happen.
+		e.log.Error("widebandt2: control hunt needs a tuner strategy that can retune a tap (ddc or ols)", "serial", e.serial)
 		return
 	}
 	offset := float64(freq) - float64(e.centerHz)
-	if err := ddc.RetuneTap(h.tapIndex, offset); err != nil {
+	if err := rb.RetuneTap(h.tapIndex, offset); err != nil {
 		// Out of band was rejected in New for every candidate; log and stay.
 		e.log.Error("widebandt2: control hunt retune failed",
 			"system", h.sys.Name, "freq_hz", freq, "offset_hz", offset, "serial", e.serial, "err", err)
