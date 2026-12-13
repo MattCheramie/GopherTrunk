@@ -1214,9 +1214,14 @@ func (r *Recorder) handleEncryptionUpdate(deviceSerial string, encrypted bool) {
 	// Park a dormant, dropping session in its place: same call, same file
 	// index (the removed file was never announced).
 	r.sessions[deviceSerial] = &recordingSession{cs: s.cs, callID: s.callID, segment: s.segment, startEncrypted: true, dropping: true}
-	// A dormant post-segment session (parked between overs) has no open
-	// files; only close when a WAV is actually open, mirroring handleEnd.
+	// No open WAV: a dormant post-segment session (parked between overs),
+	// or a call whose sync decoded before its first frame was written.
+	// There is no file to remove, but the second kind still holds the
+	// vocoder buildSession made for it, so close it, as handleEnd does
+	// (issue #1475). close is safe on a session with nothing open. The
+	// dormant session parked above has no vocoder of its own.
 	if s.wav == nil {
+		_ = s.close()
 		return
 	}
 	if err := s.close(); err != nil {

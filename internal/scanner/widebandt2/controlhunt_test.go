@@ -3,6 +3,7 @@ package widebandt2
 import (
 	"context"
 	"log/slog"
+	"math"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -256,4 +257,252 @@ func equalU32(a, b []uint32) bool {
 		}
 	}
 	return true
+}
+
+// TestControlHuntsAllocateOneTapPerSystem is the multi-system control_hunts
+// form: two systems on one wideband device get two independent hunt taps,
+// each bound to its own system, at the same tap cost as the fixed+hunt
+// workaround.
+func TestControlHuntsAllocateOneTapPerSystem(t *testing.T) {
+	a := trunking.System{Name: "A", Protocol: trunking.ProtocolP25,
+		ControlChannels: []uint32{851_250_000, 852_000_000}}
+	b := trunking.System{Name: "B", Protocol: trunking.ProtocolP25,
+		ControlChannels: []uint32{855_000_000, 856_137_500}}
+	bus := events.NewBus(16)
+	defer bus.Close()
+	e, err := New(Options{
+		Log:          huntTestLog(t),
+		Device:       newMockDevice(nil),
+		Bus:          bus,
+		SampleRateHz: 10_000_000,
+		CenterFreqHz: 855_368_750,
+		Systems:      []trunking.System{a, b},
+		ControlHunts: []ControlHuntSpec{{System: "A"}, {System: "B", Dwell: time.Second}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(e.channels); n != 2 {
+		t.Fatalf("engine built %d channels for two hunts, want 2", n)
+	}
+	if ddc, ok := e.bank.(*tuner.DDCBank); !ok || ddc.TapCount() != 2 {
+		t.Fatalf("bank = %T with taps != 2; each hunt must own one DDC tap", e.bank)
+	}
+	if got := e.Channels(); len(got) != 2 || got[0] != a.ControlChannels[0] || got[1] != b.ControlChannels[0] {
+		t.Errorf("Channels() = %v, want the two hunt taps on %d/%d", got, a.ControlChannels[0], b.ControlChannels[0])
+	}
+	sts := e.ControlHunts()
+	if len(sts) != 2 || sts[0].System != "A" || sts[1].System != "B" {
+		t.Fatalf("ControlHunts() = %+v, want A then B", sts)
+	}
+	for _, st := range sts {
+		if st.State != ControlHuntHunting || len(st.Candidates) != 2 {
+			t.Errorf("hunt %q = %+v, want hunting over 2 candidates", st.System, st)
+		}
+	}
+	if st, ok := e.ControlHunt(); !ok || st.System != "A" {
+		t.Errorf("ControlHunt() = %+v (ok=%v), want the legacy view of the first hunt A", st, ok)
+	}
+}
+
+func TestControlHuntsRejectAmbiguousPlans(t *testing.T) {
+	a := trunking.System{Name: "A", Protocol: trunking.ProtocolP25,
+		ControlChannels: []uint32{851_250_000}}
+	b := trunking.System{Name: "B", Protocol: trunking.ProtocolP25,
+		ControlChannels: []uint32{855_000_000}}
+	base := func() Options {
+		return Options{
+			Log:          huntTestLog(t),
+			Device:       newMockDevice(nil),
+			Bus:          events.NewBus(16),
+			SampleRateHz: 10_000_000,
+			CenterFreqHz: 855_368_750,
+			Systems:      []trunking.System{a, b},
+			ControlHunts: []ControlHuntSpec{{System: "A"}, {System: "B"}},
+		}
+	}
+	cases := []struct {
+		name string
+		mod  func(*Options)
+		want string
+	}{
+		{"legacy and list", func(o *Options) { o.ControlHunt = true }, "mutually exclusive"},
+		{"duplicate system", func(o *Options) { o.ControlHunts[1].System = "A" }, "listed more than once"},
+		{"outside window", func(o *Options) { o.SampleRateHz = 1_000_000 }, "outside this dongle's IQ window"},
+	}
+	for _, c := range cases {
+		o := base()
+		c.mod(&o)
+		_, err := New(o)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err = %v, want one containing %q", c.name, err, c.want)
+		}
+	}
+}
+
+// onlyCarrierAt returns the chunks with everything further than about 20 kHz
+// from offsetHz removed, over a low noise floor: the same air with every
+// other transmitter switched off. Mix the carrier to DC, low-pass, mix back.
+func onlyCarrierAt(chunks [][]complex64, rate int, offsetHz float64, seed int64) [][]complex64 {
+	var iq []complex64
+	for _, c := range chunks {
+		iq = append(iq, c...)
+	}
+	// Hamming-windowed sinc, 10 kHz cutoff; the transition ends near 36 kHz.
+	const taps = 257
+	fc := 10_000.0 / float64(rate)
+	h := make([]float64, taps)
+	var sum float64
+	for i := range h {
+		m := float64(i - taps/2)
+		v := 2 * fc
+		if m != 0 {
+			v = math.Sin(2*math.Pi*fc*m) / (math.Pi * m)
+		}
+		h[i] = v * (0.54 - 0.46*math.Cos(2*math.Pi*float64(i)/float64(taps-1)))
+		sum += h[i]
+	}
+	step := 2 * math.Pi * offsetHz / float64(rate)
+	base := make([]complex128, len(iq))
+	for n, x := range iq {
+		sn, cs := math.Sincos(-step * float64(n))
+		base[n] = complex128(x) * complex(cs, sn)
+	}
+	r := rand.New(rand.NewSource(seed))
+	out := make([]complex64, len(iq))
+	for n := range iq {
+		var acc complex128
+		for k, c := range h {
+			if j := n - k; j >= 0 {
+				acc += base[j] * complex(c/sum, 0)
+			}
+		}
+		sn, cs := math.Sincos(step * float64(n))
+		y := acc * complex(cs, sn)
+		out[n] = complex(float32(real(y)+r.NormFloat64()*0.01), float32(imag(y)+r.NormFloat64()*0.01))
+	}
+	var res [][]complex64
+	for i := 0; i < len(out); i += 8192 {
+		res = append(res, out[i:min(i+8192, len(out))])
+	}
+	return res
+}
+
+// TestControlHuntsAreIndependentOnRealAir is control_hunts (#1467) on real
+// air: two systems on one wideband device, one retunable control tap each.
+// The fixture holds two sites, 166.450 MHz (NAC 365) and 166.650 MHz
+// (NAC 362).
+//
+//   - Both taps park on their site's control channel.
+//   - Then the first site goes off the air while the second keeps
+//     transmitting. Only the first system's hunt leaves: cc.lost names
+//     166.450 and nothing else, and that tap walks on to its next candidate,
+//     which is empty.
+//   - The second system's tap never moves and never loses its lock.
+//   - When the first site comes back its hunt finds it again.
+//
+// What the #1467 reporter saw on their own two systems, pinned here.
+func TestControlHuntsAreIndependentOnRealAir(t *testing.T) {
+	const (
+		rate     = 2_048_000
+		centerHz = 166_550_000
+		northHz  = 166_450_000
+		emptyHz  = 166_500_000
+		southHz  = 166_650_000
+		spareHz  = 166_600_000 // carries nothing; where a coupled hunt would send the south tap
+	)
+	air := rmrClusteredChunks(t)
+	southOnly := onlyCarrierAt(air, rate, southHz-centerHz, 7)
+	var chunks [][]complex64
+	for range 3 {
+		chunks = append(chunks, air...)
+	}
+	for range 2 {
+		chunks = append(chunks, southOnly...)
+	}
+	for range 4 {
+		chunks = append(chunks, air...)
+	}
+
+	bus := events.NewBus(8192)
+	defer bus.Close()
+	var evs ccEventLog
+	stop := evs.watch(bus)
+
+	north := trunking.System{Name: "North", Protocol: trunking.ProtocolP25,
+		ControlChannels: []uint32{northHz, emptyHz}}
+	south := trunking.System{Name: "South", Protocol: trunking.ProtocolP25,
+		ControlChannels: []uint32{southHz, spareHz}}
+	e, err := New(Options{
+		Log:          huntTestLog(t),
+		Device:       newMockDevice(chunks),
+		Bus:          bus,
+		SampleRateHz: rate,
+		CenterFreqHz: centerHz,
+		Systems:      []trunking.System{north, south},
+		ControlHunts: []ControlHuntSpec{
+			{System: "North", Dwell: 600 * time.Millisecond},
+			{System: "South", Dwell: 600 * time.Millisecond},
+		},
+		ControlHuntLossTimeout: 250 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	// API goroutines read both hunts while the pump rebuilds one (-race).
+	readers := make(chan struct{})
+	readersDone := make(chan struct{})
+	go func() {
+		defer close(readersDone)
+		for {
+			select {
+			case <-readers:
+				return
+			default:
+				_ = e.ChannelHealth()
+				_ = e.Channels()
+				_ = e.ControlHunts()
+			}
+		}
+	}()
+	_ = e.Run(ctx) // ends with the mock stream's close
+	close(readers)
+	<-readersDone
+	time.Sleep(50 * time.Millisecond)
+	stop()
+
+	sts := e.ControlHunts()
+	if len(sts) != 2 {
+		t.Fatalf("ControlHunts() = %+v, want two", sts)
+	}
+	n, s := sts[0], sts[1]
+	evs.mu.Lock()
+	defer evs.mu.Unlock()
+	t.Logf("north %+v; south %+v; cc.locked %v; cc.lost %v", n, s, evs.locked, evs.lost)
+
+	if s.State != ControlHuntLocked || s.LockedHz != southHz || s.Losses != 0 || s.Retunes != 0 {
+		t.Errorf("south hunt = %+v, want locked on %d with no loss and no retune: the north site going quiet must not move it", s, southHz)
+	}
+	if n.State != ControlHuntLocked || n.LockedHz != northHz || n.Losses != 1 || n.Retunes != 2 {
+		t.Errorf("north hunt = %+v, want locked on %d again after 1 loss and 2 retunes (to %d and back)", n, northHz, emptyHz)
+	}
+	if want := []uint32{northHz}; !equalU32(evs.lost, want) {
+		t.Errorf("cc.lost %v, want %v: only the system whose site went quiet loses its control channel", evs.lost, want)
+	}
+	// Both lock at the start, in either order; the north lock comes again.
+	if len(evs.locked) != 3 || evs.locked[2] != northHz ||
+		!(evs.locked[0] == northHz && evs.locked[1] == southHz || evs.locked[0] == southHz && evs.locked[1] == northHz) {
+		t.Errorf("cc.locked %v, want %d and %d (either order), then %d again", evs.locked, northHz, southHz, northHz)
+	}
+	if got := e.Channels(); len(got) != 2 || got[0] != northHz || got[1] != southHz {
+		t.Errorf("Channels() = %v, want [%d %d]", got, northHz, southHz)
+	}
+	for _, h := range e.ChannelHealth() {
+		if h.Hunting || h.HuntTotal != 2 {
+			t.Errorf("health row %s on %d: hunting=%v total=%d, want parked with 2 candidates", h.System, h.FreqHz, h.Hunting, h.HuntTotal)
+		}
+	}
 }
