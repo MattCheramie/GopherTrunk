@@ -11,6 +11,7 @@ import {
   SignalQualityChip,
   SignalLevelBar,
   SymbolQualityChip,
+  SymbolSnrText,
 } from "../components/SignalHealth";
 import { useSymbolQualityStream } from "../hooks/useSignalQuality";
 import { useSpectrumDevices } from "../hooks/useSpectrumDevices";
@@ -24,6 +25,23 @@ import { selectCanMutate, selectClientConfig, useShared } from "../store/shared"
 import { formatLocalDateTime } from "../lib/formatTime";
 
 const POLL_INTERVAL_MS = 3_000;
+
+// ownScanModes lists the systems that set their own scan mode, by name.
+function ownScanModes(
+  modes: Record<string, string> | undefined,
+): [string, string][] {
+  return Object.entries(modes ?? {}).sort(([a], [b]) => a.localeCompare(b));
+}
+
+// ownScanModeNote is the sentence the scan-mode confirmation adds when some
+// systems keep their own mode: the flip does not reach them.
+function ownScanModeNote(own: [string, string][]): string {
+  if (own.length === 0) return "";
+  const names = own.map(([name, mode]) => `${name} (${mode})`).join(", ");
+  return own.length === 1
+    ? ` One system keeps its own mode from the config: ${names}.`
+    : ` ${own.length} systems keep their own mode from the config: ${names}.`;
+}
 
 // Scanner combines the CC-hunter and conventional-FM scanner panels
 // from the TUI. Mutations (hold/resume/retune/lockout/manual-tune)
@@ -92,6 +110,10 @@ export function Scanner() {
     );
   }
 
+  // Systems that set their own scan_mode in the config (issue #1476). The
+  // toggle flips the global mode only, so they are named on the page.
+  const ownModes = ownScanModes(scanner.system_scan_modes);
+
   return (
     <div className="space-y-4">
       <PageHeader
@@ -112,9 +134,10 @@ export function Scanner() {
                   setConfirm({
                     title: `Switch scan mode to "${scanner.scan_mode === "all" ? "list" : "all"}"?`,
                     message:
-                      scanner.scan_mode === "all"
+                      (scanner.scan_mode === "all"
                         ? "list mode only listens for talkgroups marked Scan=true."
-                        : "all mode listens for every talkgroup the daemon knows about.",
+                        : "all mode listens for every talkgroup the daemon knows about.") +
+                      ownScanModeNote(ownModes),
                     onConfirm: () =>
                       wrap("set_scan_mode", () =>
                         writes.setScanMode(
@@ -131,6 +154,16 @@ export function Scanner() {
           </div>
         }
       />
+
+      {ownModes.length > 0 && (
+        <p className="text-xs text-muted" data-testid="system-scan-modes">
+          Systems with their own scan mode (set in the config, not changed by
+          the toggle above):{" "}
+          <span className="font-mono text-fg">
+            {ownModes.map(([name, mode]) => `${name}: ${mode}`).join(", ")}
+          </span>
+        </p>
+      )}
 
       {(scanner.hold || (scanner.avoids ?? []).length > 0) && (
         <Card title="Hold & avoid">
@@ -227,11 +260,18 @@ interface ConfirmRequest {
 
 // SystemSymbolChip opens one /diag/symbols stream for a single locked system's
 // control channel (its own SDR + offset) and renders the SYMBOL-quality chip
-// from it, so each system row reports its own reading. A null target (no in-band
-// SDR yet) opens no stream and the chip reads "acquiring…".
+// from it, with the SNR it was judged on as a number beside it (#1496: the
+// Dashboard's per-system rows showed the number, these did not). Each system
+// row reports its own reading. A null target (no in-band SDR yet) opens no
+// stream and the chip reads "acquiring…".
 function SystemSymbolChip({ target }: { target: SymbolTarget | null }) {
   const { quality } = useSymbolQualityStream(target);
-  return <SymbolQualityChip quality={quality} />;
+  return (
+    <>
+      <SymbolQualityChip quality={quality} />
+      <SymbolSnrText quality={quality} />
+    </>
+  );
 }
 
 function Hunt({

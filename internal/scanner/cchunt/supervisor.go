@@ -100,6 +100,16 @@ type systemRuntime struct {
 	lockedFreqHz uint32
 	lockedAt     time.Time
 	nac          uint16
+	// lockPayload is the cc.locked payload that set the current lock, kept
+	// so a lock the supervisor itself declares gone (SwapTuner) can publish
+	// cc.lost with the same payload the protocol decoder would have used:
+	// consumers match a loss to its lock by payload (metrics labels, the
+	// decoder's own carrier check).
+	lockPayload any
+	// rehunt asks the Run loop to hunt this system next, ahead of the
+	// round-robin: its lock ended because the control SDR was reopened, not
+	// because the control channel went away. Set by SwapTuner, taken once.
+	rehunt bool
 	// Failure state.
 	lastFailedAt  time.Time
 	backoffWindow time.Duration
@@ -220,6 +230,9 @@ func (s *Supervisor) Run(ctx context.Context) error {
 		// which the protocol's lock-loss watchdog (cc.lost) drives on real loss.
 		if s.isLocked(name) {
 			s.parkUntilUnlocked(ctx, name)
+			if s.takeRehunt(name) {
+				cursor-- // this system again, on the reopened SDR
+			}
 			continue
 		}
 
@@ -250,6 +263,9 @@ func (s *Supervisor) Run(ctx context.Context) error {
 			// Lock succeeded — the listen() goroutine will turn the
 			// matching cc.locked event into a StateLocked transition.
 			s.parkUntilUnlocked(ctx, name)
+			if s.takeRehunt(name) {
+				cursor-- // this system again, on the reopened SDR
+			}
 			continue
 		}
 		if errors.Is(herr, context.Canceled) || errors.Is(herr, context.DeadlineExceeded) {
@@ -289,7 +305,7 @@ func (s *Supervisor) listen(ctx context.Context, sub *events.Subscription) {
 				if !ok {
 					continue
 				}
-				s.recordLock(lp.LockedFrequencyHz(), lp.LockedNAC())
+				s.recordLock(lp.LockedFrequencyHz(), lp.LockedNAC(), ev.Payload)
 			case events.KindCCLost:
 				lp, _ := ev.Payload.(trunking.LockedPayload)
 				freq := uint32(0)
@@ -339,6 +355,8 @@ func (s *Supervisor) startRound(name string) {
 	// transitioned guard logged every round instead of once (~25 INFO lines a
 	// second on a quiet channel), and TestSupervisorCampsIdleConventionalDMR
 	// was left racing a transient it usually lost. Issue #1036.
+	// A round for this system is starting: whatever asked for one is served.
+	rt.rehunt = false
 	if rt.state == StateCamped {
 		return
 	}
@@ -471,7 +489,7 @@ func (s *Supervisor) backoffRemaining(name string) time.Duration {
 	return wait - elapsed
 }
 
-func (s *Supervisor) recordLock(freqHz uint32, nac uint16) {
+func (s *Supervisor) recordLock(freqHz uint32, nac uint16, payload any) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, rt := range s.states {
@@ -481,6 +499,7 @@ func (s *Supervisor) recordLock(freqHz uint32, nac uint16) {
 				rt.lockedFreqHz = freqHz
 				rt.lockedAt = time.Now()
 				rt.nac = nac
+				rt.lockPayload = payload
 				rt.backoffWindow = s.initBO // reset on success
 				return
 			}
@@ -495,6 +514,7 @@ func (s *Supervisor) recordLost(freqHz uint32) {
 		if rt.lockedFreqHz == freqHz || (freqHz == 0 && rt.state == StateLocked) {
 			rt.state = StateHunting
 			rt.lockedFreqHz = 0
+			rt.lockPayload = nil
 		}
 	}
 }
@@ -524,37 +544,95 @@ func (s *Supervisor) currentTuner() Tuner {
 	return s.tuner
 }
 
-// SwapTuner replaces the supervisor's control tuner. Newly-spawned
-// hunters use the fresh handle; in-flight hunters keep the previous
-// reference until they finish. Any armed retune channels are closed
-// so the loop drops out of its current dwell and re-hunts immediately
-// with the new tuner — the closed channel triggers the per-system
-// hctx cancel via the goroutine armRetune spawned. Returns an error
-// only when t is nil.
+// SwapTuner replaces the supervisor's control tuner after the control SDR
+// was reopened (a USB drop and re-enumeration), and starts the hunt again
+// on the new handle. It returns the systems whose lock it ended, and an
+// error only when t is nil.
 //
-// Used by the daemon's USB reacquisition path so a freshly re-opened
-// SDR replaces a disconnected one without a process restart. See
-// issue #345.
-func (s *Supervisor) SwapTuner(t Tuner) error {
+// A reopened SDR is a blank receiver: it is tuned to nothing, and the
+// control decoder that was rebuilt for it has no protocol pipeline until a
+// hunt names a system and a frequency. Both come from a hunt round, so
+// every state has to lead back to one:
+//
+//   - A hunt in flight is cancelled (its retune channel is closed), and the
+//     next round runs on the new handle.
+//   - A LOCKED system is the case that used to be missed (#1487). The Run
+//     loop parks on a locked system until a cc.lost event arrives, and that
+//     event is published by the decoder's pipeline, which no longer exists.
+//     The supervisor waited for the decoder and the decoder for the
+//     supervisor: the SDR streamed, the daemon looked healthy, and nothing
+//     was decoded until a restart. The lock is ended here, cc.lost is
+//     published with the lock's own payload so every consumer that saw the
+//     lock sees its end, and the same system is hunted first: the SDR
+//     dropped, the control channel did not.
+//   - A system in back-off after a failed round is hunted at once. Its
+//     failure was measured through the handle that died.
+//
+// Held systems are left alone; Resume hunts them on the new tuner.
+//
+// The caller must have the rebuilt decoder subscribed to the bus before it
+// calls this, or the first HuntProgress of the new round is published to
+// nobody and that round is lost.
+func (s *Supervisor) SwapTuner(t Tuner) ([]string, error) {
 	if t == nil {
-		return errors.New("cchunt: SwapTuner requires a non-nil Tuner")
+		return nil, errors.New("cchunt: SwapTuner requires a non-nil Tuner")
 	}
+	var rehunting []string
+	var lost []any
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.tuner = t
-	for _, rt := range s.states {
-		if rt == nil || rt.retuneCh == nil {
+	for _, name := range s.order {
+		rt := s.states[name]
+		if rt == nil {
 			continue
 		}
-		select {
-		case <-rt.retuneCh:
-		default:
-			close(rt.retuneCh)
+		if rt.retuneCh != nil {
+			select {
+			case <-rt.retuneCh:
+			default:
+				close(rt.retuneCh)
+			}
+			rt.retuneCh = nil
 		}
-		rt.retuneCh = nil
+		switch {
+		case rt.heldByOp:
+		case rt.state == StateLocked:
+			rehunting = append(rehunting, name)
+			if rt.lockPayload != nil {
+				lost = append(lost, rt.lockPayload)
+			}
+			rt.state = StateHunting
+			rt.lockedFreqHz = 0
+			rt.lockPayload = nil
+			rt.rehunt = true
+			rt.backoffWindow = s.initBO
+		case rt.state == StateFailed:
+			rt.state = StateIdle
+			rt.backoffWindow = s.initBO
+		}
 	}
-	s.log.Info("cchunt: control tuner swapped (reacquired)")
-	return nil
+	s.mu.Unlock()
+
+	s.log.Info("cchunt: control tuner swapped (reacquired); hunting again on the reopened SDR",
+		"was_locked", rehunting)
+	// Published outside s.mu: listen() takes it for every event.
+	for _, p := range lost {
+		s.bus.Publish(events.Event{Kind: events.KindCCLost, Payload: p})
+	}
+	return rehunting, nil
+}
+
+// takeRehunt reports, once, that SwapTuner ended this system's lock, so the
+// Run loop hunts it next instead of moving on to the next system.
+func (s *Supervisor) takeRehunt(name string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rt := s.states[name]
+	if rt == nil || !rt.rehunt {
+		return false
+	}
+	rt.rehunt = false
+	return true
 }
 
 func (s *Supervisor) armRetune(name string, cancel context.CancelFunc) {

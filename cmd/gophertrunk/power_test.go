@@ -49,6 +49,16 @@ type fakeRTLTCP struct {
 	rate   float64
 	tunes  []uint32
 	closed chan struct{}
+	// fmToneHz / fmDevHz frequency-modulate the carrier with a tone when
+	// set (setFM): a transmitter with audio on it, for `listen`.
+	fmToneHz, fmDevHz float64
+}
+
+// setFM puts a tone at toneHz, ±devHz of deviation, on the carrier.
+func (s *fakeRTLTCP) setFM(toneHz, devHz float64) {
+	s.mu.Lock()
+	s.fmToneHz, s.fmDevHz = toneHz, devHz
+	s.mu.Unlock()
 }
 
 func newFakeRTLTCP(t *testing.T, toneHz float64) *fakeRTLTCP {
@@ -102,6 +112,7 @@ func (s *fakeRTLTCP) serve() {
 		}
 		s.mu.Lock()
 		freq, rate := s.freq, s.rate
+		fmTone, fmDev := s.fmToneHz, s.fmDevHz
 		s.mu.Unlock()
 		off := s.toneHz - freq
 		inBand := math.Abs(off) < rate/2
@@ -110,6 +121,11 @@ func (s *fakeRTLTCP) serve() {
 			iv, qv := 0.0, 0.0
 			if inBand {
 				ph := 2 * math.Pi * off * float64(n) / rate
+				if fmDev > 0 {
+					// The phase of a carrier whose frequency swings ±fmDev
+					// at fmTone.
+					ph += fmDev / fmTone * math.Sin(2*math.Pi*fmTone*float64(n)/rate)
+				}
 				iv, qv = 0.5*math.Cos(ph), 0.5*math.Sin(ph)
 			}
 			buf = append(buf, byte(math.Round(127.5+127.5*iv)), byte(math.Round(127.5+127.5*qv)))

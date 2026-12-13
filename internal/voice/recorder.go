@@ -1161,9 +1161,13 @@ func (r *Recorder) handleEncryptionUpdate(deviceSerial string, encrypted bool) {
 	}
 	delete(r.sessions, deviceSerial)
 	delete(r.callTalkers, deviceSerial) // call aborted — drop its talker history
-	// A dormant post-segment session (parked between overs) has no open
-	// files; only close when a WAV is actually open, mirroring handleEnd.
+	// No open WAV: a dormant post-segment session (parked between overs),
+	// or a call whose sync decoded before its first frame was written.
+	// There is no file to remove, but the second kind still holds the
+	// vocoder buildSession made for it, so close it, as handleEnd does
+	// (issue #1475). close is safe on a session with nothing open.
 	if s.wav == nil {
+		_ = s.close()
 		return
 	}
 	if err := s.close(); err != nil {

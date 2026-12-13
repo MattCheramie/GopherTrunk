@@ -91,9 +91,14 @@ func (c *Composer) runTETRAVoiceChain(ctx context.Context, serial string, iqCh <
 	}
 	rx := tetrarx.New(rxOpts)
 
+	// rate_hz is the stream the front end hands the receiver; demod_rate_hz
+	// is what the receiver demodulates. They differ when the first is not a
+	// whole number of samples per symbol (every dedicated voice SDR, and a
+	// 48 kHz wideband tap): the receiver resamples (issue #1438).
 	c.log.Info("composer: tetra voice follow started — TCH/S decode + ACELP vocoder",
 		"serial", serial, "group", groupID, "timeslot", timeslot,
-		"usage_marker", usageMarker, "colour_code", colourExt&0x3F, "rate_hz", symbolHz)
+		"usage_marker", usageMarker, "colour_code", colourExt&0x3F,
+		"rate_hz", symbolHz, "demod_rate_hz", rx.DemodRateHz())
 
 	defer func() {
 		attrs := []any{
@@ -110,10 +115,19 @@ func (c *Composer) runTETRAVoiceChain(ctx context.Context, serial string, iqCh <
 	// allocated a fresh slice per chunk (~2700/s on SoapyRemote's small
 	// datagrams), pure GC pressure on the tap-drain goroutine.
 	var feBuf []complex64
+	var carrierAt uint64
 	process := func(iq []complex64) {
 		bt.observe(iq)
 		feBuf = fe.Process(feBuf[:0], iq)
 		rx.Process(feBuf)
+		// The carrier offset the AFC is tracking (issue #1438), taken only
+		// when this chunk decoded CRC-valid speech. The AFC's estimate is
+		// ambiguous by a quarter of the symbol rate (4.5 kHz), and speech
+		// does not decode in the wrong bucket, so speech vouches for it.
+		if n := speech.Load(); n != carrierAt {
+			carrierAt = n
+			bt.noteCarrierOffset(rx.CarrierOffsetHz())
+		}
 	}
 	touchTicker := time.NewTicker(c.touchEvery)
 	defer touchTicker.Stop()
@@ -406,6 +420,9 @@ type tetraSlotOwner struct {
 	// bursts; it routes the call's marker-less bursts (tetra_slot_phase.go).
 	// Touched only on the demux goroutine.
 	phase slotPhase
+	// carrierAt is the speech count at which this call last took the
+	// carrier offset (noteCarrier). Touched only on the demux goroutine.
+	carrierAt uint64
 }
 
 // enqueue hands a decoded burst to the owner's vocoder worker without ever
@@ -524,7 +541,32 @@ func (d *tetraSlotDemux) run(ctx context.Context, iqCh <-chan []complex64, iqHz 
 			}
 			d.observe(iq)
 			rx.Process(fe.Process(nil, iq))
+			d.noteCarrier(rx.CarrierOffsetHz())
 		}
+	}
+}
+
+// noteCarrier publishes the carrier offset the shared receiver's AFC is
+// tracking to every call that has decoded speech since it was last told
+// (issue #1438). All the carrier's calls ride one downlink carrier, so they
+// share the number; each takes it only on its own CRC-valid speech, because
+// the AFC's estimate is ambiguous by a quarter of the symbol rate and speech
+// does not decode in the wrong bucket.
+func (d *tetraSlotDemux) noteCarrier(hz float64) {
+	d.mu.Lock()
+	for _, o := range d.owners {
+		o.noteCarrier(hz)
+	}
+	for _, o := range d.wildcards {
+		o.noteCarrier(hz)
+	}
+	d.mu.Unlock()
+}
+
+func (o *tetraSlotOwner) noteCarrier(hz float64) {
+	if n := o.speech.Load(); n != o.carrierAt {
+		o.carrierAt = n
+		o.bt.noteCarrierOffset(hz)
 	}
 }
 
