@@ -54,6 +54,9 @@ func TestEngineDualTETRA200kThroughput(t *testing.T) {
 		Bus:          bus,
 		SampleRateHz: uint32(rate),
 		CenterFreqHz: center,
+		// GT_WB_BENCH_STRATEGY picks the tuner bank ("" = auto, "ddc",
+		// "polyphase", "ols"), for A/B runs.
+		TunerStrategy: os.Getenv("GT_WB_BENCH_STRATEGY"),
 		Channels: []ChannelConfig{
 			{FrequencyHz: 467_912_500, SystemName: "a"},
 			{FrequencyHz: 467_875_000, SystemName: "b"},

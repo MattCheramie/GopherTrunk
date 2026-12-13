@@ -403,6 +403,12 @@ func onlyCarrierAt(chunks [][]complex64, rate int, offsetHz float64, seed int64)
 //
 // What the #1467 reporter saw on their own two systems, pinned here.
 func TestControlHuntsAreIndependentOnRealAir(t *testing.T) {
+	controlHuntsAreIndependentOnRealAir(t, "")
+}
+
+// controlHuntsAreIndependentOnRealAir runs the walk above with the given
+// tuner strategy ("" is the default, which hunts put on the DDC bank).
+func controlHuntsAreIndependentOnRealAir(t *testing.T, strategy string) {
 	const (
 		rate     = 2_048_000
 		centerHz = 166_550_000
@@ -445,9 +451,13 @@ func TestControlHuntsAreIndependentOnRealAir(t *testing.T) {
 			{System: "South", Dwell: 600 * time.Millisecond},
 		},
 		ControlHuntLossTimeout: 250 * time.Millisecond,
+		TunerStrategy:          strategy,
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, ols := e.bank.(*tuner.OverlapSaveBank); ols != (strategy == "ols") {
+		t.Fatalf("strategy %q built %T", strategy, e.bank)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
