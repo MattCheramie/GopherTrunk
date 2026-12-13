@@ -23,6 +23,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/MattCheramie/GopherTrunk/internal/dsp"
 	"github.com/MattCheramie/GopherTrunk/internal/dsp/demod"
 	"github.com/MattCheramie/GopherTrunk/internal/dsp/equalizer"
 	"github.com/MattCheramie/GopherTrunk/internal/dsp/filter"
@@ -87,10 +88,49 @@ const (
 	DefaultEqualizerSnapshot = 200
 )
 
+// Channel-rate handling (issue #1438). Every stage of Process is built on a
+// whole number of samples per symbol: the matched filter, the carrier AFC's
+// blocks, the channel filter's whole-symbol delay, the timing loop. The rate
+// the receiver is handed is often not one. The control-channel
+// down-converters resample to exactly 144 kHz, but a voice chain's front end
+// divides the SDR rate by a whole number (2.4 and 3 MS/s give 150 kHz, 8.33
+// samples per symbol; 2.048 MS/s 146286 Hz; 2.5 MS/s 147059 Hz; 250 kS/s is
+// passed through at 13.9), and a wideband voice tap arrives at 48 kHz (2.67).
+// Such a stream used to be demodulated as if it had the rounded count, so
+// the timing loop ran several percent off the symbol rate and no burst was
+// ever framed: TETRA voice on a dedicated voice SDR decoded only at SDR
+// rates 144 kHz divides. It is now resampled, first thing, to demodSPS
+// samples per symbol, the rate every stage is tuned and verified at.
+const (
+	// demodSPS is the samples per symbol an off-rate stream is resampled
+	// to: 144 kHz, the rate of the control-channel path and of every
+	// capture the receiver's stages were measured on. A stream already at a
+	// whole number of samples per symbol (any whole number) is left alone.
+	demodSPS = 8
+	// resampleMinOffset is the rate offset from a whole number of samples
+	// per symbol above which the stream is resampled. Below it the timing
+	// loop takes the exact period instead, and an on-rate stream is
+	// processed exactly as before.
+	resampleMinOffset = 200e-6
+	// resampleMaxTerm bounds both terms of the resampling ratio. A
+	// whole-number SDR rate divided by a whole number reduces to an exact
+	// one (2.4 and 3 MS/s: 24/25; 2.048 MS/s: 63/64; 2.5 MS/s: 612/625;
+	// 10 MS/s: 621/625; a 48 kHz tap: 3/1).
+	resampleMaxTerm = 8192
+	// resampleTapsPerBranch and resampleKaiserBeta shape the resampler's
+	// prototype (the P25 Phase 2 receiver's values). Its passband must
+	// reach the channel edge, 12.15 kHz: at 3/1 from 48 kHz, the tightest
+	// case, it is flat to about 17 kHz and the first image starts at 36.
+	resampleTapsPerBranch = 16
+	resampleKaiserBeta    = 7.0
+)
+
 // Options configures a Receiver.
 type Options struct {
 	// SampleRateHz is the IQ sample rate after any upstream
-	// channelization. Required; must be ≥ 2 × SymbolRate (36 kHz).
+	// channelization. Required; must be ≥ 2 × SymbolRate (36 kHz). It need
+	// not be a whole number of samples per symbol: the receiver resamples a
+	// stream that is not (see the channel-rate const block).
 	SampleRateHz float64
 	// DibitSink receives the raw dibit stream the receiver decodes
 	// from IQ. Required.
@@ -223,6 +263,13 @@ type Receiver struct {
 	dcBlk      *dcBlock
 	dcBuf      []complex64
 
+	// rs resamples a stream that is not a whole number of samples per
+	// symbol to one that is (nil otherwise; see the channel-rate const
+	// block). fs is the rate after rs, the rate every stage below runs at.
+	rs    *dsp.Resampler
+	rsBuf []complex64
+	fs    float64
+
 	matched   []complex64
 	filtered  []complex64
 	dibits    []uint8
@@ -241,9 +288,26 @@ func New(opts Options) *Receiver {
 	if opts.DibitSink == nil {
 		panic("receiver: DibitSink is required")
 	}
-	sps := opts.SampleRateHz / SymbolRate
-	if sps < 2 {
+	spsIn := opts.SampleRateHz / SymbolRate
+	if spsIn < 2 {
 		panic("receiver: SampleRateHz must be >= 2*SymbolRate (36000 Hz)")
+	}
+	// A stream that is not a whole number of samples per symbol is resampled
+	// to demodSPS (issue #1438); fs is the rate everything below runs at.
+	sps := int(spsIn + 0.5)
+	fs := opts.SampleRateHz
+	var rs *dsp.Resampler
+	if math.Abs(spsIn/float64(sps)-1) > resampleMinOffset {
+		const whole = demodSPS * SymbolRate
+		if l, m := dsp.NearRatio(whole/opts.SampleRateHz, resampleMaxTerm); l != m {
+			sps = demodSPS
+			rs = dsp.NewResampler(l, m, resampleTapsPerBranch, resampleKaiserBeta)
+			fs = opts.SampleRateHz * float64(l) / float64(m)
+			// An exact ratio lands on the whole number but for rounding.
+			if math.Abs(fs/whole-1) < 1e-9 {
+				fs = whole
+			}
+		}
 	}
 	span := opts.PulseSpanSymbols
 	if span <= 0 {
@@ -254,12 +318,14 @@ func New(opts Options) *Receiver {
 		alpha = RolloffAlpha
 	}
 	r := &Receiver{
-		dq:         demod.NewPiOver4DQPSK(int(sps+0.5), span, alpha, Rotation),
-		sps:        int(sps + 0.5),
+		dq:         demod.NewPiOver4DQPSK(sps, span, alpha, Rotation),
+		sps:        sps,
 		dibitSink:  opts.DibitSink,
 		softSink:   opts.SoftSink,
 		symbolSink: opts.SymbolSink,
 		clockMode:  opts.ClockMode,
+		rs:         rs,
+		fs:         fs,
 	}
 	// The matched and channel filters are the largest per-sample cost of a
 	// wideband TETRA tap (#1321: ~29% of a 5-cell Airspy pump). Both are
@@ -270,7 +336,11 @@ func New(opts Options) *Receiver {
 		if gain <= 0 {
 			gain = 0.03
 		}
-		r.gardner = sync.NewGardner(float64(r.sps), gain)
+		// The loop's nominal period is the exact one. It is r.sps on a
+		// stream at a whole number of samples per symbol; a stream left a
+		// few ppm off one (under resampleMinOffset, or the resampling
+		// ratio's remainder) is then followed with no standing rate error.
+		r.gardner = sync.NewGardner(fs/SymbolRate, gain)
 	}
 	if opts.EnableDCBlock {
 		r.dcBlk = &dcBlock{}
@@ -279,7 +349,7 @@ func New(opts Options) *Receiver {
 		r.afc = newCarrierAFC(r.sps)
 	}
 	if opts.EnableChannelFilter {
-		fc := ChannelCutoffHz / opts.SampleRateHz
+		fc := ChannelCutoffHz / fs
 		taps := 2*channelFilterSpanSymbols*r.sps + 1 // delay = span*sps = whole symbols
 		r.chanFilt = filter.NewFIR(filter.LowpassKaiser(taps, fc, channelFilterBeta))
 		r.chanFilt.EnableFolded()
@@ -308,6 +378,12 @@ func New(opts Options) *Receiver {
 func (r *Receiver) Process(iq []complex64) {
 	if len(iq) == 0 {
 		return
+	}
+	if r.rs != nil {
+		r.rsBuf = r.rs.Process(r.rsBuf, iq)
+		if iq = r.rsBuf; len(iq) == 0 {
+			return
+		}
 	}
 	if r.dcBlk != nil {
 		// Strip the front-end DC spur before any filtering so it never enters the
@@ -415,6 +491,11 @@ func (r *Receiver) CarrierOffsetHz() float64 {
 	return r.afc.OffsetHz(SymbolRate)
 }
 
+// DemodRateHz is the rate of the stream the receiver demodulates: the rate
+// it was handed, or, for a stream that was not a whole number of samples
+// per symbol, the rate it resamples that stream to (issue #1438).
+func (r *Receiver) DemodRateHz() float64 { return r.fs }
+
 // Reset returns the receiver to its initial state. Call on stream
 // re-sync (control-channel hunt success, IQ underrun recovery) so
 // the matched filter + differential decoder shed their history and
@@ -424,6 +505,9 @@ func (r *Receiver) Reset() {
 	r.dq.Reset()
 	r.pending = r.pending[:0]
 	r.rxOffset = 0
+	if r.rs != nil {
+		r.rs.Reset()
+	}
 	if r.dcBlk != nil {
 		r.dcBlk.Reset()
 	}

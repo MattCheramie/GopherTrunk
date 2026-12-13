@@ -1,9 +1,14 @@
 import { useState } from "react";
+import { underMount } from "../api/baseURL";
 
 // Bundle inspects a GopherTrunk Bundle (.gtb.tar.gz) reachable on the daemon
 // host via the /api/v1/bundle/* endpoints (internal/api/handlers_bundle.go):
 // show its manifest + file inventory, verify every file's sha256, and offer a
 // download. Packing runs through the CLI; this is the read/inspect touch point.
+//
+// The requests go to the daemon that serves this page (not the one the
+// Connect screen names), so their paths are taken under the console's mount:
+// "/api/v1/…" at the origin root, "/prefix/api/v1/…" behind a reverse proxy.
 
 interface BundleFile {
   path: string;
@@ -69,7 +74,7 @@ export function Bundles() {
     setErr(null);
     setVerify(null);
     try {
-      const r = await fetch(`/api/v1/bundle/info?path=${encodeURIComponent(path)}`);
+      const r = await fetch(underMount(`/api/v1/bundle/info?path=${encodeURIComponent(path)}`));
       if (!r.ok) throw new Error(await r.text());
       setInfo((await r.json()) as BundleInfo);
     } catch (e) {
@@ -85,7 +90,7 @@ export function Bundles() {
     setBusy(true);
     setErr(null);
     try {
-      const r = await fetch("/api/v1/bundle/verify", {
+      const r = await fetch(underMount("/api/v1/bundle/verify"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ path }),
@@ -120,7 +125,10 @@ export function Bundles() {
             Verify
           </button>
           {info && (
-            <a className="btn" href={`/api/v1/bundle/download?path=${encodeURIComponent(path)}`}>
+            <a
+              className="btn"
+              href={underMount(`/api/v1/bundle/download?path=${encodeURIComponent(path)}`)}
+            >
               Download
             </a>
           )}

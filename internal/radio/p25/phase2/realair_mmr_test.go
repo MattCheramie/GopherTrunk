@@ -125,3 +125,33 @@ func TestAirFramerReanchorsAfterIQHole(t *testing.T) {
 		t.Errorf("only %d SACCH-S bursts decoded", sacchOK)
 	}
 }
+
+// TestAirFramerCountsGridChanges: a consumer that fits a line through the
+// symbol clock (the symbol-rate measurement of issue #1438) has to know
+// when the timeslot grid moved, because the samples that went missing put a
+// step in that line. OnGrid cannot say: a re-anchor happens inside one
+// Process call and the framer is on a grid before and after. GridChanges
+// counts every time a grid was laid down: once on the real carrier as it
+// was captured, twice on the capture with a hole in it.
+func TestAirFramerCountsGridChanges(t *testing.T) {
+	count := func(path string) int {
+		d, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f := NewAirFramer()
+		if n := f.GridChanges(); n != 0 {
+			t.Fatalf("GridChanges = %d before any dibit", n)
+		}
+		for i := 0; i < len(d); i += 82 {
+			f.Process(d[i:min(i+82, len(d))], i)
+		}
+		return f.GridChanges()
+	}
+	if n := count(mmrDibitsClean); n != 1 {
+		t.Errorf("GridChanges = %d on the carrier as captured, want 1 (the first lock)", n)
+	}
+	if n := count(mmrDibitsHole); n != 2 {
+		t.Errorf("GridChanges = %d on the capture with an IQ hole, want 2 (the lock and the re-anchor)", n)
+	}
+}

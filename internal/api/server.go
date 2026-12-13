@@ -12,6 +12,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MattCheramie/GopherTrunk/internal/alerts"
@@ -254,7 +255,15 @@ type ManualTuneRequest struct {
 // ScannerStatus is the JSON shape returned by GET /api/v1/scanner —
 // a unified view over all three scanner-subsystem read surfaces.
 type ScannerStatus struct {
-	ScanMode            string                `json:"scan_mode"`
+	// ScanMode is the global scan mode ("all" / "list"): the one PATCH
+	// /api/v1/scanner flips, and the mode of every system that is not in
+	// SystemScanModes.
+	ScanMode string `json:"scan_mode"`
+	// SystemScanModes lists the trunked systems that set their own scan
+	// mode (trunking.systems[].scan_mode, issue #1476), system name ->
+	// "all" / "list". Those systems keep that mode when ScanMode is
+	// flipped. Absent when no system has one.
+	SystemScanModes     map[string]string     `json:"system_scan_modes,omitempty"`
 	Systems             []SystemHuntStatusDTO `json:"systems"`
 	Conventional        ConvScannerStatusDTO  `json:"conventional"`
 	TalkgroupScanCount  int                   `json:"tg_scan_count"`
@@ -301,6 +310,14 @@ type SystemHuntStatusDTO struct {
 	// WidebandGroup is the sdr.groups entry WidebandSerial belongs to, when
 	// the dongle is a member of one.
 	WidebandGroup string `json:"wideband_group,omitempty"`
+	// SymbolProto is the /diag/symbols receiver this system's channels are
+	// demodulated with ("p25-c4fm", "p25-cqpsk", "p25-phase2", "tetra",
+	// "dmr", "nxdn"), from the system's own configuration; "" when its
+	// protocol has no symbol receiver. Always present, so a client can tell
+	// "none" from a daemon too old to say. A per-system meter reads this
+	// rather than the SDR's symbol_proto: an SDR's row names one receiver,
+	// and one wideband SDR can carry a C4FM and a CQPSK system (#1495).
+	SymbolProto string `json:"symbol_proto"`
 }
 
 // ConvScannerStatusDTO is the conventional FM scanner's read shape.
@@ -373,7 +390,16 @@ const (
 
 // ConvChannelStatusDTO mirrors conventional.ChannelStatus.
 type ConvChannelStatusDTO struct {
-	Index       int       `json:"index"`
+	// Index is the channel's place in this status's list: the handle the
+	// dwell and lockout endpoints take. With the scan list split across SDRs
+	// it is NOT the channel's place in scanner.conventional.
+	Index int `json:"index"`
+	// TalkgroupID is the synthetic talkgroup ID the channel's calls carry:
+	// scanner.conventional[].talkgroup_id when set, otherwise 0x80000000 |
+	// the channel's place in scanner.conventional. It is what
+	// /api/v1/audio/stream?talkgroup=, call history and the events name the
+	// channel by, and it cannot be worked out from Index (#1479).
+	TalkgroupID uint32    `json:"talkgroup_id"`
 	Label       string    `json:"label"`
 	FrequencyHz uint32    `json:"frequency_hz"`
 	Mode        string    `json:"mode"`
@@ -467,6 +493,9 @@ type Server struct {
 	// routes. nil disables the routes. Implemented by the daemon
 	// over its iqtap broker map.
 	spectrum SpectrumProvider
+	// listenSessions counts the open GET /api/v1/spectrum/listen streams,
+	// which are capped at maxListenSessions.
+	listenSessions atomic.Int32
 
 	// capture is the optional provider backing the runtime
 	// POST /api/v1/siglab/capture route (record raw IQ off a live
@@ -1598,6 +1627,10 @@ func (s *Server) routes() *http.ServeMux {
 	// the broker map wasn't wired).
 	mux.HandleFunc("GET /api/v1/spectrum/devices", s.handleSpectrumDevices)
 	mux.HandleFunc("GET /api/v1/spectrum/stream", s.handleSpectrumStream)
+	// Listen: demodulated audio of one frequency inside the span a device
+	// is already receiving, as an open-ended WAV body. Nothing is retuned
+	// or stored, so it is open like the other read routes.
+	mux.HandleFunc("GET /api/v1/spectrum/listen", s.handleSpectrumListen)
 	mux.HandleFunc("POST /api/v1/spectrum/devices/{serial}/tune", s.gate(s.handleSpectrumTune))
 
 	// Bookmarks / frequency manager. Read endpoint is always open;
@@ -1665,9 +1698,7 @@ func (s *Server) routes() *http.ServeMux {
 		if s.siglabAssets != nil {
 			if _, err := fs.Stat(s.siglabAssets, "index.html"); err == nil {
 				mux.Handle("GET /siglab/", s.siglabSpaHandler())
-				mux.HandleFunc("GET /siglab", func(w http.ResponseWriter, r *http.Request) {
-					http.Redirect(w, r, "/siglab/", http.StatusMovedPermanently)
-				})
+				mux.HandleFunc("GET /siglab", redirectToConsoleDir("siglab"))
 				s.siglabConsole = true
 			}
 		}
@@ -1710,9 +1741,7 @@ func (s *Server) routes() *http.ServeMux {
 		if s.configBuilder.assets != nil {
 			if _, err := fs.Stat(s.configBuilder.assets, "index.html"); err == nil {
 				mux.Handle("GET /config/", s.configSpaHandler())
-				mux.HandleFunc("GET /config", func(w http.ResponseWriter, r *http.Request) {
-					http.Redirect(w, r, "/config/", http.StatusMovedPermanently)
-				})
+				mux.HandleFunc("GET /config", redirectToConsoleDir("config"))
 			}
 		}
 	}
@@ -1758,6 +1787,25 @@ func (s *Server) routes() *http.ServeMux {
 	}
 
 	return mux
+}
+
+// redirectToConsoleDir answers a sibling console's path without its trailing
+// slash ("/config") with a permanent redirect to the directory the console is
+// served from ("/config/"), where its relative asset URLs resolve.
+//
+// The Location is RELATIVE ("config/"), which the browser resolves against the
+// URL it asked for. http.Redirect would turn it into the absolute path
+// "/config/", and that is wrong whenever a reverse proxy serves the daemon
+// under a path prefix: the browser asked for /sdr-scanner/1/config, the proxy
+// stripped the prefix, and "/config/" sends it to the host root, outside the
+// proxied prefix (#1472). A proxy rewrites a Location that names its upstream
+// URL, not a bare path. With no proxy the relative form resolves to the same
+// "/config/" as before.
+func redirectToConsoleDir(name string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", name+"/")
+		w.WriteHeader(http.StatusMovedPermanently)
+	}
 }
 
 // spaHandler serves the embedded SPA, falling back to index.html
@@ -1914,13 +1962,71 @@ func (s *Server) gate(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// writeJSON sends body as a JSON response with the given status.
+//
+// The body is encoded BEFORE the status line goes out. It used to be encoded
+// straight into the connection after WriteHeader, with the encoder's error
+// dropped, so a value encoding/json refuses (a NaN or ±Inf float, which several
+// measured fields can become on a marginal carrier) left the client with the
+// requested status and an empty body: issue #1492, where one call row with an
+// infinite EVM turned the whole History response into "200, zero bytes" and
+// the web console into a JSON parse error.
+//
+// A body that fails on a non-finite float is encoded again with those floats
+// replaced by zero (scrubNonFinite, the rule the event stream already follows),
+// so the request is still answered; the occurrence is logged, because the
+// handler should not have let the value through. A body that cannot be encoded
+// at all answers 500 with the standard error envelope, never an empty success.
 func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
 	if body == nil {
+		w.WriteHeader(status)
 		return
 	}
-	_ = json.NewEncoder(w).Encode(body)
+	b, err := encodeJSONBody(body)
+	if err != nil {
+		slog.Error("api: a response could not be encoded as JSON; answering 500", "err", err)
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":"the response could not be encoded as JSON"}` + "\n"))
+		return
+	}
+	w.WriteHeader(status)
+	_, _ = w.Write(b)
+}
+
+// encodeJSONBody is the encoding half of writeJSON: body as one line of JSON,
+// newline included, exactly what json.Encoder wrote before.
+func encodeJSONBody(body any) ([]byte, error) {
+	b, err := json.Marshal(body)
+	var unsupported *json.UnsupportedValueError
+	if errors.As(err, &unsupported) {
+		noteNonFiniteResponse(unsupported.Str)
+		b, err = json.Marshal(scrubNonFinite(body))
+	}
+	if err != nil {
+		return nil, err
+	}
+	return append(b, '\n'), nil
+}
+
+// lastNonFiniteWarn is when noteNonFiniteResponse last logged, in Unix
+// nanoseconds; a polled endpoint would otherwise repeat the line every poll.
+var lastNonFiniteWarn atomic.Int64
+
+// nonFiniteWarnEvery is the least interval between those lines.
+const nonFiniteWarnEvery = time.Minute
+
+func noteNonFiniteResponse(value string) {
+	now := time.Now().UnixNano()
+	last := lastNonFiniteWarn.Load()
+	if last != 0 && now-last < int64(nonFiniteWarnEvery) {
+		return
+	}
+	if !lastNonFiniteWarn.CompareAndSwap(last, now) {
+		return
+	}
+	slog.Warn("api: a response carried a number JSON cannot represent; it was sent as 0",
+		"value", value)
 }
 
 // writeError emits the standard {"error": "..."} JSON envelope. When
