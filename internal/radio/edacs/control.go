@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MattCheramie/GopherTrunk/internal/events"
@@ -34,6 +35,11 @@ func (s LockState) LockedNAC() uint16         { return s.SystemID }
 // events.KindGrant carrying a `trunking.Grant` payload. Mirrors the
 // shape of internal/radio/motorola/control.go.
 type ControlChannel struct {
+	// decoded counts CCWs that passed their check, idle ones included
+	// (DecodedFrames). Atomic: the control decoder reads it from its own
+	// goroutine.
+	decoded atomic.Uint64
+
 	bus        *events.Bus
 	log        *slog.Logger
 	systemName string
@@ -176,6 +182,7 @@ func (c *ControlChannel) SetStrictValidation(strict bool) {
 // captures arrive via an upstream GMSK demod + FEC; tests publish
 // CCWs directly.
 func (c *ControlChannel) Ingest(w CCW) {
+	c.decoded.Add(1)
 	if w.IsIdle() {
 		return
 	}
@@ -266,6 +273,11 @@ func (c *ControlChannel) maybeLock(s LockState) {
 	c.log.Info("edacs cc locked",
 		"freq", s.FrequencyHz, "sys", s.SystemID, "system", c.systemName)
 }
+
+// DecodedFrames counts the CCWs this channel has decoded, idle ones
+// included. The control decoder reads it to notice a locked control channel
+// that has stopped decoding (issue #1487).
+func (c *ControlChannel) DecodedFrames() uint64 { return c.decoded.Load() }
 
 // MarkLost publishes cc.lost and resets the locked flag. The trunking
 // engine's hunter calls this when the control channel goes silent.

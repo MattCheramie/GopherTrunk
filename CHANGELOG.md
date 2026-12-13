@@ -7,6 +7,21 @@ for tagged releases.
 
 ## [Unreleased]
 
+### Fixed
+- **A locked control channel that stops decoding is now declared lost and
+  hunted again** (#1487). On a `role: control` SDR only TETRA ever ended
+  its own lock; a P25, Motorola, EDACS, MPT 1327, NXDN, DMR Tier III or
+  dPMR control channel that left the air, or moved to another of the
+  site's frequencies, while the SDR kept streaming stayed "locked" with
+  nothing decoded until someone pressed Retune. Now, once a locked control
+  channel has gone 10 s of received signal without a frame passing its
+  checks, the decoder logs a WARN and ends the lock, and the hunt runs
+  again. Counted in signal processed, not on the clock, so a busy host
+  never ends a good lock. Channels that are silent between transmissions
+  (conventional DMR, YSF, D-STAR, TETRA DMO, LTR) are not affected.
+  Tested on modulated Motorola and P25 control channels; not yet seen on
+  air.
+
 ## [v1.5.0] — 2026-12-12
 
 ### Added
