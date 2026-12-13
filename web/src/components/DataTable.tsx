@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Input } from "./ui/Input";
 import { EmptyState } from "./ui/EmptyState";
 import { SkeletonRows } from "./ui/Skeleton";
@@ -46,6 +46,9 @@ interface Props<T> {
   toolbar?: React.ReactNode;
   /** Stable id enabling the column-visibility menu + its persistence. */
   tableId?: string;
+  /** Called with the filtered + sorted rows whenever they change. Callers
+   *  that navigate the same visible result set (History's prev/next) use it. */
+  onSortedRowsChange?: (rows: T[]) => void;
 }
 
 export function DataTable<T>({
@@ -66,6 +69,7 @@ export function DataTable<T>({
   rowActions,
   toolbar,
   tableId,
+  onSortedRowsChange,
 }: Props<T>) {
   const [sortKey, setSortKey] = useState<string | null>(
     defaultSortKey ?? null,
@@ -113,6 +117,17 @@ export function DataTable<T>({
     if (sortDir === "desc") copy.reverse();
     return copy;
   }, [searched, columns, sortKey, sortDir]);
+
+  // Let callers that navigate the same visible result set (History's
+  // previous/next) see the filtered + sorted order. The callback lives in a
+  // ref so an inline callback cannot retrigger the effect every render.
+  const onSortedRowsChangeRef = useRef(onSortedRowsChange);
+  useEffect(() => {
+    onSortedRowsChangeRef.current = onSortedRowsChange;
+  });
+  useEffect(() => {
+    onSortedRowsChangeRef.current?.(sorted);
+  }, [sorted]);
 
   const pageCount = pageSize ? Math.max(1, Math.ceil(sorted.length / pageSize)) : 1;
   // Keep the page index valid as the row set shrinks/grows.

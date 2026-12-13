@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 vi.mock("../api/client", () => ({
@@ -182,5 +182,108 @@ describe("History panel", () => {
         screen.getByText(/No calls in the daemon's call log/),
       ).toBeInTheDocument();
     });
+  });
+
+  // Previous/next walk the table's filtered rows in TIME order, whatever the
+  // table's sort, so an operator can follow an incident without closing the
+  // modal.
+  it("navigates previous/next through the filtered calls and persists auto-play", async () => {
+    window.localStorage.clear();
+    // Returned newest-first, matching the table's default Started-desc sort.
+    vi.mocked(api.history).mockResolvedValue([
+      { ...row, id: 13, group_id: 1003, talkgroup_alpha: "", started_at: "2026-09-10T00:00:03Z", has_recording: false },
+      { ...row, id: 12, group_id: 1002, talkgroup_alpha: "", started_at: "2026-09-10T00:00:02Z", has_recording: false },
+      { ...row, id: 11, group_id: 1001, talkgroup_alpha: "", started_at: "2026-09-10T00:00:01Z", has_recording: false },
+    ]);
+    renderPanel();
+
+    fireEvent.click(await screen.findByText("1002"));
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() =>
+      expect(within(dialog).getByText("2 / 3")).toBeInTheDocument(),
+    );
+
+    // Next is the immediate FUTURE-time call (1003), regardless of the
+    // table's newest-first display order.
+    fireEvent.click(within(dialog).getByRole("button", { name: /next/i }));
+    expect(within(dialog).getByText("TG 1003")).toBeInTheDocument();
+    expect(within(dialog).getByText("3 / 3")).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole("button", { name: /next/i }),
+    ).toBeDisabled();
+
+    // Previous walks back in time: 1003 -> 1002 -> 1001.
+    fireEvent.click(within(dialog).getByRole("button", { name: /previous/i }));
+    fireEvent.click(within(dialog).getByRole("button", { name: /previous/i }));
+    expect(within(dialog).getByText("TG 1001")).toBeInTheDocument();
+    expect(within(dialog).getByText("1 / 3")).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole("button", { name: /previous/i }),
+    ).toBeDisabled();
+
+    fireEvent.click(within(dialog).getByLabelText(/auto-play next/i));
+    await waitFor(() =>
+      expect(window.localStorage.getItem("gt.history.autoplayNext")).toBe("1"),
+    );
+  });
+  // With auto-play on, a recording that ends hands over to the next call IN
+  // TIME that has a recording, skipping the ones without, and starts it.
+  it("auto-plays the next recorded call when a recording ends", async () => {
+    window.localStorage.clear();
+    window.localStorage.setItem("gt.history.autoplayNext", "1");
+    vi.mocked(api.history).mockResolvedValue([
+      { ...row, id: 13, group_id: 1003, talkgroup_alpha: "", started_at: "2026-09-10T00:00:03Z", has_recording: true },
+      { ...row, id: 12, group_id: 1002, talkgroup_alpha: "", started_at: "2026-09-10T00:00:02Z", has_recording: false },
+      { ...row, id: 11, group_id: 1001, talkgroup_alpha: "", started_at: "2026-09-10T00:00:01Z", has_recording: true },
+    ]);
+    const blob = new Blob([new Uint8Array([1, 2, 3])], { type: "audio/wav" });
+    const fetchMock = vi.fn(
+      async (_url: string) =>
+        ({ ok: true, status: 200, blob: async () => blob }) as unknown as Response,
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("URL", {
+      ...URL,
+      createObjectURL: vi.fn(() => "blob:mock-url"),
+      revokeObjectURL: vi.fn(),
+    });
+    const play = vi.fn(() => Promise.resolve());
+    const original = window.HTMLMediaElement.prototype.play;
+    Object.defineProperty(window.HTMLMediaElement.prototype, "play", {
+      configurable: true,
+      value: play,
+    });
+    try {
+      renderPanel();
+      // A plain row click opens the call but never starts audio.
+      fireEvent.click(await screen.findByText("1001"));
+      const dialog = await screen.findByRole("dialog");
+      await waitFor(() =>
+        expect(dialog.querySelector("audio")).toBeInTheDocument(),
+      );
+      expect(play).not.toHaveBeenCalled();
+
+      fireEvent.ended(dialog.querySelector("audio") as HTMLAudioElement);
+      // 1002 has no recording: the run goes straight to 1003 and plays it.
+      await waitFor(() =>
+        expect(within(dialog).getByText("TG 1003")).toBeInTheDocument(),
+      );
+      await waitFor(() => expect(play).toHaveBeenCalledTimes(1));
+      expect(fetchMock.mock.calls.map((c) => c[0])).toEqual([
+        "http://localhost:8080/api/v1/calls/11/audio",
+        "http://localhost:8080/api/v1/calls/13/audio",
+      ]);
+
+      // 1003 is the last call: its end starts nothing more.
+      fireEvent.ended(dialog.querySelector("audio") as HTMLAudioElement);
+      expect(within(dialog).getByText("TG 1003")).toBeInTheDocument();
+      expect(play).toHaveBeenCalledTimes(1);
+    } finally {
+      Object.defineProperty(window.HTMLMediaElement.prototype, "play", {
+        configurable: true,
+        value: original,
+      });
+      vi.unstubAllGlobals();
+    }
   });
 });

@@ -289,6 +289,11 @@ type Options struct {
 	// average at end-of-call. Nil disables autotune on the voice path at
 	// zero cost. See internal/autotune.
 	Autotune *autotune.Registry
+	// ClockCorrection, when non-nil, is the tracker whose per-SDR clock
+	// error the daemon gives its wideband voice taps (issue #1438). The
+	// composer only reads it, to say in the clock warning that an SDR's
+	// taps are already being corrected.
+	ClockCorrection *ClockCorrection
 	// CryptoSink, when non-nil, opts into the cryptolab crypto-frame bridge:
 	// the P25 Phase 1 voice chain hands it each encrypted superframe's
 	// Message Indicator + encrypted voice frames for offline keystream-reuse
@@ -409,6 +414,7 @@ type Composer struct {
 	agcCfg        AudioAGCConfig
 	resampCfg     AudioResamplerConfig
 	autotune      *autotune.Registry
+	clockCorr     *ClockCorrection
 	cryptoSink    cryptocap.Sink
 	keyResolver   KeyResolver
 	// voiceDiagOn gates the per-call voice diagnostic record (issue
@@ -418,7 +424,10 @@ type Composer struct {
 	voiceDiagOn atomic.Bool
 	voiceDiags  voiceDiagStore
 	diags       map[string]*callDiag
-	sdrPPM      func(serial string) (int, bool)
+	// iqWatch follows the voice calls that received no IQ at all, per SDR
+	// (voice_iq_watch.go). Its own lock; the zero value is ready.
+	iqWatch voiceIQWatch
+	sdrPPM  func(serial string) (int, bool)
 	// sdrDriver names an SDR's driver for the clock-error warning, and
 	// clock keeps each SDR's recent carrier measurements (clock_error.go).
 	sdrDriver func(serial string) string
@@ -480,6 +489,10 @@ type chain struct {
 	// read by handleEnd for the SDR clock-error warning.
 	carrier callCarrier
 	reading *carrierReading
+	// iq counts the IQ samples the chain was handed (nil for a chain that
+	// reads no stream of its own, such as a same-carrier TETRA owner).
+	// handleEnd reads it for the no-IQ warning (voice_iq_watch.go).
+	iq *iqSeen
 }
 
 // New validates options and constructs a Composer. The bus subscription
@@ -562,6 +575,7 @@ func New(opts Options) (*Composer, error) {
 		agcCfg:        opts.AudioAGC,
 		resampCfg:     opts.AudioResampler,
 		autotune:      opts.Autotune,
+		clockCorr:     opts.ClockCorrection,
 		cryptoSink:    opts.CryptoSink,
 		keyResolver:   opts.KeyResolver,
 		squelch:       opts.Squelch,
@@ -827,7 +841,7 @@ func (c *Composer) handleStart(parent context.Context, cs trunking.CallStart) {
 		iqCh, iqDebug = c.teeVoiceIQ(chainCtx, iqCh, cs, rateHzF)
 	}
 	ch := &chain{cancel: cancel, done: make(chan struct{}), iqDebug: iqDebug, lost: lost,
-		carrier: c.callCarrierFor(cs, src), reading: &carrierReading{}}
+		carrier: c.callCarrierFor(cs, src), reading: &carrierReading{}, iq: new(iqSeen)}
 	// Opened before the chain starts so its boundary tracker finds it.
 	ch.diag = c.startCallDiag(cs, src, rateHzF, false, ch.carrier)
 	if lt, ok := c.sink.(iqLossTrackerSink); ok && lost != nil {
@@ -915,10 +929,14 @@ func (c *Composer) handleEnd(ce trunking.CallEnd) {
 		// The chain has drained, so its last carrier measurement is final:
 		// one more call for the SDR's clock-error verdict. A scan-list
 		// call has no voice-pool call id and may be one handheld.
-		if hz, ok := ch.reading.load(); ok {
-			c.noteCallClock(ch.carrier, hz, ce.Grant.CallID != 0)
+		measured := ch.reading.values()
+		if measured.have {
+			c.noteCallClock(ch.carrier, measured, ce.Grant.CallID != 0)
 		}
-		c.finishCallDiag(ch.diag, ce, ch.lost)
+		c.finishCallDiag(ch.diag, ce, ch.lost, measured)
+		if ch.iq != nil {
+			c.noteVoiceIQ(ch, ce, ch.iq.Load())
+		}
 	}
 	// Tell the recorder the drain is complete so it can finalize the recording.
 	// Fired for EVERY CallEnd — including calls with no chain — so a

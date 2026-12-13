@@ -165,6 +165,16 @@ func TestMergeWidebandSystems(t *testing.T) {
 			t.Fatalf("rows = %+v, want camped on 5", rows)
 		}
 	})
+	t.Run("a decoding channel that measures its carrier reports the offset", func(t *testing.T) {
+		ch := decoding("metro", 2, 50)
+		ch.CarrierOffsetHz, ch.HasCarrier = 3391.6, true
+		quiet := idle("metro2", 3)
+		quiet.CarrierOffsetHz, quiet.HasCarrier = 900, true // stale: not decoding
+		rows := mergeWidebandSystems(nil, []widebandt2.ChannelHealth{ch, decoding("plain", 4, 50), quiet})
+		if len(rows) != 3 || rows[0].CarrierOffsetHz != 3392 || rows[1].CarrierOffsetHz != 0 || rows[2].CarrierOffsetHz != 0 {
+			t.Fatalf("rows = %+v, want 3392 Hz on the first row only", rows)
+		}
+	})
 	t.Run("systems keep their configured order", func(t *testing.T) {
 		rows := mergeWidebandSystems(
 			[]api.SystemHuntStatusDTO{{Name: "hunted", State: "locked"}},
