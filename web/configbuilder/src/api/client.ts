@@ -13,10 +13,17 @@ import type {
   TalkgroupCSVRow,
   ValidationResult,
 } from "./types";
+import { daemonPath } from "../mount";
 
 // The SPA is served same-origin (standalone at /, or /config/ on the
-// daemon), so relative /api/v1 URLs resolve to the right server. An
-// optional token is sent as a Bearer header when the daemon requires auth.
+// daemon), so /api/v1 under the server's root is the right server. That root
+// is the origin root unless a reverse proxy serves the server under a path
+// prefix, which apiURL adds (#1472, see ../mount.ts). An optional token is
+// sent as a Bearer header when the daemon requires auth.
+export function apiURL(path: string): string {
+  return daemonPath("config", `/api/v1${path}`);
+}
+
 let authToken = "";
 export function setToken(t: string) {
   authToken = t.trim();
@@ -48,7 +55,7 @@ async function req<T>(
     headers["Content-Type"] = "application/json";
     payload = JSON.stringify(body);
   }
-  const resp = await fetch(`/api/v1${path}`, { method, headers, body: payload });
+  const resp = await fetch(apiURL(path), { method, headers, body: payload });
   const text = await resp.text();
   if (!resp.ok) {
     let msg = text;

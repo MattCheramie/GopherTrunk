@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"net/http"
 	"time"
 )
@@ -145,6 +144,5 @@ func (s *Server) handleRuntime(w http.ResponseWriter, _ *http.Request) {
 	dto.SiglabConsole = s.siglabConsole
 	dto.RFScopeConsole = s.rfscopeConsole
 	dto.Bundle = true // the bundle endpoints are part of the standard build
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(dto)
+	writeJSON(w, http.StatusOK, dto)
 }

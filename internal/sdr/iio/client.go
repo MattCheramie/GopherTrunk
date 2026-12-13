@@ -19,6 +19,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -44,6 +45,11 @@ type client struct {
 	conn    net.Conn
 	r       *bufio.Reader
 	timeout time.Duration // per-command I/O deadline; 0 = none
+	// onData, when set, runs after every read from the connection that
+	// returned data. A stopping stream sets it to move its deadline while
+	// the board is still sending (device.StreamIQ); it is stored from
+	// another goroutine than the one that reads, hence atomic.
+	onData atomic.Pointer[func()]
 }
 
 func dial(addr string, timeout time.Duration) (*client, error) {
@@ -58,7 +64,23 @@ func dial(addr string, timeout time.Duration) (*client, error) {
 }
 
 func newClient(conn net.Conn, timeout time.Duration) *client {
-	return &client{conn: conn, r: bufio.NewReaderSize(conn, 64<<10), timeout: timeout}
+	c := &client{conn: conn, timeout: timeout}
+	c.r = bufio.NewReaderSize(connReader{c}, 64<<10)
+	return c
+}
+
+// connReader is the connection as the client's buffered reader sees it: a
+// plain read, then onData when one is set.
+type connReader struct{ c *client }
+
+func (r connReader) Read(p []byte) (int, error) {
+	n, err := r.c.conn.Read(p)
+	if n > 0 {
+		if f := r.c.onData.Load(); f != nil {
+			(*f)()
+		}
+	}
+	return n, err
 }
 
 func (c *client) Close() error { return c.conn.Close() }

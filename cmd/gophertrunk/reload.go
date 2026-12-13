@@ -89,6 +89,13 @@ func (d *Daemon) reloadFrom(path string) (applied, restartRequired []string, err
 		}
 		applied = append(applied, "log.voice_diagnostics")
 	}
+	if on := clockCorrectionOn(newCfg); on != clockCorrectionOn(old) {
+		// Takes effect from the next call a wideband tap is bound for
+		// (issue #1438); switched off, what was established is forgotten.
+		d.clockCorr.SetEnabled(on)
+		d.log.Info("sdr: clock correction of wideband voice taps reloaded", "enabled", on)
+		applied = append(applied, "sdr.clock_correction")
+	}
 	if newCfg.Audio.Volume != old.Audio.Volume {
 		app.SetAudioVolume(newCfg.Audio.Volume)
 		applied = append(applied, "audio.volume")
@@ -102,6 +109,24 @@ func (d *Daemon) reloadFrom(path string) (applied, restartRequired []string, err
 			applied = append(applied, "scanner.scan_mode")
 		} else {
 			restartRequired = append(restartRequired, "scanner.scan_mode")
+		}
+	}
+	// trunking.systems[].scan_mode (issue #1476) applies without a restart
+	// like the global mode: the engine swaps its per-system map and the
+	// next grant is gated by it. Only when the same systems are configured:
+	// a changed system list needs a restart anyway (flagged below), and
+	// until then the running systems keep the modes they started with.
+	if sameSystemNames(newCfg, old) {
+		newModes := scanModesBySystem(newCfg.Trunking.Systems)
+		if !sameScanModes(newModes, scanModesBySystem(old.Trunking.Systems)) {
+			if d.engine != nil {
+				d.engine.SetSystemScanModes(newModes)
+				d.log.Info("engine: per-system scan_mode reloaded",
+					"systems", scanModeLogList(newModes))
+				applied = append(applied, "trunking.systems.scan_mode")
+			} else {
+				restartRequired = append(restartRequired, "trunking.systems.scan_mode")
+			}
 		}
 	}
 	// Cold fields — diff and flag but don't apply.
