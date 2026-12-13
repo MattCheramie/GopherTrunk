@@ -52,6 +52,7 @@ func runPower(args []string) {
 	settle := fs.Duration("settle", 0, "samples discarded after each retune (default 50ms local, 250ms rtl_tcp)")
 	keepDC := fs.Bool("keep-dc", false, "leave the tuner's own DC line in the output: a spike at the centre of every hop that is not on the air, removed by default (which also takes out an unmodulated carrier within a sixteenth of a bin of a hop's centre)")
 	fillDC := fs.Bool("fill-dc", false, "when a line like the tuner's DC line is still at a hop's centre after its removal (the tuner's offset moved during the hop, e.g. an AGC stepping its gain), fill those three bins in from the bins beside them, as rtl_power does; this also hides a narrowband signal that sits exactly on a hop's centre")
+	checkDC := fs.Bool("dc-check", false, "settle whether what sits at a hop's centre is on the air or the tuner's own: every hop with something there is measured a second time with the tuner moved a quarter of a hop (a signal stays at its frequency, the tuner's line moves with the tuner), power says which it was, and the hop's three centre bins are then the second measurement's; takes a fifth of each hop's integration time and needs hops of 64 bins or more")
 	dcReport := fs.Bool("dc-report", false, "print what each hop measured of the tuner's DC line (on stderr, every sweep)")
 	verboseFlag := fs.Bool("verbose-errors", false, "print full error chain + stack on failures")
 	fs.Usage = func() {
@@ -68,7 +69,9 @@ OUTPUT (rtl_power's CSV layout, one line per hop):
   The tuner's own DC line, which would show as a carrier at the centre of
   every hop, is removed (-keep-dc leaves it in). If the tuner's offset moves
   while a hop is measured, part of the line stays: power says so, and
-  -fill-dc fills it in.
+  -fill-dc fills it in. A narrowband signal exactly on a hop's centre looks
+  the same; -dc-check measures such hops again with the tuner moved and
+  says which it is.
 
 EXAMPLES:
   # FM broadcast band in 10 kHz bins, one sweep every 10 s, to a file
@@ -106,6 +109,9 @@ FLAGS:`)
 	}
 	if *crop < 0 || *crop > 0.9 {
 		rep.Fatalf(2, "-crop must be in 0..0.9")
+	}
+	if *checkDC && *keepDC {
+		rep.Fatalf(2, "-dc-check looks again at what the DC line's removal found; it cannot be combined with -keep-dc")
 	}
 	plan, err := powersweep.NewPlan(r, float64(*rate), *crop)
 	if err != nil {
@@ -204,6 +210,13 @@ FLAGS:`)
 	integ := powerIntegration(every, uint32(*rate), len(plan.Hops), deadTime)
 	integ.KeepDC = *keepDC
 	integ.FillDC = *fillDC
+	if *checkDC {
+		if plan.CanCheckDC() {
+			integ = powerReserveSecondLook(integ, uint32(*rate), settleFor)
+		} else {
+			fmt.Fprint(os.Stderr, powerNoSecondLookNote(plan))
+		}
+	}
 	fmt.Fprint(os.Stderr, powerPlanSummary(name, r, plan, every))
 
 	// IQ dropped anywhere between the dongle and the FFT: by the driver (its
@@ -341,6 +354,12 @@ func (g *gainHoldSource) Tune(centerHz uint32) error {
 	return nil
 }
 
+// TuneSameGain retunes for a hop's second look (-dc-check) and leaves the
+// gain held for the hop where it is, so both are measured at one gain.
+func (g *gainHoldSource) TuneSameGain(centerHz uint32) error {
+	return g.src.Tune(centerHz)
+}
+
 func (g *gainHoldSource) Capture(ctx context.Context, n int) ([]complex64, error) {
 	return g.src.Capture(ctx, n)
 }
@@ -410,6 +429,31 @@ func powerIntegration(every time.Duration, rate uint32, hops int, settle time.Du
 	return in
 }
 
+// powerSecondLookShare is the second look's integration as a fraction of
+// the hop's own (powersweep's secondLookShare).
+const powerSecondLookShare = 4
+
+// powerReserveSecondLook makes room in each hop's share of the interval
+// for a second look (-dc-check): one more retune settle, and an
+// integration a quarter as long as the hop's own. The hop's own budget
+// becomes four fifths of what is left, so a sweep in which every hop is
+// looked at twice still keeps to -i.
+func powerReserveSecondLook(in powersweep.Integration, rate uint32, settle time.Duration) powersweep.Integration {
+	in.CheckDC = true
+	if b := (in.Budget - settle) * powerSecondLookShare / (powerSecondLookShare + 1); b > 0 {
+		in.Budget = b
+		in.Samples = int(b.Seconds() * float64(rate))
+	}
+	return in
+}
+
+// powerNoSecondLookNote says why -dc-check does nothing on a plan whose
+// hops are too narrow for it.
+func powerNoSecondLookNote(plan powersweep.Plan) string {
+	return fmt.Sprintf("power: note — -dc-check is not taken: a second look needs hops of 64 bins or more and these have %d "+
+		"(a smaller bin size in -f, or a higher -rate, gives more).\n", plan.HopBins)
+}
+
 // powerSlowCPUFraction is how much of its request a sweep must integrate
 // before runPowerSweeps says it fell short. A hop that keeps up with real
 // time still ends a little short of it: the budget is checked once per capture
@@ -439,7 +483,7 @@ func runPowerSweeps(ctx context.Context, src powersweep.Source, plan powersweep.
 		in.Now = now
 	}
 	start := now()
-	var notedCPU, notedSource, notedDC bool
+	var notedCPU, notedSource, notedDC, notedCheck bool
 	var lastDrops uint64
 	if drops != nil {
 		lastDrops = drops()
@@ -491,6 +535,10 @@ func runPowerSweeps(ctx context.Context, src powersweep.Source, plan powersweep.
 				notedDC = true
 				fmt.Fprint(notes, note)
 			}
+			if note := powerDCCheckNote(sweep, rows, plan); note != "" && !notedCheck {
+				notedCheck = true
+				fmt.Fprint(notes, note)
+			}
 		}
 		if err := powersweep.WriteCSV(w, rows); err != nil {
 			return err
@@ -532,7 +580,8 @@ func powerDCLineNote(sweep int, rows []powersweep.Row, plan powersweep.Plan, fix
 	var worst float64
 	filled := false
 	for _, row := range rows {
-		if row.DC.Finding != powersweep.DCLineLeft {
+		// A hop that was looked at a second time has its answer.
+		if row.DC.Finding != powersweep.DCLineLeft || row.DC.Second != powersweep.DCSecondNone {
 			continue
 		}
 		at = append(at, fmt.Sprintf("%.4f", powerHopCentreHz(row, plan)/1e6))
@@ -549,7 +598,8 @@ func powerDCLineNote(sweep int, rows []powersweep.Row, plan powersweep.Plan, fix
 	if filled {
 		return fmt.Sprintf("power: note — sweep %d: a line the shape of the tuner's DC line was left at the centre of %d of %d hops "+
 			"(%s MHz; up to %.1f dB over the bins beside it) and is filled in from those bins (-fill-dc). "+
-			"A narrowband signal exactly on a hop's centre is filled in with it. -dc-report prints what each hop measured.\n",
+			"A narrowband signal exactly on a hop's centre is filled in with it: -dc-check measures those hops a second time "+
+			"with the tuner moved, and keeps what is on the air. -dc-report prints what each hop measured.\n",
 			sweep, len(at), len(rows), where, worst)
 	}
 	agc := " (an AGC changing its gain does that: a fixed -gain keeps it still)"
@@ -559,8 +609,64 @@ func powerDCLineNote(sweep int, rows []powersweep.Row, plan powersweep.Plan, fix
 	return fmt.Sprintf("power: note — sweep %d: after the tuner's DC line was removed, a line of its shape is still at the centre of "+
 		"%d of %d hops (%s MHz; up to %.1f dB over the bins beside it). Either the tuner's offset moved while those hops were measured%s, "+
 		"or a narrowband signal sits exactly on a hop's centre. "+
+		"-dc-check measures those hops a second time with the tuner moved and says which it is. "+
 		"-fill-dc fills those three bins in from the bins beside them, as rtl_power does. -dc-report prints what each hop measured.\n",
 		sweep, len(at), len(rows), where, worst, agc)
+}
+
+// powerDCCheckNote is what `power` says, once per run, about the second
+// looks of a sweep (-dc-check): which hop centres hold something that is
+// on the air, and which held only the tuner's own line. It is empty when
+// no hop of the sweep was looked at twice.
+//
+// The #1230 reporter had no way to check a "signal on the centre" verdict
+// but another receiver and his ears, and weak stations a few dB over the
+// floor are not heard that way. This puts the measurement next to the
+// verdict.
+func powerDCCheckNote(sweep int, rows []powersweep.Row, plan powersweep.Plan) string {
+	var onAir, tuner []string
+	looked := 0
+	for _, row := range rows {
+		d := row.DC
+		if d.Second == powersweep.DCSecondNone {
+			continue
+		}
+		looked++
+		mhz := powerHopCentreHz(row, plan) / 1e6
+		switch {
+		case d.Second == powersweep.DCSecondOnAir:
+			onAir = append(onAir, fmt.Sprintf("%.4f MHz (%+.1f dB)", mhz, d.SecondOverDB))
+		case d.Finding != powersweep.DCClean:
+			// A line that was removed outright with nothing on the air
+			// under it is every hop of an ordinary sweep: not listed.
+			tuner = append(tuner, fmt.Sprintf("%.4f MHz", mhz))
+		}
+	}
+	if looked == 0 {
+		return ""
+	}
+	list := func(at []string) string {
+		if len(at) > 8 {
+			return strings.Join(at[:8], ", ") + ", …"
+		}
+		return strings.Join(at, ", ")
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "power: note — sweep %d: %d of %d hops had something at their centre and were measured a second time with the tuner %.4f MHz away (-dc-check).",
+		sweep, looked, len(rows), plan.SecondLookShiftHz()/1e6)
+	if len(onAir) > 0 {
+		fmt.Fprintf(&b, " On the air (by how far it stands over the bins around it): %s.", list(onAir))
+	} else {
+		b.WriteString(" Nothing on the air was found at any of them.")
+	}
+	if len(tuner) > 0 {
+		fmt.Fprintf(&b, " The tuner's own, not on the air: %s.", list(tuner))
+	}
+	if len(onAir)+len(tuner) > 0 {
+		b.WriteString(" The centre bins of those hops are the second measurement's.")
+	}
+	b.WriteString(" -dc-report prints every sweep's.\n")
+	return b.String()
 }
 
 // powerDCReportLine is one hop's line of -dc-report: what was removed as
@@ -583,6 +689,18 @@ func powerDCReportLine(row powersweep.Row, plan powersweep.Plan) string {
 		head, still, d.LeftDB, d.Shape, d.Coherence, d.PhaseRad*180/math.Pi, turnHz, d.Finding)
 	if d.Filled {
 		s += ", filled in"
+	}
+	if d.Second != powersweep.DCSecondNone {
+		dir := "higher"
+		if d.SecondShiftHz < 0 {
+			dir = "lower"
+		}
+		verdict := "nothing stands there, so what the centre held was the tuner's"
+		if d.Second == powersweep.DCSecondOnAir {
+			verdict = "it stands there too, so it is on the air"
+		}
+		s += fmt.Sprintf("; second look, tuned %.4f MHz %s: %+.1f dB over the bins around it: %s",
+			math.Abs(d.SecondShiftHz)/1e6, dir, d.SecondOverDB, verdict)
 	}
 	return s
 }

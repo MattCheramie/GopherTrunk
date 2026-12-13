@@ -386,6 +386,12 @@ func (c *Composer) runP25Phase2VoiceChain(ctx context.Context, serial string, sy
 	// the key-up bursts: seed the timing loop feed-forward instead of waiting
 	// up to a second for it to pull in (issue #1364).
 	rx.ArmTimingAcquisition()
+	// symClock measures the received symbol rate off the timing loop, the
+	// second witness to an SDR clock error (issue #1438).
+	// The receiver may resample the stream (issue #1438): the loop's sample
+	// positions are counted at the rate it demodulates at.
+	symClock := newSymbolTiming(bt, rx, rx.DemodRateHz())
+	timingSeeds := rx.TimingSeeds()
 
 	touchTicker := time.NewTicker(c.touchEvery)
 	defer touchTicker.Stop()
@@ -443,9 +449,16 @@ func (c *Composer) runP25Phase2VoiceChain(ctx context.Context, serial string, sy
 			"voice_errs_by_frame", p25p2CensusCounts(errsByFrame[:]),
 			"voice_errs_by_timeslot", p25p2CensusCounts(errsBySlot[:]),
 			"iq_seconds", math.Round(float64(iqSamples.Load())/iqHz*100) / 100,
+			// The rate the front end hands the receiver. demod_rate_hz
+			// follows when that is not a whole number of samples per
+			// symbol and the receiver resampled it (issue #1438).
+			"channel_rate_hz", math.Round(symbolHz*10) / 10,
 			"dibits", dibitsSeen.Load(),
 			"first_burst_ms", p25p2FirstBurstMs(firstBurst.Load()),
 			"last_burst_ms", p25p2FirstBurstMs(lastBurst.Load()),
+		}
+		if d := rx.DemodRateHz(); d != symbolHz {
+			attrs = append(attrs, "demod_rate_hz", math.Round(d*10)/10)
 		}
 		// The receiver's carrier measurement (issue #1438): the coarse
 		// seed, measured once a window held a carrier, and the total offset
@@ -494,10 +507,34 @@ func (c *Composer) runP25Phase2VoiceChain(ctx context.Context, serial string, sy
 			rx.Process(fe.Process(nil, iq))
 			// Once the receiver has measured the carrier (not while it is
 			// still waiting for the key-up, nor after giving up on one),
-			// publish how far off frequency it sits (issue #1438).
-			if _, measured, _ := rx.CarrierSeed(); measured {
-				bt.noteCarrierOffset(rx.CarrierOffsetHz())
+			// publish how far off frequency it sits (issue #1438). After
+			// the first framed burst, only while the framer's last packet
+			// carried a recognised ISCH: when the transmitter unkeys, the
+			// carrier loop runs on noise and its estimate walks (measured
+			// on the MMR carrier: up to 430 Hz in 4 s), and the call's
+			// last reading has to be the carrier's. A carrier that never
+			// frames keeps publishing, since its offset is then the first
+			// thing to look at.
+			onGrid := airFramer.OnGrid()
+			if seedHz, measured, _ := rx.CarrierSeed(); measured && (onGrid || airBursts.Load() == 0) {
+				// The coarse seed, and where the fine loop sits on top of
+				// it: a call whose seed found nothing and whose loop sits
+				// near its ±750 Hz reach was decoded on luck.
+				bt.noteCarrierParts(seedHz, rx.CarrierOffsetHz()-seedHz)
 			}
+			// The symbol rate, off the timing loop, while the framer is on
+			// its grid (the loop runs on noise otherwise). A feed-forward
+			// timing seed sets the loop's phase from outside and starts the
+			// measurement over.
+			if seeds := rx.TimingSeeds(); seeds != timingSeeds {
+				timingSeeds = seeds
+				symClock.reseeded()
+			}
+			// A grid the framer had to lay down again means the symbol
+			// stream is not continuous (a hole in the IQ re-anchors it
+			// within one call, and it is back on a grid by now).
+			symClock.discontinuity(airFramer.GridChanges())
+			symClock.observe(onGrid)
 		}
 	}
 }

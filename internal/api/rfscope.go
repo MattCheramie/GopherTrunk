@@ -47,9 +47,7 @@ func (s *Server) mountRFScope(mux *http.ServeMux) {
 	if s.rfscopeOpts.Assets != nil {
 		if _, err := fs.Stat(s.rfscopeOpts.Assets, "index.html"); err == nil {
 			mux.Handle("GET /rfscope/", s.rfscopeSpaHandler())
-			mux.HandleFunc("GET /rfscope", func(w http.ResponseWriter, r *http.Request) {
-				http.Redirect(w, r, "/rfscope/", http.StatusMovedPermanently)
-			})
+			mux.HandleFunc("GET /rfscope", redirectToConsoleDir("rfscope"))
 			s.rfscopeConsole = true
 		}
 	}

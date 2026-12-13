@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, HTTPError } from "../api/client";
+import { detectedBaseURL } from "../api/baseURL";
 import { useShared } from "../store/shared";
 
 // First-run screen: enter a server URL + optional bearer token. The
@@ -19,6 +20,9 @@ export function ConnectScreen() {
   const [remember, setRemember] = useState(rememberDefault);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  // "" when the page is not served over http(s) (a file:// bundle): there is
+  // no address to offer then.
+  const deviceURL = detectedBaseURL();
 
   useEffect(() => {
     // Hash bootstrap. Strip immediately so the token isn't visible
@@ -93,13 +97,13 @@ export function ConnectScreen() {
             spellCheck={false}
             inputMode="url"
           />
-          {canFillThisDevice() && (
+          {deviceURL && (
             <button
               type="button"
               className="text-xs text-accent underline"
-              onClick={() => setUrl(window.location.origin)}
+              onClick={() => setUrl(deviceURL)}
             >
-              Use this device's address ({window.location.origin})
+              Use this device's address ({deviceURL})
             </button>
           )}
         </label>
@@ -152,19 +156,13 @@ export function ConnectScreen() {
   );
 }
 
-// suggestedServerURL pre-fills the field with this device's origin when the
-// SPA is served over http(s) by the daemon (origin === the daemon's address),
-// so the common "open the daemon URL" case is one click. Opened from a
-// file:// bundle there's no useful origin, so fall back to empty (the
-// #server= hash bootstrap covers that path).
+// suggestedServerURL pre-fills the field with the address this page was
+// served from when that is http(s): the origin when the daemon serves the
+// console at "/" (the common "open the daemon URL" case, one click), and the
+// origin plus the path prefix when a reverse proxy serves it under one, so
+// /sdr-scanner/1/ offers https://host/sdr-scanner/1 and not the host root
+// (#1472). Opened from a file:// bundle there's no useful address, so fall
+// back to empty (the #server= hash bootstrap covers that path).
 function suggestedServerURL(): string {
-  return canFillThisDevice() ? window.location.origin : "";
-}
-
-// canFillThisDevice reports whether window.location.origin is a usable daemon
-// address (the page was served over http/https, not file://).
-function canFillThisDevice(): boolean {
-  if (typeof window === "undefined") return false;
-  const p = window.location.protocol;
-  return p === "http:" || p === "https:";
+  return detectedBaseURL();
 }
