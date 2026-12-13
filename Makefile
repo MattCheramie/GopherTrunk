@@ -360,10 +360,12 @@ version-refs-check:
 	python3 scripts/release-refs.py check
 
 # The release-version guard's own tests (scripts/release-refs.py preflight,
-# release.yml calling it before any build, and VERSION above). CI runs this
-# in the `version-refs` job.
+# release.yml calling it before any build, and VERSION above), and the
+# Windows portable ZIP's no-scripts check (#1460). CI runs this in the
+# `version-refs` job.
 release-refs-test:
 	python3 scripts/release_refs_test.py
+	python3 scripts/check_windows_zip_test.py
 
 release-prep:
 	@case "$(VERSION)" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "usage: make release-prep VERSION=vX.Y.Z" >&2; exit 2 ;; esac

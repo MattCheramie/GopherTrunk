@@ -3487,7 +3487,7 @@ confirmation before any close-as-completed.
 - **Windows `gophertrunk.exe` is linked with a version resource + manifest from a generated
   `.syso` (#1460); nothing fails at build time when that step is skipped.** Defender removed the
   v1.4.8 portable zip and accepted the installer (same exe inside); the detection name was never
-  reported, the builds are unsigned, and until this change the exe had no version info or manifest
+  reported at first, the builds are unsigned, and until this change the exe had no version info or manifest
   at all (a Go binary has none unless a resource is linked in). `scripts/windows-resource.sh
   <version>` (pinned `go-winres` through `go run pkg@version`, template
   `installer/windows/winres.json.in`) writes `cmd/gophertrunk/rsrc_windows_{amd64,arm64}.syso`;
@@ -3500,7 +3500,16 @@ confirmation before any close-as-completed.
   run on the build machine) and uses relative paths only (Git Bash + native go.exe). Whether any
   of this changes Defender's verdict is NOT known: no scanner was run. Signing is the real remedy
   and needs a certificate the project does not have. Triage for the next report: ask for the
-  detection name and the affected file from Protection history before anything else.
+  detection name and the affected file from Protection history before anything else. **The name came
+  (10 Dec): `Program:Script/Wacapew.A!ml`, on the `.zip`, during the download** — a SCRIPT-content ML
+  verdict, so the exe resource was never the lever. The zip's only scripts were `gophertrunk-web/`'s
+  JavaScript, a duplicate of what the exe embeds (`web/embed.go` + siglab/configbuilder embeds; release
+  builds the SPAs before `go build`). From the release after v1.5.0 both portable zips are built by
+  `scripts/windows-portable-zip.sh` (drops `gophertrunk-web/`, then `scripts/check-windows-zip.py` fails
+  on any `.js`/`.html`/`.ps1`/`.bat`/`.vbs`…; tests in `make release-refs-test`), the PR workflow builds
+  and checks the amd64 zip the same way, and the consoles ship alone as `…-web-consoles.zip`. The
+  installer (which Defender accepted) is unchanged and still lays down `<DataRoot>\web`. Whether the new
+  zip passes Defender is NOT known; no scanner was run.
 - **The P25 Phase 1 CQPSK receiver latched NaN on any level step, and that is where an
   infinite per-call EVM came from (#1492).** The History endpoint's "200 with an empty body" was
   only the last link. `equalizer.FSE`'s CMA update is cubic in amplitude; its AGC (τ ≈ 1000 samples)

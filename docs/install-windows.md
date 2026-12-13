@@ -22,7 +22,9 @@ gophertrunk-<version>-windows-amd64-setup.exe
 
 If you'd rather skip the installer and run from a folder, grab the
 matching `gophertrunk-<version>-windows-amd64.zip` and extract it
-anywhere — the contents are the same.
+anywhere. It holds the same `gophertrunk.exe`; the web consoles are
+built into it (see [the web consoles](#the-web-consoles-in-the-portable-zip)
+below).
 
 [GopherTrunk releases page]: https://github.com/MattCheramie/GopherTrunk/releases
 
@@ -34,13 +36,23 @@ anywhere — the contents are the same.
 
 ### If Microsoft Defender removes the download
 
-Defender can do more than warn: it has removed the portable `.zip` right
-after the download while accepting the installer from the same release
-(issue [#1460](https://github.com/MattCheramie/GopherTrunk/issues/1460),
-v1.4.8). The builds are not signed, and every release is a file Defender
-has never seen, which is the kind of file its cloud checks are most
-suspicious of. A detection whose name ends in `!ml` is such a guess, not a
-match against known malware.
+Defender can do more than warn: it removed the v1.4.8 portable `.zip`
+while the browser was downloading it, and accepted the installer from
+the same release (issue
+[#1460](https://github.com/MattCheramie/GopherTrunk/issues/1460)). The
+detection was `Program:Script/Wacapew.A!ml`, on the `.zip` itself. The
+builds are not signed, and every release is a file Defender has never
+seen, which is the kind of file its cloud checks are most suspicious of.
+A detection whose name ends in `!ml` is such a guess, not a match
+against known malware, and `Script` names the kind of content it judged:
+script, not a program.
+
+The only script content in that `.zip` was the JavaScript of the
+standalone web consoles in its `gophertrunk-web\` folder. From the
+release after v1.5.0 the portable `.zip` no longer carries that folder,
+and the release build fails if a script file gets back into it. Whether
+that is enough for Defender is not known: nobody has run Defender on the
+new archive yet. If it still removes it, the steps below apply as before.
 
 What to do:
 
@@ -71,12 +83,27 @@ What to do:
    as malware"). Reports from the people a detection actually hit are
    what gets it withdrawn.
 
-From the release after v1.4.9, `gophertrunk.exe` carries a version resource
+From v1.5.0, `gophertrunk.exe` carries a version resource
 (right-click → **Properties → Details** shows the product, the version and
 the original file name) and an application manifest. A Go program has
 neither unless they are added, and their absence is one of the things
 that makes an unsigned program look anonymous. Whether that changes
 Defender's verdict is not known; it is not a signature.
+
+### The web consoles in the portable ZIP
+
+`gophertrunk.exe` serves all three web consoles itself: the standard
+console at the daemon's address (`http://127.0.0.1:8080` by default),
+Signal Lab and the Config Builder beside it. `gophertrunk -web` opens it
+in the browser. Nothing from the `.zip` is needed for that.
+
+Until v1.5.0 the portable `.zip` also carried a standalone copy in a
+`gophertrunk-web\` folder, for opening from disk or hosting on another
+web server. That copy is now its own download,
+`gophertrunk-<version>-web-consoles.zip`, on the same releases page. Only
+download it if you want the standalone copy; Defender may judge it the
+way it judged the old `.zip`. The installer still puts the same copy in
+`<data folder>\web`.
 
 ## 2. Run the installer
 

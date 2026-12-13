@@ -20,6 +20,17 @@ for tagged releases.
   walks (2,306 telegrams) 1,835 (1,782). The repair tries the same number of
   candidates as before, so the chance of passing a damaged block is
   unchanged. Not yet run on a phone.
+- **The Windows portable ZIPs no longer carry the `gophertrunk-web\`
+  folder** (#1460). Microsoft Defender removed the v1.4.8 portable ZIP
+  while it downloaded, as `Program:Script/Wacapew.A!ml`: a machine-learning
+  verdict on script content. The only scripts in that ZIP were the
+  standalone web consoles' JavaScript, and `gophertrunk.exe` already serves
+  the same consoles from its own built-in copy. The standalone copy is now
+  a separate download, `gophertrunk-<version>-web-consoles.zip`; the
+  installer and the Linux and macOS archives still include it. The release
+  build (and the pull-request build) fails if a script file gets back into
+  a portable ZIP. Whether this is enough for Defender is not known: no one
+  has run Defender on the new archive yet.
 
 ## [v1.5.0] — 2026-12-12
 
