@@ -10,7 +10,8 @@
 //   - New: a complex128 plan of any length behind the Plan interface.
 //     Forward is unnormalized, Inverse divides by the length.
 //   - New32: a complex64 plan for hot paths that keep their samples in
-//     float32 (the `power` sweep, #1230), forward only, in place or not.
+//     float32 (the `power` sweep, #1230; the overlap-save channelizer),
+//     forward and unscaled inverse, in place or not.
 //     On architectures where the library has no float32 assembly it uses
 //     the in-tree radix-2 transform for power-of-two sizes.
 //   - RealForward: the non-redundant half spectrum of a real sequence.
@@ -112,7 +113,7 @@ func (p *plan) Inverse(out, in []complex128) []complex128 {
 	return p.p.IFFT(out, in)
 }
 
-// Plan32 is a forward complex64 transform of a fixed length. Its arithmetic
+// Plan32 is a complex64 transform of a fixed length. Its arithmetic
 // is float32 throughout, with tables computed in float64 and rounded once,
 // so the error is about 1e-6 of the vector's norm at the sizes a power
 // spectrum uses: far below anything a dB display shows.
@@ -162,6 +163,38 @@ func (p *Plan32) Forward(dst, src []complex64) {
 		}
 	}
 	p.r.transformBitReversed(dst)
+}
+
+// Inverse writes x[n] = Σ X[k]·e^(+2πikn/N) of src to dst, both of length
+// Size(): the inverse DFT NOT divided by N, so Inverse(Forward(x)) is N·x.
+// A caller that filters in the frequency domain folds 1/N into its own
+// coefficients instead of paying a pass over the output. dst may be src
+// itself; src is otherwise left unchanged. It panics on a length other than
+// Size().
+func (p *Plan32) Inverse(dst, src []complex64) {
+	if len(src) != p.n || len(dst) != p.n {
+		panic("fft: input length != plan size")
+	}
+	if p.r == nil {
+		p.p.IFFTNorm(dst, src, gofft.NormForward) // NormForward: inverse unscaled
+		return
+	}
+	// The radix-2 transform is forward only: conj(F(conj(X))) is the
+	// unscaled inverse.
+	if &dst[0] == &src[0] {
+		for i, s := range dst {
+			dst[i] = complex(real(s), -imag(s))
+		}
+		p.r.permute(dst)
+	} else {
+		for i, s := range src {
+			dst[p.r.rev[i]] = complex(real(s), -imag(s))
+		}
+	}
+	p.r.transformBitReversed(dst)
+	for i, s := range dst {
+		dst[i] = complex(real(s), -imag(s))
+	}
 }
 
 // ForwardWindowed writes the unnormalized forward transform of src[i]·win[i]
