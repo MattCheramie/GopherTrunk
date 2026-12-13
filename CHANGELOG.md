@@ -7,6 +7,18 @@ for tagged releases.
 
 ## [Unreleased]
 
+### Added
+- **`tuner_strategy: ols` (overlap-save) for wideband SDRs** (#1509). One
+  shared FFT of the wide IQ per 20 ms block, and each channel a small
+  inverse FFT of the bins around it, so the cost grows little with the
+  number of channels. TETRA channels and control hunts (`control_hunt`,
+  `control_hunts`) can run on it; both force `ddc` today. Output comes in
+  20 ms blocks plus a 2.5 ms filter delay. Opt-in only (`auto` still picks
+  `ddc` up to 6 channels and `polyphase` above); `sample_rate`/40 must be a
+  whole number with only factors 2, 3 and 5, or the device warns and uses
+  `ddc`. Voice and signalling taps are unchanged. On air so far for
+  minutes only (P25 Phase 1 on an Airspy R2).
+
 ### Fixed
 - **`wmbus -s1` no longer reports chance matches as S1 telegrams (#1256).**
   S1's access code is 24 chips with one allowed wrong, which noise matches

@@ -1234,9 +1234,9 @@ func validateWidebandDevice(idx int, d DeviceConfig, sampleRateHz uint32, system
 	// voice taps) or the stitched spectrum view has nothing to decode.
 	member := strings.TrimSpace(d.Group) != ""
 	switch d.TunerStrategy {
-	case "", "auto", "ddc", "polyphase":
+	case "", "auto", "ddc", "polyphase", "ols":
 	default:
-		return fmt.Errorf("sdr.devices[%d]: tuner_strategy must be auto|ddc|polyphase, got %q", idx, d.TunerStrategy)
+		return fmt.Errorf("sdr.devices[%d]: tuner_strategy must be auto|ddc|polyphase|ols, got %q", idx, d.TunerStrategy)
 	}
 	// A voice-only wideband device (voice_taps > 0, no channels) records the
 	// grants a separate control SDR decodes (#1411): its engine streams the
@@ -1722,7 +1722,7 @@ func validateControlHunt(idx int, d DeviceConfig, usableHalfBand float64, rate u
 			return fmt.Errorf("sdr.devices[%d]: control_hunts cannot be used on an sdr.groups member", idx)
 		}
 		if d.TunerStrategy == "polyphase" {
-			return fmt.Errorf("sdr.devices[%d]: control_hunts needs tuner_strategy auto or ddc (it retunes one DDC tap per hunt), not polyphase", idx)
+			return fmt.Errorf("sdr.devices[%d]: control_hunts needs tuner_strategy auto, ddc or ols (it retunes one tap per hunt), not polyphase", idx)
 		}
 		seen := make(map[string]bool, len(d.ControlHunts))
 		for j, h := range d.ControlHunts {
@@ -1753,7 +1753,7 @@ func validateControlHunt(idx int, d DeviceConfig, usableHalfBand float64, rate u
 		return fmt.Errorf("sdr.devices[%d]: control_hunt cannot be used on an sdr.groups member", idx)
 	}
 	if d.TunerStrategy == "polyphase" {
-		return fmt.Errorf("sdr.devices[%d]: control_hunt needs tuner_strategy auto or ddc (it retunes one DDC tap), not polyphase", idx)
+		return fmt.Errorf("sdr.devices[%d]: control_hunt needs tuner_strategy auto, ddc or ols (it retunes one tap), not polyphase", idx)
 	}
 	if d.ControlDwellMs < 0 {
 		return fmt.Errorf("sdr.devices[%d]: control_dwell_ms must be >= 0 (0 = 5000)", idx)

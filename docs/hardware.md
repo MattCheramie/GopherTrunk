@@ -702,6 +702,21 @@ message that names the offending entry.
 - `polyphase` — one shared M-channel polyphase channelizer amortises
   the wide-band filter across all channels; a per-channel fine-tune
   DDC cleans up the residual. Wins on CPU once you have 7+ channels.
+- `ols` — overlap-save. One shared FFT of the wide IQ per 20 ms block;
+  each channel is then a small inverse FFT of the bins around it, so the
+  cost grows little with the number of channels. It helps when one
+  wideband SDR carries several channels, and TETRA channels (which force
+  `ddc` otherwise). Voice and signalling taps still run their own
+  down-converter, as with the other strategies. The cost is latency:
+  output comes in 20 ms blocks, plus a 2.5 ms filter delay. It works
+  with `control_hunt` / `control_hunts` and with TETRA channels.
+
+  `ols` is opt-in: `auto` never picks it. It needs `sample_rate`/40 to
+  be a whole number with only the factors 2, 3 and 5 (2.4 MS/s,
+  2.048 MS/s, 3.2 MS/s and 10 MS/s all fit). A rate that does not fit
+  gets a warning, in the log and at startup, and the device runs `ddc`.
+  `ols` has had only a short on-air run so far (P25 Phase 1 on an
+  Airspy R2); please report what you see.
 
 ### Limits
 
