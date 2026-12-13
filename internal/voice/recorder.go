@@ -642,12 +642,15 @@ func (r *Recorder) SessionCount() int {
 	return len(r.sessions)
 }
 
-// HasSession reports whether a session exists for deviceSerial.
+// HasSession reports whether a session that records exists for
+// deviceSerial. The dormant session skip_encrypted parks while a call is
+// encrypted with no key does not count: it opens no file and drops every
+// frame, and is kept only so a clear over later in the call can record.
 func (r *Recorder) HasSession(deviceSerial string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	_, ok := r.sessions[deviceSerial]
-	return ok
+	s, ok := r.sessions[deviceSerial]
+	return ok && !s.dropping
 }
 
 // Close releases the bus subscription, waits for Run (if running) to

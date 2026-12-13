@@ -1124,11 +1124,14 @@ func (e *Engine) handleCallEncryption(c CallEncryption) {
 			"device", c.DeviceSerial)
 		return
 	}
-	if prev.AlgorithmID == c.AlgorithmID && prev.KeyID == c.KeyID {
+	if prev.AlgorithmID == c.AlgorithmID && prev.KeyID == c.KeyID && prev.Encrypted == g.Encrypted {
 		// The state the call already holds. A voice chain repeats it (P25
 		// Phase 1 at each transmission, for the recorder's per-file
 		// state); the recorder takes that from the chain's own event, and
-		// there is nothing new for the bus, the log or the policy.
+		// there is nothing new for the bus, the log or the policy. A sync
+		// that raised the call's encrypted mark is not a repeat, even when
+		// the grant already carried its algorithm and key: the policy has
+		// not seen the call as encrypted yet.
 		return
 	}
 	enriched := CallEncryption{
