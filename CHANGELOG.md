@@ -7,6 +7,57 @@ for tagged releases.
 
 ## [Unreleased]
 
+### Changed
+- **`wmbus` repairs more C mode telegrams hit by bursts of noise (#1256).**
+  When a block fails its CRC, the decoder tries flipping the bits it was
+  least sure of. A bit is now counted as less sure when both FSK tones carry
+  energy at its chip, which is what a short burst of noise does, and not
+  only when the two tones' difference is small. On the reporter's 11 Dec
+  walk the noise between telegrams came in bursts about every 175 µs, three
+  times as many as on earlier walks, and telegrams decoded about 6 dB worse
+  than on the 1 Dec walk at the same signal-to-noise ratio. Replayed, that
+  walk's 171 saved telegrams decode 94 in sequence (86 before); over five
+  walks (2,306 telegrams) 1,835 (1,782). The repair tries the same number of
+  candidates as before, so the chance of passing a damaged block is
+  unchanged. Not yet run on a phone.
+- **The Windows portable ZIPs no longer carry the `gophertrunk-web\`
+  folder** (#1460). Microsoft Defender removed the v1.4.8 portable ZIP
+  while it downloaded, as `Program:Script/Wacapew.A!ml`: a machine-learning
+  verdict on script content. The only scripts in that ZIP were the
+  standalone web consoles' JavaScript, and `gophertrunk.exe` already serves
+  the same consoles from its own built-in copy. The standalone copy is now
+  a separate download, `gophertrunk-<version>-web-consoles.zip`; the
+  installer and the Linux and macOS archives still include it. The release
+  build (and the pull-request build) fails if a script file gets back into
+  a portable ZIP. Whether this is enough for Defender is not known: no one
+  has run Defender on the new archive yet.
+
+### Fixed
+- **P25 Phase 1 control channels no longer panic on 32-bit ARM** (#1504,
+  fix by PR #1505). The control channel's frame counters were plain `int64`
+  fields updated with `sync/atomic`, at offsets that are not 8-byte aligned
+  on 32-bit platforms, so the `termux-armv7` build stopped with `panic:
+  unaligned 64-bit atomic operation` as soon as a P25 Phase 1 control
+  channel counted a frame. The counters are now `atomic.Int64`, which Go
+  always aligns. CI now also runs the unit tests as a 32-bit build
+  (`make test-32bit`), and a source check refuses the function-style 64-bit
+  atomics anywhere in the program. The 32-bit run found no other crash.
+- **A locked control channel that stops decoding is now declared lost and
+  hunted again** (#1487). On a `role: control` SDR only TETRA ever ended
+  its own lock; a P25, Motorola, EDACS, MPT 1327, NXDN, DMR Tier III or
+  dPMR control channel that left the air, or moved to another of the
+  site's frequencies, while the SDR kept streaming stayed "locked" with
+  nothing decoded until someone pressed Retune. Now, once a locked control
+  channel has gone 10 s of received signal without a frame passing its
+  checks, the decoder logs a WARN and ends the lock, and the hunt runs
+  again. Counted in signal processed, not on the clock, so a busy host
+  never ends a good lock. Channels that are silent between transmissions
+  (conventional DMR, YSF, D-STAR, TETRA DMO, LTR) are not affected.
+  Tested on modulated Motorola and P25 control channels; not yet seen on
+  air.
+
+## [v1.5.0] — 2026-12-12
+
 ### Added
 - **VHF/UHF SmartNet / SmartZone band plans.** The Motorola decoder knew
   only the fixed 800/900 MHz channel→frequency formulas; VHF (136–174 MHz)

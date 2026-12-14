@@ -100,8 +100,11 @@ tag. Anything failing means the tag isn't ready.
      [Windows builds and antivirus](#windows-builds-and-antivirus)),
    - builds Linux + macOS tarballs for amd64 and arm64,
    - builds all three web consoles (standard + Signal Lab + Config
-     Builder) and stages them under `gophertrunk-web/` alongside
-     every artifact,
+     Builder), embeds them in every binary, and stages them under
+     `gophertrunk-web/` in the Linux and macOS tarballs and the Windows
+     installer, and on their own as `gophertrunk-<version>-web-consoles.zip`.
+     The Windows portable ZIPs leave them out (see
+     [Windows builds and antivirus](#windows-builds-and-antivirus)),
    - computes `SHA256SUMS` over every file,
    - attaches everything to a new GitHub Release whose body is
      the fixed per-platform install blurb from `release.yml` plus
@@ -117,9 +120,13 @@ tag. Anything failing means the tag isn't ready.
 
 ## Windows builds and antivirus
 
-The Windows builds are not code-signed. Microsoft Defender has removed a
-release's portable `.zip` on download while accepting the installer
-(issue #1460, v1.4.8); the detection name was not reported.
+The Windows builds are not code-signed. Microsoft Defender removed the
+v1.4.8 portable `.zip` while the browser downloaded it, and accepted the
+installer (issue #1460). The detection was `Program:Script/Wacapew.A!ml`
+on the `.zip`: a cloud machine-learning verdict on script content. The
+only scripts in that `.zip` were the standalone web consoles' JavaScript
+under `gophertrunk-web/`, which the binary already serves from its own
+embedded copy.
 
 What the workflow does about it:
 
@@ -138,14 +145,21 @@ What the workflow does about it:
   skipped: the build succeeds without the resource.
 - The PR workflow (`installer.yml`) runs the same two steps, for both
   architectures.
+- The portable ZIPs (amd64 and arm64) are built without `gophertrunk-web/`,
+  and `scripts/check-windows-zip.py <zip>` fails the job if any script
+  file (`.js`, `.html`, `.ps1`, `.bat`, `.vbs` and the like) is in one, or
+  `gophertrunk.exe` is missing. The PR workflow builds the amd64 ZIP the
+  same way and runs the check. The consoles ship as their own
+  `gophertrunk-<version>-web-consoles.zip`. Its tests run in
+  `make release-refs-test`.
 
 The objects are build products (`.gitignore`). `make windows-resource`
 makes them for a local Windows cross-build and `make clean` removes them;
 a stale one left in `cmd/gophertrunk/` would be linked into every later
 Windows build with the old version in it.
 
-This is not a signature, and whether it changes any scanner's verdict has
-not been measured. When a release is reported as detected:
+None of this is a signature, and whether it changes any scanner's verdict
+has not been measured. When a release is reported as detected:
 
 1. Ask for the detection name and the affected file (Windows Security →
    Protection history). A name ending in `!ml` is a cloud heuristic.

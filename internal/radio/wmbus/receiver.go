@@ -173,6 +173,7 @@ type Receiver struct {
 	spc       float64    // tracked samples per chip
 	tSample   float64    // the next chip centre
 	hist      [4]float64 // recent detector values, newest last
+	histE     [4]float64 // both tones' energy at each of those values (see decide)
 
 	// Tone-correlator detector (see toneStat): the recent channel-filtered
 	// samples, and the two tones' phasors (cos, sin) per correlator tap.
@@ -406,7 +407,7 @@ func (r *Receiver) Flush() {
 	}
 	for i := 1; i < thresholdWindow/2; i++ {
 		r.n++
-		r.clock(r.ring[(r.rIdx+thresholdWindow/2+i)%thresholdWindow] - r.thr)
+		r.clock(r.ring[(r.rIdx+thresholdWindow/2+i)%thresholdWindow]-r.thr, 0)
 	}
 	r.decide(float64(r.n))
 }
@@ -474,7 +475,9 @@ func (r *Receiver) sample(x complex64) {
 //
 // The value's scale follows the signal power, which is fine: the clock
 // uses its zero crossings and the CRC repair only ranks a frame's bits.
-func (r *Receiver) toneStat() float64 {
+// The second value is the two tones' energy together, which decide uses
+// for that ranking.
+func (r *Receiver) toneStat() (v, e float64) {
 	if r.toneAge == 0 || (!r.frozen && r.toneAge >= toneRefresh) {
 		// Aim the correlators at the carrier estimate. Held through a
 		// frame, like the estimate itself.
@@ -497,7 +500,8 @@ func (r *Receiver) toneStat() float64 {
 		mr += xr*r.toneM[k][0] - xi*r.toneM[k][1]
 		mi += xr*r.toneM[k][1] + xi*r.toneM[k][0]
 	}
-	return (pr*pr + pi*pi) - (mr*mr + mi*mi)
+	p, q := pr*pr+pi*pi, mr*mr+mi*mi
+	return p - q, p + q
 }
 
 // clock is the chip clock: a timing loop that decides each chip from the
@@ -511,7 +515,10 @@ func (r *Receiver) toneStat() float64 {
 // after it (issue #1256, strong real-air frames failing their CRC; on
 // simulated 192-byte C mode frames at 13 dB SNR every failure was such a
 // slip). Decided at the centre, a glitch costs at most one chip.
-func (r *Receiver) clock(v float64) {
+//
+// e is the tones' energy that goes with v (toneStat), or 0 when there is
+// none.
+func (r *Receiver) clock(v, e float64) {
 	t := float64(r.n)
 	if hi := v > 0; hi != r.level {
 		frac := 0.0
@@ -539,9 +546,7 @@ func (r *Receiver) clock(v float64) {
 			// differed; across the reporter's 417-snippet walk the skip
 			// changes the live count by +1 (239 → 240).
 			r.level = hi
-			copy(r.hist[:], r.hist[1:])
-			r.hist[len(r.hist)-1] = v
-			r.vPrev = v
+			r.push(v, e)
 			r.decide(t)
 			return
 		} else {
@@ -579,10 +584,18 @@ func (r *Receiver) clock(v float64) {
 		r.level = hi
 		r.lastCross = tc
 	}
+	r.push(v, e)
+	r.decide(t)
+}
+
+// push adds a detector value and its tone energy to the history decide
+// reads.
+func (r *Receiver) push(v, e float64) {
 	copy(r.hist[:], r.hist[1:])
 	r.hist[len(r.hist)-1] = v
+	copy(r.histE[:], r.histE[1:])
+	r.histE[len(r.histE)-1] = e
 	r.vPrev = v
-	r.decide(t)
 }
 
 // decide pushes every chip whose centre lies before limit. A chip's value
@@ -592,16 +605,54 @@ func (r *Receiver) decide(limit float64) {
 	t := float64(r.n)
 	for r.tSample <= limit {
 		// The centre, as an index into hist.
-		x := interpAt(r.hist[:], r.tSample-(t-float64(len(r.hist)-1)))
+		at := r.tSample - (t - float64(len(r.hist)-1))
+		x := interpAt(r.hist[:], at)
 		chip := uint8(0)
 		if x > 0 {
 			chip = 1
 		}
-		// |x| is how far the decision sat from the threshold: the
-		// reliability a C mode CRC repair ranks bits by.
-		rel := float32(math.Abs(x))
+		rel := float32(chipReliability(x, interpAt(r.histE[:], at)))
 		r.framers[0].push(chip, rel)
 		r.framers[1].push(chip^1, rel)
 		r.tSample += r.spc
 	}
+}
+
+// chipReliability is the reliability a C mode CRC repair ranks a chip's
+// bit by (repairBlock tries its least reliable bits): x is the difference
+// between the energies at the two tones, e their sum.
+//
+// It was |x|, how far the decision sat from the threshold. x²/e is |x|
+// times |x|/e, the share of the energy that sits in the winning tone. A
+// clean chip has nearly all of it there (|x|/e near 1); a chip that a
+// burst of noise hit has energy in both tones, so its |x|/e falls even
+// when |x| does not. The reporter's 11 Dec walk (issue #1256) had such
+// bursts: about 3600 a second, 5 µs each, mostly 175 µs apart, as strong
+// outside the channel as in it, a quarter of the noise energy between
+// telegrams, against 1000-1500 a second and 4-7 % on the earlier walks.
+// That walk's telegrams decoded about 6 dB worse than the 1 Dec walk's
+// at the same signal-to-noise ratio, and its known bit errors sat on a
+// burst three times as often as chance.
+//
+// Replayed one by one / in sequence on five walks (2,306 saved
+// telegrams), x²/e decodes 1800 / 1835 where |x| decoded 1758 / 1782,
+// gaining on every walk (11 Dec 83 / 86 → 86 / 94) and losing two
+// telegrams on one. 49 of the 55 newly decoded frames carry a meter ID
+// the walks also decode elsewhere; the other six carry the ID the phone
+// read off the same header (two sit between decoded neighbours). Where
+// the phone had repaired the same telegram live, from another receiver
+// state, the bytes agree. The repair tries the
+// same number of candidates, so the chance of passing a damaged block is
+// unchanged (TestRepairGarbageBlockFalseAcceptRate). |x|³/e², and |x|
+// scaled down where e is above its recent mean, measured within a few
+// telegrams of x²/e. Leaving the bursts out of the tone correlators lost
+// most telegrams: a detector broadband enough to see them also fires on
+// the telegram's own chip transitions.
+//
+// With no energy (e = 0, the end-of-input flush) it is |x|.
+func chipReliability(x, e float64) float64 {
+	if e > 0 {
+		return x * x / e
+	}
+	return math.Abs(x)
 }

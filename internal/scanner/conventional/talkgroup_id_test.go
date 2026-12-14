@@ -46,7 +46,7 @@ func TestConvScannerUsesExplicitTalkgroupID(t *testing.T) {
 	}
 	if eng.starts[0].GroupID != 2_147_500_000 {
 		t.Errorf("group id = %d, want the explicit talkgroup_id 2147500000 (positional default would be %#x)",
-			eng.starts[0].GroupID, 0x80000001)
+			eng.starts[0].GroupID, uint32(0x80000001))
 	}
 	if eng.starts[0].GroupLabel != "B" {
 		t.Errorf("group label = %q, want B", eng.starts[0].GroupLabel)

@@ -680,8 +680,9 @@ Canonical "headless box, operate from the couch" scenario.
 2. Restart the daemon.
 
 3. Copy your data root's `web\` folder to the operating device (USB
-   stick, file share, or download the matching release archive on that
-   device and use its `gophertrunk-web/` directory).
+   stick, file share, or download `gophertrunk-<version>-web-consoles.zip`
+   from the releases page on that device and use its `gophertrunk-web/`
+   directory).
 
 4. Double-click `index.html`, enter the daemon's LAN URL and the
    bearer token on the connect screen.

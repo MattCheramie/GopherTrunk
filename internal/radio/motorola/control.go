@@ -3,6 +3,7 @@ package motorola
 import (
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MattCheramie/GopherTrunk/internal/events"
@@ -57,6 +58,10 @@ const sourceMemoryTTL = 30 * time.Second
 // needs — lock, group voice grants/updates, idle, and alternate/
 // adjacent control-channel broadcasts for the hunt topology.
 type ControlChannel struct {
+	// decoded counts CRC-clean OSWs (DecodedFrames). Atomic: the control
+	// decoder reads it from its own goroutine.
+	decoded atomic.Uint64
+
 	bus        *events.Bus
 	log        *slog.Logger
 	systemName string
@@ -140,6 +145,7 @@ func New(opts Options) *ControlChannel {
 // directly. Interpretation lags by up to oswQueueDepth-1 OSWs so
 // multi-OSW sequences are seen whole.
 func (c *ControlChannel) Ingest(o OSW) {
+	c.decoded.Add(1)
 	if c.onOSW != nil {
 		c.onOSW(o)
 	}
@@ -324,6 +330,11 @@ func (c *ControlChannel) maybeLockLocked(s LockState) {
 	c.log.Info("motorola cc locked",
 		"freq", s.FrequencyHz, "sys", s.SystemID, "system", c.systemName)
 }
+
+// DecodedFrames counts the CRC-clean OSWs this channel has decoded. The
+// control decoder reads it to notice a locked control channel that has
+// stopped decoding (issue #1487).
+func (c *ControlChannel) DecodedFrames() uint64 { return c.decoded.Load() }
 
 // MarkLost publishes cc.lost and resets the locked flag. The trunking
 // engine's hunter calls this when the control channel goes silent.

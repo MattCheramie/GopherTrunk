@@ -456,6 +456,13 @@ type Decoder struct {
 	// chains via Decoder.TETRADMOColour (voicetap.go).
 	dmoColour atomic.Uint64
 
+	// quietLossWindow / quiet back the issue #1487 rule that a locked
+	// control channel which decodes nothing for a window of signal is
+	// declared lost (quietloss.go). quietLossWindow is defaulted in New; a
+	// field so tests can shorten it. quiet is guarded by mu.
+	quietLossWindow time.Duration
+	quiet           quietWatch
+
 	// sub is the bus subscription the Decoder uses to learn about
 	// KindHuntProgress retunes. Subscribed in New so the
 	// subscription is alive before any other goroutine
@@ -618,6 +625,7 @@ func New(opts Options) (*Decoder, error) {
 	}
 	d.carrierOffsetWarnPersist = carrierOffsetWarnPersist
 	d.zeroIFHealthWindow = zeroIFHealthWindow
+	d.quietLossWindow = defaultQuietLossWindow
 	d.ddcRec = newDDCRecorder(opts.DDCRecordDir, opts.DDCRecordFormat, log)
 	for _, s := range opts.Systems {
 		d.systems[s.Name] = s
@@ -886,6 +894,7 @@ func (d *Decoder) handleProgress(p trunking.HuntProgress) {
 	d.mu.Lock()
 	d.active = p2
 	d.activeAt = sys.Name
+	d.quiet = quietWatch{}
 	d.symClock, d.symBreaks, d.symEvidence = nil, 0, nil
 	name := sys.Name
 	d.activeSystem.Store(&name) // gauge label for the forwarder goroutine
@@ -941,6 +950,8 @@ func (d *Decoder) clearActiveLocked() {
 	// A torn-down/retuned system's recovered DM colour must not leak into the
 	// next acquisition (a different DMO network may use a different colour).
 	d.dmoColour.Store(0)
+	// The next pipeline counts its own frames (issue #1487).
+	d.quiet = quietWatch{}
 	// Drop the issue #402 zero-IF health window so the next pipeline
 	// re-baselines against its own fresh TSBK counters instead of
 	// diffing against the torn-down pipeline's totals.
@@ -1046,6 +1057,7 @@ func (d *Decoder) pump(iq []complex64) {
 	// control pipeline consumes it (a no-op with no subscribers). See voicetap.go.
 	d.voiceFan.broadcast(d.ddcOut)
 	d.active.Process(d.ddcOut)
+	d.checkQuietLockLocked(len(iq))
 	d.sampleSymbolClockLocked()
 	d.sampleAutotuneLocked()
 	d.checkCarrierOffsetLocked()

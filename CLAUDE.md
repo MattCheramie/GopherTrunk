@@ -1824,6 +1824,21 @@ confirmation before any close-as-completed.
   is only -12 dB there) does become the floor; `-no-gate` is the A/B. `wm.2.log` in the archive DOES
   end with its "stopped after" line: the reporter's "no final message" was a copy taken earlier, not
   a bug. Not run on a phone (#764/#771).
+- **wM-Bus (#1256, 13 Dec): the 11 Dec walk's low yield (87 of 171 live) was BURST NOISE, not weak
+  meters, and the CRC repair now ranks bits by x²/e, not |x|.** Same meter models decoded far worse at
+  the same SNR than on the 1 Dec walk (Qundis at 16-20 dB: 2 of 8 vs 15 of 15); the noise between
+  telegrams had a fourth-moment ratio E|y|⁴/E|y|²² of 4.5 (2 = Gaussian; earlier walks 2.5-2.7) and
+  came in ~5 µs bursts mostly 175 µs apart, as strong outside the channel as in it, about 3600 a
+  second against 1000-1500 on every earlier walk (the phone's screen was kept on for that walk; the
+  source is NOT measured). Known bit errors (failed Qundis telegrams vs the same meter's valid ones)
+  sat on a burst 48 % of the time vs 15 % by chance. `chipReliability` = x²/e (x = tone-energy
+  difference, e = sum): a two-tone chip ranks lower at the same margin. Five walks (2,306 telegrams):
+  1758 / 1782 → 1800 / 1835 cold / live, every walk up, two lost on 8 Nov; 49 of the 55 new live
+  decodes carry IDs decoded elsewhere, and they match the phone's live repairs byte for byte where it had one. Measured and NOT taken: |x|³/e² (same within
+  noise); leaving detected bursts out of the tone correlators (a second-difference detector fires on
+  the telegram's own chip transitions too, and dropping those samples lost most telegrams); zeroing
+  bursts in the IQ (2 of 171). Pinned by `TestReceiverRealAirBurstNoise`. Instruments: per-snippet
+  noise kurtosis and burst rate (scratch scripts; worth a progress-line field if it recurs).
 - **SoapyRemote RPC opcodes are an upstream enum, and a fake server cannot check them.**
   `callSetAntenna` was **600**, which is `HAS_DC_OFFSET_MODE`; `SET_ANTENNA` is **501**
   (`pothosware/SoapyRemote common/SoapyRemoteDefs.hpp`). The wire carries no schema, so the
@@ -3469,10 +3484,23 @@ confirmation before any close-as-completed.
   `int` (four `EnhanceConfig` float64 fields and LoRa's int32 `OffsetHz` too). The widget is now for
   unsigned fields only; `TestEveryRowRendersAndCommits` renders and commits every row of every
   config struct, which `TestEveryLeafEditable` (kinds only) never did.
+- **A 64-bit atomic on a plain `int64` / `uint64` struct field panics on 32-bit platforms, and the
+  `termux-armv7` release build is one (#1504).** Go aligns such a field to 4 bytes on 386 and 32-bit ARM,
+  and only the FIRST word of an allocated struct (or an `atomic.Int64` / `atomic.Uint64` anywhere) is
+  8-byte aligned; `atomic.AddInt64(&c.stats.X, 1)` on anything else stops the program with `panic:
+  unaligned 64-bit atomic operation`. The P25 Phase 1 control channel's `CCStats` counters did, on its
+  first frame, from v1.0.0 on (offsets 388 / 468 / 1172 as fields were added before them; v0.2.5 was
+  aligned by luck). Fix by contributor PR #1505 (counters are `atomic.Int64`, layout pinned under 386 and
+  arm sizes by `TestControlChannelCountersAreAlignedOn32Bit`). Two guards now: `internal/tools/atomiccheck`
+  refuses every function-style 64-bit atomic outside tests (use the types), and CI's `test-32bit` job
+  (`make test-32bit` = `GOARCH=386`, `-tags nolibasound` so the binaries are static and need no 32-bit
+  libc; no `-race` on 386) runs the whole suite as 32-bit, about 6 min plus `cmd/gophertrunk`'s 4. Its
+  first run found nothing else in the program, only two TESTS that overflowed a 32-bit `int` (a product
+  of sample counts, an untyped constant above 2^31 passed to `%#x`). Write rate arithmetic in int64.
 - **Windows `gophertrunk.exe` is linked with a version resource + manifest from a generated
   `.syso` (#1460); nothing fails at build time when that step is skipped.** Defender removed the
   v1.4.8 portable zip and accepted the installer (same exe inside); the detection name was never
-  reported, the builds are unsigned, and until this change the exe had no version info or manifest
+  reported at first, the builds are unsigned, and until this change the exe had no version info or manifest
   at all (a Go binary has none unless a resource is linked in). `scripts/windows-resource.sh
   <version>` (pinned `go-winres` through `go run pkg@version`, template
   `installer/windows/winres.json.in`) writes `cmd/gophertrunk/rsrc_windows_{amd64,arm64}.syso`;
@@ -3485,7 +3513,16 @@ confirmation before any close-as-completed.
   run on the build machine) and uses relative paths only (Git Bash + native go.exe). Whether any
   of this changes Defender's verdict is NOT known: no scanner was run. Signing is the real remedy
   and needs a certificate the project does not have. Triage for the next report: ask for the
-  detection name and the affected file from Protection history before anything else.
+  detection name and the affected file from Protection history before anything else. **The name came
+  (10 Dec): `Program:Script/Wacapew.A!ml`, on the `.zip`, during the download** — a SCRIPT-content ML
+  verdict, so the exe resource was never the lever. The zip's only scripts were `gophertrunk-web/`'s
+  JavaScript, a duplicate of what the exe embeds (`web/embed.go` + siglab/configbuilder embeds; release
+  builds the SPAs before `go build`). From the release after v1.5.0 both portable zips are built by
+  `scripts/windows-portable-zip.sh` (drops `gophertrunk-web/`, then `scripts/check-windows-zip.py` fails
+  on any `.js`/`.html`/`.ps1`/`.bat`/`.vbs`…; tests in `make release-refs-test`), the PR workflow builds
+  and checks the amd64 zip the same way, and the consoles ship alone as `…-web-consoles.zip`. The
+  installer (which Defender accepted) is unchanged and still lays down `<DataRoot>\web`. Whether the new
+  zip passes Defender is NOT known; no scanner was run.
 - **The P25 Phase 1 CQPSK receiver latched NaN on any level step, and that is where an
   infinite per-call EVM came from (#1492).** The History endpoint's "200 with an empty body" was
   only the last link. `equalizer.FSE`'s CMA update is cubic in amplitude; its AGC (τ ≈ 1000 samples)
@@ -3557,3 +3594,15 @@ confirmation before any close-as-completed.
   same window exists for a pipeline that locks before the tune call returns (not seen; a real lock
   takes tens of milliseconds, and the loop's `isLocked` check only covers a lock that lands AFTER
   the round failed). Not changed.
+  **The "only TETRA declares its own loss" gap is closed (#1487, 13 Dec): `ccdecoder/quietloss.go`.**
+  A pipeline that implements `DecodedFrames()` + `MarkLost()` (P25 P1 TSBKs, P25 P2 MAC PDUs, Motorola
+  OSWs, EDACS CCWs idle ones included, MPT 1327 codewords, NXDN CAC, DMR Tier III, dPMR framesets) is
+  declared lost after `defaultQuietLossWindow` (10 s) of INPUT SAMPLES processed while `d.locked` with the
+  count unchanged: the wideband hunt's rule, in signal time. Motorola / EDACS / MPT 1327 had no counter
+  and got one in `Ingest`. Deliberately left out (silence between transmissions is normal): DMR Tier I/II,
+  YSF, D-STAR, TETRA DMO, LTR; TETRA keeps its own watchdogs. `TestQuietLossCoversEveryContinuousControlChannel`
+  holds that list against the factory map, so a new continuous protocol must be added there AND get the
+  two methods. A single-candidate system is hunted again on the same frequency, `handleProgress` keeps the
+  pipeline (idempotent retune), and the state machine locks again when frames return (pinned for Motorola
+  and P25). Synthetic-only; not seen on air (#764/#771). The wideband engine's restart hang after a
+  stream death (a closed tap worker pool reused) is a separate defect: contributor PR #1503.
