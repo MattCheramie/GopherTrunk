@@ -5,6 +5,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -136,5 +137,43 @@ func TestCloseDoesNotWaitOutTheWindowForAnSSEClient(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Errorf("Close took %v with one SSE client attached, want < 2s", elapsed)
+	}
+}
+
+// A connection that was opened and never sent a request counts as busy to
+// http.Server.Shutdown until it is 5 s old (Go issue 22682). A browser's
+// preconnect leaves one, and so does an HTTP client whose spare dial lost the
+// race to a pooled connection: with Go 1.27's client the daemon's shutdown
+// integration test left one behind in about one run in twenty, and the
+// shutdown took 5.3-5.9 s instead of 0.1 s. The server closes such
+// connections when it shuts down; there is no request on them to lose.
+func TestShutdownDoesNotWaitForAConnectionThatSentNothing(t *testing.T) {
+	bus := events.NewBus(8)
+	defer bus.Close()
+
+	base, cancel, done := startServer(t, ServerOptions{Bus: bus})
+	conn, err := net.Dial("tcp", strings.TrimPrefix(base, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	// Give the server time to accept it, so it is in StateNew when the
+	// shutdown starts.
+	time.Sleep(200 * time.Millisecond)
+
+	start := time.Now()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run did not return within 10 s of ctx cancel")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("shutdown took %v with one connection that never sent a request, want < 2s", elapsed)
+	}
+	// The connection is closed, not left open.
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := conn.Read(make([]byte, 1)); err == nil {
+		t.Error("the connection is still open after shutdown")
 	}
 }

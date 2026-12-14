@@ -33,6 +33,14 @@ for tagged releases.
   has run Defender on the new archive yet.
 
 ### Fixed
+- **Stopping the daemon no longer waits up to 5 s for a connection that
+  never sent a request.** Go's HTTP server counts such a connection as busy
+  until it is 5 s old, so a browser's preconnect, or an HTTP client's spare
+  connection, could hold the daemon's shutdown for up to 5 s. The API server
+  now closes those connections when it shuts down: none of them has
+  delivered a request. Found while moving to Go 1.27 (#1501), whose HTTP client leaves such
+  a connection behind in the daemon's own shutdown test about one run in
+  twenty.
 - **A locked control channel that stops decoding is now declared lost and
   hunted again** (#1487). On a `role: control` SDR only TETRA ever ended
   its own lock; a P25, Motorola, EDACS, MPT 1327, NXDN, DMR Tier III or
