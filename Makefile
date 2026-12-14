@@ -45,6 +45,15 @@ dist: web-build siglab-web-build rfscope-web-build configbuilder-web-build build
 test:
 	$(GO) test -tags "$(TAGS)" -race -count=1 -timeout 25m $(PKGS)
 
+# test-32bit runs the unit tests as a 32-bit build (GOARCH=386). The
+# termux-armv7 release build is 32-bit ARM, where int is 32 bits and a 64-bit
+# atomic on a struct field that is not 8-byte aligned panics (#1504); 386
+# shares both rules and runs on any x86-64 Linux host. nolibasound links the
+# test binaries statically, so the host needs no 32-bit C library. No -race:
+# the race detector does not support 386.
+test-32bit:
+	GOARCH=386 $(GO) test -tags "nolibasound $(TAGS)" -count=1 -timeout 25m $(PKGS)
+
 # test-dvsi runs the DVSI hardware-backend tests under the -tags dvsi
 # build. The Vocoder + Transport + USB-enumeration codepath is gated
 # behind the build tag (patent-encumbered AMBE+2 hardware backend
