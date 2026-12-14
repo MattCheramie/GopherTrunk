@@ -10,12 +10,14 @@ import {
 import { ListEditor } from "../components/ListEditor";
 import { RRCredentials } from "../components/RRCredentials";
 import { formatCommaList, parseCommaList } from "../lib/csvList";
+import { NOISE_SQUELCH_OPTIONS, isAnalogFM, noiseSquelchValue, parseNoiseSquelch } from "../lib/noiseSquelch";
 import { useStore } from "../store/shared";
 import type {
   APIConfig,
   AudioConfig,
   ConvChannelConfig,
   DiagnosticsConfig,
+  EncryptionKey,
   GTConfig,
   LogConfig,
   MetricsConfig,
@@ -64,6 +66,32 @@ export function LogSection() {
           { value: "json", label: "json" },
         ]}
       />
+      <BoolField
+        label="Voice call diagnostics"
+        value={!!cfg.VoiceDiagnostics}
+        onChange={(x) => set({ ...cfg, VoiceDiagnostics: x })}
+        help="End every voice call with one diagnostic line: the grant, what the IQ source delivered to the voice chain, the decode counters and how the call ended. Also served by GET /api/v1/diag/voice. A config reload switches it."
+      />
+      <Fieldset legend="Diagnostic log file">
+        <BoolField
+          label="Enabled"
+          value={!!cfg.File?.Enabled}
+          onChange={(x) => set({ ...cfg, File: { ...cfg.File, Enabled: x } })}
+          help="Copy the daemon's diagnostic log (what it prints to stderr: decode-quality, recorder and WARN lines) to a file. Attach this file to bug reports."
+        />
+        <TextField
+          label="Path"
+          value={cfg.File?.Path ?? ""}
+          onChange={(x) => set({ ...cfg, File: { ...cfg.File, Path: x } })}
+          placeholder="/var/log/gophertrunk/debug.log"
+        />
+        <NumberField
+          label="Max size (MB)"
+          value={cfg.File?.MaxSizeMB ?? 0}
+          onChange={(x) => set({ ...cfg, File: { ...cfg.File, MaxSizeMB: x } })}
+          placeholder="16"
+        />
+      </Fieldset>
       <Fieldset legend="Decoded-message log">
         <BoolField
           label="Enabled"
@@ -314,6 +342,13 @@ export function RecordingsSection() {
         onChange={(x) => set({ ...cfg, MuteEncrypted: x })}
         help="Record and stream silence for an encrypted call no configured key decrypts, instead of vocoder noise. Sidecars keep the ciphertext; the call is still logged and uploaded."
       />
+      <NumberField
+        label="Minimum length (ms)"
+        value={cfg.MinDurationMs ?? 0}
+        onChange={(x) => set({ ...cfg, MinDurationMs: x })}
+        placeholder="0"
+        help="Discard a recording whose decoded audio is shorter than this (files deleted, no history row or upload). Measured on the audio, not the call span. 0 keeps every recording."
+      />
       <SelectField
         label="Voice profile"
         value={cfg.VoiceProfile ?? ""}
@@ -482,11 +517,16 @@ export function ScannerSection() {
             HangtimeMs: 0,
             ActivityDebounceMs: 0,
             SquelchHysteresisDb: 0,
+            SquelchOpenMs: 0,
             Priority: 0,
             TalkgroupID: 0,
             Gain: "",
+            AudioGainDB: 0,
+            Device: "",
             Tone: { Mode: "", CTCSSHz: 0, DCSCode: "", DCSPolarity: "" },
             Decoders: null,
+            NAC: "",
+            P25Phase1DemodMode: "",
           })}
           itemTitle={(ch) => ch.Label || "channel"}
           emptyHint="Fixed-frequency analog channels the scanner sweeps alongside trunking."
@@ -498,12 +538,20 @@ export function ScannerSection() {
                 <SelectField
                   label="Mode"
                   value={ch.Mode}
-                  onChange={(x) => setCh({ ...ch, Mode: x })}
+                  // The noise squelch is an fm / nfm setting: another mode must not carry it.
+                  onChange={(x) => setCh({ ...ch, Mode: x, NoiseSquelch: isAnalogFM(x) ? ch.NoiseSquelch : undefined })}
                   options={[
                     { value: "", label: "(fm)" },
                     { value: "fm", label: "fm" },
                     { value: "nfm", label: "nfm" },
                     { value: "am", label: "am (air band)" },
+                    { value: "p25", label: "p25 (Phase 1 digital)" },
+                    { value: "dmr", label: "dmr (digital)" },
+                    { value: "nxdn", label: "nxdn (NXDN96, 12.5 kHz)" },
+                    { value: "nxdn48", label: "nxdn48 (NXDN48, 6.25 kHz)" },
+                    { value: "dstar", label: "dstar (digital, experimental)" },
+                    { value: "ysf", label: "ysf (System Fusion DN, experimental)" },
+                    { value: "dpmr", label: "dpmr (dPMR / dPMR446, 6.25 kHz, experimental)" },
                   ]}
                 />
                 {ch.Mode === "am" ? (
@@ -517,8 +565,18 @@ export function ScannerSection() {
                   <NumberField label="Squelch (dBFS)" step={0.1} value={ch.SquelchDbFS} onChange={(x) => setCh({ ...ch, SquelchDbFS: x })} />
                 )}
                 <NumberField label="Hangtime (ms)" value={ch.HangtimeMs} onChange={(x) => setCh({ ...ch, HangtimeMs: x })} />
+                <NumberField label="Squelch open delay (ms)" value={ch.SquelchOpenMs} onChange={(x) => setCh({ ...ch, SquelchOpenMs: x })} />
                 <NumberField label="Activity debounce (ms)" value={ch.ActivityDebounceMs} onChange={(x) => setCh({ ...ch, ActivityDebounceMs: x })} />
                 <NumberField label="Squelch hysteresis (dB)" step={0.1} value={ch.SquelchHysteresisDb} onChange={(x) => setCh({ ...ch, SquelchHysteresisDb: x })} />
+                {isAnalogFM(ch.Mode) ? (
+                  <SelectField
+                    label="Noise squelch"
+                    value={noiseSquelchValue(ch.NoiseSquelch)}
+                    onChange={(x) => setCh({ ...ch, NoiseSquelch: parseNoiseSquelch(x) })}
+                    options={NOISE_SQUELCH_OPTIONS}
+                    help="On: the channel opens only on a carrier, never on noise above the squelch level, at any gain. Off is for a channel listed as fm to record something that is not FM."
+                  />
+                ) : null}
                 <NumberField label="Priority" value={ch.Priority} onChange={(x) => setCh({ ...ch, Priority: x })} />
                 <NumberField label="Talkgroup ID (0 = positional)" value={ch.TalkgroupID} onChange={(x) => setCh({ ...ch, TalkgroupID: x })} />
                 <TextField
@@ -528,12 +586,73 @@ export function ScannerSection() {
                   placeholder="device gain"
                   help="Tuner gain for this channel: auto, or tenths of a dB (280 = 28 dB). Empty uses the scanner SDR gain."
                 />
+                <NumberField
+                  label="Audio gain (dB)"
+                  step={0.5}
+                  value={ch.AudioGainDB ?? 0}
+                  onChange={(x) => setCh({ ...ch, AudioGainDB: x })}
+                />
+                <TextField
+                  label="Device (SDR serial)"
+                  value={ch.Device ?? ""}
+                  onChange={(x) => setCh({ ...ch, Device: x })}
+                  placeholder="shared scanner SDR"
+                  help="Run this channel on its own role: voice SDR, scanned in parallel with the others; that SDR leaves the trunking voice pool. Empty = the shared scanner SDR."
+                />
+                {ch.Mode === "p25" ? (
+                  <>
+                    <TextField
+                      label="P25 NAC filter"
+                      value={ch.NAC ?? ""}
+                      onChange={(x) => setCh({ ...ch, NAC: x })}
+                      placeholder="any carrier"
+                      help="Three hex digits (e.g. 293): the channel opens only on P25 frames with this NAC, so another system on the frequency is skipped. F7E = any NAC, P25 only. Empty = no filter."
+                    />
+                    <SelectField
+                      label="P25 demod"
+                      value={ch.P25Phase1DemodMode ?? ""}
+                      onChange={(x) => setCh({ ...ch, P25Phase1DemodMode: x })}
+                      options={[
+                        { value: "", label: "(c4fm)" },
+                        { value: "c4fm", label: "c4fm" },
+                        { value: "cqpsk", label: "cqpsk (LSM simulcast)" },
+                      ]}
+                    />
+                  </>
+                ) : null}
                 <TextField
                   label="Data decoders"
                   value={formatCommaList(ch.Decoders)}
                   onChange={(x) => setCh({ ...ch, Decoders: parseCommaList(x) })}
                   placeholder="mdc1200, fleetsync (FM) · acars (AM)"
                   help="Data decoders run on this channel while the scanner is on it (comma-separated): mdc1200 / fleetsync on an FM channel, acars on an AM air-band channel. Empty = none."
+                />
+                <ListEditor<EncryptionKey>
+                  label="Decryption keys"
+                  items={ch.EncryptionKeys ?? null}
+                  onChange={(x) => setCh({ ...ch, EncryptionKeys: x })}
+                  makeNew={() => ({ KeyID: 0, Talkgroup: 0, Algorithm: "scrambler", Key: "" })}
+                  itemTitle={(e) => (e.Talkgroup ? `Key ID ${e.KeyID} · TG ${e.Talkgroup}` : `Key ID ${e.KeyID}`)}
+                  emptyHint="Digital channels only: an NXDN channel's scrambler keys (algorithm scrambler, the radio's decimal 15-bit key, key_id as the VCALL names it). The voice chain descrambles a call whose key ID matches."
+                  renderItem={(e, setKey) => (
+                    <div className="grid gap-3 sm:grid-cols-3">
+                      <NumberField label="Key ID" value={e.KeyID} onChange={(v) => setKey({ ...e, KeyID: v })} />
+                      <NumberField label="Talkgroup (0 = all)" value={e.Talkgroup ?? 0} onChange={(v) => setKey({ ...e, Talkgroup: v })} />
+                      <SelectField
+                        label="Algorithm"
+                        value={e.Algorithm}
+                        onChange={(v) => setKey({ ...e, Algorithm: v })}
+                        options={[
+                          { value: "scrambler", label: "scrambler (NXDN 15-bit scrambler, decimal key)" },
+                          { value: "rc4", label: "rc4 (DMR Enhanced Privacy / P25 ADP)" },
+                          { value: "des", label: "des (P25 DES-OFB)" },
+                          { value: "tdes", label: "tdes (P25 Triple-DES)" },
+                          { value: "aes", label: "aes (P25 AES-128 / AES-256)" },
+                        ]}
+                      />
+                      <TextField label="Key" type="password" value={e.Key} onChange={(v) => setKey({ ...e, Key: v })} />
+                    </div>
+                  )}
                 />
               </div>
               <div className="grid gap-3 sm:grid-cols-2">

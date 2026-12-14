@@ -23,12 +23,20 @@ export interface EventLogConfig {
   MaxSizeMB: number;
 }
 
+export interface LogFileConfig {
+  Enabled: boolean;
+  Path: string;
+  MaxSizeMB: number;
+}
+
 export interface LogConfig {
   Level: string;
   Format: string;
   MessageLog: MessageLogConfig;
   PowerLog: PowerLogConfig;
   EventLog: EventLogConfig;
+  File: LogFileConfig;
+  VoiceDiagnostics?: boolean;
 }
 
 export interface DiagnosticsConfig {
@@ -74,17 +82,44 @@ export interface DeviceChannelConfig {
   P25Phase1DemodMode?: string;
 }
 
+// One system's own retunable control tap on a wideband device (#1467).
+export interface ControlHuntConfig {
+  System: string;
+  // Per-candidate dwell in ms; 0 = 5000.
+  DwellMs?: number;
+}
+
 export interface DeviceConfig {
   Serial: string;
   Role: string;
   PPM: number;
   Gain: string;
+  // Per-stage tuner gain (issue #1431), e.g. { VGA: 5 } on an Airspy.
+  // Edited through the device's AdvancedJSON block.
+  GainElements?: Record<string, number> | null;
   BiasTee: boolean;
   CenterFreqHz: number;
   Channels?: DeviceChannelConfig[] | null;
+  // Continuous analog FM channels on a wideband dongle (issue #1288): each
+  // has its own tap, squelch and calls. Mode fm / nfm; no gain or device.
+  Conventional?: ConvChannelConfig[] | null;
   TunerStrategy?: string;
   VoiceTaps?: number;
   SignallingTaps?: number;
+  // One retunable control tap walking a P25 system's control channels (#1412).
+  ControlHunt?: boolean;
+  ControlSystem?: string;
+  ControlDwellMs?: number;
+  // One retunable control tap PER listed P25 system (#1467). Not together
+  // with ControlHunt / ControlSystem / ControlDwellMs.
+  ControlHunts?: ControlHuntConfig[] | null;
+  // Member of the named sdr.groups entry: the group supplies channels, taps
+  // and strategy and plans CenterFreqHz unless it is set (a pin).
+  Group?: string;
+  // Per-device IQ rate (issue #1260): only on a role: voice SDR that
+  // scanner.conventional channels name with `device:`, or on an SDR a
+  // single-channel decoder section pins by serial (#1316). 0 = sdr.sample_rate.
+  SampleRate?: number;
   // Other device flags (BlogV4, IQCorrect, IQInvert, DCAvoid,
   // DCAvoidOffsetHz, …) round-trip via the index signature and are
   // reachable through AdvancedJSON.
@@ -151,13 +186,38 @@ export interface Ka9qRadioConfig {
   ConnectTimeoutMs: number;
 }
 
+export interface IIOConfig {
+  Addr: string;
+  Serial: string;
+  Role: string;
+  Gain: string;
+  RFBandwidthHz: number;
+  RFPort: string;
+  ConnectTimeoutMs: number;
+}
+
+// A group of role: wideband SDRs tiling one span (sdr.groups).
+export interface SDRGroupConfig {
+  Name: string;
+  LowHz: number;
+  HighHz: number;
+  OverlapHz: number;
+  VoiceTaps: number;
+  SignallingTaps: number;
+  TunerStrategy: string;
+  Channels?: DeviceChannelConfig[] | null;
+  Conventional?: ConvChannelConfig[] | null;
+}
+
 export interface SDRConfig {
   SampleRate: number;
   Devices: DeviceConfig[];
+  Groups?: SDRGroupConfig[] | null;
   RTLTCP?: RTLTCPConfig[] | null;
   SoapyRemote?: SoapyRemoteConfig[] | null;
   Sidecar?: SidecarConfig[] | null;
   Ka9qRadio?: Ka9qRadioConfig[] | null;
+  IIO?: IIOConfig[] | null;
   [k: string]: unknown;
 }
 
@@ -208,6 +268,7 @@ export interface RecordingsConfig {
   MBEFiles?: boolean;
   SkipEncrypted: boolean;
   MuteEncrypted: boolean;
+  MinDurationMs?: number;
   Equalizer: EqualizerConfig;
   Normalize: NormalizeConfig;
   WarmDMRAudio?: boolean;
@@ -247,22 +308,40 @@ export interface ConvToneConfig {
 export interface ConvChannelConfig {
   Label: string;
   FrequencyHz: number;
-  Mode: string; // "" | fm | nfm | am
+  Mode: string; // "" | fm | nfm | am | p25 | dmr | nxdn | nxdn48 | dstar | ysf | dpmr
   SquelchDbFS: number;
   // AM channels: carrier-to-noise open threshold in dB (#1219).
   SquelchCNDb: number;
   HangtimeMs: number;
   ActivityDebounceMs: number;
   SquelchHysteresisDb: number;
+  // How long the channel must stay above squelch before a call opens;
+  // 0 = at once (#1321).
+  SquelchOpenMs: number;
+  // fm / nfm: open only on a carrier, not on noise above the squelch level.
+  // Unset or true = on; false = the level alone (#1329).
+  NoiseSquelch?: boolean;
   Priority: number;
   TalkgroupID: number;
   // Per-channel tuner gain on the scanner SDR: "auto" or tenths of a dB;
   // "" = the device's gain (#1239).
   Gain?: string;
+  // Gain in dB on this channel's recovered audio; 0 = unchanged (#1239).
+  AudioGainDB?: number;
+  // Serial of the role: voice SDR this channel scans on; "" = the shared
+  // scanner SDR (#1260).
+  Device?: string;
   Tone: ConvToneConfig;
   // Data decoders run on the channel's dwell: "mdc1200" | "fleetsync" (#1220),
   // "acars" on an AM channel (#1231).
   Decoders: string[] | null;
+  // Decryption keys for a digital channel's calls: an NXDN channel's
+  // scrambler keys (algorithm "scrambler", decimal key 1..32767) (#1261).
+  EncryptionKeys?: EncryptionKey[] | null;
+  // mode p25 only: NAC filter, three hex digits ("293"); "" = none (#1262).
+  NAC?: string;
+  // mode p25 only: "" | c4fm | cqpsk (#1262).
+  P25Phase1DemodMode?: string;
 }
 
 export interface ScannerConfig {
@@ -305,6 +384,7 @@ export interface P25BandPlanEntry {
   SpacingHz: number;
   TxOffsetHz: number;
   BandwidthHz: number;
+  SlotsPerCarrier: number;
 }
 
 export interface DMRLinearBandPlan {
@@ -323,10 +403,41 @@ export interface DMRBandPlan {
   Table: DMRBandPlanTableEntry[] | null;
 }
 
+// NXDN grants name a traffic channel by number; the band plan maps it to a
+// downlink frequency (internal/config NXDNBandPlanConfig). Exactly one of
+// Linear / Table is set.
+export interface NXDNLinearBandPlan {
+  BaseHz: number;
+  SpacingHz: number;
+  Offset: number;
+}
+
+export interface NXDNBandPlanTableEntry {
+  Channel: number;
+  FreqHz: number;
+}
+
+export interface NXDNBandPlan {
+  Linear: NXDNLinearBandPlan | null;
+  Table: NXDNBandPlanTableEntry[] | null;
+}
+
 export interface EncryptionKey {
   KeyID: number;
+  // Talkgroup scopes the key to one talkgroup; 0 = every talkgroup.
+  Talkgroup: number;
   Algorithm: string;
   Key: string;
+}
+
+// EncryptionKeyFile is a KFDtool encrypted key container (.ekc) the daemon
+// decrypts at startup (issue #1305). Leave Password and PasswordEnv empty to
+// be asked for the password on the terminal.
+export interface EncryptionKeyFile {
+  Path: string;
+  Password: string;
+  PasswordEnv: string;
+  Keyset: number;
 }
 
 // SiteConfig names one trunked site by its RFSS/Site IDs and, optionally,
@@ -346,20 +457,35 @@ export interface SystemConfig {
   ControlChannels: number[] | null;
   TalkgroupFile: string;
   RIDAliasFile?: string;
+  // This system's own scan mode: "all", "list", or "" / absent to use
+  // ScannerConfig.ScanMode (trunking.systems[].scan_mode, issue #1476).
+  ScanMode?: string;
   Sites?: SiteConfig[] | null;
   P25BandPlan?: P25BandPlanEntry[] | null;
   DMRBandPlan?: DMRBandPlan | null;
+  NXDNBandPlan?: NXDNBandPlan | null;
   EncryptionKeys?: EncryptionKey[] | null;
+  EncryptionKeyFiles?: EncryptionKeyFile[] | null;
   EncryptedCalls?: EncryptedCallsConfig;
+  DataCalls?: DataCallsConfig;
   // Long-tail protocol decoder knobs (TETRA*, LTR*, P25Phase1/2*, NXDN*,
   // EDACS*, MPT1327*, Motorola*, DStarFEC, DMRInterleavedVoice) round-trip
   // through this index signature and are edited via AdvancedJSON.
   [k: string]: unknown;
 }
 
+export interface DataCallsConfig {
+  Mode: string;
+  [k: string]: unknown;
+}
+
 export interface EncryptedCallsConfig {
   Mode: string;
   MetadataFollowMs: number;
+  // How long (ms) a P25 transmission found encrypted is remembered, so the
+  // control channel's repeats of its grant are not followed again. 0 = the
+  // engine default (4000), -1 = off.
+  RecheckMs?: number;
   [k: string]: unknown;
 }
 
@@ -768,6 +894,9 @@ export interface RRFullSystem {
   state?: string;
   sites: RRSiteDetail[] | null;
   talkgroups: RRTalkgroupDetail[] | null;
+  // Things to tell the operator about a system that did import: a protocol
+  // that had to be guessed, or no sites / no talkgroups listed.
+  notes?: string[];
 }
 
 export interface RRSystemResponse {

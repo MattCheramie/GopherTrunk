@@ -47,7 +47,7 @@ func runSeedGateReceiver(iq []complex64, equalizer bool) []uint8 {
 // TestReceiverSeedRejectsMultipathBias is the failing-first regression for
 // the coarse carrier seed's multipath gate, the issue #492 lesson ported
 // from the Phase 1 CQPSK path. A simulcast-like two-ray channel biases
-// estimateCarrierSeedHz into a spurious ~1 kHz offset on a ZERO-offset
+// estimateCarrierSeed into a spurious ~1 kHz offset on a ZERO-offset
 // carrier; the ungated seed then tunes the NCO ~1 kHz off — beyond the
 // Costas loop's ±SymbolRate/8 = ±750 Hz pull-in — so the differential
 // decode never recovers (measured tail SER ~0.56 pre-fix). The modulus-CV

@@ -680,8 +680,9 @@ Canonical "headless box, operate from the couch" scenario.
 2. Restart the daemon.
 
 3. Copy your data root's `web\` folder to the operating device (USB
-   stick, file share, or download the matching release archive on that
-   device and use its `gophertrunk-web/` directory).
+   stick, file share, or download `gophertrunk-<version>-web-consoles.zip`
+   from the releases page on that device and use its `gophertrunk-web/`
+   directory).
 
 4. Double-click `index.html`, enter the daemon's LAN URL and the
    bearer token on the connect screen.
@@ -864,7 +865,8 @@ hunter can lock faster on next boot.
 ```yaml
 recordings:
   dir: "C:\\ProgramData\\GopherTrunk\\recordings"
-  sample_rate: 8000
+  sample_rate: 8000     # analog (FM/AM) recordings only; digital voice (P25,
+                        # DMR, NXDN, …) is always recorded at the vocoder's 8 kHz
   write_raw: true       # also append a .raw sidecar with vocoder frames
   equalizer:
     enabled: false      # CMA blind equalizer (simulcast mitigation)
@@ -882,6 +884,36 @@ for AMBE+2 — for offline decoding through DSD-FME, OP25, or
 The CMA equalizer is **opt-in** because simulcast mitigation costs
 CPU and may distort clean-RF capture. Operators not on a simulcast
 site shouldn't enable it.
+
+#### Trunked analog voice: the carrier squelch
+
+On an analog trunked system (Motorola Type II / SmartNet, LTR, MPT 1327,
+analog EDACS) the control channel says when a call starts, but nothing on
+it says when the transmitter unkeys. The voice chain therefore watches its
+own channel for a carrier, the same way the scan list's noise squelch does
+(§ "The noise squelch"): a carrier quiets the FM discriminator, and
+receiver noise never does, at any gain.
+
+- Only audio a carrier covers is recorded and streamed. A recording ends
+  where the transmission did, not with seconds of the open channel at full
+  volume.
+- The call ends `voice_hangtime_ms` (default 3.5 s) after the carrier
+  drops, or sooner if the control channel reassigns the channel. A reply
+  that keys up on the same channel inside that time continues the same
+  recording, with the pause kept as silence.
+- A grant with no carrier on the voice channel records nothing and logs
+  one line: `composer: no carrier on the analog voice channel for the
+  whole call, nothing recorded … peak_quieting_db=0.4 level_dbfs=-56.9`.
+  `peak_quieting_db` is the squelch's best reading of the call: about 0 on
+  noise, 3 where it opens, 15 and up on a usable signal. Seen on every
+  call with a reading near 0, it means the voice SDR is not hearing the
+  channel (frequency, band plan, `ppm`, antenna).
+- The first 25 ms or so of each transmission is not recorded: the time the
+  squelch takes to see the carrier.
+
+It needs no setting. `recordings.fm_trunk_squelch: false` switches it off
+and records everything on the frequency for as long as the call lasts, as
+before.
 
 ### `retention`
 
@@ -969,7 +1001,7 @@ OP25 fixtures, MMDVMHost / DSDcc test data) opt out per-system:
 | MPT 1327 BCH | `mpt1327_bch_mode` | `off` |
 | MPT 1327 CWSC tolerance | `mpt1327_cwsc_tolerance` | `0` / `exact` / `off`, or `0`-`15` for custom |
 | Motorola Type II BCH | `motorola_bch_mode` | `off` |
-| D-STAR FEC | `dstar_fec_mode` | `on` enables the JARL DV-mode chain |
+| D-STAR FEC | `dstar_fec_mode` | `on` (default) decodes the on-air header; `off` reads unencoded header bits |
 
 TETRA additionally requires `tetra_colour_code: <non-zero>` for
 non-BSCH channels — descrambling produces garbage without it.
@@ -1029,6 +1061,35 @@ scanner:
 Cycle at runtime from the TUI Scanner panel (`m`) or via
 `PATCH /api/v1/scanner` body `{"scan_mode":"list"}`.
 
+A trunking system can set its own mode with `scan_mode` under its
+`trunking.systems` entry. Use it when several systems share a rig and
+only some have a curated scan list:
+
+```yaml
+trunking:
+  systems:
+    - name: County A
+      talkgroup_file: "county-a.csv"
+      scan_mode: list      # only County A's Scan talkgroups
+    - name: County B
+      scan_mode: all       # everything on County B
+    - name: County C       # no scan_mode: uses scanner.scan_mode
+scanner:
+  scan_mode: list
+```
+
+- A system with its own `scan_mode` keeps it when the mode is cycled at
+  runtime. The cycle changes `scanner.scan_mode`, which only the systems
+  without their own value use. The TUI and the web console name the
+  systems that keep their own.
+- To change a system's own mode, edit the config file and restart the
+  daemon (Windows has no `SIGHUP` reload).
+- A talkgroup heard for the first time gets `Scan` off on a `list`
+  system and on on an `all` system.
+- The talkgroup catalogue is one table for all systems, keyed by
+  talkgroup ID. An ID that two systems share has one entry (the
+  `talkgroup_file` loaded last wins) and so one `Scan` flag for both.
+
 ### `cc_hunt`
 
 Multi-system control-channel hunter. When enabled, the daemon
@@ -1066,11 +1127,15 @@ scanner:
 | --- | --- |
 | `label` | Display name |
 | `frequency_hz` | Tuner centre frequency |
-| `mode` | `fm` (default), `nfm`, or `am` (the VHF air band — see below) |
+| `mode` | `fm` (default), `nfm`, `am` (the VHF air band — see below), `p25` (P25 Phase 1 digital — see below), or `dmr`, `nxdn`, `dstar`, `ysf` (other digital conventional channels — see below) |
 | `gain` | Optional tuner gain for this channel on the scanner SDR: `"auto"` or tenths of a dB (`"280"` = 28 dB). Empty uses the device's gain |
-| `squelch_dbfs` | Squelch threshold in dBFS (FM channels), measured on the channel itself (±8 kHz), not the SDR's whole span |
+| `audio_gain_db` | Optional gain in dB on this channel's recovered audio (recording, live stream, uploads), to balance a mixed list of AM, NFM and P25 channels. `0` (default) leaves it unchanged; range ±30 dB; clamps at full scale |
+| `device` | Optional SDR for this channel: the serial of a `role: voice` SDR. Channels naming the same device form that SDR's scan list, and each SDR scans in parallel with the others. A named SDR is taken out of the trunking voice pool. Empty (default) uses the shared scanner SDR. See "Scanning on several SDRs" below |
+| `squelch_dbfs` | Squelch threshold in dBFS (FM and digital channels), measured on the channel itself (±8 kHz), not the SDR's whole span. An `fm` / `nfm` channel must also show a carrier (`noise_squelch`) |
+| `noise_squelch` | `fm` / `nfm` only, on by default: the channel opens, and a call stays open, only while a carrier quiets the FM discriminator. Receiver noise never does, at any level, so a `squelch_dbfs` under the noise floor or a tuner on automatic gain does not open calls on an empty channel. Nothing to set; `false` leaves `squelch_dbfs` as the only test. Also accepted by `POST /api/v1/scanner/manual_tune`. See "The noise squelch" below |
 | `squelch_cn_db` | AM channels: carrier-to-noise open threshold in dB (default 12) |
 | `hangtime_ms` | Carrier-lost dwell before hopping |
+| `squelch_open_ms` | Optional: how long the channel must stay above its squelch (`squelch_dbfs`, or `squelch_cn_db` on AM) before a call opens. A click above the threshold then no longer opens a call, so a channel with impulsive noise can run a lower squelch. `0` (default) opens at once; at most `1000`. The first `squelch_open_ms` of each transmission is not recorded, so keep it short (30–80 ms rejects a click). Also accepted by `POST /api/v1/scanner/manual_tune` |
 | `priority` | Integer 0–10 for scan order |
 | `tone` | Optional CTCSS / DCS sub-audible squelch gate |
 
@@ -1079,6 +1144,71 @@ carrier is present **and** the configured tone is detected, so
 adjacent-system traffic on the same frequency doesn't trigger a
 false dwell. Omit the block (or set `mode: none`) for plain
 carrier-only squelch.
+
+**Setting the squelch.** `GET /api/v1/scanner` reports each scan-list
+channel's live level next to its threshold: `level_dbfs` against
+`squelch_dbfs` (FM and digital channels), or `level_cn_db` against
+`squelch_cn_db` (AM). It is the same in-channel number the squelch
+compares, smoothed over about 200 ms, with `level_at` saying when it was
+last measured. The scanner measures a channel only while it is on it, so
+read it with no signal present and set the squelch a few dB above.
+
+**What a quiet scan logs.** A scan list with nothing on the air still
+says what it is doing, so a quiet run's log answers whether the scanner
+ran and where the squelch sits:
+
+- `conv: scanning serial=… channels=… scan_window_ms=…` when the scanner
+  starts, with `locked_out` / `locked_out_hz` naming any channels skipped
+  by a lockout. Lockouts are kept across restarts when storage is on.
+- `conv: first scan pass …` once each unlocked channel has had a scan
+  window: the quietest and loudest channel's level (`quietest_level_dbfs`,
+  `loudest_level_dbfs`) against `loudest_squelch_dbfs`, how many channels
+  sat at or above their `squelch_dbfs` (`above_squelch`, the first few in
+  `above_squelch_hz`), how many opened, and the loudest channel's
+  `loudest_quieting_db` on an FM channel. With nothing transmitting, those
+  levels are the noise floor at the current gain. AM channels are not in
+  it (they squelch on carrier-to-noise, not dBFS).
+- A WARN, `conv: every channel on the scan list is locked out`, when
+  there is nothing left to scan. It repeats only if a channel is scanned
+  in between.
+
+**The noise squelch (`fm` / `nfm`).** `squelch_dbfs` is an absolute
+level: it moves with the tuner's gain, and under automatic gain
+(`gain: auto`) the tuner raises an empty channel's noise until it clears
+almost any threshold. So an FM channel has a second test that does not
+depend on level, the one every FM receiver's squelch uses. On noise alone
+an FM discriminator's output is loud and wideband; a carrier quiets it.
+The scanner measures that noise above the speech band and compares it
+with what an empty channel gives:
+
+- The channel opens when `level_dbfs` clears `squelch_dbfs` **and** the
+  discriminator has quieted by 3 dB, which a signal does from about 0 dB
+  carrier-to-noise in the channel (too weak to understand). A call ends,
+  after `hangtime_ms`, when either test fails.
+- `quieting_db` in `GET /api/v1/scanner` is the live reading: about 0 on
+  noise at any gain, 3 where the squelch opens, 15 and up on a usable
+  signal.
+- A channel opens about 25 ms after its carrier comes up, the time the
+  measurement takes.
+- Each call logs what both tests read as it opened:
+  `conv: squelch opened … level_dbfs=-41.3 squelch_dbfs=-60 quieting_db=34.2`.
+- When a channel sits above `squelch_dbfs` with no carrier on it, the
+  scanner says so once (`conv: channel is above squelch_dbfs with no
+  carrier on it …`): the level is not screening that channel, only the
+  noise squelch is. That is expected with `gain: auto`; with a fixed gain
+  it means `squelch_dbfs` is under the noise floor.
+
+A signal that is not narrowband FM does not quiet the discriminator, so a
+channel listed as `fm` to record one stays shut: a wideband digital
+carrier, or a broadcast FM station, whose ±75 kHz deviation reads as noise
+in a ±8 kHz channel (the scan list has no wide-FM mode; deviations up to
+±12 kHz open normally). `noise_squelch: false` on that channel restores
+the level-only squelch.
+
+AM channels squelch on carrier-to-noise and the digital modes on their own
+frames, so neither has this setting. The exception is a `p25` channel
+without a `nac` filter, which opens on `squelch_dbfs` alone; under
+automatic gain give it `nac: F7E` (any NAC, but only P25).
 
 #### AM channels (VHF air band)
 
@@ -1108,8 +1238,179 @@ scanner:
 - **Frequencies.** Enter the carrier frequency, not the 8.33 kHz
   channel name: channel "118.005" is the 118.000 MHz carrier. Both
   25 kHz and 8.33 kHz spacing work.
+
+#### P25 conventional channels
+
+`mode: p25` scans a P25 Phase 1 conventional (non-trunked) channel,
+such as the national P25 interoperability channels, alongside the
+analog ones:
+
+```yaml
+scanner:
+  conventional:
+    - label: "VCALL10"
+      frequency_hz: 155752500
+      mode: p25
+      squelch_dbfs: -50
+```
+
+- **Squelch.** The same in-channel power squelch as an FM channel
+  (`squelch_dbfs`, ±8 kHz). A conventional P25 transmitter is only on
+  the air while a radio is keyed, so carrier presence is the activity
+  signal.
+- **Audio.** The call is decoded by the same P25 Phase 1 (C4FM, IMBE)
+  voice chain as a trunked P25 call, and recorded and streamed the same
+  way. Every talkgroup on the channel is recorded: the call files under
+  the channel's label and `talkgroup_id`, not the on-air talkgroup, and
+  the keyed radio's ID comes from the voice link control.
+- **Level.** Digital voice is levelled by the vocoder, and analog audio
+  is not, so a mixed list's channels each arrive at their own level.
+  Use `audio_gain_db` on a channel to balance it against the others
+  (for example `audio_gain_db: 6` on a P25 channel that sounds quieter
+  than your AM and NFM ones). `recordings.normalize` evens out the
+  recorded files instead, but it leaves the live stream alone.
+- **NAC filter.** `nac: "293"` (three hex digits) makes the channel
+  open, and stay open, only while it hears P25 frames carrying that NAC.
+  It is the P25 counterpart of a CTCSS tone: another system's P25
+  traffic on the same frequency is skipped, and when a radio with a
+  different NAC keys up mid-call the channel lets go at once instead of
+  recording it. `nac: "F7E"` accepts any NAC but still only P25, so
+  analog interference is skipped too. Without `nac`, any carrier above
+  the squelch opens the channel. A filtered channel needs about half a
+  second per visit to hear a NAC, so the scan slows slightly.
+- **Linear (CQPSK/LSM) transmitters.** `p25_phase1_demod_mode: cqpsk`
+  selects the linear demod for a channel whose transmitter uses linear
+  simulcast modulation, as on a trunked system. Leave it at the
+  default (`c4fm`) unless a strong, clean signal will not decode.
+- **Not available on a P25 channel:** `tone` (CTCSS/DCS) and
+  `decoders` (MDC1200/FleetSync/ACARS) are analog features and are
+  rejected. (`nac` and `p25_phase1_demod_mode` are rejected on analog
+  channels.)
+- **Encryption.** An encrypted call records as encrypted IMBE unless a
+  matching `encryption_keys` entry is configured, as on a trunked
+  system.
 - **Manual tune.** The VFO form in the web Scanner tab has an AM
   option too.
+
+#### DMR, NXDN, D-STAR and System Fusion conventional channels
+
+`mode: dmr`, `mode: nxdn`, `mode: dstar` and `mode: ysf` scan a
+conventional channel of that protocol alongside the analog and P25 ones:
+
+```yaml
+scanner:
+  conventional:
+    - { label: "DMR Rptr", frequency_hz: 442387500, mode: dmr,   squelch_dbfs: -50 }
+    - { label: "D-STAR",   frequency_hz: 145670000, mode: dstar, squelch_dbfs: -50 }
+    - { label: "C4FM",     frequency_hz: 145500000, mode: ysf,   squelch_dbfs: -50 }
+```
+
+- **Squelch.** The in-channel power squelch, as for `p25`: a
+  conventional digital transmitter is only on the air while keyed.
+- **Audio.** Each call is decoded by the same voice chain as a trunked
+  call of that protocol (DMR, NXDN and System Fusion: AMBE+2; D-STAR:
+  AMBE) and filed
+  under the channel's label and `talkgroup_id`, whatever talkgroup the
+  radio keyed up on.
+- **DMR repeaters carry two timeslots.** The channel records the slot
+  that carries voice first and follows it until the call ends. A call
+  on the other slot at the same time is not recorded. A direct-mode
+  (simplex) handheld uses one slot, so this doesn't arise there.
+- **DMR direct mode is one call per over.** A simplex handheld is on
+  the air for 27.5 ms of every 60 ms frame. The scanner treats those
+  gaps as part of the transmission, so the call ends only after the
+  radio stops for `hangtime_ms`, not at every gap.
+- **DMR idle beacons don't stop the scan.** Some repeaters key up
+  periodically with idle bursts and no voice. A DMR channel opens only
+  when a call is on the air (a Voice LC Header or a voice burst), so the
+  scanner moves on past a beacon. To check, it may stay on a DMR channel
+  whose carrier is up for up to half a second; a silent channel costs no
+  extra time.
+- **System Fusion: DN mode only.** A `ysf` channel decodes V/D mode 2,
+  the "DN" mode Yaesu radios use by default. Calls in V/D mode 1 or
+  Voice Full Rate ("VW") are recognised and logged but not decoded.
+  Wires-X / network traffic relayed by a repeater is ordinary DN audio
+  on air and decodes the same way.
+- **System Fusion channels open only on a Fusion transmission.** Like a
+  DMR channel, a `ysf` channel opens when it hears a YSF frame sync, not
+  on any carrier: an analog FM signal on the frequency (a test tone, an
+  FM user) is skipped instead of opening a call that records nothing. To
+  check, it may stay on a `ysf` channel whose carrier is up for up to half
+  a second. If a call does open and decodes no sync at all, the daemon's
+  diagnostic log says so (`composer: ysf call carried no YSF frame sync`)
+  with the share of samples at the ADC rail; a high share means the gain
+  is far too high for a radio that close.
+- **NXDN channels open only on an NXDN call.** An `nxdn` or `nxdn48`
+  channel opens when it hears NXDN voice or data frames, not on any
+  carrier: an analog FM signal on the frequency, or an NXDN *control*
+  channel (a trunked site's, where nobody is talking), is skipped instead
+  of opening a call that records nothing. To check, it may stay on a
+  channel whose carrier is up for up to half a second (`nxdn`) or a second
+  (`nxdn48`, whose frames are twice as long).
+- **NXDN: pick the channel width.** `mode: nxdn` is the 12.5 kHz mode
+  (NXDN96, 9600 bps); `mode: nxdn48` is the 6.25 kHz very-narrow mode
+  (NXDN48, 4800 bps) that many radios call "narrow". A channel set to the
+  wrong width never opens, because its frames don't decode at the other
+  rate: if an NXDN channel never opens while its carrier is up, try the
+  other width. Both decode to speech on recordings from Kenwood radios.
+- **System Fusion is experimental.** Its voice decode has not yet been
+  confirmed on air.
+- **D-STAR channels open only on a D-STAR transmission.** A `dstar`
+  channel opens when it hears a D-STAR header or the slow-data sync that
+  every D-STAR voice stream repeats, not on any carrier: an analog FM
+  signal on the frequency is skipped. Joining a transmission already under
+  way takes two of those syncs, so the scanner may stay on a `dstar`
+  channel whose carrier is up for just over a second while it checks.
+- **D-STAR is experimental.** The D-STAR decoder was rebuilt to the format
+  real radios send (it could not decode a real transmission before) and is
+  checked against the reference firmware D-STAR hotspots run, but it has
+  not yet been confirmed on a real D-STAR recording.
+- **dPMR channels open only on a dPMR transmission.** A `dpmr` channel
+  (6.25 kHz dPMR, such as a licence-free dPMR446 handheld on
+  446.1–446.2 MHz) opens once the dPMR framer locks onto a transmission:
+  a sync word followed by a valid control channel. An analog FM signal, an
+  NXDN48 radio (the same modulation, different frames) or noise on the
+  frequency is skipped. It may stay on a `dpmr` channel whose carrier is up
+  for up to a second while it checks. The call closes on the radio's end
+  frame, so the hangtime starts when the transmitter releases.
+- **dPMR is experimental.** The dPMR voice decoder follows ETSI TS 102 658
+  and two decoders that receive dPMR on the air, but it has not yet decoded
+  a real dPMR transmission.
+- **Not available:** `tone`, `decoders`, `nac` and
+  `p25_phase1_demod_mode` are rejected on these channels.
+
+### Scanning on several SDRs
+
+One SDR can only sit on one channel at a time, so a long, mixed scan list
+waits its turn. Give a channel a `device:` and it runs on that SDR
+instead. Channels naming the same SDR form its scan list, and every SDR
+scans its own list in parallel:
+
+```yaml
+sdr:
+  devices:
+    - { serial: "00000001", role: voice }   # air band, with its own antenna
+    - { serial: "00000002", role: voice }   # VHF/UHF FM
+scanner:
+  conventional:
+    - { label: "KRIC Tower",  frequency_hz: 126400000, mode: am, device: "00000001" }
+    - { label: "KRIC Ground", frequency_hz: 121900000, mode: am, device: "00000001" }
+    - { label: "Fire Disp",   frequency_hz: 154130000, mode: nfm, device: "00000002" }
+```
+
+- **Each SDR is its own scanner**, with its own hangtime, priority
+  rotation and gain. A call on one SDR doesn't pause the others.
+- **A named SDR belongs to the scanner.** It is taken out of the
+  trunking voice pool, so a trunked grant never retunes it. It must be a
+  `role: voice` SDR; naming a control or wideband SDR is a config error.
+- **Channels without `device`** run on the shared scanner SDR, as
+  before: the last `role: voice` SDR that no channel names. That SDR
+  stays available to trunking, as it always has. A channel whose device
+  isn't connected also falls back to it, with a warning in the log.
+- **The Scanner panel and the API** show all the channels as one list,
+  each with the SDR it runs on. Hold and resume apply to every SDR;
+  manual tune uses the shared scanner SDR.
+- **Lockouts** are remembered by frequency, as before.
 
 ### Manual VFO tune
 
@@ -1135,7 +1436,8 @@ stay silent; WAV recording is unaffected.
 audio:
   enabled: false       # set true to play decoded calls live
   device: ""           # empty = system default; "null" forces no-op
-  sample_rate: 8000    # must match recordings.sample_rate
+  sample_rate: 8000    # host speaker + live stream rate; 0 = recordings.sample_rate.
+                       # Live PCM is resampled into it, so any 4000..48000 works.
   buffer_ms: 80        # playback queue depth; higher = more jitter-tolerant
   volume: 0.8          # 0..1 software gain
   muted: false
@@ -1152,6 +1454,13 @@ empty for the system default sink. The Windows backend uses
 WASAPI; failure to initialise (no sound device, exclusive-mode
 contention) falls back to a silent player automatically so the
 daemon stays running.
+
+Two things that list is **not**: on Windows it only ever shows
+`default` (this computer's speakers, the one real choice) and `null`
+(plays nothing; the headless-server setting, so do not pick it when
+audio is silent), and it has nothing to do with the web console's
+player, which streams through your browser. Host playback, the web
+player and recordings all carry sound only once a call is decoded.
 
 Recordings always land on disk per § 11 (`recordings.dir`). The
 `.raw` sidecar (per-call vocoder frames) makes it easy to re-decode
@@ -1405,7 +1714,7 @@ out-of-band:
 
 ```powershell
 gophertrunk decode -in call.raw  -out call.wav  -vocoder imbe
-gophertrunk decode -in dmr.raw   -out dmr.wav   -vocoder ambe2
+gophertrunk decode -in dmr.raw   -out dmr.wav   -vocoder ambe2-dmr
 gophertrunk decode -list-vocoders        # enumerate registered names
 ```
 
@@ -1509,7 +1818,9 @@ nssm remove GopherTrunk confirm
 | `usb: device disconnected` mid-stream | The DVB driver re-attached itself, or Windows USB selective-suspend kicked in. Re-run Zadig; in Device Manager, disable "Allow the computer to turn off this device" under the USB hub's Power Management tab. |
 | `WinUsb_Initialize` fails | The dongle is bound to the wrong driver — re-run Zadig and pick **WinUSB**. |
 | SmartScreen blocks the installer | Right-click → Properties → Unblock, or **More info → Run anyway**. |
+| Microsoft Defender removes the portable `.zip` after the download | The builds are unsigned and each release is new to Defender. Use the installer, or restore the file from **Protection history** and check it against `SHA256SUMS`: see [If Microsoft Defender removes the download]({{ '/install-windows.html#if-microsoft-defender-removes-the-download' | relative_url }}). |
 | Audio plays as silence | `audio.enabled: false` by default — set `true` in config. Confirm the device name in `gophertrunk audio list`. |
+| No audio in the web player **and** no recordings | Nothing is being decoded, so there is nothing to play or write. The web player's status reads `no decoded audio yet` and `GET /api/v1/audio` reports `stream_samples_total: 0`. Check the Dashboard for a control-channel lock and an attached voice SDR, and the log for `call started` lines. Also check the player's **REC** button: red means recording is on; grey means it is off and no files are written. |
 | `daemon unreachable` in the TUI | Daemon isn't running, or the `-server` URL points at the wrong host / port. Run `curl.exe http://127.0.0.1:8080/api/v1/health` to confirm. |
 | Web console connect screen shows "Failed to fetch" | Daemon not reachable. Confirm `gophertrunk run` is up and the URL is right. |
 | Browser console shows "CORS preflight rejected" | Daemon hasn't allow-listed your SPA's origin. Add it under `api.cors.allowed_origins` and restart. |

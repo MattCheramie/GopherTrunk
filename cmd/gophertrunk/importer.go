@@ -41,41 +41,67 @@ func (i *daemonImporter) Parse(s api.ImportSource) (api.ParsedSystemDTO, error) 
 	return parsedToDTO(parsed, s.Filename), nil
 }
 
-// Commit writes every source out to disk (so mergeIntoConfig can
-// re-parse them via the existing file-path code path) and merges
-// them into the daemon's config.yaml.
+// ParseAll parses every source of one upload and returns its previews. It
+// differs from calling Parse per file in one way: a system's RadioReference
+// talkgroup CSV and sites CSV, uploaded together, come back as ONE system
+// with both control channels and talkgroups (#1403). An error names the
+// file it came from.
+func (i *daemonImporter) ParseAll(sources []api.ImportSource) ([]api.ParsedSystemDTO, error) {
+	parsed, err := parseImportSources(sources)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]api.ParsedSystemDTO, 0, len(parsed))
+	for _, p := range parsed {
+		out = append(out, parsedToDTO(p, p.SourcePath))
+	}
+	return out, nil
+}
+
+// parseImportSources parses each upload from a tempfile, labels it with the
+// name it was uploaded under, and joins RadioReference CSV pairs.
+func parseImportSources(sources []api.ImportSource) ([]parsedSystem, error) {
+	parsed := make([]parsedSystem, 0, len(sources))
+	for _, s := range sources {
+		tp, err := writeTempUpload(s)
+		if err != nil {
+			return nil, err
+		}
+		ps, err := parseImportFile(tp, s.Kind, s.Filename)
+		_ = os.Remove(tp)
+		if err != nil {
+			return nil, fmt.Errorf("%q: %w", s.Filename, err)
+		}
+		ps.SourcePath = s.Filename
+		parsed = append(parsed, ps)
+	}
+	merged, _ := combineUploadSystems(parsed)
+	return merged, nil
+}
+
+// Commit parses every source and merges the result into the daemon's
+// config.yaml.
 func (i *daemonImporter) Commit(sources []api.ImportSource, force bool) (api.ImportCommitResult, error) {
-	if i.d.cfgPath == "" {
-		return api.ImportCommitResult{}, fmt.Errorf("import: daemon started without -config; nothing to merge into")
+	// The live path: a daemon started without -config gains one when the
+	// Config Builder loads a file (reloadFrom re-points it under cfgMu).
+	cfgPath := i.d.liveConfigPath()
+	if cfgPath == "" {
+		return api.ImportCommitResult{}, fmt.Errorf("import: no config file backs this daemon yet; save or load one in the Config Builder (or start with -config), then commit")
 	}
 
 	i.mu.Lock()
 	defer i.mu.Unlock()
 
-	var tmpPaths []string
-	defer func() {
-		for _, p := range tmpPaths {
-			_ = os.Remove(p)
-		}
-	}()
-
-	parsed := make([]parsedSystem, 0, len(sources))
-	for _, s := range sources {
-		tp, err := writeTempUpload(s)
-		if err != nil {
-			return api.ImportCommitResult{}, err
-		}
-		tmpPaths = append(tmpPaths, tp)
-		ps, err := parseImportFile(tp, s.Kind, s.Filename)
-		if err != nil {
-			return api.ImportCommitResult{}, err
-		}
-		parsed = append(parsed, ps)
+	// Parsed the same way the preview was, so what is merged is what the
+	// operator was shown (RadioReference CSV pairs joined).
+	parsed, err := parseImportSources(sources)
+	if err != nil {
+		return api.ImportCommitResult{}, err
 	}
 
 	res, err := mergeIntoConfig(parsed, mergeOptions{
-		ConfigPath: i.d.cfgPath,
-		CSVDir:     filepath.Dir(i.d.cfgPath),
+		ConfigPath: cfgPath,
+		CSVDir:     filepath.Dir(cfgPath),
 		Force:      force,
 		DryRun:     false,
 	})
@@ -103,7 +129,7 @@ func (i *daemonImporter) Commit(sources []api.ImportSource, force bool) (api.Imp
 	return api.ImportCommitResult{
 		SystemsAdded: added,
 		CSVPaths:     csvPaths,
-		ConfigPath:   i.d.cfgPath,
+		ConfigPath:   cfgPath,
 	}, nil
 }
 
@@ -149,7 +175,13 @@ func parseImportFile(path string, kind api.ImportSourceKind, filename string) (p
 		if filename != "" {
 			opts.Name = filenameStem(filename)
 		}
-		return parseCSVFile(path, opts)
+		ps, err := parseCSVFile(path, opts)
+		// An upload's name is always its file name, never the operator's,
+		// so a RadioReference export with no System ID has no identity.
+		if ps.rrCSV != rrCSVNone && ps.SysID == "" {
+			ps.noIdentity = true
+		}
+		return ps, err
 	}
 	return parsedSystem{}, fmt.Errorf("import: unsupported kind %q", kind)
 }
@@ -199,4 +231,13 @@ func parsedToDTO(p parsedSystem, filename string) api.ParsedSystemDTO {
 		ControlChannels: ccs,
 		Talkgroups:      tgs,
 	}
+}
+
+// liveConfigPath returns the config file backing the daemon now, or "" when
+// none does. It reads under cfgMu because a config-builder reload re-points
+// cfgPath while the daemon runs.
+func (d *Daemon) liveConfigPath() string {
+	d.cfgMu.RLock()
+	defer d.cfgMu.RUnlock()
+	return d.cfgPath
 }

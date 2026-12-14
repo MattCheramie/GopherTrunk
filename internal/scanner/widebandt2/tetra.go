@@ -155,7 +155,7 @@ func (t *tetraChannelReceiver) checkPayloadResync(n int) {
 			t.log.Warn("widebandt2: tetra payload drought persists across resyncs (sync bursts decoding, no SCH payload) — declaring lock lost to force a re-hunt",
 				"system", t.system, "attempts", tetraPayloadResyncMaxAttempts)
 		}
-		t.cc.MarkLost()
+		t.cc.MarkLostReason("payload drought: sync bursts decoding, no SCH payload")
 		return
 	}
 	t.rx.Reset()
@@ -245,5 +245,7 @@ func buildTETRAChannel(sys trunking.System, ch ChannelConfig, outRateHz float64,
 		processor: cc,
 		receiver:  rcv,
 		decoded:   func() uint64 { ok, _ := cc.BSCHCounts(); return uint64(ok) },
+		// BSCH is what the single-tuner decoder rates a TETRA lock on too.
+		frameCounts: cc.BSCHCounts,
 	}, nil
 }

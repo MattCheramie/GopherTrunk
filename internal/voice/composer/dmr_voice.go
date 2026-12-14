@@ -135,19 +135,30 @@ type callAwareRawSink interface {
 // superframes are routed by Phase even when their LC is absent or fails
 // CRC. Superframes whose LC names a different talkgroup are dropped.
 //
-// Real outbound DMR embedded signalling is still capture-pending (the
-// EMB FEC / 5-bit CRC constants are unvalidated against live air, see
-// docs/status.md / issue #644), so on a carrier whose embedded LC never
-// decodes the router would otherwise bind nothing and drop the whole
-// call — recording empty files. To degrade gracefully it falls back to
-// the active slot's Phase after a short grace window with no LC bind, so
-// audio still records; a later valid LC re-binds and corrects the routing.
+// When no call LC arrives in the first superframes (a weak signal, a late
+// entry, or a superframe whose embedded LC carried a talker alias or GPS
+// block rather than the call's addresses) the router would otherwise bind
+// nothing and drop the whole call, recording empty files (issue #644). To
+// degrade gracefully it falls back to the active slot's Phase after a short
+// grace window with no LC bind, so audio still records; a later valid LC
+// re-binds and corrects the routing.
+//
+// groupID 0 is FOLLOW mode, for a conventional scan-list channel (issue
+// #1261): its grant's GroupID is a synthetic channel ID no on-air LC ever
+// names, so there is no talkgroup to bind by. The router instead binds the
+// first timeslot that carries a call — by an LC naming any destination, or
+// the phase fallback — and follows it, whatever talkgroup a later over on
+// that slot names, while the other slot of a repeater stays out.
 type slotRouter struct {
 	groupID          uint32
 	bound            int   // -1 until a phase is bound (by LC or by fallback)
 	unboundSeen      int   // LC-less superframes seen while still unbound
 	foreignPhaseMask uint8 // bit p set when phase p was positively another talkgroup
 	byFallback       bool  // bound was set by the phase fallback, not an embedded LC
+	// metadataLCs counts superframes seen while unbound whose embedded LC
+	// decoded but named no call destination (talker alias, GPS), so the
+	// fallback log can say the embedded signalling was decoding (#753).
+	metadataLCs int
 }
 
 // unboundPhaseFallbackGrace is how many consecutive LC-less voice superframes
@@ -181,6 +192,9 @@ func lcCallDestination(lc dmr.FLC) (uint32, bool) {
 // unbound we wait a couple of superframes for an LC and otherwise fall back to
 // the active slot's phase so the call still records rather than dropping it.
 func (r *slotRouter) accept(sf dmrvoice.VoiceSuperframe) bool {
+	if r.groupID == 0 {
+		return r.acceptFollow(sf)
+	}
 	if sf.HasLC {
 		if dest, ok := lcCallDestination(sf.LC); ok {
 			if dest == r.groupID {
@@ -192,6 +206,9 @@ func (r *slotRouter) accept(sf dmrvoice.VoiceSuperframe) bool {
 			// phase is positively the other slot, so never fall back onto it.
 			r.foreignPhaseMask |= 1 << (sf.Phase & 1)
 			return false
+		}
+		if r.bound < 0 {
+			r.metadataLCs++
 		}
 	}
 	if r.bound >= 0 {
@@ -216,7 +233,48 @@ func (r *slotRouter) accept(sf dmrvoice.VoiceSuperframe) bool {
 	return false
 }
 
-func (c *Composer) runDMRVoiceChain(ctx context.Context, serial, system string, iqCh <-chan []complex64, iqHz float64, groupID uint32, interleaved, grantEncrypted bool, done chan<- struct{}) {
+// acceptFollow is accept in follow mode (groupID 0): bind the first slot
+// that carries a call and keep it. An LC naming a destination binds while
+// unbound and is authoritative over a phase-fallback bind; once a slot is
+// bound by LC, the other slot is a different call and stays out.
+func (r *slotRouter) acceptFollow(sf dmrvoice.VoiceSuperframe) bool {
+	if sf.HasLC {
+		if _, ok := lcCallDestination(sf.LC); ok {
+			if r.bound < 0 || r.byFallback {
+				r.bound = int(sf.Phase)
+				r.byFallback = false
+				return true
+			}
+			return int(sf.Phase) == r.bound
+		}
+		if r.bound < 0 {
+			r.metadataLCs++
+		}
+	}
+	if r.bound >= 0 {
+		return int(sf.Phase) == r.bound
+	}
+	r.unboundSeen++
+	if r.unboundSeen >= unboundPhaseFallbackGrace {
+		r.bound = int(sf.Phase)
+		r.byFallback = true
+		return true
+	}
+	return false
+}
+
+// fallbackLog is the one-shot log line for a phase-fallback bind. It names
+// why no call LC bound the slot: a superframe whose embedded LC decoded but
+// carried a talker alias or GPS block is not a decode failure, and saying
+// it was sent a reporter whose aliases decoded fine after #644 (issue #753).
+func (r *slotRouter) fallbackLog() string {
+	if r.metadataLCs > 0 {
+		return "composer: DMR slot router bound by phase fallback — the embedded LC decoded but carried only talker alias / GPS before the grace window ended; a later call LC re-binds the slot"
+	}
+	return "composer: DMR slot router bound by phase fallback — no embedded LC decoded in the first superframes (weak signal or late entry); a later call LC re-binds the slot (see #644)"
+}
+
+func (c *Composer) runDMRVoiceChain(ctx context.Context, serial, system string, iqCh <-chan []complex64, iqHz float64, groupID uint32, interleaved, grantEncrypted, conventional bool, done chan<- struct{}) {
 	defer close(done)
 	defer gtlog.Recover(c.log, "voice-chain-dmr:"+serial, nil)
 
@@ -246,11 +304,16 @@ func (c *Composer) runDMRVoiceChain(ctx context.Context, serial, system string, 
 	// count into the AMBE+2 decoder's adaptive smoothing (the recorder
 	// implements it). Falls back to the plain rawFrameSink path otherwise.
 	ers, _ := c.sink.(errAwareRawSink)
+	// routeTG is the talkgroup the call's slot is routed and released by:
+	// the grant's for a trunked call, none (0) for a conventional scan-list
+	// channel, whose GroupID is a synthetic ID no on-air LC names (#1261).
+	// The scanner's squelch ends a conventional call, not a terminator.
+	routeTG := voiceGateTalkgroup(trunking.Grant{GroupID: groupID, Conventional: conventional})
 	voiceDec := dmrvoice.NewDecoder()
 	var router *slotRouter
 	if interleaved {
 		voiceDec = dmrvoice.NewInterleavedDecoder()
-		router = newSlotRouter(groupID)
+		router = newSlotRouter(routeTG)
 	}
 	// Talker-alias reassembly and GPS Info both ride the embedded LC, which
 	// carries no source address, so both are attributed to the most recent
@@ -314,7 +377,7 @@ func (c *Composer) runDMRVoiceChain(ctx context.Context, serial, system string, 
 	var lastSrcUpd trunking.CallSourceUpdate
 	var haveSrcUpd bool
 	publishSource := func(src uint32, enc, emer bool, prio uint8) {
-		if src == 0 || c.bus == nil {
+		if src == 0 {
 			return
 		}
 		upd := trunking.CallSourceUpdate{DeviceSerial: serial, SourceID: src, Encrypted: enc, Emergency: emer, Priority: prio}
@@ -323,7 +386,7 @@ func (c *Composer) runDMRVoiceChain(ctx context.Context, serial, system string, 
 		}
 		lastSrcUpd, haveSrcUpd = upd, true
 		upd.At = time.Now().UTC()
-		c.bus.Publish(events.Event{Kind: events.KindCallSourceUpdate, Payload: upd})
+		c.publishCallSource(upd)
 	}
 	// Terminator detection: end the call at once when the followed traffic
 	// channel carries a valid Terminator-with-LC for this call's group,
@@ -342,7 +405,7 @@ func (c *Composer) runDMRVoiceChain(ctx context.Context, serial, system string, 
 	ep := c.newDMREPState(serial, system, groupID, grantEncrypted)
 	var released bool
 	publishRelease := func() {
-		if released || c.bus == nil || groupID == 0 {
+		if released || c.bus == nil || routeTG == 0 {
 			return
 		}
 		released = true
@@ -374,11 +437,19 @@ func (c *Composer) runDMRVoiceChain(ctx context.Context, serial, system string, 
 		// lcSuperframes counts superframes that carried a CRC-valid embedded
 		// LC, so the decode-quality log shows whether slot routing is driven
 		// by embedded signalling or by the phase fallback (issue #644).
-		lcSuperframes  atomic.Uint64
-		loggedFallback bool
-		loggedRC       bool
+		lcSuperframes atomic.Uint64
+		// unroutedSuperframes counts the superframes an interleaved
+		// (two-slot) chain's slot router did not give this call: the other
+		// timeslot's, or any before the call's slot was bound (issue #1438).
+		unroutedSuperframes atomic.Uint64
+		loggedFallback      bool
+		loggedRC            bool
 	)
-	rx := dmrrx.New(dmrrx.Options{
+	// rx is read inside its own dibit sink (the carrier measurement below),
+	// which only runs from rx.Process, after the assignment.
+	var rx *dmrrx.Receiver
+	var afcMean trackSmoother
+	rx = dmrrx.New(dmrrx.Options{
 		SampleRateHz: symbolHz,
 		// DMR spec peak deviation per ETSI TS 102 361-1 §6.3 — matches
 		// the control-channel receiver in internal/scanner/ccdecoder.
@@ -391,7 +462,7 @@ func (c *Composer) runDMRVoiceChain(ctx context.Context, serial, system string, 
 		DibitSink: func(dibits []uint8, baseIdx int) {
 			// End the call promptly on an explicit Terminator for this group.
 			for _, flc := range termDet.Process(dibits, baseIdx) {
-				if dest, ok := lcCallDestination(flc); ok && dest == groupID {
+				if dest, ok := lcCallDestination(flc); ok && routeTG != 0 && dest == routeTG {
 					publishRelease()
 				}
 			}
@@ -430,6 +501,7 @@ func (c *Composer) runDMRVoiceChain(ctx context.Context, serial, system string, 
 				if router != nil && !router.accept(sf) {
 					// A superframe from the other timeslot (or an
 					// as-yet-unbound phase) — not this call's audio.
+					unroutedSuperframes.Add(1)
 					continue
 				}
 				// One-shot: surface when the call records via the active-slot
@@ -437,11 +509,17 @@ func (c *Composer) runDMRVoiceChain(ctx context.Context, serial, system string, 
 				// fallback recordings are diagnosable from the logs (#644).
 				if router != nil && router.byFallback && !loggedFallback {
 					loggedFallback = true
-					c.log.Info("composer: DMR slot router bound by phase fallback — embedded LC did not decode; embedded signalling is capture-pending (see #644)",
-						"serial", serial, "phase", router.bound)
+					c.log.Info(router.fallbackLog(),
+						"serial", serial, "phase", router.bound, "metadata_lcs", router.metadataLCs)
 				}
 				superframes.Add(1)
 				bt.onVoice(0)
+				// The carrier this superframe was decoded on (issue #1438):
+				// what the coarse acquirer froze at key-up, and on top of it
+				// the post-clock AFC, steadied over the last superframes
+				// because that loop follows the data (trackSmoother).
+				coarseHz := rx.CoarseCarrierOffsetHz()
+				bt.noteCarrierParts(coarseHz, afcMean.add(coarseHz, rx.AFCOffsetHz()))
 				if sf.HasRC && !loggedRC {
 					// In-call Reverse Channel signalling — control-plane
 					// visibility only (see dmr/rc.go); it does not affect the
@@ -504,6 +582,22 @@ func (c *Composer) runDMRVoiceChain(ctx context.Context, serial, system string, 
 	// (issue #356 follow-up). See runP25Phase1VoiceChain.
 	var lastQualityLogSuperframes uint64
 	const qualityLogEverySuperframes = 25
+	decodeAttrs := func() []any {
+		attrs := []any{
+			"serial", serial,
+			"superframes", superframes.Load(), "uncorrectable_frames", uncorrectableFrames.Load(),
+			"corrected_bit_errs", corrErrBits.Load(),
+			"lc_superframes", lcSuperframes.Load(),
+		}
+		if router != nil {
+			// Which slot phase the call was bound to (-1: never), and
+			// whether by its embedded LC or by the phase fallback.
+			attrs = append(attrs,
+				"unrouted_superframes", unroutedSuperframes.Load(),
+				"slot_phase", router.bound, "slot_by_fallback", router.byFallback)
+		}
+		return attrs
+	}
 	logDecodeQuality := func(final bool) {
 		n := superframes.Load()
 		if n == 0 || (!final && n-lastQualityLogSuperframes < qualityLogEverySuperframes) {
@@ -513,14 +607,13 @@ func (c *Composer) runDMRVoiceChain(ctx context.Context, serial, system string, 
 		// Debug (not Info): this fires every ~9 s for every active call, so at
 		// Info it was steady per-call noise. The counters remain available at
 		// debug level for weak-signal diagnosis (issue #356).
-		c.log.Debug("composer: dmr decode quality",
-			"serial", serial,
-			"superframes", n, "uncorrectable_frames", uncorrectableFrames.Load(),
-			"corrected_bit_errs", corrErrBits.Load(),
-			"lc_superframes", lcSuperframes.Load())
+		c.log.Debug("composer: dmr decode quality", decodeAttrs()...)
 		ep.logQuality(final)
 	}
 
+	// The call's diagnostic record takes the counters even for a call that
+	// decoded no superframe (issue #1438).
+	defer func() { bt.recordDecode(decodeAttrs()) }()
 	for {
 		select {
 		case <-ctx.Done():

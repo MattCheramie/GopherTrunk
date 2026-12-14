@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -169,20 +171,15 @@ func (c *CallLog) recordEnd(ce trunking.CallEnd) error {
 	// when the call carried no measurement, so a non-composer end (watchdog
 	// timeout, preemption, shutdown) never clobbers a value an earlier
 	// composer stamp may have written. nil → NULL → keeps the existing cell.
-	var sig sql.NullFloat64
-	if ce.SignalDbFS != nil {
-		sig = sql.NullFloat64{Float64: *ce.SignalDbFS, Valid: true}
-	}
+	//
+	// A value that is not finite binds NULL as well (finiteNull): SQLite
+	// stores ±Inf as it is given, and one such cell made every JSON reader of
+	// the row fail (issue #1492).
+	sig := finiteNull(ce.SignalDbFS)
 	// evm_pct / snr_db use the same COALESCE(?, col) never-clobber discipline
 	// as signal_dbfs: a non-composer end (or a non-Phase-1 chain) carries no
 	// measurement, so a NULL bind keeps whatever an earlier composer stamp wrote.
-	var evm, snr sql.NullFloat64
-	if ce.EVMPct != nil {
-		evm = sql.NullFloat64{Float64: *ce.EVMPct, Valid: true}
-	}
-	if ce.SNRDb != nil {
-		snr = sql.NullFloat64{Float64: *ce.SNRDb, Valid: true}
-	}
+	evm, snr := finiteNull(ce.EVMPct), finiteNull(ce.SNRDb)
 	const q = `
 UPDATE call_log
    SET ended_at = ?,
@@ -250,18 +247,22 @@ UPDATE call_log
 		endedAt = cc.EndedAt.UnixNano()
 	}
 	const ins = `
-INSERT OR IGNORE INTO call_recordings (call_id, seq, path, started_at, ended_at)
-SELECT id, ?, ?, ?, ? FROM call_log WHERE device_serial = ? AND started_at = ?`
+INSERT OR IGNORE INTO call_recordings (call_id, seq, path, started_at, ended_at, iq_lost_chunks, source_id)
+SELECT id, ?, ?, ?, ?, ?, ? FROM call_log WHERE device_serial = ? AND started_at = ?`
 	_, err := c.db.sql.Exec(ins, cc.Segment, cc.AudioPath, cc.StartedAt.UnixNano(), endedAt,
-		cc.DeviceSerial, callKey)
+		int64(cc.IQLostChunks), int64(cc.Grant.SourceID), cc.DeviceSerial, callKey)
 	return err
 }
 
 // HistoryFilter narrows a History query.
 type HistoryFilter struct {
-	System    string
-	GroupID   uint32 // 0 = no filter (filters call_log.group_id)
-	SourceID  uint32 // 0 = no filter (filters call_log.source_id — RID)
+	System  string
+	GroupID uint32 // 0 = no filter (filters call_log.group_id)
+	// SourceID keeps the calls this radio (RID) was heard in: the call row's
+	// own source (its last talker) or the talker of any of its recording
+	// files, so a radio that spoke first and was answered is still found
+	// (#1379). 0 = no filter.
+	SourceID  uint32
 	Since     time.Time
 	Until     time.Time
 	Limit     int
@@ -278,6 +279,8 @@ type HistoryFilter struct {
 	Emergency *bool
 	// Protocol narrows to one protocol name (e.g. "p25", "dmr-tier2").
 	Protocol string
+	// IDs, when non-empty, keeps only these call rows.
+	IDs []int64
 }
 
 // CallRow is one row from the call_log table.
@@ -311,6 +314,14 @@ type CallRow struct {
 	// the operator RID catalogue + live-decoded talker aliases; "" when
 	// unresolved.
 	SourceAlpha string `json:"source_alpha,omitempty"`
+	// Talkers lists every radio heard in the call, in the order each first
+	// spoke, when there was more than one: the talkers of the call's
+	// recording files (call_recordings.source_id), then SourceID if no file
+	// names it. SourceID alone is the call's LAST talker, so a reply that
+	// keyed inside the hangtime hid the radio that opened the call (#1379).
+	// nil for a single-radio call and for a call recorded before the files
+	// carried their talker.
+	Talkers []uint32 `json:"talkers,omitempty"`
 	// SignalDbFS is the call's mean received channel power in dBFS
 	// (channel power, not calibrated RSSI or SNR). nil when unmeasured.
 	SignalDbFS *float64 `json:"signal_dbfs,omitempty"`
@@ -347,8 +358,10 @@ func (d *DB) History(ctx context.Context, f HistoryFilter) ([]CallRow, error) {
 		args = append(args, f.GroupID)
 	}
 	if f.SourceID != 0 {
-		q += " AND source_id = ?"
-		args = append(args, f.SourceID)
+		// The row's source is only the call's last talker; the files name
+		// the radio of each over (idx_call_recordings_source).
+		q += " AND (source_id = ? OR id IN (SELECT call_id FROM call_recordings WHERE source_id = ?))"
+		args = append(args, f.SourceID, f.SourceID)
 	}
 	if !f.Since.IsZero() {
 		q += " AND started_at >= ?"
@@ -364,6 +377,12 @@ func (d *DB) History(ctx context.Context, f HistoryFilter) ([]CallRow, error) {
 	if f.Protocol != "" {
 		q += " AND protocol = ?"
 		args = append(args, f.Protocol)
+	}
+	if len(f.IDs) > 0 {
+		q += " AND id IN (?" + strings.Repeat(",?", len(f.IDs)-1) + ")"
+		for _, id := range f.IDs {
+			args = append(args, id)
+		}
 	}
 	if f.Encrypted != nil {
 		q += " AND encrypted = ?"
@@ -439,21 +458,79 @@ func (d *DB) History(ctx context.Context, f HistoryFilter) ([]CallRow, error) {
 		if srcAlpha.Valid {
 			r.SourceAlpha = srcAlpha.String
 		}
-		if sig.Valid {
-			v := sig.Float64
-			r.SignalDbFS = &v
-		}
-		if evm.Valid {
-			v := evm.Float64
-			r.EVMPct = &v
-		}
-		if snr.Valid {
-			v := snr.Float64
-			r.SNRDb = &v
-		}
+		// finitePtr: a database written before issue #1492 was fixed can
+		// hold ±Inf in these columns. Such a cell reads as unmeasured.
+		r.SignalDbFS = finitePtr(sig)
+		r.EVMPct = finitePtr(evm)
+		r.SNRDb = finitePtr(snr)
 		out = append(out, r)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := d.attachTalkers(ctx, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// talkerQueryChunk bounds the call ids in one attachTalkers query, well
+// under SQLite's bound-parameter limit.
+const talkerQueryChunk = 500
+
+// attachTalkers fills CallRow.Talkers from the per-file talkers in
+// call_recordings (see CallRow.Talkers).
+func (d *DB) attachTalkers(ctx context.Context, calls []CallRow) error {
+	if len(calls) == 0 {
+		return nil
+	}
+	heard := make(map[int64][]uint32)
+	for lo := 0; lo < len(calls); lo += talkerQueryChunk {
+		chunk := calls[lo:min(lo+talkerQueryChunk, len(calls))]
+		args := make([]any, len(chunk))
+		for i, c := range chunk {
+			args[i] = c.ID
+		}
+		if err := d.collectTalkers(ctx, args, heard); err != nil {
+			return err
+		}
+	}
+	for i := range calls {
+		t := heard[calls[i].ID]
+		if len(t) == 0 {
+			continue
+		}
+		if src := calls[i].SourceID; src != 0 && !slices.Contains(t, src) {
+			t = append(t, src)
+		}
+		if len(t) > 1 {
+			calls[i].Talkers = t
+		}
+	}
+	return nil
+}
+
+// collectTalkers appends, per call id in ids, the distinct non-zero talkers
+// of its recording files in over order.
+func (d *DB) collectTalkers(ctx context.Context, ids []any, heard map[int64][]uint32) error {
+	rows, err := d.sql.QueryContext(ctx,
+		`SELECT call_id, source_id FROM call_recordings
+		  WHERE source_id != 0 AND call_id IN (?`+strings.Repeat(",?", len(ids)-1)+`)
+		  ORDER BY call_id, seq, started_at, id`, ids...)
+	if err != nil {
+		return fmt.Errorf("storage: call talkers: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, src int64
+		if err := rows.Scan(&id, &src); err != nil {
+			return err
+		}
+		if t := heard[id]; !slices.Contains(t, uint32(src)) {
+			heard[id] = append(t, uint32(src))
+		}
+	}
+	return rows.Err()
 }
 
 // RecordingPathByID returns the on-disk recording path for one call row, or
@@ -488,6 +565,10 @@ type RecordingSegment struct {
 	// next's start is the silence between overs the files do not contain.
 	StartedAt time.Time
 	EndedAt   time.Time
+	// SourceID is the radio heard in THIS file, which is what makes a
+	// multi-over call attributable: call_log.source_id holds only the last
+	// talker of the whole call. 0 when the grant carried no source.
+	SourceID uint32
 }
 
 // RecordingSegmentsByID returns every recording file attached to one call, in
@@ -497,7 +578,7 @@ type RecordingSegment struct {
 // the call has no recording or the id is unknown.
 func (d *DB) RecordingSegmentsByID(ctx context.Context, id int64) ([]RecordingSegment, error) {
 	rows, err := d.sql.QueryContext(ctx,
-		`SELECT seq, path, started_at, ended_at FROM call_recordings
+		`SELECT seq, path, started_at, ended_at, source_id FROM call_recordings
 		  WHERE call_id = ? ORDER BY seq, started_at, id`, id)
 	if err != nil {
 		return nil, fmt.Errorf("storage: recording segments for call %d: %w", id, err)
@@ -506,11 +587,12 @@ func (d *DB) RecordingSegmentsByID(ctx context.Context, id int64) ([]RecordingSe
 	var out []RecordingSegment
 	for rows.Next() {
 		var seg RecordingSegment
-		var startNs int64
+		var startNs, src int64
 		var endNs sql.NullInt64
-		if err := rows.Scan(&seg.Seq, &seg.Path, &startNs, &endNs); err != nil {
+		if err := rows.Scan(&seg.Seq, &seg.Path, &startNs, &endNs, &src); err != nil {
 			return nil, err
 		}
+		seg.SourceID = uint32(src)
 		seg.StartedAt = time.Unix(0, startNs).UTC()
 		if endNs.Valid {
 			seg.EndedAt = time.Unix(0, endNs.Int64).UTC()
@@ -674,4 +756,91 @@ UPDATE call_log
 		return fmt.Errorf("storage: set transcript: %w", err)
 	}
 	return nil
+}
+
+// FinalizedRecording is one row of the finalized-recording feed: a recording
+// file attached to its call once the recorder finished it.
+type FinalizedRecording struct {
+	ID        int64 // call_recordings.id: assigned at attach time, the feed's cursor
+	CallID    int64
+	Seq       int
+	Path      string
+	StartedAt time.Time
+	EndedAt   time.Time
+	// IQLostChunks is how many IQ chunks the call's stream lost; > 0 means
+	// the file is partial (its audio has gaps), issue #1288.
+	IQLostChunks uint64
+	// SourceID is the radio heard in this file — see RecordingSegment.
+	SourceID uint32
+}
+
+// RecordingFeed returns up to limit finalized recordings with an id above
+// afterID, oldest first (issue #1288 §10). A recording row is written only
+// when the recorder announces the finished file (CallComplete), and its id
+// is assigned then, so the ids follow completion order: a consumer that
+// keeps the last id it processed and asks for the ones after it sees every
+// recording exactly once, including a long call's that finished after
+// shorter calls which started later. (A call_log id would not do: it is
+// assigned at call START.) Re-reading from an older id replays the same rows
+// with the same ids, so a consumer can dedupe on them.
+func (d *DB) RecordingFeed(ctx context.Context, afterID int64, limit int) ([]FinalizedRecording, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := d.sql.QueryContext(ctx,
+		`SELECT id, call_id, seq, path, started_at, ended_at, iq_lost_chunks, source_id FROM call_recordings
+		  WHERE id > ? ORDER BY id LIMIT ?`, afterID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("storage: recording feed: %w", err)
+	}
+	defer rows.Close()
+	var out []FinalizedRecording
+	for rows.Next() {
+		var r FinalizedRecording
+		var startNs, lost, src int64
+		var endNs sql.NullInt64
+		if err := rows.Scan(&r.ID, &r.CallID, &r.Seq, &r.Path, &startNs, &endNs, &lost, &src); err != nil {
+			return nil, err
+		}
+		r.SourceID = uint32(src)
+		r.StartedAt = time.Unix(0, startNs).UTC()
+		if endNs.Valid {
+			r.EndedAt = time.Unix(0, endNs.Int64).UTC()
+		}
+		if lost > 0 {
+			r.IQLostChunks = uint64(lost)
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// RecordingPathByRecordingID returns the file of one finalized recording
+// (a RecordingFeed id), or "" when the id is unknown.
+func (d *DB) RecordingPathByRecordingID(ctx context.Context, id int64) (string, error) {
+	var p string
+	err := d.sql.QueryRowContext(ctx, `SELECT path FROM call_recordings WHERE id = ?`, id).Scan(&p)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return p, err
+}
+
+// finiteNull turns an optional measured value into its bind: NULL when the
+// call carried no measurement or the value is NaN or ±Inf, the value otherwise.
+func finiteNull(p *float64) sql.NullFloat64 {
+	if p == nil || math.IsNaN(*p) || math.IsInf(*p, 0) {
+		return sql.NullFloat64{}
+	}
+	return sql.NullFloat64{Float64: *p, Valid: true}
+}
+
+// finitePtr is the read side of finiteNull: nil for a NULL cell and for one
+// that holds NaN or ±Inf, a pointer to the value otherwise.
+func finitePtr(n sql.NullFloat64) *float64 {
+	if !n.Valid || math.IsNaN(n.Float64) || math.IsInf(n.Float64, 0) {
+		return nil
+	}
+	v := n.Float64
+	return &v
 }

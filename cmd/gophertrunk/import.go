@@ -142,6 +142,9 @@ Flags:
 		if err != nil {
 			failErr(err)
 		}
+		if sys.SourcePath == "" {
+			sys.SourcePath = p
+		}
 		parsed = append(parsed, sys)
 		fmt.Fprintf(os.Stderr, "import-pdf: parsed PDF %s: %s (%d sites, %d talkgroups)\n",
 			p, sys.Name, len(sys.Sites), len(sys.Talkgroups))
@@ -156,6 +159,25 @@ Flags:
 		fmt.Fprintf(os.Stderr, "import-pdf: parsed CSV %s: %s (%d sites, %d talkgroups)\n",
 			p, sys.Name, len(sys.Sites), len(sys.Talkgroups))
 	}
+
+	// A system's talkgroup CSV and sites CSV, passed together, are one
+	// system (#1403).
+	if paired := pairRRNativeCSVs(parsed); len(paired) != len(parsed) {
+		for _, sys := range paired {
+			if len(sys.Sites) > 0 && len(sys.Talkgroups) > 0 && sys.rrSID != "" {
+				fmt.Fprintf(os.Stderr, "import-pdf: joined the talkgroup and sites CSVs of RadioReference system %s into %q (%d sites, %d talkgroups)\n",
+					sys.rrSID, sys.Name, len(sys.Sites), len(sys.Talkgroups))
+			}
+		}
+		parsed = paired
+	}
+	// The same system named by several files of one RadioReference
+	// download set (the PDFs and the CSVs) is imported once (#1403).
+	merged, notes := mergeSameSystem(parsed)
+	for _, n := range notes {
+		fmt.Fprintf(os.Stderr, "import-pdf: %s\n", n)
+	}
+	parsed = merged
 
 	opts := mergeOptions{
 		ConfigPath: *cfgPath,

@@ -201,7 +201,9 @@ calibrates timing/deviation/level constants or confirms bit order.
 - **What to capture:** A FLEX paging channel.
 - **Format:** complex float32 `.cfile` under `samples/flex/`.
 - **Sample rate:** ≥ 48 kHz.
-- **Modulation:** 1600 bps / 2-level mode (sync `0xA6C6AAAA`, mode `0x870C`).
+- **Modulation:** a 3200 or 6400 bps channel (the 929–932 MHz US nationwide
+  networks). 1600 bps is already pinned on real air; the faster modes are
+  reference-derived and synthetic-verified only.
 - **Duration:** ≥ 30 s.
 - **Purpose:** confirm sync framing, BCH(31,21) bit order, and capcode
   mapping on air (3200/6400 bps and 4-level modes are out of scope).
@@ -278,19 +280,22 @@ false-positive coverage but **not blocking**.
   *voice*-level calibration above is a separate gap — it needs raw IMBE
   frames + a DSD-FME reference WAV, which a control-channel IQ capture
   does not provide.)
-- **EDACS, LTR, Motorola Type II, dPMR control** — control chains ship;
+- **EDACS, LTR, Motorola Type II control** — control chains ship;
   FEC is on by default with no outstanding capture.
+- **dPMR Mode 3 beacon** (≥ 10 s IQ, 48 kHz, ideally with a call set up
+  on it) — the beacon decoder follows ETSI TS 102 658 and its coding is
+  pinned to dsdcc's routines, but no real beacon has been decoded.
 
 ### Separate from captures: digital-voice composer chains
 YSF and EDACS ProVoice voice are followed and logged but **not yet
 turned into PCM** — that's an *implementation* gap (vocoder/composer
 wiring), not something a capture unblocks. (TETRA, NXDN, dPMR, and
 D-STAR voice now decode to PCM — TETRA verified bit-exact against the
-ETSI EN 300 395-2 reference; NXDN, dPMR, and D-STAR wired end-to-end
-but unverified on air: each needs a real voice capture to confirm its
-AMBE interleave table — a documented placeholder in
-`internal/radio/{nxdn,dpmr,dstar}/voice_ambe.go` — plus the frame
-geometry and codebook choice, exactly the #764/#771 gate.)
+ETSI EN 300 395-2 reference, NXDN on real captures. dPMR and D-STAR
+voice follow their air formats as two reference decoders each have
+them — dPMR per ETSI TS 102 658, with the AMBE+2 frame layout DMR and
+NXDN use — but neither has decoded a real transmission yet: a voice
+capture is the #764/#771 gate.)
 
 ---
 
@@ -301,9 +306,10 @@ geometry and codebook choice, exactly the #764/#771 gate.)
 3. **YSF** DN mode (≥ 10 s IQ, 48 kHz).
 4. **DMR 2-slot** both-timeslots-active call (≥ 10 s `.cfile`).
 5. **IMBE + AMBE+2** voice `.raw` + DSD-FME WAV pairs (level calibration).
-6. **dPMR / D-STAR voice** (≥ 10 s IQ, 48 kHz, clear voice) — confirms
-   the placeholder AMBE interleave tables + frame geometry behind the
-   new experimental voice chains.
+6. **dPMR / D-STAR voice** (≥ 10 s IQ, 48 kHz, clear voice) — the
+   first real transmission through voice chains that so far are checked
+   against reference decoders only. For dPMR a licence-free dPMR446
+   handheld is enough.
 7. POCSAG / FLEX / DSC / APRS / AIS / M17 real-fixture confirmation.
 
 Every capture needs a `metadata.json` sidecar with `sample_rate_hz`,

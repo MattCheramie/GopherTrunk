@@ -166,10 +166,55 @@ Reed-Solomon health of the signalling words:
 - `ess_rs_uncorrectable` — LDU2 Encryption Sync words the RS(24,16,9)
   layer could not recover (would otherwise surface garbage algorithm IDs).
 
+On a `p25_phase1_demod_mode: cqpsk` system the line also carries
+`equalizer_reseeds`: how many times the CQPSK receiver's blind equalizer
+diverged and was put back to pass-through. A transmitter keying up on a
+channel the chain was already listening to costs a few, and so does a
+stretch of empty channel. A count that keeps climbing while LDUs are
+arriving means the signal is too poor for the equalizer to hold.
+
 Both rising together is the FEC-layer signature of marginal RF: raise or
 lower the voice SDR gain and re-check. Note some SDRs (e.g. UHD/SoapyRemote
 front-ends) reject `set_rx_agc` — the daemon logs `disable agc not
 applied` and the gain must then be set manually rather than relying on AGC.
+
+**The counters are cumulative over the voice chain**, and with
+`trunking.voice_call_grouping: conversation` one chain carries every over
+on the talkgroup, from every radio. So read the per-transmission line
+beside it, logged when each over ends (at its terminator, when the next
+over's link control names a different radio, or at the end of the call):
+
+```
+composer: p25p1 transmission quality serial=… tx=3 src=1234567 ldus=26
+  corrected_bit_errs=2545 errs_per_ldu=97.9 uncorrectable_ldus=4
+  lc_rs_uncorrectable=10 ess_rs_uncorrectable=8 short_ldus=0 carrier_offset_hz=-212
+```
+
+- `src` is the radio that keyed the over (0 if no link control decoded).
+- `errs_per_ldu` is the error rate to compare. A clean over is a few
+  bits per LDU; tens to a hundred is a weak or distant signal.
+- High `errs_per_ldu` on **one** `src`, with clean overs from other radios
+  on the same call, is that radio's signal into the site (a handheld far
+  away, or inside a building). Nothing on your receiver will fix it.
+- High `errs_per_ldu` on **every** radio that keys after some point is
+  your side: gain, antenna, interference, or IQ holes (`short_ldus`, and
+  the `voice IQ has holes` WARN).
+
+**Where these lines are.** The `composer:` and `recorder:` lines, and
+every WARN, are the daemon's diagnostic log. It goes to stderr, not to
+`message_log` or `event_log`, so it is easy to miss on Windows or under the
+in-process TUI. Turn on `log.file` to get a copy in a rotating file:
+
+```yaml
+log:
+  file:
+    enabled: true
+    path: "../logs/debug.log"   # relative to the config file
+    max_size_mb: 16             # old file kept as debug.log.1
+```
+
+The file gets the same lines as stderr, at the same `log.level`, and keeps
+getting them while the TUI owns the terminal.
 
 ## Knox / call-alert tones
 

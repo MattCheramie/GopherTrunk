@@ -53,6 +53,12 @@ type Manager struct {
 	idleTimeout time.Duration
 	maxDuration time.Duration
 
+	// seeds is the latest site identity per system (KindSiteUpdate): a
+	// follow whose grant carried no descramble seed takes it from here
+	// once the control channel has decoded the site's Network Status
+	// Broadcast (issue #1364).
+	seeds p25p2.SiteSeeds
+
 	mu         sync.Mutex
 	busy       map[string]bool               // tuner serial -> in use
 	active     map[uint32]context.CancelFunc // grant frequency -> follow cancel
@@ -139,6 +145,10 @@ func (m *Manager) Run(ctx context.Context) error {
 				if ce, ok := ev.Payload.(trunking.CallEnd); ok {
 					m.onVoiceEnd(ce.Grant.FrequencyHz)
 				}
+			case events.KindSiteUpdate:
+				if su, ok := ev.Payload.(trunking.SiteUpdate); ok {
+					m.seeds.Note(su)
+				}
 			}
 		}
 	}
@@ -218,7 +228,11 @@ func (m *Manager) follow(ctx context.Context, vt *wbvoice.VirtualTuner, g trunki
 		Equalizer:    g.P25Phase2Decode.Equalizer,
 	}
 
-	sfDec := p25p2.NewSuperframeDecoder()
+	airFramer := p25p2.NewAirFramer()
+	var masks *p25p2.AirMasks
+	if macCfg.Seed != 0 {
+		masks = p25p2.NewAirMasks(macCfg.Seed)
+	}
 	dispatcher := NewMACDispatcher(MACDispatcherOptions{
 		Bus:       m.bus,
 		Log:       m.log,
@@ -233,37 +247,52 @@ func (m *Manager) follow(ctx context.Context, vt *wbvoice.VirtualTuner, g trunki
 	var lastActivity atomic.Int64
 	lastActivity.Store(time.Now().UnixNano())
 
-	// drainSuperframes is shared by the hard DibitSink and, when the grant
-	// requests soft-decision demod (issue #915), the soft SoftSink whose
-	// superframes carry per-symbol soft differentials in Subframe.Soft.
-	drainSuperframes := func(sfs []p25p2.Superframe) {
-		for _, sf := range sfs {
-			lastActivity.Store(time.Now().UnixNano())
-			dispatcher.Dispatch(sf, macCfg)
+	// drainBursts frames the dibit stream in the real TDMA air format and
+	// dispatches its signalling bursts; any framed burst counts as channel
+	// activity.
+	// A grant made before the site's identity was known carries no seed:
+	// take it as soon as the control channel publishes the identity. A
+	// follow harvests repeating signalling (aliases), so the bursts before
+	// that are not held.
+	drainBursts := func(dibits []uint8, rel []float32, baseIdx int) {
+		if masks == nil {
+			if seed := m.seeds.Seed(g.System, g.NAC); seed != 0 {
+				masks = p25p2.NewAirMasks(seed)
+				m.log.Info("sigfollow: p25p2 descramble seed learned from the site's identity",
+					"system", g.System, "serial", vt.Serial(), "seed", seed)
+			}
 		}
+		bursts := airFramer.ProcessSoft(dibits, rel, baseIdx)
+		if len(bursts) > 0 {
+			lastActivity.Store(time.Now().UnixNano())
+		}
+		dispatcher.DispatchAir(bursts, masks)
 	}
+	// The soft path slices the same hard dibits and adds their
+	// reliabilities, which the signalling decode uses to retry a burst it
+	// cannot correct with its least reliable symbols erased (issue #1364).
+	var rel []float32
 	rxOpts := p25p2rx.Options{
 		SampleRateHz: rateHz,
 		ClockMode:    p25p2rx.ClockGardner,
 		GardnerGain:  gardnerGain,
 		Equalizer:    macCfg.Equalizer,
-	}
-	if macCfg.SoftDecision {
-		rxOpts.SoftDecision = true
-		rxOpts.SoftSink = func(dibits []uint8, soft []complex64, baseIdx int) {
-			drainSuperframes(sfDec.ProcessSoft(dibits, soft, baseIdx))
-		}
-	} else {
-		rxOpts.DibitSink = func(dibits []uint8, baseIdx int) {
-			drainSuperframes(sfDec.Process(dibits, baseIdx))
-		}
+		SoftDecision: true,
+		SoftSink: func(dibits []uint8, soft []complex64, baseIdx int) {
+			rel = p25p2.SoftReliability(soft, rel)
+			drainBursts(dibits, rel, baseIdx)
+		},
 	}
 	rx := p25p2rx.New(rxOpts)
+	// Started at a grant on a carrier that is already up: seed the timing
+	// loop feed-forward rather than let a bad start phase cost up to a
+	// second of the call's signalling (issue #1364).
+	rx.ArmTimingAcquisition()
 
 	m.log.Info("sigfollow: p25p2 signalling follow started",
 		"system", g.System, "serial", vt.Serial(),
 		"freq", g.FrequencyHz, "group", g.GroupID,
-		"scrambler", macCfg.Scrambler, "seed", macCfg.Seed)
+		"seed", macCfg.Seed, "descramble_seed_known", masks != nil)
 
 	idle := time.NewTicker(m.idleTimeout / 2)
 	defer idle.Stop()

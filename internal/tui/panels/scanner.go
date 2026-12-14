@@ -2,6 +2,7 @@ package panels
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -217,7 +218,7 @@ func (p *ScannerPanel) Update(msg tea.Msg, s *state.SharedState) (Panel, tea.Cmd
 			next = "all"
 		}
 		req := state.WriteRequest{
-			Label:       fmt.Sprintf("set scan_mode=%s", next),
+			Label:       ScanModeToggleLabel(next, s.Scanner.SystemScanModes),
 			Kind:        state.WriteKindScannerMode,
 			ScannerMode: &state.ScannerModeReq{Mode: next},
 		}
@@ -226,6 +227,9 @@ func (p *ScannerPanel) Update(msg tea.Msg, s *state.SharedState) (Panel, tea.Cmd
 		switch section {
 		case "sys":
 			sys := s.Scanner.Systems[idx]
+			if sys.WidebandSerial != "" {
+				return p, nil // decoded on a wideband SDR: nothing hunts it
+			}
 			kind := state.WriteKindScannerHuntHold
 			verb := "hold"
 			if sys.State == "held" {
@@ -255,6 +259,9 @@ func (p *ScannerPanel) Update(msg tea.Msg, s *state.SharedState) (Panel, tea.Cmd
 	case key.Matches(km, scanRetuneKey):
 		if section == "sys" {
 			sys := s.Scanner.Systems[idx]
+			if sys.WidebandSerial != "" {
+				return p, nil // decoded on a wideband SDR: nothing to re-hunt
+			}
 			req := state.WriteRequest{
 				Confirm:     fmt.Sprintf("Force re-hunt for system %s?", sys.Name),
 				Label:       fmt.Sprintf("force re-hunt %s", sys.Name),
@@ -352,9 +359,11 @@ func (p *ScannerPanel) View(width, height int, focused bool, s *state.SharedStat
 	parts := []string{
 		p.renderSystems(width, s),
 		p.renderConventional(width, s),
-		p.renderTGSummary(width, s),
-		p.renderAudio(width, s),
 	}
+	if wb := p.renderWidebandConventional(width, s); wb != "" {
+		parts = append(parts, wb)
+	}
+	parts = append(parts, p.renderTGSummary(width, s), p.renderAudio(width, s))
 	if mt := p.renderManualTune(width); mt != "" {
 		parts = append(parts, mt)
 	}
@@ -458,6 +467,19 @@ func (p *ScannerPanel) renderSystems(width int, s *state.SharedState) string {
 			if sys.AttemptedFreqHz != 0 {
 				freq = client.FormatFreqMHz(sys.AttemptedFreqHz) + " (idle)"
 			}
+		case "listening":
+			// A wideband control channel that is not decoding: it never
+			// hunts, so show where it listens.
+			if sys.AttemptedFreqHz != 0 {
+				freq = client.FormatFreqMHz(sys.AttemptedFreqHz) + " (no decode)"
+			}
+		}
+		if sys.WidebandSerial != "" {
+			if sys.WidebandGroup != "" {
+				freq += "  [group " + sys.WidebandGroup + " / " + sys.WidebandSerial + "]"
+			} else {
+				freq += "  [wideband " + sys.WidebandSerial + "]"
+			}
 		}
 		grantAge := "—"
 		if !sys.LastGrantAt.IsZero() {
@@ -509,6 +531,59 @@ func (p *ScannerPanel) renderConventional(width int, s *state.SharedState) strin
 	return strings.Join(lines, "\n")
 }
 
+// renderWidebandConventional lists the continuous wideband conventional
+// channels (issue #1288). Read-only: they are not in the scan list, so the
+// cursor and the dwell / lockout keys do not reach them. Empty when none
+// are configured, so a config without them renders as before.
+func (p *ScannerPanel) renderWidebandConventional(width int, s *state.SharedState) string {
+	chans := s.Scanner.Conventional.WidebandChannels
+	if len(chans) == 0 {
+		return ""
+	}
+	lines := []string{"", dashHeader.Render("Wideband conventional channels (always on)")}
+	for _, ch := range chans {
+		active := " "
+		style := lipgloss.NewStyle()
+		if ch.Active {
+			active = "●"
+			style = dashOK
+		}
+		break_ := "—"
+		if !ch.LastBreakAt.IsZero() {
+			break_ = formatAge(time.Since(ch.LastBreakAt))
+		}
+		tone := ""
+		if ch.Tone != "" {
+			tone = "  " + ch.Tone
+		}
+		if ch.NAC != "" {
+			tone += "  NAC " + ch.NAC
+		}
+		lines = append(lines, fmt.Sprintf("    %s  %s  %-12s  %-4s  on %s  last: %s%s%s",
+			style.Render(active), padTo(ch.Label, 20), client.FormatFreqMHz(ch.FrequencyHz),
+			strings.ToUpper(ch.Mode), ch.WidebandSerial, break_, tone, wbConvHealthNote(ch.Health, ch.IQDrops)))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// wbConvHealthNote flags a wideband conventional tap whose IQ is not flowing
+// (issue #1288 §12); empty for a healthy tap, idle or not.
+func wbConvHealthNote(health string, drops uint64) string {
+	note := ""
+	switch health {
+	case "stalled":
+		note = "  " + dashErr.Render("IQ STALLED")
+	case "suspended":
+		note = "  " + dashDim.Render("(SDR lent to hunt)")
+	case "no_iq":
+		note = "  " + dashDim.Render("(no IQ yet)")
+	}
+	if drops > 0 {
+		note += "  " + dashDim.Render(fmt.Sprintf("%d dropped", drops))
+	}
+	return note
+}
+
 func (p *ScannerPanel) renderTGSummary(width int, s *state.SharedState) string {
 	header := dashHeader.Render("Talkgroup scan list")
 	mode := s.Scanner.ScanMode
@@ -517,7 +592,46 @@ func (p *ScannerPanel) renderTGSummary(width int, s *state.SharedState) string {
 	}
 	summary := fmt.Sprintf("  mode=%s   enabled=%d / total=%d   (press 'm' to cycle)",
 		mode, s.Scanner.TalkgroupScanCount, s.Scanner.TalkgroupTotalCount)
-	return "\n" + header + "\n" + dashDim.Render(summary)
+	out := "\n" + header + "\n" + dashDim.Render(summary)
+	// Systems with their own scan_mode in the config (issue #1476): 'm'
+	// flips the mode above and leaves these alone, so name them here.
+	if own := systemScanModeList(s.Scanner.SystemScanModes); len(own) > 0 {
+		line := "  own mode (config, not changed by 'm'): " + strings.Join(own, ", ")
+		if width > 0 {
+			line = truncate(line, width)
+		}
+		out += "\n" + dashDim.Render(line)
+	}
+	return out
+}
+
+// systemScanModeList renders the systems that set their own scan mode as
+// "name=mode", in name order.
+func systemScanModeList(modes map[string]string) []string {
+	names := make([]string, 0, len(modes))
+	for name := range modes {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make([]string, 0, len(names))
+	for _, name := range names {
+		out = append(out, name+"="+modes[name])
+	}
+	return out
+}
+
+// ScanModeToggleLabel is the confirmation label for a flip of the global
+// scan mode. It says how many systems keep their own mode, so the operator
+// is not left wondering why a system did not follow the flip.
+func ScanModeToggleLabel(next string, systemModes map[string]string) string {
+	label := fmt.Sprintf("set scan_mode=%s", next)
+	switch n := len(systemModes); {
+	case n == 1:
+		label += " (1 system keeps its own mode)"
+	case n > 1:
+		label += fmt.Sprintf(" (%d systems keep their own mode)", n)
+	}
+	return label
 }
 
 func padState(s string) string {

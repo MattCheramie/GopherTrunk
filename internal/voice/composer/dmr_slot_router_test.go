@@ -1,6 +1,7 @@
 package composer
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/MattCheramie/GopherTrunk/internal/radio/dmr"
@@ -12,6 +13,17 @@ func sfWithLC(phase uint8, group uint32) dmrvoice.VoiceSuperframe {
 		Phase: phase,
 		HasLC: true,
 		LC:    dmr.FLC{FLCO: dmr.FLCOGroupVoiceUser, DstAddr: group, SrcAddr: 7},
+	}
+}
+
+// sfWithAliasLC is a superframe whose embedded LC decoded (CRC-valid) but
+// is a talker-alias header: call metadata, naming no destination.
+func sfWithAliasLC(phase uint8) dmrvoice.VoiceSuperframe {
+	return dmrvoice.VoiceSuperframe{
+		Phase:          phase,
+		HasLC:          true,
+		LC:             dmr.FLC{FLCO: dmr.FLCOTalkerAlias},
+		HasTalkerAlias: true,
 	}
 }
 
@@ -92,8 +104,8 @@ func TestSlotRouterBothPhasesForeignNeverBinds(t *testing.T) {
 	}
 }
 
-// TestSlotRouterPhaseFallbackRecords: when no embedded LC ever decodes (the
-// real-air capture-pending case), the router must stop dropping the whole call
+// TestSlotRouterPhaseFallbackRecords: when no embedded LC decodes (a weak
+// signal or a late entry), the router must stop dropping the whole call
 // and fall back to the active slot's phase after the grace window so audio
 // records (issue #644).
 func TestSlotRouterPhaseFallbackRecords(t *testing.T) {
@@ -142,5 +154,90 @@ func TestSlotRouterLCBeatsFallback(t *testing.T) {
 	}
 	if !r.accept(sfNoLC(1)) || r.accept(sfNoLC(0)) {
 		t.Error("did not re-bind to the phase named by the newer LC")
+	}
+}
+
+// TestSlotRouterFollowModeBindsFirstCall pins follow mode (groupID 0), the
+// router a conventional scan-list DMR channel gets (issue #1261). Its grant's
+// GroupID is a synthetic channel ID no on-air LC names, so a talkgroup-bound
+// router marked every slot foreign and recorded nothing. Follow mode binds the
+// first slot that carries a call, follows it across talkgroups (a channel's
+// next over may be another group), and keeps the other slot out.
+func TestSlotRouterFollowModeBindsFirstCall(t *testing.T) {
+	r := newSlotRouter(0)
+
+	if !r.accept(sfWithLC(1, 11)) {
+		t.Fatal("follow mode rejected the first call's LC")
+	}
+	if r.accept(sfWithLC(0, 22)) {
+		t.Error("follow mode accepted the other slot's call")
+	}
+	if !r.accept(sfNoLC(1)) {
+		t.Error("follow mode rejected an LC-less superframe on the bound slot")
+	}
+	if !r.accept(sfWithLC(1, 33)) {
+		t.Error("follow mode dropped a new talkgroup on the bound slot")
+	}
+	if r.accept(sfNoLC(0)) {
+		t.Error("follow mode accepted an LC-less superframe on the other slot")
+	}
+}
+
+// TestSlotRouterFollowModeLCOverridesFallback: with no LC at first the phase
+// fallback binds the active slot, and the first LC to decode re-binds to its
+// own slot (it is authoritative, the fallback a guess).
+func TestSlotRouterFollowModeLCOverridesFallback(t *testing.T) {
+	r := newSlotRouter(0)
+	for i := 0; i < unboundPhaseFallbackGrace; i++ {
+		r.accept(sfNoLC(0))
+	}
+	if !r.accept(sfNoLC(0)) {
+		t.Fatal("phase fallback did not bind after the grace window")
+	}
+	if !r.accept(sfWithLC(1, 44)) {
+		t.Fatal("an LC did not override the fallback bind")
+	}
+	if r.accept(sfNoLC(0)) {
+		t.Error("still accepting the fallback slot after an LC re-bound to the other")
+	}
+}
+
+// TestSlotRouterFallbackAfterAliasLCSaysItDecoded: a networked amateur
+// repeater's first superframes can carry talker-alias embedded LCs before
+// the group voice LC (issue #753). Those decode, so the fallback still binds
+// the active slot, but its log must not claim the embedded LC failed to
+// decode; that sent the reporter to #644 while their aliases decoded fine.
+func TestSlotRouterFallbackAfterAliasLCSaysItDecoded(t *testing.T) {
+	r := newSlotRouter(100)
+	if r.accept(sfWithAliasLC(0)) {
+		t.Fatal("accepted before the grace window elapsed")
+	}
+	if !r.accept(sfWithAliasLC(0)) {
+		t.Fatal("did not fall back to the active phase after alias-only superframes")
+	}
+	if !r.byFallback || r.metadataLCs != 2 {
+		t.Fatalf("byFallback=%v metadataLCs=%d, want true / 2", r.byFallback, r.metadataLCs)
+	}
+	if msg := r.fallbackLog(); strings.Contains(msg, "no embedded LC decoded") || !strings.Contains(msg, "talker alias") {
+		t.Errorf("fallback log %q: want the decoded-but-metadata-only reason", msg)
+	}
+	// The group LC that follows re-binds by talkgroup.
+	if !r.accept(sfWithLC(0, 100)) || r.byFallback {
+		t.Error("the call's own LC did not re-bind after the fallback")
+	}
+
+	// LC-less superframes keep the decode-failure reason.
+	q := newSlotRouter(100)
+	q.accept(sfNoLC(1))
+	q.accept(sfNoLC(1))
+	if msg := q.fallbackLog(); !strings.Contains(msg, "no embedded LC decoded") {
+		t.Errorf("fallback log %q after LC-less superframes: want the no-LC reason", msg)
+	}
+
+	// Follow mode (a conventional scan-list channel) counts them too.
+	f := newSlotRouter(0)
+	f.accept(sfWithAliasLC(1))
+	if !f.accept(sfWithAliasLC(1)) || f.metadataLCs != 2 {
+		t.Errorf("follow mode: metadataLCs=%d, want 2 and a fallback bind", f.metadataLCs)
 	}
 }

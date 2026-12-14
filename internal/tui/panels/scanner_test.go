@@ -108,6 +108,41 @@ func TestScannerPanel_MCyclesScanMode(t *testing.T) {
 	}
 }
 
+// Systems with their own scan_mode in the config (issue #1476) are named
+// under the global mode, and the 'm' confirmation says the flip does not
+// reach them. A status without any reads as before.
+func TestScannerPanelShowsSystemsWithTheirOwnScanMode(t *testing.T) {
+	p := NewScanner()
+	s := mkScannerState()
+	if view := p.View(120, 30, true, s); strings.Contains(view, "own mode") {
+		t.Errorf("view names per-system scan modes with none configured\n%s", view)
+	}
+	_, cmd := p.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("m")}, s)
+	if got := cmd().(WriteActionMsg).Request.Label; got != "set scan_mode=all" {
+		t.Errorf("label with no per-system modes = %q, want the plain one", got)
+	}
+
+	s.Scanner.SystemScanModes = map[string]string{"Bravo": "all", "Alpha": "list"}
+	view := p.View(120, 30, true, s)
+	if !strings.Contains(view, "Alpha=list, Bravo=all") {
+		t.Errorf("view does not name the systems with their own mode, in name order\n%s", view)
+	}
+	if !strings.Contains(view, "mode=list") {
+		t.Errorf("view lost the global mode\n%s", view)
+	}
+	_, cmd = p.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("m")}, s)
+	wa := cmd().(WriteActionMsg)
+	if got, want := wa.Request.Label, "set scan_mode=all (2 systems keep their own mode)"; got != want {
+		t.Errorf("label = %q, want %q", got, want)
+	}
+	if wa.Request.ScannerMode == nil || wa.Request.ScannerMode.Mode != "all" {
+		t.Errorf("mode = %+v, want all", wa.Request.ScannerMode)
+	}
+	if got, want := ScanModeToggleLabel("list", map[string]string{"Alpha": "all"}), "set scan_mode=list (1 system keeps its own mode)"; got != want {
+		t.Errorf("label for one system = %q, want %q", got, want)
+	}
+}
+
 func TestScannerPanel_RetuneConfirms(t *testing.T) {
 	p := NewScanner()
 	s := mkScannerState()
@@ -134,5 +169,67 @@ func TestScannerPanel_EmptyShowsHints(t *testing.T) {
 	}
 	if !strings.Contains(view, "conventional scanner not configured") {
 		t.Errorf("missing 'conventional scanner not configured' hint")
+	}
+}
+
+// Issue #1288: the continuous wideband conventional channels get their own
+// read-only section, and a config without them renders no such section.
+func TestScannerPanelRendersWidebandConventional(t *testing.T) {
+	p := NewScanner()
+	s := mkScannerState()
+	if view := p.View(120, 40, true, s); strings.Contains(view, "Wideband conventional") {
+		t.Errorf("section rendered with no wideband channels\n%s", view)
+	}
+	s.Scanner.Conventional.WidebandChannels = []client.WidebandConvChannelDTO{
+		{Label: "Tower", FrequencyHz: 118_300_000, Mode: "am", WidebandSerial: "WB-1", Active: true},
+		{Label: "Ground", FrequencyHz: 119_900_000, Mode: "am", WidebandSerial: "WB-1"},
+	}
+	view := p.View(120, 40, true, s)
+	for _, want := range []string{"Wideband conventional channels (always on)", "Tower", "Ground", "118.3000", "on WB-1"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("view missing %q\n%s", want, view)
+		}
+	}
+}
+
+// Issue #1288 §12: a tap whose IQ has stopped is flagged; an idle healthy one
+// is not (a quiet channel is not a fault).
+func TestScannerPanelFlagsStalledWidebandTap(t *testing.T) {
+	p := NewScanner()
+	s := mkScannerState()
+	s.Scanner.Conventional.WidebandChannels = []client.WidebandConvChannelDTO{
+		{Label: "Quiet", FrequencyHz: 118_300_000, Mode: "am", WidebandSerial: "WB-1", Health: "ok"},
+		{Label: "Dead", FrequencyHz: 119_900_000, Mode: "am", WidebandSerial: "WB-1", Health: "stalled", IQDrops: 7},
+	}
+	view := p.View(140, 40, true, s)
+	if n := strings.Count(view, "IQ STALLED"); n != 1 {
+		t.Errorf("IQ STALLED shown %d times, want once (the stalled tap only)\n%s", n, view)
+	}
+	if !strings.Contains(view, "7 dropped") {
+		t.Errorf("view missing the drop count\n%s", view)
+	}
+}
+
+// TestScannerPanelWidebandSystemHasNoHuntKeys: a system decoded on a wideband
+// SDR is listed with its dongle, and the hold / retune keys do nothing on it
+// (the API would only refuse them), while a hunted system keeps them.
+func TestScannerPanelWidebandSystemHasNoHuntKeys(t *testing.T) {
+	p := NewScanner()
+	s := &state.SharedState{Scanner: client.ScannerStatusDTO{
+		Systems: []client.SystemHuntStatusDTO{
+			{Name: "Metro", Protocol: "p25", State: "listening", AttemptedFreqHz: 168_150_000, WidebandSerial: "WB-1"},
+		},
+	}}
+	view := p.View(120, 30, true, s)
+	for _, want := range []string{"Metro", "listening", "168.1500", "(no decode)", "[wideband WB-1]"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("view missing %q\n%s", want, view)
+		}
+	}
+	_, _ = p.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("k")}, s)
+	for _, k := range []string{"h", "r"} {
+		if _, cmd := p.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}, s); cmd != nil {
+			t.Errorf("%q on a wideband system emitted %T, want nothing", k, cmd())
+		}
 	}
 }

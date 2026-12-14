@@ -137,6 +137,26 @@ type P25BandPlanEntry struct {
 	SpacingHz   uint32 // channel-to-channel step, Hz
 	TxOffsetHz  int64  // signed uplink offset (uplink = downlink + offset), Hz
 	BandwidthHz uint32 // informational; not consulted by BandPlan.Frequency
+	// SlotsPerCarrier marks a TDMA channel ID (2 or 4 logical channels per
+	// carrier; 0/1 = FDMA). Issue #1273.
+	SlotsPerCarrier uint8
+}
+
+// MotorolaCustomBandPlan supplies the base frequency, spacing and
+// base-channel offset for a VHF/UHF (OBT) SmartNet / SmartZone system —
+// systems whose channel-number → frequency mapping is not one of the fixed
+// 800/900 MHz formulas. A channel number ch resolves to
+// BaseHz + SpacingHz × (ch − Offset), valid for Offset ≤ ch ≤ the channel at
+// HighHz. The trunking package keeps its own shape (rather than importing
+// internal/radio/motorola) the same way DMRBandPlan mirrors tier3's resolver;
+// the ccdecoder connector builds motorola.NewCustomBandPlan from it. Populated
+// only when MotorolaBandPlan selects the custom plan (enforced by config
+// validation).
+type MotorolaCustomBandPlan struct {
+	BaseHz    uint32
+	HighHz    uint32
+	SpacingHz uint32
+	Offset    uint16
 }
 
 // DMRBandPlan maps the 12-bit Logical (Physical) Channel Number (LCN)
@@ -406,11 +426,12 @@ type System struct {
 	// Recognised values (case-insensitive): "" / "on" / "true" /
 	// "1" → ScramblerOn (the default — live Phase 2 traffic is
 	// always scrambled); "off" / "false" / "0" → ScramblerOff
-	// (opt-out for unscrambled fixtures). The seed is computed from
-	// (WACN, SystemID, low 12 bits of Site as the spec's Color
-	// Code = NAC) per spec equation (5). Forwarded into
-	// p25phase2.ControlChannel.SetScramblerMode +
-	// SetScramblerSeed by the ccdecoder connector.
+	// (opt-out for unscrambled fixtures). The seed is (WACN,
+	// SystemID, Color Code = NAC) per spec equation (5); the control
+	// channel learns it from its clear LCCH's Network Status Broadcast
+	// (issue #1364: it is not built from this struct's Site, which is
+	// not the Color Code). Forwarded into
+	// p25phase2.ControlChannel.SetScramblerMode by the ccdecoder connector.
 	P25Phase2ScramblerMode string
 	// P25Phase2SoftDecision enables the soft-decision demod path on the
 	// P25 Phase 2 traffic-channel receiver (issue #915). Recognised
@@ -532,17 +553,19 @@ type System struct {
 	// frequency table for Motorola Type II systems. Recognised
 	// values (case-insensitive): "" / "800" / "800_standard" (the
 	// default), "800_rebanded" / "800_reband", "800_splinter",
-	// "900". Parsed via motorola.ParseBandPlan by the ccdecoder
-	// connector; unknown values warn-log and fall back to the
-	// default.
+	// "900", and the custom VHF/UHF plan ("custom" / "obt" / "400" /
+	// "400_custom" / "vhf" / "uhf"). Parsed via motorola.ParseBandPlan
+	// (or, for the custom aliases, motorola.NewCustomBandPlan with
+	// MotorolaCustomBandPlan) by the ccdecoder connector; unknown values
+	// warn-log and fall back to the default.
 	MotorolaBandPlan string
-	// DStarFECMode enables the JARL DV-mode header FEC chain on the
-	// D-STAR Process adapter. Recognised values (case-insensitive):
-	// "" / "off" / "false" / "0" → FECOff (the default — reads 328
-	// info bits straight off the wire, matches synthesized fixtures
-	// + pre-FEC-stripped inputs); "on" / "true" / "1" → FECOn (660
-	// on-wire bits → deinterleave 22×30 → PN15 descramble →
-	// depuncture → K=5 R=1/2 Viterbi → 328 info bits → ParseHeader).
+	// MotorolaCustomBandPlan carries the VHF/UHF (OBT) band-plan
+	// parameters when MotorolaBandPlan selects the custom plan. nil
+	// otherwise. See MotorolaCustomBandPlan.
+	MotorolaCustomBandPlan *MotorolaCustomBandPlan
+	// DStarFECMode selects how the D-STAR header is read (see
+	// config.SystemConfig.DStarFECMode): "" / "on" → FECOn, the
+	// on-air format and the default; "off" → FECOff, unencoded bits.
 	// Forwarded into dstar.ControlChannel.SetFECMode by the
 	// ccdecoder connector after parsing via dstar.ParseFECMode.
 	DStarFECMode string

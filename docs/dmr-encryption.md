@@ -1,17 +1,21 @@
 ---
 layout: page
-title: DMR & P25 encryption
-description: Known-key RC4 decryption — DMR ARC4 "Enhanced Privacy" and P25 ADP — configuration, what the pipeline does, how to contribute a capture that verifies it
+title: DMR, P25 & NXDN encryption
+description: Known-key decryption — DMR ARC4 "Enhanced Privacy", P25 ADP / DES / AES and the NXDN 15-bit scrambler — configuration, what the pipeline does, how to contribute a capture that verifies it
 nav_group: Reference
 ---
 
-# DMR & P25 encryption (RC4: "Enhanced Privacy" and ADP)
+# DMR, P25 & NXDN encryption
 
-This page covers the two RC4-based air-interface encryptions GopherTrunk
-can decrypt in-process with an operator-supplied key: DMR **Enhanced
-Privacy** (below) and P25 **ADP** ([P25 ADP](#p25-adp-rc4-algid-0xaa),
-verified on air). Both are configured with the same `encryption_keys`
-block.
+This page covers the air-interface encryptions GopherTrunk can decrypt
+in-process with an operator-supplied key: DMR **Enhanced Privacy**
+(below), DMR **Hytera Basic Privacy**
+([Hytera Basic Privacy](#dmr-hytera-basic-privacy), reference-derived,
+on-air-gated), P25 **ADP** ([P25 ADP](#p25-adp-rc4-algid-0xaa), verified on
+air), P25 [DES-OFB / TDES / AES](#p25-des-ofb-tdes-and-aes-algids-0x81--0x83--0x86--0x85--0x84--0x89),
+and the [NXDN 15-bit scrambler](#nxdn-scrambler-cipher-type-1-15-bit-key)
+(verified on two known-key captures). All are configured with the same
+`encryption_keys` block.
 
 # DMR encryption (ARC4 / RC4 "Enhanced Privacy")
 
@@ -56,17 +60,19 @@ trunking:
           key: "0123456789"    # hex; whitespace and a "0x" prefix are ignored
 ```
 
-Each entry has three fields:
+Each entry has three fields, plus an optional fourth:
 
 | Field | Meaning |
 | --- | --- |
 | `key_id` | The key identifier the radios advertise in the Privacy Indicator header. A system that rotates between several keys resolves to the right one by ID. |
-| `algorithm` | The cipher. Only `rc4` (alias `arc4`) is accepted. `aes` / `des` are rejected at config-load with an explicit "not supported yet" error so the schema can grow later without a config break. |
-| `key` | The raw key, hex-encoded (Enhanced Privacy keys are 40 bits = 10 hex digits). Surrounding whitespace, internal spaces and an optional `0x`/`0X` prefix are tolerated. 1–32 bytes. |
+| `algorithm` | The cipher: `rc4` (aliases `arc4`, `adp`) for DMR Enhanced Privacy and P25 ADP, `hytera-bp` (aliases `hyterabp`, `hyterabasicprivacy`) for DMR Hytera Basic Privacy, `des` / `tdes` / `aes` for the P25 OFB family, `scrambler` (alias `nxdn`) for the NXDN 15-bit scrambler. Anything else is rejected at config load. |
+| `key` | The raw key, hex-encoded (Enhanced Privacy keys are 40 bits = 10 hex digits; a Hytera Basic Privacy key is 40 bits = 10 hex digits too, 1..5 bytes). Surrounding whitespace, internal spaces and an optional `0x`/`0X` prefix are tolerated. 1–32 bytes. A `scrambler` key is the radio's decimal 15-bit key, 1..32767, as the codeplug shows it. |
+| `talkgroup` | Optional. Scopes the entry to calls on one talkgroup, for systems that program every talkgroup with the **same key ID but a different key** (see [Keys per talkgroup](#keys-per-talkgroup)). A talkgroup entry wins over an entry without one for the same `key_id`; omitted or `0` matches every talkgroup. |
 
 The config is validated when the daemon loads it: an unknown
 algorithm, malformed hex, an over-length key, or a duplicate `key_id`
-within one system is a hard error. At startup the daemon logs
+(the same `key_id` and `talkgroup` twice) within one system is a hard
+error. At startup the daemon logs
 `in-process decryption keys configured (DMR enhanced privacy)` when
 any system carries a key.
 
@@ -246,6 +252,67 @@ speech is the confirmation; a flat hiss with everything else decoding
 points at the key / key ID / construction, and the header lines are the
 evidence to post.
 
+## DMR Hytera Basic Privacy
+
+Hytera **Basic Privacy** is a vendor voice scramble, not an ETSI/DMRA
+cipher. It is a **40-bit static keystream** XORed onto the FEC-decoded
+AMBE+2 vocoder payload: there is **no Message Indicator** and no key
+schedule, so the keystream depends only on the key, repeats with a fixed
+40-bit period, and resets at the start of every voice superframe — every
+superframe of a call descrambles identically. It is the weakest of the
+DMR privacy schemes and the one the feature request named.
+
+Configure it like any other key, under the DMR system, with
+`algorithm: hytera-bp`:
+
+```yaml
+trunking:
+  systems:
+    - name: "Example-Hytera"
+      protocol: dmr
+      control_channels: [451_000_000]
+      encryption_keys:
+        - key_id: 0             # Hytera Basic Privacy rides key ID 0
+          algorithm: hytera-bp
+          key: "13579BDF02"     # the 40-bit (10 hex digit) Basic Privacy key
+```
+
+The PI header of a Basic Privacy call carries feature-set ID `0x68`
+(Hytera), algorithm octet `0x01` (the stream-cipher slot) and key ID 0 —
+that triple is the gate (`PIHeader.IsHyteraBasicPrivacy`). The composer
+resolves a `hytera-bp` key for it, descrambles each superframe in place
+(`dmr/voice.DescrambleSuperframeHyteraBP`) and records clear audio;
+without a matching key the frames are recorded as ciphertext exactly as
+for Enhanced Privacy, and the header surfaces in the `call.encryption`
+event and the log.
+
+> **Verification status: reference-derived, NOT yet on-air verified
+> (#764/#771).** The keystream construction is taken from DSD-FME's own
+> decoder (`src/dsd_mbe.c`, the `dmr_fid == 0x68` Hytera BP block,
+> ISC-licensed), and the implementation is pinned against that construction
+> by hand in `internal/radio/dmr/voice/hytera_bp_test.go` — a self-consistent
+> round trip would pass whether or not the bit mapping is right, so the test
+> reproduces DSD-FME's full `T_Key`/`pN` keystream the long way and asserts
+> the production formula equals it. What is **not** yet confirmed is a live
+> Hytera Basic Privacy call, with a key the operator holds, recording
+> intelligible audio. Two caveats follow from that:
+>
+> - The exact algorithm octet is reference-derived. The gate requires the
+>   low three bits to be `0x01`; if a real BP capture turns out to carry a
+>   different octet, Basic Privacy simply **does not engage** (the call
+>   records as ciphertext and the no-decoder log prints the octet) rather
+>   than mis-applying the keystream and garbling the audio. It fails safe.
+> - Only the 40-bit Basic Privacy key is implemented. The longer 128-/256-bit
+>   Hytera "Enhanced-BP" variants pack the DSD-FME `K1..K4` table with a
+>   vendor alignment whose key-loading code is outside DSD-FME's decode path;
+>   those are deliberately not claimed here.
+>
+> To verify it on air, please contribute a known-key Hytera Basic Privacy
+> capture the same way as an Enhanced Privacy one
+> ([above](#contributing-a-known-key-capture)) — an IQ capture or a
+> discriminator-audio WAV, the key and the radio model — so the descramble
+> can be confirmed and this note updated.
+
 ## P25 ADP (RC4, ALGID 0xAA)
 
 P25's ADP ("Advanced Digital Privacy") is the same cipher keyed the same
@@ -347,6 +414,245 @@ the algorithm); pitch continuity off the chance floor is the confirmation.
 Not decrypted on P25: DES-XL (0x9F, a different construction) and Phase 2
 TDMA (the composer's Phase 2 chain only publishes the Encryption Sync).
 
+## NXDN scrambler (cipher type 1, 15-bit key)
+
+NXDN radios (Kenwood NX-series, Icom IDAS) offer a built-in "scrambler"
+privacy mode: a 15-bit key, 1..32767, programmed per channel or per key
+slot in the codeplug. On air the SACCH superframe's VCALL message names
+the call's cipher (`cipher type 1` = scrambler, 2 = DES, 3 = AES) and a
+6-bit **key ID**, and the 49-bit AMBE+2 payload of every voice slot is
+XORed with a keystream from a 15-bit LFSR seeded by the key. With the
+key configured, the NXDN voice chain descrambles in-process; the
+recording is clear speech and the call is logged as encrypted with its
+cipher and key ID. GopherTrunk never brute-forces a key on air (the
+cryptolab `nxdn brute` tool does that offline against a frame dump, by
+design separately — see [cryptolab](cryptolab.md)).
+
+Keys go either on an NXDN **trunking system**, or — the common case, a
+conventional NXDN channel in the scan list — on the **channel** itself
+(`scanner.conventional[].encryption_keys`, also on a wideband dongle's
+`conventional:` list). `key_id` is the key ID the VCALL carries, which is
+the key slot number the radios were programmed with; a channel used by
+several groups with different keys lists one entry per key ID:
+
+```yaml
+scanner:
+  conventional:
+    - label: "Plant ops (NXDN96)"
+      frequency_hz: 447_100_000
+      mode: nxdn                   # nxdn (12.5 kHz NXDN96) or nxdn48
+      squelch_dbfs: -50
+      encryption_keys:
+        - key_id: 3
+          algorithm: scrambler
+          key: "32767"             # the radio's decimal 15-bit key
+        - key_id: 1
+          algorithm: scrambler
+          key: "12345"
+```
+
+### Keys per talkgroup
+
+Some systems program every talkgroup with the same key ID (often 0) and
+a different key per talkgroup, so the key ID alone cannot tell the keys
+apart (issue #1261: an NXDN site where TG 21 and TG 10 both carry
+key ID 0 with different scrambler keys). Give each entry the
+`talkgroup` it belongs to:
+
+```yaml
+trunking:
+  systems:
+    - name: "SJPR NXDN"
+      protocol: nxdn
+      encryption_keys:
+        - key_id: 0
+          talkgroup: 21
+          algorithm: scrambler
+          key: "12345"
+        - key_id: 0
+          talkgroup: 10
+          algorithm: scrambler
+          key: "22122"
+```
+
+The lookup tries the call's talkgroup first and then an entry with no
+`talkgroup` for the same key ID, so the two styles mix: list the
+exceptions per talkgroup and keep one system-wide entry for the rest. A
+talkgroup-scoped key is never used for another talkgroup. The call's
+talkgroup is the grant's (a trunked call); on a conventional scan-list
+channel, whose grant carries no real talkgroup, the NXDN chain uses the
+destination the VCALL names. The same field works for DMR Enhanced
+Privacy and P25 keys.
+
+What the voice chain does:
+
+1. Every LICH-valid traffic frame's SACCH block is decoded (deinterleave
+   → depuncture → K=5 Viterbi → CRC-6, register preset 0x3F / taps 0x27,
+   the MMDVMHost / DSD-FME CRC). Four blocks (structure field 3, 2, 1, 0)
+   assemble the 72-bit VCALL: source, destination, call type, cipher
+   type, key ID. It is logged (`composer: nxdn VCALL — call is encrypted
+   … cipher=scrambler key_id=3 key_configured=true`) and published as
+   `call.encryption` (`algorithm_id` = cipher type, `key_id`), so the
+   call log, web UI and `recordings.mute_encrypted` treat it like a DMR
+   or P25 encrypted call.
+2. The key for `(algorithm scrambler, key_id)` is looked up on the
+   call's system, then on the channel at the call's frequency; on each,
+   an entry scoped to the call's talkgroup wins over an unscoped one.
+3. While keys are configured, voice is held until the first VCALL names
+   the cipher (one superframe, ~320 ms, capped at two); a clear call's
+   frames are released as they are, a scrambled call's are descrambled
+   when the key is known, otherwise released as ciphertext (the vocoder
+   then renders noise — set `mute_encrypted` to silence it). With no
+   keys configured anywhere the voice path is untouched.
+4. The keystream schedule is the one the reporter's two known-key
+   captures pinned (issue #1261): the register — output = state bit 0,
+   feedback = bit 0 ⊕ bit 1 shifted in at bit 14 — is reseeded from the
+   key at the first frame of every SACCH superframe and then runs 4 × 49
+   bits per LICH-valid air frame, voice frame or not; slot *v* takes bits
+   [49v, 49v+49). A brute force over all 32768 keys by AMBE pitch
+   continuity ranks the radios' programmed key first on both captures
+   (0.66 and 0.65 continuity against a 0.16 ciphertext floor). The call
+   ended log line carries `sacch_ok` / `sacch_fail`, `descrambled_frames`,
+   `ciphertext_frames` and `unaligned_frames` (frames released raw before
+   any SACCH block fixed the superframe phase).
+
+Check a capture offline with the harness (`GT_NXDN_SCR_IQ` = a cs16 IQ
+capture of the voice channel, e.g. the composer's `voice_iq_debug` file):
+
+```sh
+GT_NXDN_SCR_IQ=447.100MHz.cs16 GT_NXDN_SCR_RATE=2400000 GT_NXDN_SCR_KEY=32767 \
+  go test ./cmd/gophertrunk -run TestNXDNScramblerReplay -v
+```
+
+It prints the VCALL, the SACCH CRC yield and the pitch continuity of the
+voice as received and descrambled; `GT_NXDN_SCR_BRUTE=1` sweeps every key
+and ranks yours. Not decrypted: NXDN DES and AES (cipher types 2 and 3;
+identified and logged, recorded as ciphertext).
+
+**Status:** verified offline on the reporter's two known-key captures
+(keys 32767 and 12345, key IDs 3 and 1, both 128+ voice frames of
+speech after descrambling); a live daemon run with the key configured on
+the scan-list channel is the on-air confirmation still to come.
+
+## Keys from a KFDtool key container (`.ekc`)
+
+[KFDtool](https://github.com/omahacommsys/KFDtool) is an open keyloader. Its
+`.ekc` files hold an operator's P25 keys encrypted under a password
+(PBKDF2-SHA512 and AES-256). GopherTrunk can load its keys from one instead
+of listing them in plain text under `encryption_keys` (#1305):
+
+```yaml
+trunking:
+  systems:
+    - name: county
+      protocol: p25
+      control_channels: [851_012_500]
+      encryption_key_files:
+        - path: keys.ekc
+          password_env: GT_EKC_PASSWORD
+```
+
+- **The password** comes from `password_env` (an environment variable),
+  `password` (stored in the config in clear), or, with neither set, a prompt
+  on the terminal at startup. Without a terminal the daemon refuses to start
+  rather than run without its keys. A wrong password stops startup too: a
+  typed one is asked for again, up to three times.
+- **Which keys load:** traffic keys (TEKs) whose algorithm GopherTrunk
+  decrypts: DES-OFB (0x81), TDES (0x83 / 0x86), AES (0x84 / 0x85 / 0x89) and
+  ADP (0xAA). Key-encryption keys (KEKs) and other algorithms (DES-XL 0x9F)
+  are skipped. When two keysets carry the same key ID, the active keyset's
+  key wins; `keyset: N` loads only keyset N.
+- **Explicit keys win.** An `encryption_keys` entry with the same `key_id`
+  as a container key is used instead of it.
+- **Nothing is written back.** The decrypted keys stay in the daemon's
+  memory. The config, the API and the config builders never see them. The
+  daemon logs how many keys it loaded and why any were skipped, never the
+  keys themselves:
+
+  ```
+  daemon: decryption keys loaded from key container system=county file=keys.ekc keys=3 skipped="1 KEK, 1 0x9F (DES-XL), which GopherTrunk does not decrypt"
+  ```
+
+To check a container and its password without starting the daemon (here, the
+test container in `internal/ekc/testdata`):
+
+```
+$ gophertrunk ekc -in keys.ekc
+Password for key container keys.ekc:
+ITEM  NAME             KEYSET      SLN  KEY ID         ALGORITHM       TYPE  BYTES  LOADED AS
+1     County AES       1 (active)  1    1 (0x1)        0x84 (AES-256)  TEK   32     aes
+2     Fire DES         1 (active)  2    42 (0x2A)      0x81 (DES-OFB)  TEK   8      des
+3     Ops ADP          1 (active)  3    3 (0x3)        0xAA (ADP/RC4)  TEK   5      rc4
+4     Master KEK       1 (active)  4    4 (0x4)        0x84 (AES-256)  KEK   32     -
+5     County AES next  2           1    1 (0x1)        0x85 (AES-128)  TEK   16     -
+6     Legacy DES-XL    1 (active)  6    6 (0x6)        0x9F (DES-XL)   TEK   8      -
+7     Ops TDES         1 (active)  7    4660 (0x1234)  0x83 (TDES-2)   TEK   24     tdes
+
+4 key(s) would load; skipped: 1 KEK, 1 superseded by the active keyset, 1 0x9F (DES-XL), which GopherTrunk does not decrypt
+```
+
+The reader is pinned against a container written by KFDtool's own code.
+
+### Managing a container from GopherTrunk
+
+`.ekc` is also GopherTrunk's native keystore: every key type GopherTrunk
+decrypts has an ALGID a container holds, including DMR Enhanced Privacy
+(RC4, stored as ADP 0xAA, the same cipher keyed the same way). So you can
+create and edit containers with `gophertrunk ekc` and they stay KFDtool
+containers, which open and edit in KFDtool too:
+
+```
+gophertrunk ekc create -out keys.ekc                       # asks for a new password, twice
+gophertrunk ekc add -in keys.ekc -key-id 11 -algorithm rc4 -name "Ops DMR EP"
+gophertrunk ekc add -in keys.ekc -key-id 1 -algorithm aes -name "County AES"
+gophertrunk ekc list -in keys.ekc
+gophertrunk ekc remove -in keys.ekc -item 2                # ITEM from the listing
+gophertrunk ekc passwd -in keys.ekc
+```
+
+- **The key is never a command-line argument** (that would leave it in shell
+  history and the process list). `add` asks for it at a prompt that does not
+  show it, or reads it from an environment variable named by `-key-env`.
+  Passwords come from a prompt or `-password-env` / `-new-password-env`.
+  Nothing prints key material.
+- `-algorithm` is `rc4` (or `adp`), `des`, `tdes` or `aes`, as in
+  `encryption_keys`. The key length picks the variant: TDES 16 bytes → 0x83,
+  24 → 0x86; AES 16 → 0x85, 32 → 0x84. `-keyset N` (default 1) and `-kek`
+  match KFDtool's fields.
+- A container is rewritten atomically with mode 0600. Everything KFDtool
+  stores is kept: item numbers, key groups and its counters.
+- A new password must be at least 8 characters.
+
+To **move existing plain-text keys** out of the config:
+
+```
+gophertrunk ekc import -config gophertrunk.yaml -system county -out county.ekc
+```
+
+This writes the system's `encryption_keys` into the container (creating it,
+or adding to an existing one) and prints the `encryption_key_files` entry to
+put in their place. It does not edit the config file: delete the plain-text
+keys yourself, and remember backups and version control may still hold them.
+
+Containers GopherTrunk writes are checked byte for byte against KFDtool's
+own: the encrypted inner key list is identical to what KFDtool's code writes
+for the same keys, and the outer wrapper differs only in its random salt and
+ciphertext. `internal/ekc/testdata/README.md` has a small .NET harness that
+opens a GopherTrunk-written container with KFDtool's own reader.
+
+### Plain-text keys and the config builder API
+
+Keys that do stay in `encryption_keys`, and a container `password` kept in
+the config, are never sent through the API. The config builder's
+`GET /api/v1/config/file` (an open read, like the rest of the builder's
+reads) returns them as `<redacted>`, and the web builder shows the key field
+masked. Saving a draft puts the stored values back: a key by its system name
+and `key_id`, a password by its system name and container `path`. A
+`<redacted>` value with nothing to restore (a changed `key_id` or `path`, a
+renamed system, a new file) is refused with a message saying to enter the
+key again, so a save never writes the placeholder in place of a key. The
+terminal config editor works on the file directly and shows keys as stored.
+
 ## Calls you cannot decrypt: `recordings.mute_encrypted`
 
 Without a key the vocoder renders the ciphertext as random-parameter
@@ -360,7 +666,8 @@ entry is decrypted in-process and never muted; encryption discovered
 mid-call (a P25 LDU2 Encryption Sync) mutes from that frame on. The
 call-ended log line carries `muted_frames` so a silent recording of an
 encrypted call reads as intended. `skip_encrypted` remains the stronger
-option (no file at all).
+option (no file at all); like the mute, it spares a call a configured key
+decrypts.
 
 ## Decoding the `.raw` sidecar out-of-band
 
@@ -373,14 +680,19 @@ configured key it holds the *encrypted* frames.
 
 ## What is not implemented
 
-- **Hytera Enhanced Privacy** (FID 0x68, a 40-bit MI and a vendor key
-  schedule) and **Kirisun** privacy are recognised in the PI header and
-  logged, but not decrypted.
+- **Hytera Enhanced Privacy** (FID 0x68, algorithm 0x02 — a 40-bit MI and
+  a vendor key schedule) and **Kirisun** privacy are recognised in the PI
+  header and logged, but not decrypted. (Hytera **Basic** Privacy, FID 0x68
+  algorithm 0x01, *is* decrypted — [section above](#dmr-hytera-basic-privacy).)
+- The longer **128-/256-bit Hytera "Enhanced-BP"** variants (`K1..K4`):
+  only the 40-bit Basic Privacy key is decrypted.
 - **DES / AES** DMRA algorithms on DMR: the cryptolab keystream generator
   realises the cores, but the DMR voice path does not apply them (no
   capture to validate the IV expansion against). On P25 they are applied
   (section above).
 - **Motorola Basic Privacy** (a 16-bit scrambler, not a cipher).
+- **NXDN DES / AES** (VCALL cipher types 2 and 3): identified from the
+  SACCH and logged, not decrypted (no capture).
 
 ## References
 
@@ -388,10 +700,11 @@ configured key it holds the *encrypted* frames.
 - SDRTrunk (Apache-2.0): `EncryptionParameters`, `PiHeader`,
   `VoiceSuperFrameProcessor`, `Golay24` — header layout, embedded-IV
   fragment positions and reassembly, CRC-4.
-- DSD-FME (GPL — read for the protocol conventions only, nothing
+- DSD-FME (GPL/ISC — read for the protocol conventions only, nothing
   ported): `dmr_pi.c` (header fields, MI LFSR), `dmr_le.c` (late-entry
   MI), `dsd_mbe.c` / `crypt-rc4.c` (key‖MI, 256-byte drop, 7 bytes per
-  frame, silence passthrough).
+  frame, silence passthrough), and `dsd_mbe.c`'s `dmr_fid == 0x68` Hytera
+  Basic Privacy block (`T_Key`/`pN` static keystream, silence passthrough).
 - The AMBE+2 FEC is ported, with bit layouts preserved 1:1, from
   mbelib and szechyjs/dsd (ISC) — attribution in `THIRD_PARTY_LICENSES.md`.
 

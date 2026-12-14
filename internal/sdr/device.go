@@ -3,7 +3,10 @@
 // future HackRF/Airspy) live in subpackages and register themselves here.
 package sdr
 
-import "context"
+import (
+	"context"
+	"fmt"
+)
 
 type Role int
 
@@ -18,6 +21,15 @@ const (
 	// a cluster of co-band conventional repeaters (e.g. several DMR
 	// Tier II carriers around 453 MHz) with a single SDR.
 	RoleWideband
+	// RoleDedicated marks a dongle a single-channel decoder section
+	// (aprs / ais / dsc / adsb / paging / m17 / mdc1200 / fleetsync /
+	// lora) pins to one frequency for the daemon's lifetime. The pool
+	// never hands it out by role: FirstByRole / AllByRole for control or
+	// voice skip it, so the trunking voice pool, the conventional
+	// scanner's spare-SDR heuristics, a live hunt and rigctld cannot
+	// retune it (#1316). Assigned automatically from Hint.Dedicated;
+	// `role: dedicated` may also be written explicitly.
+	RoleDedicated
 )
 
 func (r Role) String() string {
@@ -28,6 +40,8 @@ func (r Role) String() string {
 		return "voice"
 	case RoleWideband:
 		return "wideband"
+	case RoleDedicated:
+		return "dedicated"
 	default:
 		return "auto"
 	}
@@ -41,6 +55,8 @@ func ParseRole(s string) Role {
 		return RoleVoice
 	case "wideband":
 		return RoleWideband
+	case "dedicated":
+		return RoleDedicated
 	default:
 		return RoleAuto
 	}
@@ -104,6 +120,37 @@ type RFAmper interface {
 	SetRFAmp(enable bool) error
 }
 
+// GainElementSetter is an optional Device extension for a radio whose gain
+// is a set of named stages (issue #1431). On an Airspy R2 / Mini / HydraSDR
+// those are the tuner's LNA, MIX and VGA, each 0-15, the names SoapyAirspy
+// uses. The pool applies sdr.devices[].gain_elements through it after the
+// overall gain, so a stage left out keeps what `gain` set. Callers
+// type-assert for it like RFAmper; a device without it (every RTL-SDR
+// tuner) gets a startup warning and opens normally.
+type GainElementSetter interface {
+	SetGainElements(map[string]int) error
+}
+
+// GainWarner is an optional Device extension for a fixed gain the driver
+// accepts but knows is outside its documented usable range (issue #1431).
+// The pool logs the message at WARN and still applies the value. ok is
+// false for an in-range value and for AGC (a negative tenthDB).
+type GainWarner interface {
+	GainWarning(tenthDB int) (message string, ok bool)
+}
+
+// GainHolder is an optional Device extension for a tuner whose automatic
+// gain can be frozen where it stands. HoldGain switches from automatic to
+// manual gain at the value the AGC is using now and returns it in tenths of
+// a dB; SetGain(-1) hands control back to the AGC. Callers type-assert for
+// it. `gophertrunk power` uses it to let the AGC pick each hop's gain after
+// a retune and then hold it while the hop integrates: an AGC stepping
+// mid-hop moves a zero-IF tuner's DC offset, and an offset that moves
+// cannot be removed from the spectrum (#1230).
+type GainHolder interface {
+	HoldGain() (tenthDB int, err error)
+}
+
 // TunerDiagnoser is an optional Device extension that surfaces tuner
 // detection state for boot-time diagnostics. Callers type-assert for it
 // (like ActualSampleRate / SettleAfterRetune) so backends that don't
@@ -132,6 +179,40 @@ type BlogV4Forcer interface {
 // sweeps that span end-to-end. Bounds are inclusive and minHz <= maxHz.
 type FreqRanger interface {
 	FreqRange() (minHz, maxHz uint32)
+}
+
+// StreamEnder is an optional Device extension that reports why the most
+// recent StreamIQ channel closed on its own: the remote end hung up, went
+// silent, or a read failed. It returns nil while the stream runs and after
+// the caller cancelled its context. A closed channel alone cannot tell a
+// network source's lost session from a normal end, so callers that run until
+// the stream stops use StreamErr to say what happened.
+type StreamEnder interface {
+	StreamErr() error
+}
+
+// StreamDeadCauser is an optional Device extension a USB driver implements to
+// report the error that killed its most recent bulk-IN stream (nil when the
+// stream ended cleanly or is still running).
+type StreamDeadCauser interface {
+	StreamDeadCause() error
+}
+
+// StreamErr says why dev's most recent StreamIQ channel closed on its own:
+// its StreamErr when it implements StreamEnder (network sources), else the
+// USB stream-death cause when it implements StreamDeadCauser (local
+// dongles; issue #1256, where a phone's dying dongle printed only "IQ stream
+// ended"), else nil.
+func StreamErr(dev Device) error {
+	if se, ok := dev.(StreamEnder); ok {
+		return se.StreamErr()
+	}
+	if dc, ok := dev.(StreamDeadCauser); ok {
+		if err := dc.StreamDeadCause(); err != nil {
+			return fmt.Errorf("USB stream died: %w", err)
+		}
+	}
+	return nil
 }
 
 // Driver is the factory each backend exposes.

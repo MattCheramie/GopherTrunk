@@ -8,7 +8,9 @@ import {
   STREAM_SAMPLE_RATE,
   WorkletSink,
   createStreamPlayer,
+  httpFailure,
 } from "./streamPlayer";
+import { MAX_VOLUME } from "./volume";
 
 // Build a canonical 44-byte RIFF/WAVE header byte-for-byte the way the
 // daemon does in internal/api/handlers_audio_stream.go
@@ -323,5 +325,185 @@ describe("createStreamPlayer AudioContext lifecycle", () => {
     // suspended-and-leaked).
     player.start();
     expect(contexts.length).toBe(2);
+  });
+});
+
+// #1261: "the dashboard audio is quiet; raise the slider max". The volume
+// used to clamp at 1 (the daemon's own level), so the slider could only turn
+// audio down. It now reaches MAX_VOLUME, and a boost above 1 runs through a
+// peak limiter so loud calls compress instead of clipping.
+describe("createStreamPlayer volume boost", () => {
+  const origFetch = globalThis.fetch;
+  afterEach(() => {
+    globalThis.fetch = origFetch;
+  });
+
+  function makeGraphContext() {
+    const destination = { name: "destination" };
+    const gainTargets: number[] = [];
+    const links: Array<[string, unknown]> = [];
+    const limiter = {
+      name: "limiter",
+      threshold: { value: 0 },
+      knee: { value: 30 },
+      ratio: { value: 12 },
+      attack: { value: 0.003 },
+      release: { value: 0.25 },
+      connect: (n: unknown) => links.push(["limiter", n]),
+    };
+    const ctx = {
+      sampleRate: 48000,
+      currentTime: 0,
+      destination,
+      audioWorklet: undefined,
+      createGain: () => ({
+        gain: { setTargetAtTime: (v: number) => gainTargets.push(v) },
+        connect: (n: unknown) => links.push(["gain", n]),
+      }),
+      createDynamicsCompressor: () => limiter,
+      resume: vi.fn(() => Promise.resolve()),
+      suspend: vi.fn(() => Promise.resolve()),
+      close: vi.fn(() => Promise.resolve()),
+    } as unknown as AudioContext;
+    return { ctx, destination, limiter, gainTargets, links };
+  }
+
+  function startWith(ctx: AudioContext) {
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve({ ok: true, body: null } as Response),
+    );
+    const player = createStreamPlayer({
+      url: "https://d/api/v1/audio/stream",
+      token: null,
+      onError: () => {},
+      onStateChange: () => {},
+      contextFactory: () => ctx,
+    });
+    player.start();
+    return player;
+  }
+
+  it("applies a gain above 1 instead of clamping to 1", () => {
+    const g = makeGraphContext();
+    const player = startWith(g.ctx);
+    player.setVolume(2.5);
+    expect(g.gainTargets.at(-1)).toBe(2.5);
+    player.setVolume(10);
+    expect(g.gainTargets.at(-1)).toBe(MAX_VOLUME);
+    player.setVolume(-1);
+    expect(g.gainTargets.at(-1)).toBe(0);
+  });
+
+  it("routes the gain through a peak limiter just under full scale", () => {
+    const g = makeGraphContext();
+    startWith(g.ctx);
+    expect(g.links).toContainEqual(["gain", g.limiter]);
+    expect(g.links).toContainEqual(["limiter", g.destination]);
+    expect(g.links).not.toContainEqual(["gain", g.destination]);
+    expect(g.limiter.threshold.value).toBeLessThan(0);
+    expect(g.limiter.threshold.value).toBeGreaterThanOrEqual(-3);
+    expect(g.limiter.ratio.value).toBeGreaterThanOrEqual(20);
+  });
+
+  it("connects straight to the destination without a compressor", () => {
+    const g = makeGraphContext();
+    delete (g.ctx as unknown as Record<string, unknown>).createDynamicsCompressor;
+    startWith(g.ctx);
+    expect(g.links).toContainEqual(["gain", g.destination]);
+  });
+});
+
+// The daemon refuses a stream with a status and a JSON {"error": "..."} body.
+// The reason is what tells the operator what to change (a listen frequency
+// outside the SDR's span, too many listeners), so it has to reach onError.
+describe("a stream the daemon refuses", () => {
+  const origFetch = globalThis.fetch;
+  afterEach(() => {
+    globalThis.fetch = origFetch;
+  });
+
+  function makeFakeContext() {
+    return {
+      sampleRate: 48000,
+      currentTime: 0,
+      destination: {},
+      audioWorklet: undefined,
+      createGain: () => ({
+        gain: { setTargetAtTime: () => {} },
+        connect: () => {},
+      }),
+      resume: vi.fn(() => Promise.resolve()),
+      suspend: vi.fn(() => Promise.resolve()),
+      close: vi.fn(() => Promise.resolve()),
+    } as unknown as AudioContext;
+  }
+
+  function playerOn(response: Response) {
+    globalThis.fetch = vi.fn(() => Promise.resolve(response));
+    const errors: string[] = [];
+    const states: string[] = [];
+    const player = createStreamPlayer({
+      url: "https://d/api/v1/spectrum/listen?device=rtl-1&freq_hz=1&mode=nfm",
+      token: null,
+      onError: (msg) => errors.push(msg),
+      onStateChange: (s) => states.push(s),
+      contextFactory: makeFakeContext,
+    });
+    return { player, errors, states };
+  }
+
+  it("words the status with the daemon's reason", async () => {
+    const refused = (status: number, body: string) =>
+      httpFailure(new Response(body, { status }));
+    expect(await refused(400, JSON.stringify({ error: "433.5000 MHz is outside what rtl-1 is receiving" }))).toBe(
+      "stream HTTP 400: 433.5000 MHz is outside what rtl-1 is receiving",
+    );
+    // A body that is not the daemon's envelope leaves the status alone.
+    expect(await refused(502, "<html>Bad Gateway</html>")).toBe("stream HTTP 502");
+    expect(await refused(503, "")).toBe("stream HTTP 503");
+    expect(await refused(500, JSON.stringify({ error: 7 }))).toBe("stream HTTP 500");
+    expect(await refused(500, "null")).toBe("stream HTTP 500");
+  });
+
+  it("reports the reason and ends in the error state", async () => {
+    const { player, errors, states } = playerOn(
+      new Response(
+        JSON.stringify({
+          error: "4 listen streams are already open, which is the limit; stop one first",
+        }),
+        { status: 429 },
+      ),
+    );
+    player.start();
+    await vi.waitFor(() => expect(states.at(-1)).toBe("error"), { timeout: 10_000 });
+    expect(errors).toEqual([
+      "stream HTTP 429: 4 listen streams are already open, which is the limit; stop one first",
+    ]);
+  });
+
+  it("says nothing about a refusal the user has already stopped waiting for", async () => {
+    // The reason is still being read when Stop is pressed.
+    let finishBody: (body: unknown) => void = () => {};
+    const body = new Promise<unknown>((resolve) => {
+      finishBody = resolve;
+    });
+    const json = vi.fn(() => body);
+    const { player, errors, states } = playerOn({
+      ok: false,
+      status: 400,
+      json,
+    } as unknown as Response);
+
+    player.start();
+    await vi.waitFor(() => expect(json).toHaveBeenCalled(), { timeout: 10_000 });
+    player.stop();
+    finishBody({ error: "too late to matter" });
+    // Let the refused request's continuation run.
+    await body;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(errors).toEqual([]);
+    expect(states.at(-1)).toBe("stopped");
+    expect(states).not.toContain("error");
   });
 });

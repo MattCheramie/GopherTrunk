@@ -117,6 +117,13 @@ type ControlChannel struct {
 	// new slot. See pending_grants.go.
 	pendingGrants pendingGrants
 
+	// unresolved tracks, per channel ID, grants that could not be resolved
+	// to a frequency because no IDEN_UP has named the ID. A grant before
+	// the first IDEN_UP is normal just after lock (pendingGrants covers it);
+	// one still unresolved past pendingGrantTTL is a call lost, and the
+	// only trace used to be a DEBUG line. See noteUnresolvedGrant.
+	unresolved [16]unresolvedChannelID
+
 	// rotations is the dibit-alphabet rotation set the NID-alignment
 	// search probes. Nil/empty means RotationsAll (the legacy
 	// four-rotation behaviour). The ccdecoder pipeline restricts it
@@ -175,7 +182,10 @@ type ControlChannel struct {
 	// correlator delivered, how many cleared each acceptance gate"
 	// breakdown — the steady-state shape that distinguishes "demod
 	// is broken" from "demod is fine but one frame in N is corrupt".
-	stats CCStats
+	// atomic.Int64 rather than CCStats's plain int64s: on 32-bit
+	// platforms only atomic.Int64 is guaranteed the 8-byte alignment a
+	// 64-bit atomic needs.
+	stats ccCounters
 
 	// diagSeen counts, per diagnostic key, how many times the key has
 	// been observed, so one-shot census lines fire on the first sight
@@ -188,6 +198,10 @@ type ControlChannel struct {
 	// goroutine (the sole writer of decode state), so no lock is needed
 	// — unlike stats, this is never read off-goroutine. Issue #376 (CBD).
 	diagSeen map[uint32]int
+	// probeSeen holds the distinct (MFID, opcode, payload) triples
+	// logVendorProbe has already logged; same single-writer rule as
+	// diagSeen. Bounded by maxVendorProbeSamples per opcode.
+	probeSeen map[[10]byte]struct{}
 }
 
 // CCStats is the snapshot Stats() returns. All counters are
@@ -241,6 +255,23 @@ type CCStats struct {
 	MBTDecoded       int64
 	MBTHeaderFailed  int64
 	MBTDataCRCFailed int64
+}
+
+// ccCounters is the live, atomically updated form of CCStats.
+type ccCounters struct {
+	NIDTrusted        atomic.Int64
+	NIDMarginal       atomic.Int64
+	NIDFailed         atomic.Int64
+	TSBKDecoded       atomic.Int64
+	TSBKTrellisFailed atomic.Int64
+	TSBKCRCFailed     atomic.Int64
+	NetStatusSeen     atomic.Int64
+	RFSSStatusSeen    atomic.Int64
+	AdjacentSeen      atomic.Int64
+	LocRegSeen        atomic.Int64
+	MBTDecoded        atomic.Int64
+	MBTHeaderFailed   atomic.Int64
+	MBTDataCRCFailed  atomic.Int64
 }
 
 // TSBKErrorRate returns the percentage (0..100) of decode-attempted TSBK
@@ -354,6 +385,9 @@ func (c *ControlChannel) TopologySnapshot() *trunking.TopologySnapshot {
 			BandwidthHz: u.BandwidthHz,
 			TxOffsetHz:  u.TxOffsetHz,
 			AccessTDMA:  u.AccessTDMA,
+			// The TDMA slot count, so a consumer resolving a (id, number)
+			// pair from the snapshot divides like BandPlan.Frequency (#1273).
+			SlotsPerCarrier: u.SlotsPerCarrier,
 		})
 	}
 	if t.Empty() {
@@ -399,23 +433,23 @@ func (c *ControlChannel) channelRef(ch Channel) *trunking.TopoChannelRef {
 }
 
 // Stats returns a snapshot of the per-frame outcome counters. Safe
-// for concurrent calls — each counter is read with atomic.LoadInt64.
+// for concurrent calls — each counter is read atomically.
 // See CCStats for the meaning of each field. Issue #402.
 func (c *ControlChannel) Stats() CCStats {
 	return CCStats{
-		NIDTrusted:        atomic.LoadInt64(&c.stats.NIDTrusted),
-		NIDMarginal:       atomic.LoadInt64(&c.stats.NIDMarginal),
-		NIDFailed:         atomic.LoadInt64(&c.stats.NIDFailed),
-		TSBKDecoded:       atomic.LoadInt64(&c.stats.TSBKDecoded),
-		TSBKTrellisFailed: atomic.LoadInt64(&c.stats.TSBKTrellisFailed),
-		TSBKCRCFailed:     atomic.LoadInt64(&c.stats.TSBKCRCFailed),
-		NetStatusSeen:     atomic.LoadInt64(&c.stats.NetStatusSeen),
-		RFSSStatusSeen:    atomic.LoadInt64(&c.stats.RFSSStatusSeen),
-		AdjacentSeen:      atomic.LoadInt64(&c.stats.AdjacentSeen),
-		LocRegSeen:        atomic.LoadInt64(&c.stats.LocRegSeen),
-		MBTDecoded:        atomic.LoadInt64(&c.stats.MBTDecoded),
-		MBTHeaderFailed:   atomic.LoadInt64(&c.stats.MBTHeaderFailed),
-		MBTDataCRCFailed:  atomic.LoadInt64(&c.stats.MBTDataCRCFailed),
+		NIDTrusted:        c.stats.NIDTrusted.Load(),
+		NIDMarginal:       c.stats.NIDMarginal.Load(),
+		NIDFailed:         c.stats.NIDFailed.Load(),
+		TSBKDecoded:       c.stats.TSBKDecoded.Load(),
+		TSBKTrellisFailed: c.stats.TSBKTrellisFailed.Load(),
+		TSBKCRCFailed:     c.stats.TSBKCRCFailed.Load(),
+		NetStatusSeen:     c.stats.NetStatusSeen.Load(),
+		RFSSStatusSeen:    c.stats.RFSSStatusSeen.Load(),
+		AdjacentSeen:      c.stats.AdjacentSeen.Load(),
+		LocRegSeen:        c.stats.LocRegSeen.Load(),
+		MBTDecoded:        c.stats.MBTDecoded.Load(),
+		MBTHeaderFailed:   c.stats.MBTHeaderFailed.Load(),
+		MBTDataCRCFailed:  c.stats.MBTDataCRCFailed.Load(),
 	}
 }
 
@@ -882,7 +916,7 @@ func (c *ControlChannel) Process(dibits []uint8, baseIdx int) int {
 func (c *ControlChannel) parseFrame(buf []uint8, nidStart int, fswRot uint8, requireCorroboration bool) (cont pendingHit, more bool) {
 	best, found, diag := c.searchNID(buf, nidStart, fswRot, requireCorroboration)
 	if !found {
-		atomic.AddInt64(&c.stats.NIDFailed, 1)
+		c.stats.NIDFailed.Add(1)
 		c.log.Debug("nid parse failed", "system", c.systemName,
 			"freq_hz", c.freqHz, "diag", diag)
 		c.bus.Publish(events.Event{
@@ -896,9 +930,9 @@ func (c *ControlChannel) parseFrame(buf []uint8, nidStart int, fswRot uint8, req
 	// NIDAcceptErrs BCH corrections was only admitted because the
 	// frame TSBK ALSO verified under the same alignment.
 	if best.errs > NIDAcceptErrs {
-		atomic.AddInt64(&c.stats.NIDMarginal, 1)
+		c.stats.NIDMarginal.Add(1)
 	} else {
-		atomic.AddInt64(&c.stats.NIDTrusted, 1)
+		c.stats.NIDTrusted.Add(1)
 	}
 	if best.errs > 0 {
 		c.log.Debug("nid corrected", "errs", best.errs, "nac", best.nid.NAC,
@@ -945,8 +979,19 @@ func (c *ControlChannel) parseFrame(buf []uint8, nidStart int, fswRot uint8, req
 			Kind:    events.KindCCLocked,
 			Payload: LockState{FrequencyHz: c.freqHz, NAC: best.nid.NAC, DUID: best.nid.DUID},
 		})
-		c.log.Info("control channel locked", "nac", best.nid.NAC, "freq", c.freqHz,
-			"rot", best.rot, "delta", best.delta)
+		attrs := []any{"nac", best.nid.NAC, "freq", c.freqHz, "rot", best.rot, "delta", best.delta}
+		// The carrier offset at lock (issue #1438): an SDR a few ppm off
+		// moves every channel it receives, the voice channels too, so the
+		// offset the control channel locked with is the first sign of it.
+		if c.carrierOffsetHz != nil {
+			if hz := c.carrierOffsetHz(); !math.IsNaN(hz) && !math.IsInf(hz, 0) {
+				attrs = append(attrs, "carrier_offset_hz", int(math.Round(hz)))
+				if c.freqHz != 0 {
+					attrs = append(attrs, "carrier_offset_ppm", math.Round(hz/float64(c.freqHz)*1e8)/100)
+				}
+			}
+		}
+		c.log.Info("control channel locked", attrs...)
 	}
 
 	// Decode the data unit's TSBK blocks (issue #402: a TSDU packs up to
@@ -1051,9 +1096,9 @@ func (c *ControlChannel) resumeTSBKBlocks(ph *pendingHit) bool {
 		}
 		if err != nil {
 			if errors.Is(err, CRCError) {
-				atomic.AddInt64(&c.stats.TSBKCRCFailed, 1)
+				c.stats.TSBKCRCFailed.Add(1)
 			} else {
-				atomic.AddInt64(&c.stats.TSBKTrellisFailed, 1)
+				c.stats.TSBKTrellisFailed.Add(1)
 			}
 			// Surface the failed block too — a protocol analyzer shows the bad
 			// frames, not just the clean ones. On CRCError ParseTSBK still
@@ -1104,7 +1149,7 @@ func (c *ControlChannel) resumeMBTBlocks(ph *pendingHit) bool {
 		if !ph.mbtHave {
 			h, err := ParseMBTHeader(info)
 			if err != nil {
-				atomic.AddInt64(&c.stats.MBTHeaderFailed, 1)
+				c.stats.MBTHeaderFailed.Add(1)
 				c.log.Debug("p25: MBT PDU header failed", "err", err,
 					"metric", metric, "nac", ph.nac)
 				return false
@@ -1144,7 +1189,7 @@ func (c *ControlChannel) resumeMBTBlocks(ph *pendingHit) bool {
 // the worst data-block Viterbi metric (for the failure diagnostic).
 func (c *ControlChannel) dispatchMBT(h MBTHeader, data []byte, nac uint16, metric int) {
 	if err := ValidateMBTData(data); err != nil {
-		atomic.AddInt64(&c.stats.MBTDataCRCFailed, 1)
+		c.stats.MBTDataCRCFailed.Add(1)
 		// Everything identifying this line (opcode, blocks, nac) comes from
 		// the HEADER block, which passed its own CCITT-16 — only a data
 		// block is corrupt. So this line next to a decoded broadcast with
@@ -1157,7 +1202,7 @@ func (c *ControlChannel) dispatchMBT(h MBTHeader, data []byte, nac uint16, metri
 			"cause", "corrupt data block (header decoded clean; identity fields above are the header's)")
 		return
 	}
-	atomic.AddInt64(&c.stats.MBTDecoded, 1)
+	c.stats.MBTDecoded.Add(1)
 	c.lastActivityNano.Store(c.now().UnixNano())
 	if h.Format != MBTFormatAlternate {
 		// Unconfirmed MBT (0x15) carries its opcode and fields inside the
@@ -1169,7 +1214,7 @@ func (c *ControlChannel) dispatchMBT(h MBTHeader, data []byte, nac uint16, metri
 	}
 	switch h.Opcode {
 	case OpNetworkStatusBroadcast:
-		atomic.AddInt64(&c.stats.NetStatusSeen, 1)
+		c.stats.NetStatusSeen.Add(1)
 		n := ParseMBTNetworkStatusBroadcast(h, data)
 		c.log.Debug("p25: MBT network status broadcast", "nac", nac,
 			"wacn", n.WACN, "sysid", n.SystemID,
@@ -1178,7 +1223,7 @@ func (c *ControlChannel) dispatchMBT(h MBTHeader, data []byte, nac uint16, metri
 		c.netModel.ApplyMBTNetworkStatus(n)
 		c.publishSiteUpdate()
 	case OpRFSSStatusBroadcast:
-		atomic.AddInt64(&c.stats.RFSSStatusSeen, 1)
+		c.stats.RFSSStatusSeen.Add(1)
 		r := ParseMBTRFSSStatusBroadcast(h, data)
 		c.log.Debug("p25: MBT RFSS status broadcast", "nac", nac,
 			"sysid", r.SystemID, "rfss", r.RFSS, "site", r.Site,
@@ -1186,7 +1231,7 @@ func (c *ControlChannel) dispatchMBT(h MBTHeader, data []byte, nac uint16, metri
 		c.netModel.ApplyMBTRFSSStatus(r)
 		c.publishSiteUpdate()
 	case OpAdjacentSiteStatusBroadcast:
-		atomic.AddInt64(&c.stats.AdjacentSeen, 1)
+		c.stats.AdjacentSeen.Add(1)
 		a := ParseMBTAdjacentSiteStatusBroadcast(h, data)
 		c.log.Debug("p25: MBT adjacent site broadcast", "nac", nac,
 			"sysid", a.SystemID, "rfss", a.RFSS, "site", a.Site,
@@ -1594,7 +1639,7 @@ func InjectControlStatusSymbols(stream []uint8) []uint8 {
 // logged at debug but not republished, since they're the bulk of what
 // a busy site emits and would drown signal in noise.
 func (c *ControlChannel) dispatchTSBK(t TSBK, nac uint16, metric int) {
-	atomic.AddInt64(&c.stats.TSBKDecoded, 1)
+	c.stats.TSBKDecoded.Add(1)
 	c.lastActivityNano.Store(c.now().UnixNano())
 	// Manufacturer-specific TSBKs are decoded in the vendor's opcode
 	// namespace (Motorola patch/regroup, Harris regroup, talker alias)
@@ -1644,7 +1689,9 @@ func (c *ControlChannel) dispatchTSBK(t TSBK, nac uint16, metric int) {
 			"nac", nac, "id", u.ChannelID,
 			"base_hz", u.BaseHz, "spacing_hz", u.SpacingHz,
 			"tx_offset_hz", u.TxOffsetHz,
-			"bandwidth_hz", u.BandwidthHz)
+			"bandwidth_hz", u.BandwidthHz,
+			"channel_type", t.Payload[0]&0x0F,
+			"tdma", u.AccessTDMA, "slots_per_carrier", u.SlotsPerCarrier)
 		c.drainPendingGrants(u.ChannelID, nac)
 		c.publishSiteUpdate()
 	case OpGroupVoiceChannelGrant:
@@ -1668,6 +1715,7 @@ func (c *ControlChannel) dispatchTSBK(t TSBK, nac uint16, metric int) {
 		c.publishVoiceGrant(voiceGrant{
 			groupID: uint32(u.GroupAddress), channelID: u.DownlinkChannelID,
 			channelNumber: u.DownlinkChannelNumber, serviceOptions: u.ServiceOptions,
+			serviceOptionsKnown: true,
 		}, nac)
 	case OpUnitToUnitVoiceChannelGrant:
 		g := ParseUnitToUnitVoiceChannelGrant(t.Payload)
@@ -1699,17 +1747,19 @@ func (c *ControlChannel) dispatchTSBK(t TSBK, nac uint16, metric int) {
 		c.publishVoiceGrant(voiceGrant{
 			groupID: g.TargetID, channelID: g.ChannelID,
 			channelNumber: g.ChannelNumber, serviceOptions: g.ServiceOptions,
-			individual: true,
+			serviceOptionsKnown: true,
+			individual:          true,
 		}, nac)
 	case OpSNDCPDataChannelGrant:
 		g := ParseSNDCPDataChannelGrant(t.Payload)
 		c.publishVoiceGrant(voiceGrant{
 			groupID: g.TargetID, channelID: g.ChannelID,
 			channelNumber: g.ChannelNumber, serviceOptions: g.ServiceOptions,
-			dataCall: true, individual: true,
+			serviceOptionsKnown: true,
+			dataCall:            true, individual: true,
 		}, nac)
 	case OpNetworkStatusBroadcast:
-		atomic.AddInt64(&c.stats.NetStatusSeen, 1)
+		c.stats.NetStatusSeen.Add(1)
 		c.logStatusBroadcast(t, nac)
 		c.netModel.ApplyNetworkStatus(ParseNetworkStatusBroadcast(t.Payload))
 		// 0x3B is the sole carrier of WACN — publish immediately so it
@@ -1717,7 +1767,7 @@ func (c *ControlChannel) dispatchTSBK(t TSBK, nac uint16, metric int) {
 		// waiting for a later RFSS/adjacent broadcast to flush the model.
 		c.publishSiteUpdate()
 	case OpRFSSStatusBroadcast:
-		atomic.AddInt64(&c.stats.RFSSStatusSeen, 1)
+		c.stats.RFSSStatusSeen.Add(1)
 		c.logStatusBroadcast(t, nac)
 		c.netModel.ApplyRFSSStatus(ParseRFSSStatusBroadcast(t.Payload))
 		c.publishSiteUpdate()
@@ -1726,7 +1776,7 @@ func (c *ControlChannel) dispatchTSBK(t TSBK, nac uint16, metric int) {
 	case OpSecondaryControlChannelExpl:
 		c.netModel.ApplySecondaryControlChannelExplicit(ParseSecondaryControlChannelBroadcastExplicit(t.Payload))
 	case OpAdjacentSiteStatusBroadcast:
-		atomic.AddInt64(&c.stats.AdjacentSeen, 1)
+		c.stats.AdjacentSeen.Add(1)
 		c.logStatusBroadcast(t, nac)
 		c.netModel.ApplyAdjacentSite(ParseAdjacentSiteStatusBroadcast(t.Payload))
 		// On systems that never emit 0x3B/0x3A, the adjacent broadcast is
@@ -1740,7 +1790,7 @@ func (c *ControlChannel) dispatchTSBK(t TSBK, nac uint16, metric int) {
 		// The location registration response names the camped site's
 		// RFSS/Site and is emitted far more often than the RFSS Status
 		// Broadcast (0x3A) — frequently the only practical RFSS/Site source.
-		atomic.AddInt64(&c.stats.LocRegSeen, 1)
+		c.stats.LocRegSeen.Add(1)
 		c.netModel.ApplyLocationRegistration(ParseLocationRegistrationResponse(t.Payload))
 		c.publishSiteUpdate()
 	default:
@@ -1952,29 +2002,49 @@ func (c *ControlChannel) logStatusBroadcast(t TSBK, nac uint16) {
 	c.log.Info("p25: status broadcast payload", attrs...)
 }
 
-// maxVendorProbeSamples bounds how many raw payloads logVendorProbe dumps per
-// distinct (MFID,opcode). Larger than maxUnhandledSamples because these are
+// maxVendorProbeSamples bounds how many distinct raw payloads logVendorProbe
+// dumps per (MFID,opcode). Larger than maxUnhandledSamples because these are
 // deliberate reverse-engineering targets — a correlation set of a few dozen
 // frames (paired with the site's known neighbours / secondary CCs from a
 // reference decoder) is what reverses the field layout.
 const maxVendorProbeSamples = 64
 
 // logVendorProbe records a candidate-but-undecoded vendor TSBK for offline
-// analysis: it dumps the full raw payload at Info (up to maxVendorProbeSamples
-// per opcode) and does nothing else — no parse, no event, no map mutation — so
-// an unconfirmed layout cannot leak phantom data into the system map. See
-// docs/specs/p25-motorola-opcodes.md for the reverse-engineering status.
+// analysis: it logs each distinct raw payload once at Info (up to
+// maxVendorProbeSamples per opcode) and does nothing else — no parse, no
+// event, no map mutation — so an unconfirmed layout cannot leak phantom data
+// into the system map. See docs/specs/p25-motorola-opcodes.md for the
+// reverse-engineering status.
+//
+// The message says what these are because the old wording ("named, not
+// field-decoded") read as "here are your grants, undecoded" to an operator
+// whose calls were not being followed (issue #1273): a Motorola site sends
+// 0x05/0x09 continuously with a handful of constant payloads, while its call
+// grants are the standard TSBKs, logged as "p25: grant" at Debug. A repeat of
+// an already-logged payload adds nothing to a correlation set, so only new
+// payloads are logged.
 func (c *ControlChannel) logVendorProbe(t TSBK, nac uint16) {
+	var pk [10]byte
+	pk[0], pk[1] = t.MFID, uint8(t.Opcode)
+	copy(pk[2:], t.Payload[:])
+	if _, dup := c.probeSeen[pk]; dup {
+		return
+	}
 	key := diagVendorProbe | uint32(t.MFID)<<8 | uint32(t.Opcode)
 	n := c.diagSeen[key]
-	c.diagSeen[key] = n + 1
-	if n < maxVendorProbeSamples {
-		c.log.Info("p25: motorola opcode (named, not field-decoded — collecting for analysis)",
-			"mfid", t.MFID, "opcode", fmt.Sprintf("0x%02X", uint8(t.Opcode)),
-			"name", motorolaProbeLabel(t.Opcode),
-			"lb", t.LB, "payload", fmt.Sprintf("%x", t.Payload[:]),
-			"nac", nac, "sample", n+1, "max", maxVendorProbeSamples)
+	if n >= maxVendorProbeSamples {
+		return
 	}
+	c.diagSeen[key] = n + 1
+	if c.probeSeen == nil {
+		c.probeSeen = map[[10]byte]struct{}{}
+	}
+	c.probeSeen[pk] = struct{}{}
+	c.log.Info("p25: motorola opcode (site broadcast, not a call grant — new payload logged for analysis)",
+		"mfid", t.MFID, "opcode", fmt.Sprintf("0x%02X", uint8(t.Opcode)),
+		"name", motorolaProbeLabel(t.Opcode),
+		"lb", t.LB, "payload", fmt.Sprintf("%x", t.Payload[:]),
+		"nac", nac, "distinct", n+1, "max", maxVendorProbeSamples)
 }
 
 // motorolaProbeLabel maps the probed Motorola opcodes to SDRtrunk's names so
@@ -2037,7 +2107,12 @@ type voiceGrant struct {
 	channelID      uint8
 	channelNumber  uint16
 	serviceOptions uint8
-	dataCall       bool
+	// serviceOptionsKnown is set by the grant forms that carry service
+	// options. The update forms (opcode 0x02, the Motorola patch update)
+	// carry none, and so does the unit-to-unit grant; for those a zero
+	// serviceOptions says nothing about the call (issue #1475).
+	serviceOptionsKnown bool
+	dataCall            bool
 	// individual marks a unit-to-unit / telephone / SNDCP-data grant whose
 	// groupID is a 24-bit destination unit, not a 16-bit talkgroup. Carried
 	// onto trunking.Grant.Individual so discovery never lists it as a TG.
@@ -2056,6 +2131,7 @@ func (c *ControlChannel) publishVoiceGrant(g voiceGrant, nac uint16) {
 		c.log.Debug("p25: grant before identifier update",
 			"nac", nac, "id", g.channelID, "num", g.channelNumber, "err", err)
 		c.pendingGrants.add(g.channelID, g, nac, c.now())
+		c.noteUnresolvedGrant(g, nac)
 		c.bus.Publish(events.Event{
 			Kind:    events.KindDecodeError,
 			Payload: events.DecodeError{Protocol: "p25", Stage: events.StageNoBandPlan},
@@ -2079,7 +2155,16 @@ func (c *ControlChannel) publishVoiceGrant(g voiceGrant, nac uint16) {
 	var p2dec trunking.P25Phase2Decode
 	if c.bandPlan.IsTDMA(g.channelID) {
 		protocol = "p25-phase2"
-		seed := framing.PN44SeedFromIdentity(net.WACN, net.SystemID, nac&0x0FFF)
+		// The seed is only known once a Network Status Broadcast has
+		// named the WACN (an RFSS Status Broadcast carries the System ID
+		// but no WACN). Before that, a seed built from zeros would
+		// descramble nothing and the voice chain could not tell it from a
+		// real one, so the grant carries none (issue #1364): the chain
+		// waits for this site's identity instead (KindSiteUpdate).
+		var seed uint64
+		if net.WACN != 0 && net.SystemID != 0 {
+			seed = framing.PN44SeedFromIdentity(net.WACN, net.SystemID, nac&0x0FFF)
+		}
 		p2dec = trunking.P25Phase2Decode{
 			Trellis:      c.p25Phase2Trellis,
 			RS:           c.p25Phase2RS,
@@ -2094,30 +2179,33 @@ func (c *ControlChannel) publishVoiceGrant(g voiceGrant, nac uint16) {
 	c.bus.Publish(events.Event{
 		Kind: events.KindGrant,
 		Payload: trunking.Grant{
-			System:             c.systemName,
-			Protocol:           protocol,
-			GroupID:            g.groupID,
-			SourceID:           g.sourceID,
-			FrequencyHz:        freq,
-			ChannelID:          g.channelID,
-			ChannelNum:         g.channelNumber,
-			RFSSID:             net.RFSS,
-			SiteID:             net.Site,
-			NAC:                nac,
-			Encrypted:          so.Encrypted(),
-			Emergency:          so.Emergency(),
-			Priority:           so.Priority(),
-			DataCall:           g.dataCall,
-			Individual:         g.individual,
-			P25Phase1DemodMode: c.p25Phase1DemodMode,
-			P25Phase2Decode:    p2dec,
-			At:                 c.now(),
+			System:              c.systemName,
+			Protocol:            protocol,
+			GroupID:             g.groupID,
+			SourceID:            g.sourceID,
+			FrequencyHz:         freq,
+			ChannelID:           g.channelID,
+			ChannelNum:          g.channelNumber,
+			Timeslot:            c.bandPlan.Timeslot(g.channelID, g.channelNumber),
+			RFSSID:              net.RFSS,
+			SiteID:              net.Site,
+			NAC:                 nac,
+			Encrypted:           so.Encrypted(),
+			Emergency:           so.Emergency(),
+			Priority:            so.Priority(),
+			ServiceOptionsKnown: g.serviceOptionsKnown,
+			DataCall:            g.dataCall,
+			Individual:          g.individual,
+			P25Phase1DemodMode:  c.p25Phase1DemodMode,
+			P25Phase2Decode:     p2dec,
+			At:                  c.now(),
 		},
 	})
 	c.log.Debug("p25: grant",
 		"system", c.systemName, "nac", nac, "protocol", protocol,
 		"tg", g.groupID, "src", g.sourceID,
 		"id", g.channelID, "num", g.channelNumber, "freq_hz", freq,
+		"ts", c.bandPlan.Timeslot(g.channelID, g.channelNumber),
 		"enc", so.Encrypted(), "emer", so.Emergency(), "data", g.dataCall)
 	// ALGID/KID are unavailable at grant time on Phase 1 (the LDU2
 	// Encryption Sync carries them); the engine backfills via
@@ -2173,6 +2261,7 @@ func (c *ControlChannel) publishSiteUpdate() {
 			ControlChannelTSBKCount:       tsbkCount,
 			WACN:                          net.WACN,
 			SystemID:                      net.SystemID,
+			NAC:                           c.lastNAC,
 			WACNHex:                       trunking.IDHex(uint64(net.WACN)),
 			SystemIDHex:                   trunking.IDHex(uint64(net.SystemID)),
 			RFSSIDHex:                     trunking.IDHex(uint64(net.RFSS)),
@@ -2262,6 +2351,9 @@ func (c *ControlChannel) logSiteIdentity(net NetworkConfig) {
 // applied band-plan entry. Entries older than pendingGrantTTL are
 // dropped silently — the call they describe has already passed.
 func (c *ControlChannel) drainPendingGrants(channelID uint8, nac uint16) {
+	if int(channelID) < len(c.unresolved) {
+		c.unresolved[channelID] = unresolvedChannelID{}
+	}
 	queued := c.pendingGrants.drain(channelID, c.now())
 	if len(queued) == 0 {
 		return
@@ -2282,6 +2374,9 @@ func (c *ControlChannel) publishGroupGrant(g GroupVoiceChannelGrant, nac uint16)
 		channelID:      g.ChannelID,
 		channelNumber:  g.ChannelNumber,
 		serviceOptions: g.ServiceOptions,
+		// Both forms that come through here (opcode 0x00 and the Motorola
+		// patch group grant) carry service options.
+		serviceOptionsKnown: true,
 	}, nac)
 }
 

@@ -196,11 +196,25 @@ export interface DeviceDTO {
 
 export interface AudioStatusDTO {
   backend_enabled: boolean;
+  // Why the host-speaker backend failed to open, when audio.enabled was
+  // set and it did; absent when healthy or intentionally off.
+  backend_error?: string;
   sample_rate: number;
   volume: number;
   muted: boolean;
   recording_enabled: boolean;
   drops_total: number;
+  // Live-stream publisher health (older daemons omit these).
+  stream_subscribers?: number;
+  stream_drops_total?: number;
+  stream_tracked_grants?: number;
+  // Decoded PCM samples the daemon's live path has received since it
+  // started, counted whether or not anything was listening. 0 means no
+  // voice has been decoded at all: nothing to play, nothing to record
+  // (#1351). Absent on daemons older than this field.
+  stream_samples_total?: number;
+  // RFC 3339 time of the most recent decoded PCM; absent until the first.
+  last_audio_at?: string;
 }
 
 // HuntStatus mirrors api.HuntStatus — the live system-discovery run snapshot
@@ -440,7 +454,12 @@ export interface AvoidDTO {
 }
 
 export interface ScannerStatusDTO {
+  // The global scan mode: the one the cockpit's toggle flips.
   scan_mode: string;
+  // Systems that set their own scan mode in the config
+  // (trunking.systems[].scan_mode), name -> "all" | "list". They keep it
+  // when scan_mode is flipped. Absent when no system has one.
+  system_scan_modes?: Record<string, string>;
   systems: SystemHuntStatusDTO[];
   conventional: ConvScannerStatusDTO;
   tg_scan_count: number;
@@ -475,24 +494,80 @@ export interface SystemHuntStatusDTO {
   // level is negative). Present as soon as the CC locks.
   signal_dbfs?: number;
   has_signal?: boolean;
+  // Set on a system a role: wideband dongle decodes (no hunter): the dongle's
+  // serial. Hold / resume / retune do not apply to it, and its state is
+  // "locked" while a control channel decodes, otherwise "listening" (or
+  // "camped" for a conventional / direct-mode protocol).
+  wideband_serial?: string;
+  // sdr.groups entry the wideband dongle belongs to, when it is a member.
+  wideband_group?: string;
+  // The /diag/symbols receiver this system's channels are demodulated with
+  // ("p25-c4fm", "p25-cqpsk", "tetra", ...), from the system's own
+  // configuration. "" = the protocol has no symbol receiver; absent = a daemon
+  // too old to say. A per-system meter reads this rather than the SDR's
+  // symbol_proto: an SDR's row names one receiver, and one wideband SDR can
+  // carry a C4FM and a CQPSK system (#1495).
+  symbol_proto?: string;
 }
 
 export interface ConvScannerStatusDTO {
   enabled: boolean;
   state?: string;
   device_serial?: string;
+  // Every SDR the scanner runs on, one scanner per SDR (#1260).
+  device_serials?: string[];
   cursor_index?: number;
   channels: ConvChannelStatusDTO[];
+  // The continuous sdr.devices[].conventional channels (#1288): each on its
+  // own tap of a wideband dongle, never scanned. A separate list, so the scan
+  // list's indexes (which dwell/lockout take) are unchanged. Absent from an
+  // older daemon.
+  wideband_channels?: WidebandConvChannelDTO[];
+}
+
+export interface WidebandConvChannelDTO {
+  label: string;
+  frequency_hz: number;
+  mode: string;
+  active: boolean;
+  last_break_at?: string;
+  // The wideband dongle the channel's tap is on.
+  wideband_serial: string;
+  // The virtual serial the channel's calls run under in active calls/history.
+  call_serial: string;
+  talkgroup_id?: number;
+  // The channel's CTCSS/DCS gate ("CTCSS 123.0 Hz", "DCS 023N"); logical
+  // channels sharing one frequency are told apart by it.
+  tone?: string;
+  // A p25 channel's NAC filter ("293"; "F7E" receives any); p25 channels
+  // sharing one frequency are told apart by it.
+  nac?: string;
+  decoders?: string[];
+  // The tap's IQ flow, independent of RF activity: "ok", "suspended" (SDR
+  // lent to a control-channel hunt), "stalled" (no IQ for 3 s) or "no_iq".
+  health?: string;
+  last_iq_at?: string;
+  // Chunks the channel's consumers missed because they fell behind.
+  iq_drops?: number;
 }
 
 export interface ConvChannelStatusDTO {
+  // The channel's place in this list: the handle the dwell and lockout
+  // endpoints take. Not its place in scanner.conventional when the scan
+  // list is split across SDRs.
   index: number;
+  // The synthetic talkgroup ID the channel's calls carry (#1479): what
+  // /api/v1/audio/stream?talkgroup=, call history and events name it by.
+  // Absent from a daemon older than the field.
+  talkgroup_id?: number;
   label: string;
   frequency_hz: number;
   mode: string;
   active: boolean;
   locked_out?: boolean;
   last_break_at?: string;
+  // The SDR this channel scans on (#1260).
+  device_serial?: string;
 }
 
 export interface CallRow {
@@ -523,6 +598,10 @@ export interface CallRow {
   // Resolved alias/name of the source radio (RID), from the operator RID
   // catalogue + live-decoded talker aliases; absent when unresolved.
   source_alpha?: string;
+  // Every radio heard in the call, in the order each first spoke, when there
+  // was more than one. source_id is only the call's LAST talker, so a reply
+  // inside the hangtime hid the radio that opened the call (#1379).
+  talkers?: number[];
   // Mean received channel power in dBFS (front-end level, not calibrated
   // RSSI/SNR); absent when unmeasured.
   signal_dbfs?: number;

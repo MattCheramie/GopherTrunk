@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -32,12 +33,10 @@ import (
 	// This is the sole IMBE backend in default builds.
 	_ "github.com/MattCheramie/GopherTrunk/internal/voice/imbe"
 
-	// Blank import: pulls in the pure-Go AMBE+2 decoder so the
-	// daemon registers the "ambe2" vocoder name (P25 Phase 2, DMR,
-	// NXDN voice) regardless of build tags. The skeleton currently
-	// emits silence; PR-D plugs in 49-bit parameter unpacking and
-	// PR-E wires the shared mbe synthesis pipeline. See
-	// docs/vocoders.md for the AMBE+2 patent posture.
+	// Blank import: pulls in the pure-Go AMBE decoders so the daemon
+	// registers "ambe2-dmr" (AMBE+2 3600x2450: P25 Phase 2, DMR, NXDN,
+	// dPMR, YSF voice) and "ambe2" (AMBE 3600x2400: D-STAR) regardless
+	// of build tags. See docs/vocoders.md for the AMBE+2 patent posture.
 	_ "github.com/MattCheramie/GopherTrunk/internal/voice/ambe2"
 
 	// Blank import: pulls in the pure-Go TETRA ACELP decoder so the daemon
@@ -86,6 +85,14 @@ func main() {
 		runCapture(os.Args[2:])
 	case "power":
 		runPower(os.Args[2:])
+	case "listen":
+		runListen(os.Args[2:])
+	case "wmbus":
+		runWMBus(os.Args[2:])
+	case "iio":
+		runIIO(os.Args[2:])
+	case "ekc":
+		runEKC(os.Args[2:])
 	case "test":
 		runSiglabTest(os.Args[2:])
 	case "siglab":
@@ -128,6 +135,9 @@ func main() {
 	case "daemon", "run":
 		runDaemon(os.Args[2:])
 	case "help", "--help", "-h":
+		if len(os.Args) > 2 && runCommandHelp(os.Args[2]) {
+			return
+		}
 		printUsage()
 	default:
 		runDaemon(os.Args[1:])
@@ -155,6 +165,10 @@ USAGE:
   gophertrunk gen [flags]             synthesize a test IQ capture + metadata for a protocol
   gophertrunk capture [flags]         record raw IQ off a live SDR to a .cfile + metadata sidecar
   gophertrunk power [flags]           rtl_power-style sweep logger (CSV) for a local or rtl_tcp SDR
+  gophertrunk listen [flags]          rtl_fm-style receiver: one frequency (FM / AM / SSB) to the speakers, a file or a pipe
+  gophertrunk iio probe [flags]       check a Pluto / PlutoSky (iiod) board read-only and save its device list
+  gophertrunk wmbus [flags]           Wireless M-Bus (868 MHz utility meter) telegram decoder, live or from a capture
+  gophertrunk ekc <cmd> [flags]       KFDtool key containers (.ekc): list|create|add|remove|passwd|import (no key material printed)
   gophertrunk bundle <cmd> [flags]    build/inspect a GopherTrunk Bundle (.gtb.tar.gz): pack|info|verify|extract|add|commit
   gophertrunk test [flags]            decode a capture and grade it against acceptance criteria
   gophertrunk cryptolab <tool> ...    cryptographic-research toolkit (optional; build with -tags cryptolab)
@@ -165,7 +179,29 @@ USAGE:
   gophertrunk import-pdf [flags]      import a RadioReference PDF into config.yaml
   gophertrunk terms [show|status|accept]  read / check / acknowledge the Terms of Service
   gophertrunk version                 print build version
-  gophertrunk help                    show this message`)
+  gophertrunk help [command]          show this message, or a command's flags (e.g. help wmbus)`)
+}
+
+// commandHelp maps the flag-parsing subcommands to their runners, so
+// `gophertrunk help <command>` can show that command's flags and examples
+// (#1256: an operator on a phone asked for one place to look them up).
+var commandHelp = map[string]func([]string){
+	"decode": runDecode, "replay": runReplay, "analyze": runAnalyze,
+	"identify": runIdentify, "spectrum": runSpectrum, "hunt": runHunt,
+	"rfscope": runRFScope, "gen": runGen, "capture": runCapture,
+	"power": runPower, "listen": runListen, "wmbus": runWMBus, "ekc": runEKC, "test": runSiglabTest,
+	"import-pdf": runImport, "tui": runTUI,
+}
+
+// runCommandHelp prints cmd's usage by running it with -h (its FlagSet
+// prints the usage and exits). It reports false for an unknown command.
+func runCommandHelp(cmd string) bool {
+	run, ok := commandHelp[cmd]
+	if !ok {
+		return false
+	}
+	run([]string{"-h"})
+	return true
 }
 
 func runDaemon(args []string) {
@@ -270,9 +306,22 @@ func runDaemon(args []string) {
 	if *logFormat != "" {
 		cfg.Log.Format = *logFormat
 	}
-	logger, logSwap := gtlog.NewWithSwap(cfg.Log.Level, cfg.Log.Format)
+	diagFile, diagFileErr := openDiagLogFile(cfg.Log.File)
+	var diagTee io.Writer
+	if diagFile != nil {
+		diagTee = diagFile
+		defer diagFile.Close()
+	}
+	logger, logSwap := gtlog.NewWithSwapTee(cfg.Log.Level, cfg.Log.Format, diagTee)
 
 	logger.Info("gophertrunk starting", "version", version.String())
+	switch {
+	case diagFileErr != nil:
+		logger.Warn("log: cannot open log.file; diagnostic log goes to stderr only",
+			"path", cfg.Log.File.Path, "err", diagFileErr)
+	case diagFile != nil:
+		logger.Info("log: diagnostic log copied to file", "path", diagFile.Path())
+	}
 
 	// Record which config file actually backs this run, in the structured
 	// log (the stderr note above lands before the logger exists, so it never
@@ -316,6 +365,13 @@ func runDaemon(args []string) {
 	preflightWarnings, err := preflight(cfg)
 	if err != nil {
 		rep.Fatal(2, err)
+	}
+	// Keys the file carries that no setting reads: logged for a headless
+	// run and pinned with the other start-up warnings for the launcher and
+	// the dashboard.
+	for _, w := range unknownKeyWarnings(*cfgPath) {
+		logger.Warn(w)
+		preflightWarnings = append(preflightWarnings, w)
 	}
 
 	// Single-instance lock. Two daemons aimed at the same config

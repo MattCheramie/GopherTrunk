@@ -11,6 +11,7 @@ import {
   SignalQualityChip,
   SignalLevelBar,
   SymbolQualityChip,
+  SymbolSnrText,
 } from "../components/SignalHealth";
 import { useSymbolQualityStream } from "../hooks/useSignalQuality";
 import { useSpectrumDevices } from "../hooks/useSpectrumDevices";
@@ -18,11 +19,29 @@ import { symbolTargetForSystem, type SymbolTarget } from "../api/symbols";
 import type {
   ConvChannelStatusDTO,
   SystemHuntStatusDTO,
+  WidebandConvChannelDTO,
 } from "../api/types";
 import { selectCanMutate, selectClientConfig, useShared } from "../store/shared";
 import { formatLocalDateTime } from "../lib/formatTime";
 
 const POLL_INTERVAL_MS = 3_000;
+
+// ownScanModes lists the systems that set their own scan mode, by name.
+function ownScanModes(
+  modes: Record<string, string> | undefined,
+): [string, string][] {
+  return Object.entries(modes ?? {}).sort(([a], [b]) => a.localeCompare(b));
+}
+
+// ownScanModeNote is the sentence the scan-mode confirmation adds when some
+// systems keep their own mode: the flip does not reach them.
+function ownScanModeNote(own: [string, string][]): string {
+  if (own.length === 0) return "";
+  const names = own.map(([name, mode]) => `${name} (${mode})`).join(", ");
+  return own.length === 1
+    ? ` One system keeps its own mode from the config: ${names}.`
+    : ` ${own.length} systems keep their own mode from the config: ${names}.`;
+}
 
 // Scanner combines the CC-hunter and conventional-FM scanner panels
 // from the TUI. Mutations (hold/resume/retune/lockout/manual-tune)
@@ -91,6 +110,10 @@ export function Scanner() {
     );
   }
 
+  // Systems that set their own scan_mode in the config (issue #1476). The
+  // toggle flips the global mode only, so they are named on the page.
+  const ownModes = ownScanModes(scanner.system_scan_modes);
+
   return (
     <div className="space-y-4">
       <PageHeader
@@ -111,9 +134,10 @@ export function Scanner() {
                   setConfirm({
                     title: `Switch scan mode to "${scanner.scan_mode === "all" ? "list" : "all"}"?`,
                     message:
-                      scanner.scan_mode === "all"
+                      (scanner.scan_mode === "all"
                         ? "list mode only listens for talkgroups marked Scan=true."
-                        : "all mode listens for every talkgroup the daemon knows about.",
+                        : "all mode listens for every talkgroup the daemon knows about.") +
+                      ownScanModeNote(ownModes),
                     onConfirm: () =>
                       wrap("set_scan_mode", () =>
                         writes.setScanMode(
@@ -130,6 +154,16 @@ export function Scanner() {
           </div>
         }
       />
+
+      {ownModes.length > 0 && (
+        <p className="text-xs text-muted" data-testid="system-scan-modes">
+          Systems with their own scan mode (set in the config, not changed by
+          the toggle above):{" "}
+          <span className="font-mono text-fg">
+            {ownModes.map(([name, mode]) => `${name}: ${mode}`).join(", ")}
+          </span>
+        </p>
+      )}
 
       {(scanner.hold || (scanner.avoids ?? []).length > 0) && (
         <Card title="Hold & avoid">
@@ -192,6 +226,10 @@ export function Scanner() {
         onConfirm={(c) => setConfirm(c)}
       />
 
+      <WidebandConventional
+        channels={scanner.conventional?.wideband_channels ?? []}
+      />
+
       {canMutate && <ManualTune onMutate={wrap} />}
 
       {confirm && (
@@ -222,11 +260,18 @@ interface ConfirmRequest {
 
 // SystemSymbolChip opens one /diag/symbols stream for a single locked system's
 // control channel (its own SDR + offset) and renders the SYMBOL-quality chip
-// from it, so each system row reports its own reading. A null target (no in-band
-// SDR yet) opens no stream and the chip reads "acquiring…".
+// from it, with the SNR it was judged on as a number beside it (#1496: the
+// Dashboard's per-system rows showed the number, these did not). Each system
+// row reports its own reading. A null target (no in-band SDR yet) opens no
+// stream and the chip reads "acquiring…".
 function SystemSymbolChip({ target }: { target: SymbolTarget | null }) {
   const { quality } = useSymbolQualityStream(target);
-  return <SymbolQualityChip quality={quality} />;
+  return (
+    <>
+      <SymbolQualityChip quality={quality} />
+      <SymbolSnrText quality={quality} />
+    </>
+  );
 }
 
 function Hunt({
@@ -280,6 +325,16 @@ function Hunt({
                     lock {formatHz(sys.locked_freq_hz)}
                   </span>
                 )}
+                {sys.wideband_serial && (
+                  <span
+                    className="font-mono text-xs text-muted"
+                    title="Decoded in parallel on a wideband SDR: never hunted, so hold / resume / retune do not apply"
+                  >
+                    {sys.wideband_group
+                      ? `group ${sys.wideband_group} / ${sys.wideband_serial}`
+                      : `wideband ${sys.wideband_serial}`}
+                  </span>
+                )}
               </div>
               <div className="text-xs text-muted font-mono">
                 {sys.attempt_index != null && sys.total_candidates != null && (
@@ -288,7 +343,11 @@ function Hunt({
                   </>
                 )}
                 {sys.attempted_freq_hz != null && (
-                  <> · attempting {formatHz(sys.attempted_freq_hz)}</>
+                  <>
+                    {" "}
+                    · {sys.wideband_serial ? "on" : "attempting"}{" "}
+                    {formatHz(sys.attempted_freq_hz)}
+                  </>
                 )}
                 {sys.backoff_ms != null && sys.backoff_ms > 0 && (
                   <> · backoff {sys.backoff_ms}ms</>
@@ -297,7 +356,7 @@ function Hunt({
                   <> · last grant {timeOnly(sys.last_grant_at)}</>
                 )}
               </div>
-              {canMutate && (
+              {canMutate && !sys.wideband_serial && (
                 <div className="flex flex-wrap gap-2 pt-1">
                   <button
                     className="btn-ghost text-xs"
@@ -358,7 +417,7 @@ function Conventional({
   onMutate,
   onConfirm,
 }: {
-  conv: { enabled: boolean; state?: string; device_serial?: string; cursor_index?: number; channels: ConvChannelStatusDTO[] };
+  conv: { enabled: boolean; state?: string; device_serial?: string; device_serials?: string[]; cursor_index?: number; channels: ConvChannelStatusDTO[] };
   canMutate: boolean;
   onMutate: (label: string, fn: () => Promise<unknown>) => Promise<void>;
   onConfirm: (c: ConfirmRequest) => void;
@@ -372,14 +431,19 @@ function Conventional({
     );
   }
 
+  // One scanner per SDR (#1260): with more than one, each row names its SDR.
+  const multiSDR = (conv.device_serials ?? []).length > 1;
+
   return (
     <Card
       title="Conventional FM scanner"
       actions={
         <div className="flex items-center gap-2 text-xs">
           <span className="font-mono">{conv.state ?? "—"}</span>
-          {conv.device_serial && (
-            <span className="text-muted">on {conv.device_serial}</span>
+          {multiSDR ? (
+            <span className="text-muted">on {(conv.device_serials ?? []).join(", ")}</span>
+          ) : (
+            conv.device_serial && <span className="text-muted">on {conv.device_serial}</span>
           )}
           {canMutate && (
             <>
@@ -415,6 +479,7 @@ function Conventional({
                 <th className="text-left px-2 py-1">Label</th>
                 <th className="text-left px-2 py-1">Freq</th>
                 <th className="text-left px-2 py-1">Mode</th>
+                {multiSDR && <th className="text-left px-2 py-1">SDR</th>}
                 <th className="text-left px-2 py-1">State</th>
                 {canMutate && <th className="text-left px-2 py-1">Actions</th>}
               </tr>
@@ -431,6 +496,7 @@ function Conventional({
                     {formatHz(ch.frequency_hz)}
                   </td>
                   <td className="px-2 py-1 font-mono text-xs">{ch.mode}</td>
+                  {multiSDR && <td className="px-2 py-1 font-mono text-xs">{ch.device_serial ?? "—"}</td>}
                   <td className="px-2 py-1">
                     {ch.locked_out ? (
                       <span className="pill-err">locked</span>
@@ -495,6 +561,140 @@ function Conventional({
   );
 }
 
+// WidebandConventional lists the continuous sdr.devices[].conventional
+// channels (#1288). Each has its own channelizer tap on a wideband dongle and
+// records its own calls in parallel, so nothing scans: the card is read-only
+// (no dwell / lockout, which are scan-list controls). Hidden when none are
+// configured, so a config without them renders as before.
+function WidebandConventional({ channels }: { channels: WidebandConvChannelDTO[] }) {
+  if (channels.length === 0) return null;
+  const serials = [...new Set(channels.map((c) => c.wideband_serial))];
+  const toned = channels.some((c) => !!c.tone || !!c.nac);
+  return (
+    <Card
+      title="Wideband conventional channels"
+      actions={
+        <span className="text-xs text-muted">
+          always on · {serials.join(", ")}
+        </span>
+      }
+    >
+      <p className="text-muted text-xs mb-2">
+        Each channel has its own tap on the wideband SDR and records its own
+        calls in parallel; they are not part of the scan list.
+      </p>
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead className="text-xs uppercase tracking-wider text-muted">
+            <tr>
+              <th className="text-left px-2 py-1">Label</th>
+              <th className="text-left px-2 py-1">Freq</th>
+              <th className="text-left px-2 py-1">Mode</th>
+              {toned && <th className="text-left px-2 py-1">Tone / NAC</th>}
+              {serials.length > 1 && <th className="text-left px-2 py-1">SDR</th>}
+              <th className="text-left px-2 py-1">State</th>
+              <th className="text-left px-2 py-1">Last call</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-panel">
+            {channels.map((ch) => (
+              <tr
+                key={ch.call_serial}
+                className={ch.active ? "bg-accent/10" : undefined}
+              >
+                <td className="px-2 py-1">
+                  {ch.label}
+                  {(ch.decoders ?? []).length > 0 && (
+                    <span className="ml-2 text-xs text-muted">
+                      {(ch.decoders ?? []).join(", ")}
+                    </span>
+                  )}
+                </td>
+                <td className="px-2 py-1 font-mono text-xs">
+                  {formatHz(ch.frequency_hz)}
+                </td>
+                <td className="px-2 py-1 font-mono text-xs">{ch.mode}</td>
+                {toned && (
+                  <td className="px-2 py-1 font-mono text-xs">
+                    {ch.tone || (ch.nac ? `NAC ${ch.nac}` : "—")}
+                  </td>
+                )}
+                {serials.length > 1 && (
+                  <td className="px-2 py-1 font-mono text-xs">{ch.wideband_serial}</td>
+                )}
+                <td className="px-2 py-1">
+                  {ch.active ? (
+                    <span className="pill-ok">active</span>
+                  ) : (
+                    <span className="text-muted text-xs">idle</span>
+                  )}
+                  <WbConvHealth ch={ch} />
+                </td>
+                <td className="px-2 py-1 text-xs text-muted">
+                  {hasTime(ch.last_break_at) ? timeOnly(ch.last_break_at!) : "—"}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Card>
+  );
+}
+
+// WbConvHealth flags a tap whose IQ is not flowing (issue #1288 §12). A
+// healthy tap shows nothing: "idle" already says the air is quiet, and a
+// quiet channel is not a fault.
+export function WbConvHealth({ ch }: { ch: WidebandConvChannelDTO }) {
+  const drops = ch.iq_drops ?? 0;
+  const dropNote =
+    drops > 0 ? (
+      <span
+        className="ml-2 text-xs text-muted"
+        title="IQ chunks this channel's consumers missed because they fell behind"
+      >
+        {drops} dropped
+      </span>
+    ) : null;
+  switch (ch.health) {
+    case "stalled":
+      return (
+        <>
+          <span
+            className="pill-err ml-2"
+            title="The channel's tap has delivered no IQ for 3 s: the wideband stream has stopped (USB, driver or pump), not the air"
+          >
+            IQ stalled
+          </span>
+          {dropNote}
+        </>
+      );
+    case "suspended":
+      return (
+        <>
+          <span
+            className="pill-warn ml-2"
+            title="The wideband SDR is lent to a control-channel hunt; the channel resumes when it returns"
+          >
+            SDR lent to hunt
+          </span>
+          {dropNote}
+        </>
+      );
+    case "no_iq":
+      return (
+        <>
+          <span className="pill-warn ml-2" title="No IQ from the wideband SDR yet">
+            no IQ yet
+          </span>
+          {dropNote}
+        </>
+      );
+    default:
+      return dropNote;
+  }
+}
+
 function ManualTune({
   onMutate,
 }: {
@@ -503,7 +703,7 @@ function ManualTune({
   const cfg = useShared(selectClientConfig);
   const [freq, setFreq] = useState("");
   const [label, setLabel] = useState("");
-  const [mode, setMode] = useState<"fm" | "nfm" | "am">("fm");
+  const [mode, setMode] = useState<"fm" | "nfm" | "am" | "p25" | "dmr" | "nxdn" | "nxdn48" | "dstar" | "ysf" | "dpmr">("fm");
   const [squelch, setSquelch] = useState("");
   const [hang, setHang] = useState("");
   const [busy, setBusy] = useState(false);
@@ -569,11 +769,18 @@ function ManualTune({
           <select
             className="input w-full"
             value={mode}
-            onChange={(e) => setMode(e.target.value as "fm" | "nfm" | "am")}
+            onChange={(e) => setMode(e.target.value as "fm" | "nfm" | "am" | "p25" | "dmr" | "nxdn" | "nxdn48" | "dstar" | "ysf" | "dpmr")}
           >
             <option value="fm">FM</option>
             <option value="nfm">NFM</option>
             <option value="am">AM</option>
+            <option value="p25">P25</option>
+            <option value="dmr">DMR</option>
+            <option value="nxdn">NXDN (12.5 kHz)</option>
+            <option value="nxdn48">NXDN48 (6.25 kHz)</option>
+            <option value="dstar">D-STAR</option>
+            <option value="ysf">YSF</option>
+            <option value="dpmr">dPMR (6.25 kHz)</option>
           </select>
         </label>
         <label className="text-xs space-y-1">
@@ -624,6 +831,12 @@ function StatePill({ state }: { state: string }) {
           ? "err"
           : "neutral";
   return <Badge tone={tone}>{state}</Badge>;
+}
+
+// hasTime reports whether a daemon timestamp is set: Go marshals an unset
+// time.Time as year 1, not as an absent field.
+function hasTime(ts: string | undefined): boolean {
+  return !!ts && !ts.startsWith("0001-");
 }
 
 function timeOnly(ts: string): string {

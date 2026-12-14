@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	apiv1 "github.com/MattCheramie/GopherTrunk/internal/api/pb/v1"
 	"github.com/MattCheramie/GopherTrunk/internal/events"
@@ -40,6 +41,21 @@ type AudioPublisher struct {
 	grants map[string]trunking.Grant // by device serial
 
 	dropped atomic.Uint64
+
+	// received counts every PCM sample handed to WritePCM /
+	// WritePCMForCall, and lastPCM (unix nanoseconds) is when the last
+	// one arrived. Both are stamped BEFORE the subscriber and stale-call
+	// checks, so they answer "has decoded audio ever reached the live
+	// path?" even while nothing is listening — the question an operator
+	// with a silent web player and an empty recordings folder needs
+	// answered first (#1351: no call was being decoded at all, and
+	// nothing said so).
+	received atomic.Uint64
+	lastPCM  atomic.Int64
+
+	// sampleRate labels every PCM frame (0 = 8000). The daemon sets it to
+	// the live stream's rate and converts every feed into it (#1242).
+	sampleRate atomic.Uint32
 
 	runDone   chan struct{}
 	closeOnce sync.Once
@@ -109,6 +125,19 @@ func NewAudioPublisher(bus *events.Bus, log *slog.Logger) (*AudioPublisher, erro
 	}, nil
 }
 
+// SetSampleRate sets the rate PCM frames are labelled with. Every writer
+// must already deliver PCM at this rate; the daemon resamples the analog and
+// decoded-digital feeds into it.
+func (p *AudioPublisher) SetSampleRate(hz uint32) { p.sampleRate.Store(hz) }
+
+// SampleRate is the rate PCM frames are labelled with (default 8000).
+func (p *AudioPublisher) SampleRate() uint32 {
+	if hz := p.sampleRate.Load(); hz > 0 {
+		return hz
+	}
+	return 8000
+}
+
 // Run drains bus events until ctx cancels, maintaining the per-
 // device-serial Grant map that WritePCM consults. Returns ctx.Err()
 // on shutdown.
@@ -160,16 +189,28 @@ type AudioPublisherStats struct {
 	Subscribers   int
 	DroppedTotal  uint64
 	TrackedGrants int
+	// SamplesTotal is the number of PCM samples the decode path has
+	// handed the publisher since start-up, whether or not anyone was
+	// subscribed. Zero means no voice has been decoded at all.
+	SamplesTotal uint64
+	// LastPCMAt is when the most recent PCM arrived; the zero time when
+	// SamplesTotal is 0.
+	LastPCMAt time.Time
 }
 
 func (p *AudioPublisher) Stats() AudioPublisherStats {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	return AudioPublisherStats{
+	st := AudioPublisherStats{
 		Subscribers:   len(p.subs),
 		DroppedTotal:  p.dropped.Load(),
 		TrackedGrants: len(p.grants),
+		SamplesTotal:  p.received.Load(),
 	}
+	if ns := p.lastPCM.Load(); ns != 0 {
+		st.LastPCMAt = time.Unix(0, ns).UTC()
+	}
+	return st
 }
 
 // WritePCM satisfies composer.PCMSink. It fans live PCM to every
@@ -212,6 +253,8 @@ func (p *AudioPublisher) writePCM(deviceSerial string, callID uint64, samples []
 	if p == nil || len(samples) == 0 {
 		return nil
 	}
+	p.received.Add(uint64(len(samples)))
+	p.lastPCM.Store(time.Now().UnixNano())
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	if len(p.subs) == 0 {
@@ -237,7 +280,7 @@ func (p *AudioPublisher) writePCM(deviceSerial string, callID uint64, samples []
 			continue
 		}
 		if frame == nil {
-			frame = buildPCMFrame(grant, deviceSerial, samples)
+			frame = buildPCMFrame(grant, deviceSerial, samples, p.SampleRate())
 		}
 		select {
 		case sub.ch <- frame:
@@ -414,7 +457,7 @@ func (f AudioSubFilter) matches(serial string, groupID uint32) bool {
 // buildPCMFrame builds the wire-side AudioFrame for a chunk of
 // samples. We copy the int16 buffer into a fresh byte slice so the
 // caller can reuse theirs without mutating in-flight frames.
-func buildPCMFrame(grant trunking.Grant, serial string, samples []int16) *apiv1.AudioFrame {
+func buildPCMFrame(grant trunking.Grant, serial string, samples []int16, rate uint32) *apiv1.AudioFrame {
 	body := make([]byte, len(samples)*2)
 	for i, s := range samples {
 		u := uint16(s)
@@ -426,7 +469,7 @@ func buildPCMFrame(grant trunking.Grant, serial string, samples []int16) *apiv1.
 		DeviceSerial: serial,
 		Body: &apiv1.AudioFrame_Pcm{
 			Pcm: &apiv1.PCMSamples{
-				SampleRate: 8000, // recorder writes at 8 kHz today; future: pull from composer
+				SampleRate: rate,
 				Samples:    body,
 			},
 		},

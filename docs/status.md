@@ -41,7 +41,10 @@ affiliation subsystems, the decoded-message log, and
 per-talkgroup stream / record / mute / icon policy all ship and
 are covered by the test suite. Analog FM trunking (Motorola
 Type II, EDACS, LTR, MPT 1327) decodes voice through the
-composer's FM chain.
+composer's FM chain, behind a carrier squelch so a recording ends
+when the transmitter unkeys (pinned on real Type II call endings;
+not yet confirmed on air, and LTR / MPT 1327 / EDACS have no
+capture behind them).
 
 ## Remaining gaps
 
@@ -69,14 +72,22 @@ FM (incl. analog trunking), DMR, P25 Phase 1 / 2, TETRA TMO + DMO
 voice is verified bit-exact against the ETSI EN 300 395-2 reference
 codec (via the env-gated harness in
 `internal/voice/acelp/etsi_reference_test.go` — the ETSI vectors are
-copyrighted and not committed). NXDN, dPMR, and D-STAR are wired
-end-to-end through the composer but not yet verified on air: each
-chain's AMBE interleave table is a documented placeholder awaiting a
-real voice capture (`internal/radio/{nxdn,dpmr,dstar}/voice_ambe.go`
-— dPMR anchors on the FS1/FS2 voice syncs and renders through the
-AMBE+2 3600x2450 "ambe2-dmr" decoder; D-STAR anchors its 96-bit DV
+copyrighted and not committed). NXDN voice is checked on real
+captures. dPMR and D-STAR voice follow their air formats as reference
+decoders have them but have not decoded a real transmission yet.
+dPMR voice frames a traffic channel per ETSI
+TS 102 658 (FS2 sync word, channel code, the 72-bit control channel,
+four vocoder frames per 80 ms) and renders through the AMBE+2
+3600x2450 "ambe2-dmr" decoder; the frame layout is pinned to the
+standard and to two decoders that receive dPMR on the air. A dPMR call
+reaches it two ways: a `dpmr` scan-list channel (Mode 1 and 2, such as
+dPMR446 handhelds), or a Goto Channel from a Mode 3 beacon, which the
+`dpmr` trunking protocol decodes per the standard's beacon format
+(Aloha and SYScast for the system identity, Goto Channel for the
+grant, the calling party from the SYScasts that follow it). Neither has
+met a real dPMR signal yet. D-STAR anchors its 96-bit DV
 cadence on the Slow Data sync and renders through the base
-AMBE 3600x2400 "ambe2" decoder). TETRA DMO (direct mode,
+AMBE 3600x2400 "ambe2" decoder. TETRA DMO (direct mode,
 `protocol: tetra-dmo`) records audio through the same ACELP vocoder
 but is experimental: call source / destination identity is not
 decoded (recordings file under group 0) and the chain still awaits
@@ -135,18 +146,24 @@ The inner FEC layers still pending real-air validation:
   `docs/talker-alias.md`. The alias rides FACCH-S MAC PDUs on the Phase 2
   *traffic* channel, so it surfaces exactly as often as a MAC PDU RS-validates
   there — and on the #915 reporter's weak Victorian MMR capture that is still
-  rare: the PN44 descramble now runs in the coded-channel-bit domain (#915
-  Finding B), the superframe locks under any dibit rotation (#943), but the
-  ground-truth replay (`phase2.TestGroundTruthReplay`) recovers 0/17 source RIDs
-  at `mac_rs_valid=0` because the channel is AWGN-limited at the differential
-  detector. The sensitivity levers built for it — `p25_phase2_soft_decision: on`,
-  `p25_phase2_rs_mode: correct`, `p25_phase2_equalizer: on` — are opt-in and
-  move the synthetic RID metric off zero (36 → 133); their on-air effect still
-  needs a higher-SNR Phase 2 capture with a simultaneous SDRTrunk-decoded RID.
-  `mac_rs_valid` in the composer's per-call census and the `p25p2 alias
-  ciphertext` log line are the two instruments: ciphertext lines with no alias
-  would mean a cipher regression (none seen); no ciphertext lines on a
-  followed Phase 2 call means the MAC PDUs are not decoding (#915).
+  rare. The Phase 2 signalling path was rebuilt on the real TDMA air format
+  (OP25 / SDRTrunk: S-/I-ISCH timeslot grid, DUID, RS(63,35) errors-and-
+  erasures + CRC-12/16, PN44 per timeslot), replacing a working model that
+  matched no reference — which is why `mac_rs_valid` sat at 0 on the #915
+  capture. The same pass fixed the shared Gardner timing loop (it settled on
+  the zero crossing, closing the eye a few seconds into every Phase 2 call)
+  and the Network Status Broadcast parser (it installed a wrong descramble
+  seed). That framing is now confirmed on real air: an idle Phase 2 channel in
+  `samples/mmr` and a first reporter's live calls both decode. The layer above
+  it, which says what each decoded message is, was still the older model's and
+  was corrected against SDRTrunk and OP25 (#1364): the opcode table, the
+  grant, grant-update, unit-to-unit, affiliation, registration and Motorola
+  regroup layouts, and the talker of private and patched calls. A call's
+  encryption algorithm and key are also read from the voice bursts (the ESS),
+  not only from the key-up burst. **Not yet confirmed on air:** a talker alias
+  from a live Phase 2 call, the ESS, and yield on a weak signal. `mac_bursts`
+  / `mac_pdus` in the composer's per-call census and the `p25p2 alias
+  ciphertext` log line are the instruments for the next on-air run.
 - **DMR 2-slot interleaved voice — now the Tier II conventional &
   Tier III default (issue #644).** A DMR carrier is 2-slot TDMA, so a real
   outbound stream interleaves both timeslots' bursts. The single-slot

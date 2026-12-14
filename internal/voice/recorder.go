@@ -103,6 +103,11 @@ type UnvoicedGainConfigurable interface {
 // + trade-secret encumbered so we cannot ship a built-in decoder;
 // the sidecar lets researchers feed frames into an external decoder.
 type Recorder struct {
+	// minDuration discards a finished file holding less audio than this
+	// (recordings.min_duration_ms); obs receives the outcome counts. Both
+	// optional (issue #1288 §5, §13).
+	minDuration        time.Duration
+	obs                RecorderObserver
 	bus                *events.Bus
 	log                *slog.Logger
 	outDir             string
@@ -112,7 +117,7 @@ type Recorder struct {
 	writeMBE           bool
 	skipEncrypted      bool
 	muteEncrypted      bool
-	keyConfigured      func(system string, algID uint8, keyID uint16) bool
+	keyConfigured      func(system string, algID uint8, keyID uint16, group uint32) bool
 	writeCallJSON      bool
 	normalize          NormalizeConfig
 	vocoderForProtocol map[string]string
@@ -149,6 +154,12 @@ type Recorder struct {
 
 	mu       sync.Mutex
 	sessions map[string]*recordingSession // by device serial
+	// lossTrack holds each live call's IQ-loss reader (TrackIQLoss), keyed by
+	// device serial + call id so a re-keyed serial's next call never reads
+	// the previous call's count. Each file boundary takes the loss since the
+	// previous one, so every per-over segment says whether ITS audio has
+	// gaps, not just the call's last file (issue #1288).
+	lossTrack map[iqLossKey]*iqLossTracker
 	// callTalkers accumulates every distinct talker heard during a call, keyed by
 	// device serial and spanning the call's whole life — unlike a recordingSession's
 	// srcs, which resets on each per-transmission segment roll. In transmission
@@ -306,6 +317,14 @@ func (r *Recorder) SetRawFrameSink(s RawFrameSink) {
 
 // RecorderOptions configure a new Recorder.
 type RecorderOptions struct {
+	// MinDuration discards a finished recording file holding less audio
+	// than this: its WAV/FLAC and sidecars are removed and no CallComplete
+	// is published (recordings.min_duration_ms). Each file is judged on its
+	// own, so in per-transmission grouping a short over is dropped. 0 keeps
+	// every file.
+	MinDuration time.Duration
+	// Observer, when set, is told every recording outcome (issue #1288 §13).
+	Observer   RecorderObserver
 	Bus        *events.Bus
 	Log        *slog.Logger
 	OutDir     string
@@ -329,7 +348,9 @@ type RecorderOptions struct {
 	WriteCallJSON bool
 
 	// SkipEncrypted, when true, makes the recorder refuse to write files
-	// for calls flagged encrypted. A grant that already signals encryption
+	// for calls flagged encrypted that no configured key decrypts
+	// (KeyConfigured; a decryptable call records its clear audio as usual,
+	// #1261). A grant that already signals such encryption
 	// never opens a session; a call whose encryption is only discovered
 	// mid-stream (P25 Phase 1 LDU2 Encryption Sync, or a Phase 2 compressed
 	// grant resolved in-call) has its in-progress WAV/raw files closed and
@@ -348,9 +369,10 @@ type RecorderOptions struct {
 	// on. KeyConfigured decides "decrypts": nil means no keys anywhere.
 	MuteEncrypted bool
 	// KeyConfigured reports whether the operator holds a key for (system,
-	// algorithm, key id) — the daemon builds it from encryption_keys. Only
-	// consulted when MuteEncrypted is set.
-	KeyConfigured func(system string, algID uint8, keyID uint16) bool
+	// algorithm, key id) — the daemon builds it from encryption_keys.
+	// Consulted by MuteEncrypted and SkipEncrypted: a call a configured key
+	// decrypts is neither muted nor skipped.
+	KeyConfigured func(system string, algID uint8, keyID uint16, group uint32) bool
 
 	// Normalize configures optional per-call EBU R128 / BS.1770 loudness
 	// normalization. When Enabled, a finished WAV is measured and rewritten
@@ -423,24 +445,32 @@ type RecorderOptions struct {
 // call) and mutate from there — RecorderOptions.VocoderForProtocol
 // is taken as-is, no merging.
 func DefaultVocoderForProtocol() map[string]string {
-	// DMR maps to "ambe2-dmr" — the AMBE+2 3600x2450 variant DMR uses,
-	// distinct from the 3600x2400 "ambe2" used by P25 Phase 2 / NXDN.
-	// The composer's DMR voice chain emits FEC-decoded 49-bit frames,
-	// which that decoder renders to PCM.
+	// "ambe2-dmr" is the AMBE+2 3600x2450 half-rate decoder. The name is
+	// historical: DMR was the first protocol to use it, but P25 Phase 2,
+	// NXDN, dPMR and YSF V/D mode 2 all carry the same 49-bit frame. The
+	// base "ambe2" decoder is the older AMBE 3600x2400 table set, which
+	// only D-STAR uses. Each composer voice chain emits FEC-decoded 49-bit
+	// frames, which the mapped decoder renders to PCM.
 	return map[string]string{
-		"p25":        "imbe",      // P25 Phase 1 — IMBE 4400
-		"p25-phase2": "ambe2",     // P25 Phase 2 — AMBE+2 3600x2400
+		"p25": "imbe", // P25 Phase 1 — IMBE 4400
+		// P25 Phase 2 is the TIA-102.BABA-1 half-rate vocoder, AMBE+2
+		// 3600x2450: the Phase 2 chain FEC-decodes its voice frames with
+		// the DMR codeword layout (phase2.ExtractAirVoiceFrames) and every
+		// reference decoder (OP25, SDRTrunk/JMBE, DSD-FME) renders them
+		// with the 2450 tables. This entry named the 3600x2400 "ambe2"
+		// until the first on-air Phase 2 calls came out as speech-shaped
+		// noise; pinned by ambe2.TestP25Phase2DefaultVocoderDecodesRealAirSpeech.
+		"p25-phase2": "ambe2-dmr", // P25 Phase 2 — AMBE+2 3600x2450 (half rate)
 		"dmr-tier1":  "ambe2-dmr", // DMR Tier I direct-mode — AMBE+2 3600x2450
 		"dmr-tier2":  "ambe2-dmr", // DMR Tier II — AMBE+2 3600x2450
 		"dmr-tier3":  "ambe2-dmr", // DMR Tier III — AMBE+2 3600x2450
-		// NXDN VCH voice is AMBE+2 "Enhanced Half Rate" (3600x2450), the
-		// same codebook DMR uses — and the composer's NXDN voice chain
-		// FEC-decodes 49-bit frames with the 3600x2450 C0/C1 Golay +
-		// descramble (internal/radio/nxdn/voice_ambe.go), so it renders
-		// through the 3600x2450 decoder, not the 3600x2400 "ambe2".
-		// (Unverified on air — the 2450-vs-2400 codebook is one of the
-		// things an NXDN voice capture confirms; see voice_ambe.go.)
-		"nxdn": "ambe2-dmr", // NXDN VCH — AMBE+2 3600x2450 (EHR)
+		// NXDN VCH voice is AMBE+2 "Enhanced Half Rate" (3600x2450): the
+		// 72-bit NXDN AMBE frame is DMR's, deinterleave and FEC included
+		// (internal/radio/nxdn/airframe.go), and the #1261 reporter's
+		// captures decode to speech through this decoder. nxdn48 is the
+		// 6.25 kHz channel; same frame, same vocoder.
+		"nxdn":   "ambe2-dmr", // NXDN96 VCH — AMBE+2 3600x2450 (EHR)
+		"nxdn48": "ambe2-dmr", // NXDN48 VCH — AMBE+2 3600x2450 (EHR)
 		// dPMR TCH voice is AMBE+2 3600x2450 like DMR / NXDN (ETSI
 		// TS 102 658 specifies the AMBE+2 half-rate codec at
 		// 2450 bps voice + 1150 bps FEC), NOT the 3600x2400 base
@@ -451,28 +481,13 @@ func DefaultVocoderForProtocol() map[string]string {
 		// D-STAR voice is the original AMBE 3600x2400 — exactly the
 		// base "ambe2" decoder (internal/voice/ambe2/params.go is a
 		// port of mbelib's ambe3600x2400.c, the D-STAR variant).
-		"dstar":     "ambe2",       // D-STAR DV — AMBE 3600x2400
+		"dstar": "ambe2", // D-STAR DV — AMBE 3600x2400
+		// System Fusion V/D mode 2 carries the same 49-bit AMBE+2
+		// 3600x2450 payload as DMR (#1261).
+		"ysf":       "ambe2-dmr",
 		"tetra":     "tetra-acelp", // TETRA full-rate voice — clean-room ACELP (EN 300 395-2)
 		"tetra-dmo": "tetra-acelp", // TETRA DMO (Direct Mode) — same TCH/S ACELP speech frames
 	}
-}
-
-// dmrVoiceProtocol reports whether protocol is a DMR voice protocol.
-// DMR voice calls always get a .raw sidecar (alongside the decoded
-// WAV) so the on-air AMBE frames remain available for out-of-band
-// tools even though the in-process vocoder now renders them.
-func dmrVoiceProtocol(protocol string) bool {
-	return protocol == "dmr-tier1" || protocol == "dmr-tier2" || protocol == "dmr-tier3"
-}
-
-// tetraVoiceProtocol reports whether a call is TETRA voice. The composer's
-// TETRA chain now TCH/S-decodes each traffic burst and emits post-FEC 137-bit
-// speech frames, which the clean-room ACELP vocoder ("tetra-acelp") renders to
-// PCM — the same post-FEC-frames-in-`.raw` + decoded-WAV shape as DMR. The
-// `.raw` sidecar is always written so the speech frames remain available for
-// out-of-band tools.
-func tetraVoiceProtocol(protocol string) bool {
-	return protocol == "tetra" || protocol == "tetra-dmo"
 }
 
 // NewRecorder validates options and returns a recorder ready to Run.
@@ -523,6 +538,8 @@ func NewRecorder(opts RecorderOptions) (*Recorder, error) {
 		muteEncrypted:      opts.MuteEncrypted,
 		keyConfigured:      opts.KeyConfigured,
 		writeCallJSON:      opts.WriteCallJSON,
+		minDuration:        opts.MinDuration,
+		obs:                opts.Observer,
 		normalize:          opts.Normalize,
 		enhance:            opts.Enhance,
 		specAmplitude:      opts.SpecAmplitudeEnhance,
@@ -535,6 +552,7 @@ func NewRecorder(opts RecorderOptions) (*Recorder, error) {
 		dedup:              opts.Dedup,
 		dedupSeen:          make(map[dedupKey]dedupEntry),
 		sessions:           make(map[string]*recordingSession),
+		lossTrack:          make(map[iqLossKey]*iqLossTracker),
 		callTalkers:        make(map[string][]srcEvent),
 		pendingFinalize:    make(map[string]*pendingFinalize),
 		runDone:            make(chan struct{}),
@@ -775,6 +793,7 @@ func (r *Recorder) sessionForWrite(serial string, callID uint64) *recordingSessi
 		if err := r.openSessionFiles(s); err != nil {
 			// The WAV couldn't be created — drop the session so we don't
 			// retry on every frame. Nothing partial lands on disk.
+			r.observeError("open")
 			delete(r.sessions, serial)
 			return nil
 		}
@@ -842,6 +861,7 @@ func (r *Recorder) writeRawFrame(deviceSerial string, callID uint64, frame []byt
 	if s.raw != nil {
 		if _, err := s.raw.Write(frame); err != nil {
 			s.mu.Unlock()
+			r.observeError("write")
 			return err
 		}
 	}
@@ -851,6 +871,7 @@ func (r *Recorder) writeRawFrame(deviceSerial string, callID uint64, frame []byt
 		if rec := mbeRecord(s.mbeCookie, frame); rec != nil {
 			if _, err := s.mbe.Write(rec); err != nil {
 				s.mu.Unlock()
+				r.observeError("write")
 				return err
 			}
 		}
@@ -915,6 +936,10 @@ func (r *Recorder) writeRawFrame(deviceSerial string, callID uint64, frame []byt
 		}
 		s.mutedFrames++
 	}
+	// A conventional channel's audio_gain_db (#1239). Digital PCM exists
+	// only here, so this one point covers the WAV and the live tap below.
+	// Analog chains apply the same gain in the composer before WritePCM.
+	applyAudioGain(samples, s.cs.Grant.AudioGainDB)
 	if n := len(samples); n > 0 {
 		s.lastSample = samples[n-1]
 	}
@@ -924,6 +949,7 @@ func (r *Recorder) writeRawFrame(deviceSerial string, callID uint64, frame []byt
 	if s.wav != nil {
 		if err := s.wav.WriteSamples(samples); err != nil {
 			s.mu.Unlock()
+			r.observeError("write")
 			return err
 		}
 	}
@@ -962,11 +988,12 @@ func (r *Recorder) handleStart(cs trunking.CallStart) {
 		// call here or the talkgroup would be silent live too.
 		return
 	}
-	if r.skipEncrypted && cs.Grant.Encrypted {
+	if r.skipEncrypted && cs.Grant.Encrypted && !r.decryptable(cs.Grant) {
 		// Operator opted out of recording encrypted calls and the grant
-		// already signals encryption — never open a file. Calls whose
-		// encryption only surfaces mid-stream are handled by
-		// handleEncryptionUpdate.
+		// already signals encryption no configured key covers — never
+		// open a file. A call a key decrypts is clear audio and records
+		// (#1261). Calls whose encryption only surfaces mid-stream are
+		// handled by handleEncryptionUpdate.
 		r.log.Debug("recorder: skipping encrypted call",
 			"device", cs.DeviceSerial, "tg", cs.Grant.GroupID,
 			"alg", cs.Grant.AlgorithmID, "key", cs.Grant.KeyID)
@@ -1072,7 +1099,7 @@ func (r *Recorder) decryptable(g trunking.Grant) bool {
 	if r.keyConfigured == nil {
 		return false
 	}
-	return r.keyConfigured(g.System, g.AlgorithmID, g.KeyID)
+	return r.keyConfigured(g.System, g.AlgorithmID, g.KeyID, g.GroupID)
 }
 
 func (r *Recorder) backfillSessionGrant(deviceSerial string, encrypted bool, algID uint8, keyID uint16, sourceID uint32) {
@@ -1114,7 +1141,11 @@ func (r *Recorder) backfillSessionGrant(deviceSerial string, encrypted bool, alg
 // encryption flag only resolves on the traffic channel. The open WAV/raw
 // files are closed and removed and the session dropped without publishing
 // a CallComplete, so the partial never reaches the upload feeds. No-op
-// when SkipEncrypted is off, the call is clear, or no session is open.
+// when SkipEncrypted is off, the call is clear, no session is open, or a
+// configured key decrypts the call: the composer then records clear audio,
+// and aborting threw away every decrypted call (#1261). Runs after
+// backfillSessionGrant, so the session grant carries the alg/key id the
+// update just named.
 func (r *Recorder) handleEncryptionUpdate(deviceSerial string, encrypted bool) {
 	if !r.skipEncrypted || !encrypted {
 		return
@@ -1125,11 +1156,18 @@ func (r *Recorder) handleEncryptionUpdate(deviceSerial string, encrypted bool) {
 	if !ok {
 		return
 	}
+	if r.decryptable(s.cs.Grant) {
+		return
+	}
 	delete(r.sessions, deviceSerial)
 	delete(r.callTalkers, deviceSerial) // call aborted — drop its talker history
-	// A dormant post-segment session (parked between overs) has no open
-	// files; only close when a WAV is actually open, mirroring handleEnd.
+	// No open WAV: a dormant post-segment session (parked between overs),
+	// or a call whose sync decoded before its first frame was written.
+	// There is no file to remove, but the second kind still holds the
+	// vocoder buildSession made for it, so close it, as handleEnd does
+	// (issue #1475). close is safe on a session with nothing open.
 	if s.wav == nil {
+		_ = s.close()
 		return
 	}
 	if err := s.close(); err != nil {
@@ -1145,6 +1183,7 @@ func (r *Recorder) handleEncryptionUpdate(deviceSerial string, encrypted bool) {
 				"path", p, "err", err)
 		}
 	}
+	r.observeDiscard("encrypted")
 	r.log.Info("recorder: aborted mid-call encrypted recording",
 		"device", deviceSerial, "wav", s.wavPath)
 }
@@ -1234,10 +1273,12 @@ func (r *Recorder) buildSession(cs trunking.CallStart, startedAt time.Time) *rec
 		}
 	}
 	s.wavPath = filepath.Join(dir, base+r.audioExt())
-	// ProVoice and DMR voice grants always get a sidecar — neither has
-	// an in-process vocoder, so the .raw file is the only capture of
-	// the call.
-	if r.writeRaw || cs.Grant.ProVoice || dmrVoiceProtocol(cs.Grant.Protocol) || tetraVoiceProtocol(cs.Grant.Protocol) {
+	// recordings.write_raw decides the sidecar for every protocol with an
+	// in-process vocoder, DMR and TETRA included (#1321: write_raw: false
+	// still wrote a .raw for every TETRA call). Only EDACS ProVoice forces
+	// one: it has no in-process decoder, so the .raw file is the only
+	// capture of the call.
+	if r.writeRaw || cs.Grant.ProVoice {
 		s.rawPath = filepath.Join(dir, base+".raw")
 		s.rawWanted = true
 	}
@@ -1319,15 +1360,20 @@ func (r *Recorder) handleSegment(seg trunking.CallSegment) {
 		r.mu.Unlock()
 		return // no active file to roll (already dormant or unknown)
 	}
+	finalizeStart := time.Now()
+	lost := r.takeIQLossLocked(seg.DeviceSerial, s)
 	cc, meta := r.finalizeLocked(s, seg.DeviceSerial, seg.At, trunking.EndReasonNormal)
+	stampIQLoss(cc, meta, lost)
 	// Park a dormant session: keeps the call's identity so the next write
 	// opens the next segment file, without creating an empty trailing
 	// file if no further audio arrives before the call ends.
 	r.sessions[seg.DeviceSerial] = &recordingSession{cs: s.cs, callID: s.callID, segment: s.segment + 1}
 	r.mu.Unlock()
 	if cc != nil {
+		r.reportPartial(seg.DeviceSerial, cc)
 		r.normalizeIfEnabled(cc.AudioPath)
 		r.writeCallMetaFor(cc.AudioPath, meta)
+		r.observeCompleted(time.Since(finalizeStart))
 		r.bus.Publish(events.Event{Kind: events.KindCallComplete, Payload: *cc})
 	}
 }
@@ -1341,6 +1387,7 @@ func (r *Recorder) writeCallMetaFor(wavPath string, meta *callMeta) {
 		return
 	}
 	if err := writeCallMeta(wavPath, meta); err != nil {
+		r.observeError("sidecar")
 		r.log.Warn("recorder: writing call .json sidecar failed", "wav", wavPath, "err", err)
 	}
 }
@@ -1355,6 +1402,7 @@ func (r *Recorder) normalizeIfEnabled(wavPath string) {
 		return
 	}
 	if err := normalizeWAVFile(wavPath, r.normalize); err != nil {
+		r.observeError("normalize")
 		r.log.Warn("recorder: loudness normalize failed", "wav", wavPath, "err", err)
 	}
 }
@@ -1427,6 +1475,7 @@ func (r *Recorder) finalizeLocked(s *recordingSession, serial string, endedAt ti
 		}
 		if tail := fadeTail(s.lastSample, n); tail != nil {
 			if err := s.wav.WriteSamples(tail); err != nil {
+				r.observeError("write")
 				r.log.Warn("recorder: writing call-tail fade failed",
 					"device", serial, "err", err)
 			}
@@ -1440,6 +1489,7 @@ func (r *Recorder) finalizeLocked(s *recordingSession, serial string, endedAt ti
 		}
 	}
 	if err := s.closeLocked(); err != nil {
+		r.observeError("close")
 		r.log.Error("recorder: close session", "err", err)
 	}
 	// A vocoder-decoded call that produced no real speech (every frame was
@@ -1451,6 +1501,7 @@ func (r *Recorder) finalizeLocked(s *recordingSession, serial string, endedAt ti
 	// classified here and keep the dataBytes behaviour below.
 	if haveStats && vs.Voiced+vs.Unvoiced == 0 {
 		r.removeSessionFiles(s)
+		r.observeDiscard("no_speech")
 		return nil, nil
 	}
 	// No PCM decoded into the WAV — nothing to stream. The files are left
@@ -1459,7 +1510,22 @@ func (r *Recorder) finalizeLocked(s *recordingSession, serial string, endedAt ti
 	// Per-transmission segment rolls never reach here empty because the
 	// next file is opened lazily on the first write.
 	if dataBytes == 0 {
+		r.observeDiscard("empty")
 		return nil, nil
+	}
+	// recordings.min_duration_ms: a file with less audio than that (a
+	// squelch flick, a key-up with no speech) is removed with its sidecars
+	// and never announced. Audio length, not wall-clock: the WAV/FLAC
+	// content after the tail fade (DataBytes counts uncompressed PCM).
+	if r.minDuration > 0 && s.sampleRate > 0 {
+		audio := time.Duration(float64(s.wav.DataBytes()) / (float64(s.sampleRate) * 2) * float64(time.Second))
+		if audio < r.minDuration {
+			r.removeSessionFiles(s)
+			r.observeDiscard("too_short")
+			r.log.Debug("recorder: recording shorter than recordings.min_duration_ms discarded",
+				"device", serial, "wav", s.wavPath, "audio", audio.Round(time.Millisecond), "min", r.minDuration)
+			return nil, nil
+		}
 	}
 	cc := &trunking.CallComplete{
 		Grant:        s.cs.Grant,
@@ -1484,7 +1550,13 @@ func (r *Recorder) finalizeLocked(s *recordingSession, serial string, endedAt ti
 		if ct := r.callTalkers[serial]; len(ct) > 0 {
 			srcs = ct
 		}
-		meta = buildCallMeta(s.cs, s.startedAt, endedAt, int(r.callNum.Add(1)), s.vocoder != nil, srcs, s.freqs)
+		// The file's audio length, read after the tail fade so it matches the
+		// WAV on disk (DataBytes counts uncompressed PCM for wav and flac alike).
+		var audioSec float64
+		if s.sampleRate > 0 {
+			audioSec = float64(s.wav.DataBytes()) / (float64(s.sampleRate) * 2)
+		}
+		meta = buildCallMeta(s.cs, s.startedAt, endedAt, int(r.callNum.Add(1)), s.vocoder != nil, srcs, s.freqs, audioSec)
 		// Label the vocoder + .raw frame size so the flat raw sidecar is
 		// self-describing (GT extension fields; trunk-recorder parsers
 		// ignore unknown keys).
@@ -1679,6 +1751,92 @@ func (r *Recorder) NotifyDrainCompleteForCall(deviceSerial string, callID uint64
 	r.finalizeCall(ce)
 }
 
+// NotifyIQLoss records that the named call's IQ stream lost lostChunks
+// chunks (dropped to a lagging consumer, or by the SDR driver). The composer
+// sends it once the call's chain has drained and before the drain signal, so
+// the count reaches the finished recording: its call.complete event and
+// sidecar carry it and the file is logged as partial instead of passing as
+// complete (issue #1288). A count for a call this device no longer records
+// (callID differs — the serial was re-keyed) is ignored. callID 0 matches
+// anything.
+func (r *Recorder) NotifyIQLoss(deviceSerial string, callID uint64, lostChunks uint64) {
+	if lostChunks == 0 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s, ok := r.sessions[deviceSerial]
+	if !ok || callIDsDiffer(s.callID, callID) {
+		return
+	}
+	s.iqLostChunks += lostChunks
+}
+
+type iqLossKey struct {
+	serial string
+	callID uint64
+}
+
+// iqLossTracker reads a call's cumulative IQ loss; taken is how much of it
+// earlier files of the call have already been charged with.
+type iqLossTracker struct {
+	read  func() uint64
+	taken uint64
+}
+
+// TrackIQLoss hands the recorder a live reader of the named call's
+// cumulative IQ loss (chunks its stream dropped, to a lagging consumer or in
+// the SDR driver). The composer registers it when the call's stream opens.
+// The recorder reads it at every file boundary — each per-over segment roll
+// and the call's end — and charges each file with the loss since the
+// previous boundary, so a multi-over call's earlier files are marked partial
+// too, not only its last (issue #1288). read must be safe to call from any
+// goroutine without blocking: the recorder calls it under its lock.
+func (r *Recorder) TrackIQLoss(deviceSerial string, callID uint64, read func() uint64) {
+	if read == nil {
+		return
+	}
+	r.mu.Lock()
+	r.lossTrack[iqLossKey{deviceSerial, callID}] = &iqLossTracker{read: read}
+	r.mu.Unlock()
+}
+
+// takeIQLossLocked adds the call's loss since the previous file boundary to
+// s and returns the file's total. Caller holds r.mu.
+func (r *Recorder) takeIQLossLocked(serial string, s *recordingSession) uint64 {
+	if t := r.lossTrack[iqLossKey{serial, s.callID}]; t != nil {
+		now := t.read()
+		if now > t.taken {
+			s.iqLostChunks += now - t.taken
+			t.taken = now
+		}
+	}
+	return s.iqLostChunks
+}
+
+// stampIQLoss marks a finished file partial: its call.complete event and its
+// sidecar carry the loss.
+func stampIQLoss(cc *trunking.CallComplete, meta *callMeta, lost uint64) {
+	if cc == nil || lost == 0 {
+		return
+	}
+	cc.IQLostChunks = lost
+	if meta != nil {
+		meta.IQLostChunks = lost
+	}
+}
+
+// reportPartial logs and counts a finished file that lost IQ. Called off the
+// lock, for each file, segment or final.
+func (r *Recorder) reportPartial(serial string, cc *trunking.CallComplete) {
+	if cc == nil || cc.IQLostChunks == 0 {
+		return
+	}
+	r.log.Warn("recorder: recording is partial — IQ was lost during it, so the audio has gaps",
+		"device", serial, "wav", cc.AudioPath, "segment", cc.Segment, "iq_lost_chunks", cc.IQLostChunks)
+	r.observePartial()
+}
+
 // finalizeOnDrainTimeout is the safety backstop: it finalizes a deferred call
 // whose drain signal never arrived within drainFinalizeTimeout.
 func (r *Recorder) finalizeOnDrainTimeout(deviceSerial string) {
@@ -1693,6 +1851,11 @@ func (r *Recorder) finalizeOnDrainTimeout(deviceSerial string) {
 	r.mu.Unlock()
 	r.log.Warn("recorder: drain signal missing; finalizing call on timeout",
 		"device", deviceSerial, "timeout", drainFinalizeTimeout)
+	// The voice chain never said it had flushed, so the file may lack its
+	// last frames.
+	if r.obs != nil {
+		r.obs.RecordingTruncated()
+	}
 	r.finalizeCall(ce)
 }
 
@@ -1780,9 +1943,18 @@ func (r *Recorder) finalizeCall(ce trunking.CallEnd) {
 			"device", ce.DeviceSerial, "call_id", ce.Grant.CallID, "session_call_id", s.callID)
 		return
 	}
+	// The call is over: whatever happens below, its loss reader goes. A
+	// re-key (handled above) leaves the newer call's reader alone.
+	lossKey := iqLossKey{ce.DeviceSerial, ce.Grant.CallID}
 	if ok {
+		lossKey.callID = s.callID
 		delete(r.sessions, ce.DeviceSerial)
 	}
+	defer func(k iqLossKey) {
+		r.mu.Lock()
+		delete(r.lossTrack, k)
+		r.mu.Unlock()
+	}(lossKey)
 	if !ok {
 		r.mu.Unlock()
 		return
@@ -1801,7 +1973,10 @@ func (r *Recorder) finalizeCall(ce trunking.CallEnd) {
 	wavPath := s.wavPath
 	// Announce the finished WAV so the outbound-streaming subsystem can
 	// upload it. Skip (and delete) calls that captured no PCM.
+	finalizeStart := time.Now()
+	lost := r.takeIQLossLocked(ce.DeviceSerial, s)
 	cc, meta := r.finalizeLocked(s, ce.DeviceSerial, ce.EndedAt, ce.Reason)
+	stampIQLoss(cc, meta, lost)
 	// The call is over — drop its talker history now that finalizeLocked has read
 	// it for the closing sidecar (still under r.mu, before the unlock below).
 	delete(r.callTalkers, ce.DeviceSerial)
@@ -1822,8 +1997,10 @@ func (r *Recorder) finalizeCall(ce trunking.CallEnd) {
 			"reason", ce.Reason)
 	}
 	if cc != nil {
+		r.reportPartial(ce.DeviceSerial, cc)
 		r.normalizeIfEnabled(cc.AudioPath)
 		r.writeCallMetaFor(cc.AudioPath, meta)
+		r.observeCompleted(time.Since(finalizeStart))
 		r.bus.Publish(events.Event{Kind: events.KindCallComplete, Payload: *cc})
 	}
 }
@@ -2069,7 +2246,10 @@ type recordingSession struct {
 	// MuteEncrypted) — surfaced in the call-ended log so a silent recording
 	// of an encrypted call reads as intended, not as a vocoder fault.
 	mutedFrames int
-	startedAt   time.Time
+	// iqLostChunks counts IQ chunks the call's stream lost (NotifyIQLoss):
+	// non-zero marks the finished recording partial (issue #1288).
+	iqLostChunks uint64
+	startedAt    time.Time
 	// segment is this file's 0-based index within the call: 0 for the first
 	// (or only) recording, incremented on each per-transmission segment roll
 	// (handleSegment parks the dormant successor with segment+1). Carried on
@@ -2152,4 +2332,55 @@ func (s *recordingSession) closeLocked() error {
 		}
 	}
 	return firstErr
+}
+
+// RecorderObserver receives the recorder's outcomes, for metrics (issue
+// #1288 §13). Methods are called from recorder goroutines and must not block.
+type RecorderObserver interface {
+	// RecordingCompleted: a finished file was announced (CallComplete);
+	// finalize is the time from the start of finalizing to the
+	// announcement (close, normalize, sidecar).
+	RecordingCompleted(finalize time.Duration)
+	// RecordingDiscarded: a file was dropped instead of announced. reason
+	// is "empty" (no audio), "no_speech" (only idle frames), "too_short"
+	// (under recordings.min_duration_ms) or "encrypted" (aborted by
+	// recordings.skip_encrypted).
+	RecordingDiscarded(reason string)
+	// RecordingError: a file operation failed. stage is "open", "write",
+	// "close", "normalize" or "sidecar".
+	RecordingError(stage string)
+	// RecordingTruncated: a call was finalized on the drain timeout, so its
+	// file may lack the last frames.
+	RecordingTruncated()
+}
+
+// partialObserver is an optional RecorderObserver extension: a finished
+// recording whose call lost IQ (issue #1288). Optional so existing observers
+// keep compiling.
+type partialObserver interface {
+	RecordingPartial()
+}
+
+func (r *Recorder) observePartial() {
+	if po, ok := r.obs.(partialObserver); ok {
+		po.RecordingPartial()
+	}
+}
+
+func (r *Recorder) observeCompleted(d time.Duration) {
+	if r.obs != nil {
+		r.obs.RecordingCompleted(d)
+	}
+}
+
+func (r *Recorder) observeDiscard(reason string) {
+	if r.obs != nil {
+		r.obs.RecordingDiscarded(reason)
+	}
+}
+
+func (r *Recorder) observeError(stage string) {
+	if r.obs != nil {
+		r.obs.RecordingError(stage)
+	}
 }

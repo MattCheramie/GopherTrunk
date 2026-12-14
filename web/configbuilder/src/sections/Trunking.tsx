@@ -12,12 +12,16 @@ import { ListEditor } from "../components/ListEditor";
 import { AdvancedJSON } from "../components/AdvancedJSON";
 import { RRCredentials } from "../components/RRCredentials";
 import { dmrBandPlanForMode, dmrBandPlanMode } from "../lib/dmrBandPlan";
+import { nxdnBandPlanForMode, nxdnBandPlanMode } from "../lib/nxdnBandPlan";
 import { useStore } from "../store/shared";
 import { api, HTTPError } from "../api/client";
 import type {
   DMRBandPlanTableEntry,
+  DataCallsConfig,
   EncryptedCallsConfig,
   EncryptionKey,
+  EncryptionKeyFile,
+  NXDNBandPlanTableEntry,
   P25BandPlanEntry,
   ParsedSystemDTO,
   RRGeoRef,
@@ -31,6 +35,14 @@ import type {
 const PROTOCOLS = [
   "p25", "p25-phase2", "dmr", "dmr-tier2", "dmr-tier1", "nxdn", "dpmr",
   "edacs", "motorola", "ltr", "mpt1327", "tetra", "ysf", "dstar",
+];
+
+// A system's own scan mode (trunking.systems[].scan_mode, issue #1476).
+// The empty value leaves the key out, so the system uses scanner.scan_mode.
+const SYSTEM_SCAN_MODE_OPTIONS = [
+  { value: "", label: "(use the Scanner section's scan mode)" },
+  { value: "all", label: "all (follow every grant on this system)" },
+  { value: "list", label: "list (only talkgroups flagged Scan)" },
 ];
 
 // Long-tail protocol decoder knobs surfaced via AdvancedJSON. None are
@@ -134,9 +146,32 @@ export function TrunkingSection() {
   );
 }
 
+// DataCallsField edits a system's data_calls policy (issue #1429): whether
+// data (non-voice) grants take a voice SDR.
+function DataCallsField(props: {
+  value: DataCallsConfig | undefined;
+  onChange: (next: DataCallsConfig) => void;
+}) {
+  const data: DataCallsConfig = props.value ?? { Mode: "" };
+  return (
+    <SelectField
+      label="Data call handling"
+      value={data.Mode || "follow"}
+      onChange={(x) => props.onChange({ ...data, Mode: x })}
+      options={[
+        { value: "follow", label: "follow — take a voice SDR for the data call" },
+        { value: "metadata", label: "metadata — never take one; log each data grant once" },
+        { value: "ignore", label: "ignore — never take one; log at debug only" },
+      ]}
+      help="Data calls (P25 SNDCP) carry no audio. The grant still shows on the events stream and grant webhook. Emergency grants are always followed."
+    />
+  );
+}
+
 // EncryptedCallsField edits a system's encrypted_calls policy (issue
 // #711): how scarce voice SDRs are allocated to encrypted calls on this
-// system. The metadata-follow window is only relevant in "metadata" mode.
+// system. The metadata-follow window is only relevant in "metadata" mode;
+// the recheck time applies to "metadata" and "ignore" (issue #1475).
 function EncryptedCallsField(props: {
   value: EncryptedCallsConfig | undefined;
   onChange: (next: EncryptedCallsConfig) => void;
@@ -166,6 +201,15 @@ function EncryptedCallsField(props: {
           help="How long to follow an encrypted call (capturing talker alias / RID) before releasing the voice SDR — or until the talker alias completes, whichever comes first. 0 = default (1500 ms)."
         />
       ) : null}
+      {mode === "metadata" || mode === "ignore" ? (
+        <NumberField
+          label="Recheck (ms)"
+          value={enc.RecheckMs ?? 0}
+          onChange={(x) => set({ RecheckMs: x })}
+          placeholder="4000"
+          help="P25: how long a transmission found encrypted is remembered, so the control channel's repeats of its grant are not followed again. When the time is up the next grant is followed, which picks up a clear reply nothing announced. 0 = default (4000 ms); -1 = off (every repeat is followed again)."
+        />
+      ) : null}
     </div>
   );
 }
@@ -176,6 +220,7 @@ function EncryptedCallsField(props: {
 function SystemEditor(props: { sys: SystemConfig; onChange: (next: SystemConfig) => void }) {
   const { sys, onChange } = props;
   const dmrMode = dmrBandPlanMode(sys.DMRBandPlan);
+  const nxdnMode = nxdnBandPlanMode(sys.NXDNBandPlan);
 
   return (
     <div className="space-y-3">
@@ -208,6 +253,13 @@ function SystemEditor(props: { sys: SystemConfig; onChange: (next: SystemConfig)
           placeholder="(optional) rids.csv"
           help="CSV/JSON of radio-ID aliases, relative to the config file."
         />
+        <SelectField
+          label="Scan mode"
+          value={sys.ScanMode ?? ""}
+          onChange={(x) => onChange({ ...sys, ScanMode: x })}
+          options={SYSTEM_SCAN_MODE_OPTIONS}
+          help="This system's own scan mode. Leave it on the first option to use the Scanner section's. A value here is not changed by the console's scan-mode toggle."
+        />
       </div>
 
       <Fieldset legend="Sites (names & map positions)">
@@ -236,7 +288,7 @@ function SystemEditor(props: { sys: SystemConfig; onChange: (next: SystemConfig)
           label="Channels"
           items={sys.P25BandPlan}
           onChange={(x) => onChange({ ...sys, P25BandPlan: x })}
-          makeNew={() => ({ ChannelID: 0, BaseHz: 0, SpacingHz: 0, TxOffsetHz: 0, BandwidthHz: 0 })}
+          makeNew={() => ({ ChannelID: 0, BaseHz: 0, SpacingHz: 0, TxOffsetHz: 0, BandwidthHz: 0, SlotsPerCarrier: 0 })}
           itemTitle={(e) => `Channel ID ${e.ChannelID}`}
           emptyHint="Only needed when a site never broadcasts IDEN_UP for a channel id."
           renderItem={(e, set) => (
@@ -246,6 +298,11 @@ function SystemEditor(props: { sys: SystemConfig; onChange: (next: SystemConfig)
               <HzField label="Spacing" value={e.SpacingHz} onChange={(v) => set({ ...e, SpacingHz: v })} />
               <NumberField label="Tx offset (Hz, signed)" value={e.TxOffsetHz} onChange={(v) => set({ ...e, TxOffsetHz: v })} />
               <HzField label="Bandwidth" value={e.BandwidthHz} onChange={(v) => set({ ...e, BandwidthHz: v })} />
+              <NumberField
+                label="TDMA slots per carrier (0 = FDMA, 2 or 4)"
+                value={e.SlotsPerCarrier ?? 0}
+                onChange={(v) => set({ ...e, SlotsPerCarrier: v })}
+              />
             </div>
           )}
         />
@@ -306,17 +363,74 @@ function SystemEditor(props: { sys: SystemConfig; onChange: (next: SystemConfig)
         ) : null}
       </Fieldset>
 
+      <Fieldset legend="NXDN band plan (required for NXDN trunked voice)">
+        <SelectField
+          label="Mode"
+          value={nxdnMode}
+          onChange={(m) =>
+            onChange({ ...sys, NXDNBandPlan: nxdnBandPlanForMode(m as "none" | "linear" | "table", sys.NXDNBandPlan) })
+          }
+          options={[
+            { value: "none", label: "none" },
+            { value: "linear", label: "linear (regular grid)" },
+            { value: "table", label: "table (explicit channel→freq)" },
+          ]}
+          help="Voice grants name a channel number; this maps it to a frequency. Without it every NXDN voice grant is dropped."
+        />
+        {nxdnMode === "linear" && sys.NXDNBandPlan?.Linear ? (
+          <div className="grid gap-3 sm:grid-cols-3">
+            <HzField
+              label="Base freq"
+              value={sys.NXDNBandPlan.Linear.BaseHz}
+              onChange={(v) =>
+                onChange({ ...sys, NXDNBandPlan: { Linear: { ...sys.NXDNBandPlan!.Linear!, BaseHz: v }, Table: null } })
+              }
+            />
+            <HzField
+              label="Spacing"
+              value={sys.NXDNBandPlan.Linear.SpacingHz}
+              onChange={(v) =>
+                onChange({ ...sys, NXDNBandPlan: { Linear: { ...sys.NXDNBandPlan!.Linear!, SpacingHz: v }, Table: null } })
+              }
+            />
+            <NumberField
+              label="Offset (first channel number)"
+              value={sys.NXDNBandPlan.Linear.Offset}
+              onChange={(v) =>
+                onChange({ ...sys, NXDNBandPlan: { Linear: { ...sys.NXDNBandPlan!.Linear!, Offset: v }, Table: null } })
+              }
+            />
+          </div>
+        ) : null}
+        {nxdnMode === "table" ? (
+          <ListEditor<NXDNBandPlanTableEntry>
+            label="Channel → frequency"
+            items={sys.NXDNBandPlan?.Table}
+            onChange={(x) => onChange({ ...sys, NXDNBandPlan: { Linear: null, Table: x } })}
+            makeNew={() => ({ Channel: 0, FreqHz: 0 })}
+            itemTitle={(e) => `Channel ${e.Channel}`}
+            renderItem={(e, set) => (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <NumberField label="Channel" value={e.Channel} onChange={(v) => set({ ...e, Channel: v })} />
+                <HzField label="Frequency" value={e.FreqHz} onChange={(v) => set({ ...e, FreqHz: v })} />
+              </div>
+            )}
+          />
+        ) : null}
+      </Fieldset>
+
       <Fieldset legend="Encryption keys">
         <ListEditor<EncryptionKey>
           label="Keys"
           items={sys.EncryptionKeys}
           onChange={(x) => onChange({ ...sys, EncryptionKeys: x })}
-          makeNew={() => ({ KeyID: 0, Algorithm: "rc4", Key: "" })}
-          itemTitle={(e) => `Key ID ${e.KeyID}`}
-          emptyHint="Operator-supplied decryption keys (DMR RC4 / Enhanced Privacy, P25 ADP, DES-OFB, TDES, AES)."
+          makeNew={() => ({ KeyID: 0, Talkgroup: 0, Algorithm: "rc4", Key: "" })}
+          itemTitle={(e) => (e.Talkgroup ? `Key ID ${e.KeyID} · TG ${e.Talkgroup}` : `Key ID ${e.KeyID}`)}
+          emptyHint="Operator-supplied decryption keys (DMR RC4 / Enhanced Privacy, P25 ADP, DES-OFB, TDES, AES). Saved keys are never sent to the browser: they show as <redacted> and are kept when you save. To keep keys out of the config file entirely, use a key container below (gophertrunk ekc import)."
           renderItem={(e, set) => (
             <div className="grid gap-3 sm:grid-cols-3">
               <NumberField label="Key ID" value={e.KeyID} onChange={(v) => set({ ...e, KeyID: v })} />
+              <NumberField label="Talkgroup (0 = all)" value={e.Talkgroup ?? 0} onChange={(v) => set({ ...e, Talkgroup: v })} />
               <SelectField
                 label="Algorithm"
                 value={e.Algorithm}
@@ -326,9 +440,44 @@ function SystemEditor(props: { sys: SystemConfig; onChange: (next: SystemConfig)
                   { value: "des", label: "des (P25 DES-OFB)" },
                   { value: "tdes", label: "tdes (P25 Triple-DES)" },
                   { value: "aes", label: "aes (P25 AES-128 / AES-256)" },
+                  { value: "scrambler", label: "scrambler (NXDN 15-bit scrambler, decimal key)" },
                 ]}
               />
-              <TextField label="Key (hex)" value={e.Key} onChange={(v) => set({ ...e, Key: v })} />
+              {/* A key loaded from a saved file arrives as "<redacted>" (the
+                  daemon never sends key material, #1305); leave it to keep
+                  the stored key, or type a new one to replace it. */}
+              <TextField
+                label="Key (hex)"
+                type="password"
+                value={e.Key}
+                onChange={(v) => set({ ...e, Key: v })}
+              />
+            </div>
+          )}
+        />
+        <ListEditor<EncryptionKeyFile>
+          label="Key containers (KFDtool .ekc)"
+          items={sys.EncryptionKeyFiles}
+          onChange={(x) => onChange({ ...sys, EncryptionKeyFiles: x })}
+          makeNew={() => ({ Path: "", Password: "", PasswordEnv: "", Keyset: 0 })}
+          itemTitle={(e) => e.Path || "Key container"}
+          emptyHint="Optional. KFDtool .ekc files whose traffic keys are decrypted at startup, so the keys stay encrypted at rest. Leave both password fields empty to be asked on the terminal."
+          renderItem={(e, set) => (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <TextField label="Path" value={e.Path} onChange={(v) => set({ ...e, Path: v })} placeholder="keys.ekc" />
+              <NumberField label="Keyset (0 = all)" value={e.Keyset} onChange={(v) => set({ ...e, Keyset: v })} />
+              <TextField
+                label="Password environment variable"
+                value={e.PasswordEnv}
+                onChange={(v) => set({ ...e, PasswordEnv: v })}
+                placeholder="GT_EKC_PASSWORD"
+              />
+              <TextField
+                label="Password (stored in the config in clear)"
+                type="password"
+                value={e.Password}
+                onChange={(v) => set({ ...e, Password: v })}
+              />
             </div>
           )}
         />
@@ -338,6 +487,13 @@ function SystemEditor(props: { sys: SystemConfig; onChange: (next: SystemConfig)
         <EncryptedCallsField
           value={sys.EncryptedCalls}
           onChange={(x) => onChange({ ...sys, EncryptedCalls: x })}
+        />
+      </Fieldset>
+
+      <Fieldset legend="Data call handling">
+        <DataCallsField
+          value={sys.DataCalls}
+          onChange={(x) => onChange({ ...sys, DataCalls: x })}
         />
       </Fieldset>
 
@@ -579,6 +735,8 @@ function RRBrowseModal(props: {
     try {
       const r = await api.rrSystem(sid, creds);
       props.onAdd(r.config, r.talkgroups ?? []);
+      // The system imported, but something about it needs a look (#1403).
+      for (const note of r.system.notes ?? []) setError(`RadioReference: ${r.config.Name}: ${note}`);
       props.onClose();
     } catch (e) {
       handleRRError(e);
@@ -767,7 +925,8 @@ function ImportModal(props: {
       <p className="help">
         Upload one or more RadioReference PDF exports or CSV bundles. They are
         parsed on the server and added to your draft (nothing is written to disk
-        until you save).
+        until you save). Select a system's RadioReference talkgroup CSV and
+        sites CSV together and they come in as one system.
       </p>
       <input
         type="file"

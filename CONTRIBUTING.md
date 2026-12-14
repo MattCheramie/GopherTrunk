@@ -22,7 +22,7 @@ Use `make build` while iterating on Go code (no npm needed). Use
 `/` — it runs `make web-build` first so the `//go:embed all:dist`
 snapshot picks up a real bundle.
 
-You need Go 1.25+ — no C toolchain (`CGO_ENABLED=0` everywhere),
+You need Go 1.26+ — no C toolchain (`CGO_ENABLED=0` everywhere),
 no `librtlsdr`, no `libusb`. macOS / Windows / Linux all build the
 same way; the platform-specific code paths live behind
 `//go:build` guards in `internal/sdr/rtlsdr/usb/` and
@@ -79,6 +79,7 @@ existing code; a few items worth calling out:
 | `make build` | Build `bin/gophertrunk` (Go-only — fast; daemon serves a helpful 404 at `/` until the SPA is bundled) |
 | `make dist` | Build `bin/gophertrunk` with the operator console embedded (`make web-build` then `make build`) |
 | `make test` | Unit tests, `-race`, `-count=1` |
+| `make test-32bit` | Unit tests as a 32-bit build (`GOARCH=386`): the `termux-armv7` release build is 32-bit (#1504) |
 | `make integration` | Daemon end-to-end test (no SDR) — exercises the full IQ-replay path |
 | `make integration-cc-<proto>` | Per-protocol "lights up live trunked reception" check (P25 P1 / P25 P2 / DMR / NXDN / dPMR / EDACS / Motorola / LTR / MPT 1327 / TETRA / YSF) |
 | `make test-dvsi` | DVSI hardware backend tests under `-tags dvsi` |

@@ -44,7 +44,7 @@ this exist? Read **[The Story of GopherTrunk](https://gophertrunk.org/story.html
 
 ```sh
 # Linux x86_64 — see https://gophertrunk.org/downloads.html for macOS, Windows, ARM64.
-VERSION=v1.2.3
+VERSION=v1.5.0
 curl -L -o gophertrunk.tar.gz \
   https://github.com/MattCheramie/GopherTrunk/releases/download/${VERSION}/gophertrunk-${VERSION}-linux-amd64.tar.gz
 tar xzf gophertrunk.tar.gz && cd gophertrunk-${VERSION}-linux-amd64
@@ -75,10 +75,11 @@ Silicon and Intel. Full per-OS recipes at
   the `pager_log` table / `/pager` panel (tagged by `protocol`).
   POCSAG (CCIR 584): BCH(31,21) FEC, batch carve-up, numeric
   (5 BCD/codeword) + alphanumeric (7-bit packed ASCII), 512 /
-  1200 / 2400 bps. FLEX: 1600 bps / 2-level mode — 32-bit sync +
-  mode code → frame-info word → block de-interleave → BCH(31,21)
-  → BIW / address / vector / message-word walk → alphanumeric /
-  numeric pages. Pin SDRs via `paging.pocsag` / `paging.flex`.
+  1200 / 2400 bps. FLEX: 1600 / 3200 / 6400 bps (2- and 4-level FSK,
+  one to four phases), detected per frame — frame sync → frame-info
+  word → block de-interleave → BCH(31,21) → BIW / address / vector /
+  message-word walk → alphanumeric / numeric pages, long addresses
+  and multi-frame messages included. Pin SDRs via `paging.pocsag` / `paging.flex`.
   Foundation for fire / EMS dispatch text alongside the
   trunked-voice pipeline. See [docs/pocsag.md](docs/pocsag.md).
 - **APRS / AX.25 packet** — end-to-end pipeline for the
@@ -187,7 +188,11 @@ Silicon and Intel. Full per-OS recipes at
   `internal/sdr/iqtap` multi-consumer fan-out lets future
   trunking-adjacent decoders (paging, AIS, ADS-B, ...) tap the
   same source without disturbing CC decode. `GET /api/v1/spectrum/devices`
-  + `WS /api/v1/spectrum/stream`; web panel under `/spectrum`.
+  + `WS /api/v1/spectrum/stream`; web panel under `/spectrum`. The panel's
+  **Listen** row plays one frequency inside the span an SDR is already
+  receiving (NFM, broadcast FM, AM, USB, LSB) without retuning it:
+  `GET /api/v1/spectrum/listen`, an open-ended WAV stream. See
+  [docs/spectrum.md](docs/spectrum.md).
 - **CC Activity panel** — focused web view of the trunked control-
   channel chatter (grants, affiliations, registrations, patches,
   talker aliases, CC lock / loss). Pure filter over the events
@@ -321,10 +326,11 @@ log, per-talkgroup policy) all ship.
   audio — TETRA verified bit-exact against the ETSI EN 300 395-2
   reference codec (reproducible via the env-gated harness in
   `internal/voice/acelp/etsi_reference_test.go`; the ETSI vectors are
-  copyrighted and not committed). NXDN, dPMR, and D-STAR are wired
-  end-to-end but not yet verified on air: each chain's AMBE
-  interleave table is a documented placeholder awaiting a real voice
-  capture (see `internal/radio/{nxdn,dpmr,dstar}/voice_ambe.go`).
+  copyrighted and not committed). NXDN voice is checked on real
+  captures. dPMR and D-STAR voice follow their air formats as
+  reference decoders have them but have not decoded a real
+  transmission yet. A dPMR call starts from a `dpmr` scan-list channel
+  or a Mode 3 beacon's Goto Channel (see [docs/status.md](docs/status.md)).
   TETRA DMO records audio through the same ACELP vocoder but is
   experimental: call source / destination identity is not decoded
   (recordings file under group 0) and the chain still awaits its

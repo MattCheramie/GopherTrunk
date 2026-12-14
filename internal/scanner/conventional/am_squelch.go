@@ -188,20 +188,73 @@ func (a *amCNMeter) reset() {
 // ModeAM is the Channel.Mode of an AM channel (issue #1219).
 const ModeAM = "am"
 
+// ModeP25 is the Channel.Mode of a P25 Phase 1 conventional channel
+// (issue #1239), e.g. the national P25 interoperability channels. It
+// squelches on in-channel power like an FM channel and hands the call to
+// the composer's P25 Phase 1 (IMBE) voice chain.
+const ModeP25 = "p25"
+
+// ModeDMR, ModeNXDN and ModeDStar are the other digital conventional modes
+// (issue #1261). Like p25 they squelch on in-channel power — a conventional
+// digital transmitter is only on the air while keyed — and hand the call to
+// the composer's existing voice chain for the protocol.
+const (
+	ModeDMR  = "dmr"
+	ModeNXDN = "nxdn"
+	// ModeNXDN48 is NXDN on a 6.25 kHz channel (2400 sym/s); ModeNXDN is
+	// the 12.5 kHz NXDN96. Same frame and vocoder, half the symbol rate.
+	ModeNXDN48 = "nxdn48"
+	ModeDStar  = "dstar"
+	// ModeYSF is System Fusion; its voice chain decodes V/D mode 2 ("DN").
+	ModeYSF = "ysf"
+	// ModeDPMR is dPMR on a 6.25 kHz channel (issue #1374): a dPMR446
+	// handheld or any other untrunked dPMR transmission, decoded by the
+	// composer's dPMR voice chain.
+	ModeDPMR = "dpmr"
+)
+
 // ValidMode reports whether mode is a Channel.Mode the scanner knows.
 func ValidMode(mode string) bool {
 	switch mode {
-	case "fm", "nfm", ModeAM:
+	case "fm", "nfm", ModeAM, ModeP25, ModeDMR, ModeNXDN, ModeNXDN48, ModeDStar, ModeYSF, ModeDPMR:
+		return true
+	}
+	return false
+}
+
+// IsDigitalMode reports whether mode carries digital voice, which has no
+// sub-audible tone and no analog data bursts to decode.
+func IsDigitalMode(mode string) bool {
+	switch mode {
+	case ModeP25, ModeDMR, ModeNXDN, ModeNXDN48, ModeDStar, ModeYSF, ModeDPMR:
 		return true
 	}
 	return false
 }
 
 // conventionalProtocol is the synthetic grant protocol for ch: the
-// composer picks its analog voice chain from it.
+// composer picks its voice chain from it.
 func conventionalProtocol(ch Channel) string {
-	if ch.Mode == ModeAM {
+	switch ch.Mode {
+	case ModeAM:
 		return "am-conv"
+	case ModeP25:
+		return "p25"
+	case ModeDMR:
+		// A conventional DMR repeater or a direct-mode handheld: the
+		// composer's DMR chain and the recorder's AMBE+2 mapping treat
+		// every DMR tier alike.
+		return "dmr-tier2"
+	case ModeNXDN:
+		return "nxdn"
+	case ModeNXDN48:
+		return "nxdn48"
+	case ModeDStar:
+		return "dstar"
+	case ModeYSF:
+		return "ysf"
+	case ModeDPMR:
+		return "dpmr"
 	}
 	return "fm-conv"
 }

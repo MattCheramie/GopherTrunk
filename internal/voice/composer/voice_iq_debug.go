@@ -8,9 +8,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/MattCheramie/GopherTrunk/internal/events"
+	"github.com/MattCheramie/GopherTrunk/internal/sdr/baseband"
 	"github.com/MattCheramie/GopherTrunk/internal/siglab"
 	"github.com/MattCheramie/GopherTrunk/internal/trunking"
 )
@@ -59,7 +62,10 @@ const voiceIQDebugQueue = 256
 // teeVoiceIQ wraps in with a per-call IQ capture. The returned channel
 // delivers the same chunks with the same semantics; the capture goroutine
 // owns the file and closes it when the input channel closes or ctx ends.
-func (c *Composer) teeVoiceIQ(ctx context.Context, in <-chan []complex64, cs trunking.CallStart, rateHz float64) <-chan []complex64 {
+// The returned writer (nil when the capture could not open) is kept on the
+// call's chain so radio IDs the chain decodes later reach the sidecar
+// (noteSource).
+func (c *Composer) teeVoiceIQ(ctx context.Context, in <-chan []complex64, cs trunking.CallStart, rateHz float64) (<-chan []complex64, *voiceIQDebugWriter) {
 	maxBytes := c.voiceIQDebug.MaxBytes
 	if maxBytes <= 0 {
 		maxBytes = voiceIQDebugDefaultMaxBytes
@@ -68,7 +74,7 @@ func (c *Composer) teeVoiceIQ(ctx context.Context, in <-chan []complex64, cs tru
 	if err != nil {
 		c.log.Warn("composer: voice IQ debug capture failed to open; call decodes without capture",
 			"system", cs.Grant.System, "group", cs.Grant.GroupID, "err", err)
-		return in
+		return in, nil
 	}
 	out := make(chan []complex64)
 	go func() {
@@ -91,7 +97,7 @@ func (c *Composer) teeVoiceIQ(ctx context.Context, in <-chan []complex64, cs tru
 			}
 		}
 	}()
-	return out
+	return out, w
 }
 
 // voiceIQDebugWriter owns one call's capture file + sidecar.
@@ -110,11 +116,21 @@ type voiceIQDebugWriter struct {
 	// goroutine, hence atomic.
 	samples   int64
 	truncated atomic.Bool
+
+	// mu guards meta, sources and closed: the chain goroutine reports
+	// decoded radio IDs (noteSource) while the tee goroutine finalises.
+	mu      sync.Mutex
+	sources []uint32 // distinct radio IDs, in order first seen
+	closed  bool
 }
 
 // newVoiceIQDebugWriter opens the capture files and starts the disk
 // goroutine. The sidecar is written immediately (so a crashed daemon still
 // leaves a replayable pair) and rewritten at close with the final counts.
+// voiceIQFLACRateWarn limits the flac-rate fallback WARN to one a process:
+// every call on a full-rate voice SDR takes the same fallback.
+var voiceIQFLACRateWarn sync.Once
+
 func newVoiceIQDebugWriter(cfg VoiceIQDebugConfig, cs trunking.CallStart, rateHz float64, maxBytes int64, log *slog.Logger) (*voiceIQDebugWriter, error) {
 	dir := cfg.Dir
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -135,6 +151,20 @@ func newVoiceIQDebugWriter(cfg VoiceIQDebugConfig, cs trunking.CallStart, rateHz
 	if format == siglab.FormatU8 {
 		format = siglab.FormatS16
 	}
+	// FLAC cannot carry a rate above its 20-bit STREAMINFO field
+	// (1,048,575 Hz). A physical voice SDR's tap runs at the SDR rate, so
+	// at 2.4 MS/s every flac capture used to open, fail to start its
+	// container and close empty with truncated: true (issue #1408). Such a
+	// call is captured as cs16 instead, and the sidecar says so.
+	requested := ""
+	if format == siglab.FormatFLAC && int(rateHz+0.5) > baseband.FLACMaxSampleRateHz {
+		requested = format.String()
+		format = siglab.FormatS16
+		voiceIQFLACRateWarn.Do(func() {
+			log.Warn("composer: voice_iq_debug format flac cannot carry this voice tap's sample rate; these calls are captured as cs16 instead (wideband-derived 48 kHz taps still get flac)",
+				"rate_hz", int(rateHz+0.5), "flac_max_rate_hz", baseband.FLACMaxSampleRateHz)
+		})
+	}
 	w := &voiceIQDebugWriter{
 		path:     filepath.Join(dir, base+"."+format.String()),
 		metaPath: filepath.Join(dir, base+".metadata.json"),
@@ -143,6 +173,9 @@ func newVoiceIQDebugWriter(cfg VoiceIQDebugConfig, cs trunking.CallStart, rateHz
 		log:      log,
 		queue:    make(chan []complex64, voiceIQDebugQueue),
 		done:     make(chan struct{}),
+	}
+	if cs.Grant.SourceID != 0 {
+		w.sources = []uint32{cs.Grant.SourceID}
 	}
 	w.meta = &siglab.Metadata{
 		Protocol:     cs.Grant.Protocol,
@@ -154,6 +187,7 @@ func newVoiceIQDebugWriter(cfg VoiceIQDebugConfig, cs trunking.CallStart, rateHz
 			"system":     cs.Grant.System,
 			"talkgroup":  strconv.FormatUint(uint64(cs.Grant.GroupID), 10),
 			"source_id":  strconv.FormatUint(uint64(cs.Grant.SourceID), 10),
+			"source_ids": joinSourceIDs(w.sources),
 			"timeslot":   strconv.Itoa(int(cs.Grant.Timeslot)),
 			"rfss":       strconv.Itoa(int(cs.Grant.RFSSID)),
 			"site":       strconv.Itoa(int(cs.Grant.SiteID)),
@@ -163,6 +197,9 @@ func newVoiceIQDebugWriter(cfg VoiceIQDebugConfig, cs trunking.CallStart, rateHz
 			"encrypted":  strconv.FormatBool(cs.Grant.Encrypted),
 			"emergency":  strconv.FormatBool(cs.Grant.Emergency),
 		},
+	}
+	if requested != "" {
+		w.meta.System["requested_format"] = requested
 	}
 	f, err := os.Create(w.path)
 	if err != nil {
@@ -207,18 +244,83 @@ func (w *voiceIQDebugWriter) markTruncated(reason string) {
 	}
 }
 
+// noteSource records a radio ID the call's chain decoded from the voice
+// channel (the LC/MAC that names the keyed radio). The grant's source is
+// only what the control channel announced, and some grants name none — a
+// P25 Group Voice Channel Update – Explicit carries no source unit, so
+// every such call's sidecar read source_id 0 while the chain logged the
+// radio (#1242). The first radio fills a zero source_id; every distinct
+// radio is listed in source_ids. A radio that arrives after the capture
+// closed (the chain drains buffered IQ after the tee ends) rewrites the
+// sidecar itself, so a late LC is never lost.
+func (w *voiceIQDebugWriter) noteSource(src uint32) {
+	if w == nil || src == 0 {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, s := range w.sources {
+		if s == src {
+			return
+		}
+	}
+	w.sources = append(w.sources, src)
+	if w.meta.System["source_id"] == "0" {
+		w.meta.System["source_id"] = strconv.FormatUint(uint64(src), 10)
+	}
+	w.meta.System["source_ids"] = joinSourceIDs(w.sources)
+	if w.closed {
+		w.writeMetaLocked()
+	}
+}
+
+// publishCallSource is the one exit for a chain's decoded source radio: it
+// records the radio on the call's voice_iq_debug capture (if any) and
+// publishes the KindCallSourceUpdate the engine backfills from. Routing
+// every chain through here keeps the sidecar and the call log naming the
+// same radio.
+func (c *Composer) publishCallSource(upd trunking.CallSourceUpdate) {
+	c.mu.Lock()
+	var w *voiceIQDebugWriter
+	if ch := c.chains[upd.DeviceSerial]; ch != nil {
+		w = ch.iqDebug
+	}
+	c.mu.Unlock()
+	w.noteSource(upd.SourceID)
+	if c.bus != nil {
+		c.bus.Publish(events.Event{Kind: events.KindCallSourceUpdate, Payload: upd})
+	}
+}
+
+// joinSourceIDs renders radio IDs as a comma-separated list ("" for none).
+func joinSourceIDs(ids []uint32) string {
+	parts := make([]string, len(ids))
+	for i, id := range ids {
+		parts[i] = strconv.FormatUint(uint64(id), 10)
+	}
+	return strings.Join(parts, ",")
+}
+
+// writeMetaLocked rewrites the sidecar; w.mu must be held.
+func (w *voiceIQDebugWriter) writeMetaLocked() {
+	if err := siglab.WriteMetadata(w.metaPath, w.meta); err != nil {
+		w.log.Warn("composer: voice IQ debug metadata rewrite failed", "path", w.metaPath, "err", err)
+	}
+}
+
 // close ends the capture: drains what is queued, closes the file, and
 // rewrites the sidecar with the final sample count / truncation flag.
 func (w *voiceIQDebugWriter) close() {
 	close(w.queue)
 	<-w.done
+	w.mu.Lock()
 	w.meta.System["samples"] = strconv.FormatInt(w.samples, 10)
 	if w.truncated.Load() {
 		w.meta.System["truncated"] = "true"
 	}
-	if err := siglab.WriteMetadata(w.metaPath, w.meta); err != nil {
-		w.log.Warn("composer: voice IQ debug metadata rewrite failed", "path", w.metaPath, "err", err)
-	}
+	w.closed = true
+	w.writeMetaLocked()
+	w.mu.Unlock()
 	w.log.Info("composer: voice IQ debug capture closed",
 		"path", w.path, "samples", w.samples, "truncated", w.truncated.Load())
 }

@@ -3,7 +3,7 @@
 // point for tests. The wire shape is one JSON SpectrumFrame per
 // message; see internal/api/spectrum.go for the server side.
 
-import { type ClientConfig, joinURL } from "./client";
+import { type ClientConfig, joinURL, webSocketURL } from "./client";
 import {
   openReconnectingSocket,
   type SocketStatus,
@@ -31,6 +31,25 @@ export interface SpectrumDevice {
   // absent when none matches. The Plots panels rest their view here so
   // they default off the centre DC spike onto a decodable channel. (#557)
   control_channel_hz?: number;
+  // An sdr.groups entry (serial "group:<name>"): several SDRs whose spectra
+  // the stream stitches into one panorama. Listed only when
+  // fetchSpectrumDevices is asked for groups; never tunable, and the
+  // single-stream views (symbols / diag / mixer) refuse it.
+  group?: boolean;
+  // Member serials, lowest frequency first.
+  members?: string[];
+  // Frequencies (Hz) where one member's slice hands over to the next.
+  seams_hz?: number[];
+}
+
+// groupMemberAt names the member of a group device whose slice holds hz:
+// the seams split the panorama into members.length slices.
+export function groupMemberAt(dev: SpectrumDevice, hz: number): string | null {
+  if (!dev.group || !dev.members || dev.members.length === 0) return null;
+  const seams = dev.seams_hz ?? [];
+  let i = 0;
+  while (i < seams.length && hz > seams[i]) i++;
+  return dev.members[Math.min(i, dev.members.length - 1)] ?? null;
 }
 
 // defaultSymbolDevice picks the SDR the symbol-domain panels (Eye
@@ -105,12 +124,7 @@ export function streamWebSocketURL(cfg: ClientConfig, opts: SpectrumOptions): st
   const params = new URLSearchParams({ device: opts.serial });
   if (opts.bins != null) params.set("bins", String(opts.bins));
   if (opts.fps != null) params.set("fps", String(opts.fps));
-  const u = new URL(
-    `/api/v1/spectrum/stream?${params.toString()}`,
-    cfg.baseURL || window.location.href,
-  );
-  u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
-  return u.toString();
+  return webSocketURL(cfg, `/api/v1/spectrum/stream?${params.toString()}`);
 }
 
 export function openSpectrumStream(
@@ -136,8 +150,13 @@ export function openSpectrumStream(
 
 export async function fetchSpectrumDevices(
   cfg: ClientConfig,
+  opts: { groups?: boolean } = {},
 ): Promise<SpectrumDevice[]> {
-  const url = joinURL(cfg.baseURL, "/api/v1/spectrum/devices");
+  // Groups are opt-in: only the Spectrum panel can stream one.
+  const url = joinURL(
+    cfg.baseURL,
+    opts.groups ? "/api/v1/spectrum/devices?groups=1" : "/api/v1/spectrum/devices",
+  );
   const headers: Record<string, string> = { Accept: "application/json" };
   if (cfg.token) headers["Authorization"] = `Bearer ${cfg.token}`;
   const res = await fetch(url, { headers });

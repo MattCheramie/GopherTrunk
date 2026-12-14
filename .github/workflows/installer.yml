@@ -57,7 +57,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.25.13"
+          go-version: "1.26.12"
 
       - uses: actions/setup-node@v4
         with:
@@ -89,11 +89,26 @@ jobs:
           npm ci --no-audit --no-fund
           npm run build
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      # Same resource step as the release workflow (issue #1460), so a
+      # change that breaks it shows on the pull request. Both
+      # architectures are generated; the arm64 binary is built only to
+      # check that it links and carries the resource.
+      - name: Generate Windows resources (version info + manifest)
+        shell: bash
+        run: |
+          set -eu
+          scripts/windows-resource.sh "${{ steps.version.outputs.version }}" amd64,arm64
+
       - name: Build gophertrunk.exe
         shell: bash
         env:
           CGO_ENABLED: "0"
         run: |
+          set -eu
           VERSION="${{ steps.version.outputs.version }}"
           mkdir -p dist/staging
           go build \
@@ -101,6 +116,23 @@ jobs:
             -ldflags "-X github.com/MattCheramie/GopherTrunk/internal/version.Version=${VERSION}" \
             -o dist/staging/gophertrunk.exe \
             ./cmd/gophertrunk
+          python scripts/check-windows-resource.py dist/staging/gophertrunk.exe "${VERSION}"
+
+      - name: Check the arm64 binary links with its resources
+        shell: bash
+        env:
+          CGO_ENABLED: "0"
+          GOOS: windows
+          GOARCH: arm64
+        run: |
+          set -eu
+          VERSION="${{ steps.version.outputs.version }}"
+          mkdir -p dist/arm64-check
+          go build -trimpath \
+            -ldflags "-X github.com/MattCheramie/GopherTrunk/internal/version.Version=${VERSION}" \
+            -o dist/arm64-check/gophertrunk.exe ./cmd/gophertrunk
+          python scripts/check-windows-resource.py dist/arm64-check/gophertrunk.exe "${VERSION}"
+          rm -rf dist/arm64-check
 
       - name: Stage docs + web console
         shell: bash
@@ -140,6 +172,13 @@ jobs:
             throw "Zadig SHA256 mismatch: got $actual, want $expected"
           }
           Write-Host "Zadig SHA256 OK: $actual"
+
+      # The release builds the portable ZIP with the same script, which
+      # leaves the web consoles out and fails on any script file in it
+      # (#1460: Defender removed the v1.4.8 ZIP as a script detection).
+      - name: Build the portable ZIP and check it holds no scripts
+        shell: bash
+        run: bash scripts/windows-portable-zip.sh dist/staging "gophertrunk-${{ steps.version.outputs.version }}-windows-amd64"
 
       - name: Build Inno Setup installer
         uses: Minionguyjpro/Inno-Setup-Action@v1.2.5

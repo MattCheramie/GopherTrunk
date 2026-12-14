@@ -21,6 +21,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -78,9 +79,19 @@ var gainPresetsTenthDB = []int{0, 100, 200, 300, 400, 500}
 // Driver implements sdr.Driver for Airspy.
 type Driver struct {
 	enum usb.Enumerator
+	// hydra selects the HydraSDR RFOne variant of the protocol (see
+	// hydrasdr.go). The Airspy and HydraSDR drivers are the same code with
+	// this one switch: the RFOne firmware descends from the Airspy's and
+	// keeps its vendor-request numbering.
+	hydra bool
 
 	mu     sync.Mutex
 	cached []usb.Descriptor
+	// models caches each device's board label by serial once the firmware
+	// banner or rate table settled it; openKeys counts the devices this
+	// process holds open, which Enumerate must not open again (model.go).
+	models   map[string]string
+	openKeys map[string]int
 }
 
 // New returns a Driver backed by enum (nil → platform default).
@@ -92,14 +103,14 @@ func New(enum usb.Enumerator) *Driver {
 }
 
 // Name implements sdr.Driver.
-func (d *Driver) Name() string { return driverName }
+func (d *Driver) Name() string { return d.driverName() }
 
 // Enumerate finds every Airspy on the bus and caches the descriptor
 // list so a subsequent Open reuses the same ordering.
 func (d *Driver) Enumerate() ([]sdr.Info, error) {
-	descs, err := d.enum.List(vidAirspy, pidAirspy)
+	descs, err := d.listDescriptors()
 	if err != nil {
-		return nil, fmt.Errorf("airspy: enumerate: %w", err)
+		return nil, fmt.Errorf("%s: enumerate: %w", d.driverName(), err)
 	}
 	d.mu.Lock()
 	d.cached = descs
@@ -107,29 +118,24 @@ func (d *Driver) Enumerate() ([]sdr.Info, error) {
 
 	out := make([]sdr.Info, len(descs))
 	for i, desc := range descs {
-		serial := desc.Serial
-		if serial == "" {
-			serial = fmt.Sprintf("airspy-%02d", i)
-		}
 		out[i] = sdr.Info{
-			Driver:       driverName,
+			Driver:       d.driverName(),
 			Index:        i,
-			Serial:       serial,
+			Serial:       d.fallbackSerial(desc.Serial, i),
 			Manufacturer: desc.Manufacturer,
 			Product:      desc.Product,
-			TunerName:    tunerNameFor(desc.Product),
+			TunerName:    d.enumeratedTunerName(desc),
 			Gains:        gainPresetsTenthDB,
 		}
 	}
 	return out, nil
 }
 
-// tunerNameFor distinguishes Airspy R2 from Airspy Mini for the
-// TunerName surface. Both share VID:PID 0x1d50:0x60a1 and the same
-// R820T tuner — the USB descriptor's Product string is the only
-// observable difference at enumeration time. A missing Product
-// falls back to the R2 label since R2 is the older, more common
-// variant.
+// tunerNameFor is the label from the USB Product string alone: the fallback
+// when neither the firmware banner nor the rate table could be read
+// (model.go). Real boards all say "AIRSPY" there (#1428), so it can only
+// recognise a descriptor that names the Mini; anything else reads as the R2,
+// the older and more common board.
 func tunerNameFor(product string) string {
 	if strings.Contains(strings.ToUpper(product), "MINI") {
 		return "R820T (Airspy Mini)"
@@ -153,10 +159,10 @@ func (d *Driver) Open(idx int) (sdr.Device, error) {
 		d.mu.Unlock()
 	}
 	if idx < 0 || idx >= len(cached) {
-		return nil, fmt.Errorf("airspy: index %d out of range", idx)
+		return nil, fmt.Errorf("%s: index %d out of range", d.driverName(), idx)
 	}
 	desc := cached[idx]
-	serial := fallbackSerial(desc.Serial, idx)
+	serial := d.fallbackSerial(desc.Serial, idx)
 
 	// Windows hosts occasionally surface a transient ErrDeviceGone on early
 	// post-open control transfers even though enumeration + WinUsb_Initialize
@@ -186,7 +192,7 @@ func (d *Driver) Open(idx int) (sdr.Device, error) {
 func (d *Driver) openDevice(desc usb.Descriptor, idx int, serial string) (*Device, error) {
 	t, err := d.enum.Open(desc)
 	if err != nil {
-		return nil, fmt.Errorf("airspy: open %s: %w", desc.Path, err)
+		return nil, fmt.Errorf("%s: open %s: %w", d.driverName(), desc.Path, err)
 	}
 	// When RTLSDR_DEBUG_USB is set, trace every vendor control transfer
 	// (SET_SAMPLERATE / SET_FREQ / RECEIVER_MODE / gain). The RTL-SDR driver
@@ -197,17 +203,18 @@ func (d *Driver) openDevice(desc usb.Descriptor, idx int, serial string) (*Devic
 	t = usb.MaybeWrapDebug(t, desc)
 	if err := t.ClaimInterface(0); err != nil {
 		_ = t.Close()
-		return nil, fmt.Errorf("airspy: claim interface 0: %w", err)
+		return nil, fmt.Errorf("%s: claim interface 0: %w", d.driverName(), err)
 	}
 	dev := &Device{
-		t: t,
+		t:     t,
+		hydra: d.hydra,
 		info: sdr.Info{
-			Driver:       driverName,
+			Driver:       d.driverName(),
 			Index:        idx,
 			Serial:       serial,
 			Manufacturer: desc.Manufacturer,
 			Product:      desc.Product,
-			TunerName:    tunerNameFor(desc.Product),
+			TunerName:    d.tunerName(desc.Product),
 			// Carry the gain ladder onto the opened device so
 			// dev.Info() (used by `sdr list --probe`) reports it
 			// instead of an empty list.
@@ -225,11 +232,23 @@ func (d *Driver) openDevice(desc usb.Descriptor, idx int, serial string) (*Devic
 	} else {
 		dev.rates = rates
 	}
+	if dev.hydra {
+		// Per-rate ADC width, the bandwidth table and packing off (see
+		// hydraOpenInit; best effort, as libhydrasdr's old-firmware
+		// defaults apply without them).
+		dev.hydraOpenInit()
+	}
+	// The descriptor cannot tell an R2 from a Mini (#1428): settle the
+	// label from the firmware banner and the rate table just read.
+	dev.info.TunerName = d.openedTunerName(desc, t, dev.rates)
+	key := modelKey(desc)
+	d.markOpen(key, 1)
+	dev.onClose = func() { d.markOpen(key, -1) }
 	return dev, nil
 }
 
 func (d *Driver) refreshDescriptor(current usb.Descriptor) (usb.Descriptor, bool) {
-	list, err := d.enum.List(vidAirspy, pidAirspy)
+	list, err := d.listDescriptors()
 	if err != nil || len(list) == 0 {
 		return current, false
 	}
@@ -250,17 +269,30 @@ func (d *Driver) refreshDescriptor(current usb.Descriptor) (usb.Descriptor, bool
 	return list[0], true
 }
 
-func fallbackSerial(s string, idx int) string {
+func (d *Driver) fallbackSerial(s string, idx int) string {
 	if s != "" {
 		return s
 	}
-	return fmt.Sprintf("airspy-%02d", idx)
+	return fmt.Sprintf("%s-%02d", d.driverName(), idx)
 }
 
 // Device is one opened Airspy.
 type Device struct {
 	t    usb.Transport
 	info sdr.Info
+	// hydra marks a HydraSDR RFOne (see hydrasdr.go for what differs).
+	hydra bool
+	// onClose tells the driver the device is no longer held (model.go).
+	onClose func()
+	// rateADCBits holds the ADC width the firmware reports per entry of
+	// rates (HydraSDR extended sample-rate info; nil = 12-bit for every
+	// rate). adcBits is the width for the rate last programmed, which
+	// sizes the next stream's real-to-IQ converter. Both guarded by mu.
+	rateADCBits []uint8
+	adcBits     uint8
+	// bandwidths is the HydraSDR firmware's IF filter bandwidth table
+	// (Hz; nil on old firmware and on the Airspy). Guarded by mu.
+	bandwidths []uint32
 
 	mu        sync.Mutex
 	closed    bool
@@ -317,6 +349,9 @@ func (d *Device) SetCenterFreq(hz uint32) error {
 	if d.isClosed() {
 		return usb.ErrClosed
 	}
+	if d.hydra {
+		return d.t.ControlOut(reqSetFreq, 0, 0, hydraFreqPayload(hz), controlTimeoutMs)
+	}
 	payload := make([]byte, 4)
 	binary.LittleEndian.PutUint32(payload, hz)
 	return d.t.ControlOut(reqSetFreq, 0, 0, payload, controlTimeoutMs)
@@ -344,10 +379,11 @@ func (d *Device) SetSampleRate(hz uint32) error {
 		return usb.ErrClosed
 	}
 	param := d.sampleRateCommandParam(hz)
-	_, err := d.t.ControlIn(reqSetSamplerate, 0, param, 1, controlTimeoutMs)
+	_, err := d.t.ControlIn(reqSetSamplerate, 0, param, d.setSamplerateReplyLen(), controlTimeoutMs)
 	if err == nil {
 		d.mu.Lock()
 		d.lastReqRate = hz
+		d.adcBits = d.adcBitsForRateLocked(hz)
 		d.mu.Unlock()
 	}
 	return err
@@ -414,6 +450,11 @@ func (d *Device) sampleRateCommandParam(iqHz uint32) uint16 {
 			// by-value encoding the firmware may reject.
 			return uint16(d.closestRateIndex(iqHz))
 		}
+		if d.hydra {
+			// libhydrasdr's by-value encoding is the REAL ADC rate in kHz
+			// (twice the IQ rate) for its IQ sample types.
+			return uint16(iqHz * 2 / 1000)
+		}
 		return uint16(iqHz / 1000)
 	}
 	return uint16(iqHz)
@@ -469,6 +510,9 @@ func (d *Device) SetGain(tenthDB int) error {
 		return err
 	}
 	lna, mixer, vga := splitAirspyGain(tenthDB)
+	if d.hydra && lna > hydraLNAMaxGain {
+		lna = hydraLNAMaxGain
+	}
 	if err := d.setLNAGain(lna); err != nil {
 		return err
 	}
@@ -476,6 +520,80 @@ func (d *Device) SetGain(tenthDB int) error {
 		return err
 	}
 	return d.setVGAGain(vga)
+}
+
+// Documented usable range of a fixed Airspy gain (docs/hardware.md, #1321):
+// below it the mixer and VGA sit at or near 0 and the IF can starve.
+const (
+	gainDocumentedMin = 1200
+	gainDocumentedMax = 1350
+)
+
+// SetGainElements writes named tuner stages, the per-stage control
+// SoapyAirspy offers (issue #1431). Names are LNA, MIX (or MIXER) and VGA,
+// any case; each value clamps to 0-15 (the HydraSDR's LNA to 14). Stages
+// not named keep what SetGain wrote. It does not touch the AGC switches,
+// so `gain: auto` plus a VGA value is AGC on the LNA / mixer with that VGA
+// (a mid value under plain auto), and a numeric gain keeps manual mode. An
+// unknown name fails before anything is written.
+func (d *Device) SetGainElements(elements map[string]int) error {
+	if d.isClosed() {
+		return usb.ErrClosed
+	}
+	lna, mix, vga := -1, -1, -1
+	for name, value := range elements {
+		switch strings.ToUpper(strings.TrimSpace(name)) {
+		case "LNA":
+			lna = clamp15(value)
+		case "MIX", "MIXER":
+			mix = clamp15(value)
+		case "VGA":
+			vga = clamp15(value)
+		default:
+			return fmt.Errorf("airspy: unknown gain element %q (want LNA, MIX or VGA)", name)
+		}
+	}
+	if d.hydra && lna > hydraLNAMaxGain {
+		lna = hydraLNAMaxGain
+	}
+	if lna >= 0 {
+		if err := d.setLNAGain(lna); err != nil {
+			return err
+		}
+	}
+	if mix >= 0 {
+		if err := d.setMixerGain(mix); err != nil {
+			return err
+		}
+	}
+	if vga >= 0 {
+		return d.setVGAGain(vga)
+	}
+	return nil
+}
+
+// GainWarning names a fixed gain outside the documented 1200-1350 range,
+// with the stage split it produces (issue #1431). The value is still
+// applied; this is the startup diagnostic for a receiver that opens,
+// accepts its gain and never locks.
+func (d *Device) GainWarning(tenthDB int) (string, bool) {
+	if tenthDB < 0 {
+		return "", false
+	}
+	lna, mixer, vga := splitAirspyGain(tenthDB)
+	if d.hydra && lna > hydraLNAMaxGain {
+		lna = hydraLNAMaxGain
+	}
+	switch {
+	case tenthDB < gainDocumentedMin:
+		return fmt.Sprintf("fixed gain %d is below the documented %d-%d range: it sets LNA %d / MIX %d / VGA %d, "+
+			"which can starve the mixer and IF so nothing locks. Raise gain toward %d-%d, or set gain_elements for per-stage control",
+			tenthDB, gainDocumentedMin, gainDocumentedMax, lna, mixer, vga, gainDocumentedMin, gainDocumentedMax), true
+	case tenthDB > gainDocumentedMax:
+		return fmt.Sprintf("fixed gain %d is above the maximum %d: it is clamped to LNA %d / MIX %d / VGA %d",
+			tenthDB, gainDocumentedMax, lna, mixer, vga), true
+	}
+	return "", false
 }
 
 // splitAirspyGain distributes a tenth-dB target across the three R820T
@@ -541,8 +659,40 @@ func (d *Device) SetBiasTee(enable bool) error {
 	if enable {
 		v = 1
 	}
+	if d.hydra {
+		return d.t.ControlOut(reqSetRFBias, 0, v, nil, controlTimeoutMs)
+	}
 	portPin := (biasTeeGPIOPort << 5) | biasTeeGPIOPin
 	return d.t.ControlOut(reqGPIOWrite, v, portPin, nil, controlTimeoutMs)
+}
+
+// streamBufferLatency is how much IQ the stream channels are sized to hold at
+// the stream's rate (#1321). Same value as the RTL-SDR driver's, soapyremote's
+// streamBufferLatency and iqtap's SubBufferLatency (#1242: size buffers by
+// time, not by chunk count).
+const streamBufferLatency = 400 * time.Millisecond
+
+// minStreamChanDepth is the floor for the output channel, and the depth when
+// the rate is unknown (SetSampleRate not yet called).
+const minStreamChanDepth = 8
+
+// streamDepthFor sizes a stream channel to hold streamBufferLatency of IQ at
+// iqRateHz in chunks of iqPerChunk samples, never fewer than
+// minStreamChanDepth.
+func streamDepthFor(iqRateHz uint32, iqPerChunk int) int {
+	if iqRateHz == 0 || iqPerChunk <= 0 {
+		return minStreamChanDepth
+	}
+	depth := int(math.Ceil(streamBufferLatency.Seconds() * float64(iqRateHz) / float64(iqPerChunk)))
+	return max(depth, minStreamChanDepth)
+}
+
+// lastRequestedRate returns the IQ rate from the most recent SetSampleRate
+// (0 before one).
+func (d *Device) lastRequestedRate() uint32 {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.lastReqRate
 }
 
 // StreamIQ flips the receiver on and starts the bulk-IN reaper,
@@ -583,15 +733,28 @@ func (d *Device) StreamIQ(ctx context.Context) (<-chan []complex64, error) {
 	// Fresh real-to-IQ converter per stream so filter memory never carries
 	// over from a previous session. The device streams bare real samples;
 	// the converter turns them into complex baseband (see iqconverter.go).
-	d.cnv = newIQConverter()
+	d.mu.Lock()
+	adcBits := d.adcBits
+	d.mu.Unlock()
+	d.cnv = newIQConverterADC(adcBits)
 
 	if err := d.setReceiver(receiverModeOn); err != nil {
 		d.mu.Lock()
 		d.streaming = false
 		d.mu.Unlock()
 		close(done)
-		return nil, fmt.Errorf("airspy: receiver on: %w", err)
+		return nil, fmt.Errorf("%s: receiver on: %w", d.info.Driver, err)
 	}
+	if d.hydra {
+		// The firmware picks its own IF bandwidth when RX starts; set the
+		// one that fits the sample rate, as libhydrasdr's start_rx does.
+		d.applyHydraBandwidth()
+	}
+
+	// Capture the fresh converter as a local so the converter goroutine never
+	// reads the d.cnv field: a fast retune (#686) may reassign d.cnv for the
+	// next stream while this one is still draining.
+	cnv := d.cnv
 
 	// Decouple USB reaping from the (heavy, sequential) real→IQ conversion. On
 	// macOS the transport delivers each bulk-IN payload from one of
@@ -605,20 +768,24 @@ func (d *Device) StreamIQ(ctx context.Context) (<-chan []complex64, error) {
 	// and hands it to a single converter goroutine, returning immediately so the
 	// reaper re-posts at once and the queue stays full. Linux uses one in-order
 	// reaper so it never hit this, but the split is harmless there.
-	out := make(chan []complex64, 8)
-	// rawCh carries copied raw payloads to the converter. Depth = the in-flight
-	// URB count (DefaultRingBuffers) so a whole ring completing at once enqueues
-	// without shedding as long as the converter keeps up on average.
-	rawCh := make(chan *[]byte, usb.DefaultRingBuffers)
+	//
+	// Both channels are sized by TIME at the stream's rate (#1321), not by a
+	// fixed chunk count: a URB is only usb.DefaultBufferLen (16 KiB) = 4096 IQ
+	// samples, so the old 8-deep `out` held ~11 ms at 3 MS/s (~3 ms at 10 MS/s)
+	// and any consumer pause longer than that (a GC cycle, a TETRA resync, the
+	// Pi's scheduler) shed live IQ even with the CPU mostly idle.
+	depth := streamDepthFor(d.resolvedIQRate(d.lastRequestedRate()), cnv.iqSamplesPerChunk(usb.DefaultBufferLen))
+	out := make(chan []complex64, depth)
+	// rawCh carries copied raw payloads to the converter. Never shallower than
+	// the in-flight URB count (DefaultRingBuffers) so a whole ring completing at
+	// once enqueues without shedding; time-sized like `out` so a converter
+	// pause is absorbed too.
+	rawCh := make(chan *[]byte, max(depth, usb.DefaultRingBuffers))
 	// Per-stream pool of raw byte buffers so a copied payload can outlive the
 	// reaper's slot buffer (reused on the next ReadPipe) without per-URB GC
 	// churn. Per-stream so it is collected with the stream and never aliases a
 	// previous session's buffers.
 	pool := &sync.Pool{New: func() any { b := make([]byte, usb.DefaultBufferLen); return &b }}
-	// Capture the fresh converter as a local so the converter goroutine never
-	// reads the d.cnv field: a fast retune (#686) may reassign d.cnv for the
-	// next stream while this one is still draining.
-	cnv := d.cnv
 	converterDone := make(chan struct{})
 
 	onPacket := func(buf []byte) {
@@ -693,7 +860,7 @@ func (d *Device) StreamIQ(ctx context.Context) (<-chan []complex64, error) {
 		d.streaming = false
 		d.mu.Unlock()
 		close(done)
-		return nil, fmt.Errorf("airspy: start bulk-in: %w", err)
+		return nil, fmt.Errorf("%s: start bulk-in: %w", d.info.Driver, err)
 	}
 
 	go func() {
@@ -724,6 +891,9 @@ func (d *Device) Close() error {
 	}
 	d.closed = true
 	d.mu.Unlock()
+	if d.onClose != nil {
+		d.onClose()
+	}
 	if d.streaming {
 		_ = d.t.StopBulkIn()
 		_ = d.setReceiver(receiverModeOff)

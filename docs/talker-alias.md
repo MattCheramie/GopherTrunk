@@ -87,21 +87,25 @@ An alias surfaces exactly as often as the traffic channel's MAC PDUs pass
 their outer Reed-Solomon check. On a weak or multipath Phase 2 channel that
 check can fail on most sub-frames (the same limit that keeps the in-call
 source RID from landing — issue
-[#915](https://github.com/MattCheramie/GopherTrunk/issues/915)). Three
-per-system knobs trade CPU for sensitivity; turn them on for a marginal site:
+[#915](https://github.com/MattCheramie/GopherTrunk/issues/915)). Phase 2
+signalling now decodes on the real TDMA air format: every FACCH / SACCH
+burst runs a full RS(63,35) errors-and-erasures decode and must pass its
+CRC, so a wrong descramble or a noisy burst is dropped rather than turned
+into a bogus name. The one per-system knob that still trades CPU for
+sensitivity on a marginal site is the equalizer:
 
 ```yaml
     - name: "metro-p25"
       protocol: p25
       control_channels: [851_037_500]
-      p25_phase2_soft_decision: "on"   # soft-decision MAC trellis, ~1.5–2 dB
-      p25_phase2_rs_mode: "correct"    # repair up to 4 RS symbol errors
       p25_phase2_equalizer: "on"       # blind CMA equalizer for multipath / ISI
 ```
 
-They are byte-for-byte neutral on a strong signal and strictly add decodes on
-a weak one; a repaired PDU is still gated on a recognised opcode so a wrong
-descramble cannot be "corrected" into a bogus name.
+`p25_phase2_rs_mode` is still accepted but no longer read (the air format's
+RS code is always decoded), and `p25_phase2_soft_decision` now affects only
+the demodulator. Descrambling needs the site identity: set `wacn` /
+`system_id` / `site`, or let a Phase 2 control channel's Network Status
+Broadcast supply them.
 
 ## Telling a decode problem from a signal problem
 
@@ -116,9 +120,16 @@ descramble cannot be "corrected" into a bogus name.
 
 If a followed Phase 2 call shows neither line, the MAC PDUs are not decoding
 on that channel — check the per-call census in the call-end log line
-(`mac_pdus`, `mac_rs_valid`): `mac_rs_valid=0` on a locked superframe is a
-weak-signal / framing condition, not an alias defect, and the knobs above are
-the lever. If you see ciphertext lines with `reliable=false` on a strong,
+(`composer: p25p2 call census`): `mac_bursts` counts the signalling bursts
+the call carried and `mac_pdus` how many of them decoded (`mac_pdus_soft`
+of those decoded only because the decoder erased their least reliable
+symbols, a sign of a weak channel). `mac_pdus=0` with `mac_bursts` above zero
+is a weak-signal or wrong-identity condition, not an alias defect, and the
+knobs above are the lever; `air_bursts=0` means the channel was never framed
+at all. `descramble_seed_known=false` means the site's identity never
+reached the call: a call granted before the control channel had decoded the
+site's Network Status Broadcast waits for it (up to 10 s of the call is held
+and decoded once it arrives, `descramble_seed_late=true`). If you see ciphertext lines with `reliable=false` on a strong,
 clean channel, that *would* be an alias-decode defect — please open an issue
 with the `encoded_hex` and the radio's known name.
 

@@ -37,6 +37,9 @@ func normalizeScannerStatus(st ScannerStatus) ScannerStatus {
 	if st.Conventional.Channels == nil {
 		st.Conventional.Channels = []ConvChannelStatusDTO{}
 	}
+	if st.Conventional.WidebandChannels == nil {
+		st.Conventional.WidebandChannels = []WidebandConvChannelDTO{}
+	}
 	if st.Avoids == nil {
 		st.Avoids = []trunking.Avoid{}
 	}
@@ -336,8 +339,14 @@ func (s *Server) handleScannerManualTune(w http.ResponseWriter, r *http.Request)
 		s.writeError(w, http.StatusBadRequest, "frequency_hz outside 25 MHz – 1.3 GHz tuning range")
 		return
 	}
-	if req.Mode != "" && req.Mode != "fm" && req.Mode != "nfm" && req.Mode != "am" {
-		s.writeError(w, http.StatusBadRequest, "mode must be fm, nfm or am")
+	switch req.Mode {
+	case "", "fm", "nfm", "am", "p25", "dmr", "nxdn", "nxdn48", "dstar", "ysf", "dpmr":
+	default:
+		s.writeError(w, http.StatusBadRequest, "mode must be fm, nfm, am, p25, dmr, nxdn, nxdn48, dstar, ysf or dpmr")
+		return
+	}
+	if req.SquelchOpenMs < 0 || req.SquelchOpenMs > 1000 {
+		s.writeError(w, http.StatusBadRequest, "squelch_open_ms must be 0..1000")
 		return
 	}
 	idx, ok := s.scanner.ManualTune(req)

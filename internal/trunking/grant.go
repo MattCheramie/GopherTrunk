@@ -26,7 +26,20 @@ type Grant struct {
 	// of the opaque synthetic 0x80000000|idx GroupID in Rdio Scanner and
 	// other scan-type consumers. Empty on grants whose label (if any)
 	// comes only from the roster.
-	GroupLabel  string
+	GroupLabel string
+	// Conventional marks a synthetic grant from the conventional scanner:
+	// GroupID is the scan-list channel's synthetic ID, not an on-air
+	// talkgroup, so a digital voice chain (a P25 conventional channel,
+	// issue #1239) must not gate the channel's audio on its in-band
+	// talkgroup matching it. False on every trunked grant.
+	Conventional bool
+	// AudioGainDB is a gain in dB the voice path applies to this call's
+	// recovered audio: the conventional scanner's per-channel
+	// audio_gain_db (#1239), so a mixed scan list can be balanced. The
+	// analog chain applies it before PCM conversion; for a digital channel
+	// the recorder applies it to the vocoder's output. 0 on every trunked
+	// grant, which leaves audio unchanged.
+	AudioGainDB float64
 	SourceID    uint32 // originator (subscriber unit)
 	FrequencyHz uint32 // voice channel frequency
 	ChannelID   uint8  // raw channel ID (P25 band-plan ID, DMR LCN high)
@@ -58,6 +71,15 @@ type Grant struct {
 	Timeslot  uint8
 	Encrypted bool
 	Emergency bool
+	// ServiceOptionsKnown is set when the message that produced the grant
+	// carried service options, so Encrypted, Emergency and Priority are the
+	// control channel's own statement about the call. It is false for the
+	// forms that carry none (the P25 group voice channel update, the
+	// Motorola patch update), where Encrypted == false only means "not
+	// said". The engine reads it to tell a grant that says a call is clear
+	// from one that merely repeats a call it already found to be encrypted
+	// (issue #1475). Set by the P25 control channels only.
+	ServiceOptionsKnown bool
 	// Priority is the call's on-air signalled priority level, on a
 	// protocol-specific scale: the low 3 bits of the P25 / DMR Service
 	// Options octet (0..7), or the 4-bit TETRA CMCE Call priority (0..15,
@@ -375,7 +397,15 @@ type CallComplete struct {
 	// only/first file, 1 for the second over, …).
 	Segment    int
 	SampleRate uint32
+	// IQLostChunks is how many IQ chunks the call's stream lost (dropped to
+	// a lagging consumer, or by the SDR driver). Non-zero means the recording
+	// is partial: its audio has gaps (issue #1288). It counts the loss while
+	// THIS file was written, so each per-over segment carries its own.
+	IQLostChunks uint64
 }
+
+// Partial reports whether the recording lost IQ during the call.
+func (c CallComplete) Partial() bool { return c.IQLostChunks > 0 }
 
 // CallStart returns the originating call's start time: CallStartedAt when a
 // segment roll set it, else StartedAt (a single-file recording).
@@ -514,6 +544,13 @@ type SiteUpdate struct {
 	SystemIDHex string `json:"SystemIDHex,omitempty"`
 	RFSSIDHex   string `json:"RFSSIDHex,omitempty"`
 	SiteIDHex   string `json:"SiteIDHex,omitempty"`
+	// NAC is the site's Network Access Code: the Phase 1 NID's NAC, or a
+	// Phase 2 control channel's Network Status Broadcast Color Code (the
+	// same number). With WACN and SystemID it names the P25 Phase 2 PN44
+	// descramble seed, which is how a Phase 2 voice chain granted before
+	// the site's identity was known learns its seed (issue #1364). Zero
+	// when unknown.
+	NAC uint16 `json:"NAC,omitempty"`
 	// Topology, when non-nil, is the full network-configuration snapshot of the
 	// camped site (identity + primary/secondary control channels + neighbours +
 	// band plan) as of this update. It is built on the decoder's Process

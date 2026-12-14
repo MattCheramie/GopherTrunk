@@ -23,6 +23,7 @@ const (
 	kindStruct      // nested struct → drill into a sub-form
 	kindPtr         // *struct → enable/clear + drill
 	kindMap         // map[string]bool → drill into a toggle list
+	kindIntMap      // map[string]int (gain_elements) → "NAME=value, …" inline
 	kindUnsupported // a kind the engine can't edit (guarded by a test)
 )
 
@@ -46,9 +47,18 @@ type pathStep struct {
 // resolve walks from an addressable root following path, returning the
 // addressable value at the end. Slices/structs encountered through addressable
 // parents stay addressable, so callers can Set scalars in place.
+//
+// A pointer met on the way is followed: a step after a pointer-to-struct field
+// (the band plans' Linear and Table, behind SystemConfig.NXDNBandPlan /
+// DMRBandPlan) used to call FieldByName on the pointer and panic, crashing the
+// TUI as soon as either mode was opened (#1261). The final value is returned
+// as is; cur() dereferences it.
 func resolve(root reflect.Value, path []pathStep) reflect.Value {
 	v := root
 	for _, s := range path {
+		for v.Kind() == reflect.Ptr && !v.IsNil() {
+			v = v.Elem()
+		}
 		if s.Field != "" {
 			v = v.FieldByName(s.Field)
 		} else {
@@ -89,6 +99,14 @@ func structRows(structName string, v reflect.Value) []formRow {
 	return append(normal, adv...)
 }
 
+func isUnsignedInt(k reflect.Kind) bool {
+	switch k {
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return true
+	}
+	return false
+}
+
 func kindOf(f reflect.StructField, m fieldMeta) rowKind {
 	ft := f.Type
 	switch ft.Kind() {
@@ -102,7 +120,12 @@ func kindOf(f reflect.StructField, m fieldMeta) rowKind {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
 		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
 		reflect.Float32, reflect.Float64:
-		if m.Hz {
+		// The frequency widget shows and parses a carrier frequency in MHz
+		// and reads the field as an unsigned integer. A signed or fractional
+		// field the metadata marks Hz is an offset or an audio corner
+		// (dc_avoid_offset_hz, enhance.hpf_hz): a plain number in Hz, which
+		// may be negative or 300.
+		if m.Hz && isUnsignedInt(ft.Kind()) {
 			return kindHz
 		}
 		if len(m.Options) > 0 {
@@ -149,6 +172,9 @@ func kindOf(f reflect.StructField, m fieldMeta) rowKind {
 		// Only map[string]bool (web.tabs) has a real editor today.
 		if ft.Key().Kind() == reflect.String && ft.Elem().Kind() == reflect.Bool {
 			return kindMap
+		}
+		if ft.Key().Kind() == reflect.String && ft.Elem().Kind() == reflect.Int {
+			return kindIntMap
 		}
 		return kindUnsupported
 	}

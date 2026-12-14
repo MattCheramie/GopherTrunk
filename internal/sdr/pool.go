@@ -15,12 +15,54 @@ import (
 // Hint carries the per-device tuning the pool applied at Open time so a
 // later Snapshot can render gain/PPM/bias-tee state without having to
 // query the underlying chip.
+// deviceRateTolerance is how far a device's actual rate may sit from its
+// per-device sample_rate before the pool refuses it: 0.5 %, far above the
+// ppm-level rounding of a fractional resampler and far below the gap between
+// any two rates a table-driven radio (AirspyHF) offers.
+const deviceRateTolerance = 0.005
+
+// checkDeviceRate verifies a device honoured its per-device sample_rate
+// (issue #1260). The pool-wide rate is trusted as before, but a per-device
+// rate exists precisely for radios with a short rate table, and an AirspyHF
+// silently snaps a request to its nearest advertised rate: a scanner built for
+// 900 kS/s on a radio running 912 kS/s mis-sizes every filter. Refusing the
+// device with both rates named beats a radio that decodes nothing. Devices
+// that cannot report their actual rate are trusted.
+func checkDeviceRate(dev Device, want uint32) error {
+	ar, ok := dev.(interface{ ActualSampleRate() (uint32, error) })
+	if !ok {
+		return nil
+	}
+	got, err := ar.ActualSampleRate()
+	if err != nil || got == 0 {
+		return nil
+	}
+	if diff := float64(got) - float64(want); diff > deviceRateTolerance*float64(want) || -diff > deviceRateTolerance*float64(want) {
+		return fmt.Errorf("sample_rate %d S/s requested but the device runs at %d S/s; set sample_rate to one the device supports", want, got)
+	}
+	return nil
+}
+
+// SampleRateHz is the rate this entry's device was programmed at: its own
+// Hint.SampleRateHz when set (issue #1260), else poolRate.
+func (e *PoolEntry) SampleRateHz(poolRate uint32) uint32 {
+	if e != nil && e.Hint.SampleRateHz != 0 {
+		return e.Hint.SampleRateHz
+	}
+	return poolRate
+}
+
 type PoolEntry struct {
 	Driver Driver
 	Device Device
 	Info   Info
 	Role   Role
 	Hint   Hint
+	// rateHz is the sample rate the pool programmed on Device at open /
+	// reacquire (its own Hint.SampleRateHz, else the pool's shared rate).
+	// Reported in the status snapshot so an operator can confirm each SDR's
+	// rate (#1411); zero for entries built outside OpenWith.
+	rateHz uint32
 }
 
 // Snapshot returns the wire-format status payload for this entry. Used
@@ -39,6 +81,7 @@ func (e *PoolEntry) Snapshot(attached bool) SDRStatus {
 		TunerName:    e.Info.TunerName,
 		Role:         e.Role.String(),
 		Attached:     attached,
+		SampleRateHz: e.rateHz,
 		PPM:          e.Hint.PPM,
 		BiasTee:      e.Hint.BiasTee,
 		Gains:        append([]int(nil), e.Info.Gains...),
@@ -95,11 +138,16 @@ func (p *Pool) SetBus(bus *events.Bus) {
 // is in parts-per-million; 0 is fine for the TCXO-equipped NESDR
 // Smart v5 and similar dongles.
 type Hint struct {
-	Serial  string
-	Role    Role
-	PPM     int
-	Gain    int // tenths of dB; negative = auto
-	BiasTee bool
+	Serial string
+	Role   Role
+	// Dedicated marks a serial a single-channel decoder section pins to
+	// its own frequency (#1316). The device opens with RoleDedicated
+	// whatever Role says, so no by-role consumer can take it; a
+	// configured control / voice / wideband role is logged as ignored.
+	Dedicated bool
+	PPM       int
+	Gain      int // tenths of dB; negative = auto
+	BiasTee   bool
 	// NarrowbandFilter engages the HackRF Pro's switchable narrowband
 	// anti-alias filter after open. Ignored (with a warning) on devices
 	// that don't implement NarrowbandFilterer.
@@ -118,6 +166,16 @@ type Hint struct {
 	// (issue #264). ForceBlogV4Lite selects the two-band Lite variant.
 	ForceBlogV4     bool
 	ForceBlogV4Lite bool
+	// SampleRateHz, when non-zero, programs this device at its own rate
+	// instead of the pool-wide one (issue #1260: an AirspyHF tops out near
+	// 912 kS/s, so it cannot share the RTL-SDRs' 2.4 MS/s). Honoured by
+	// OpenWith and Reacquire alike.
+	SampleRateHz uint32
+	// GainElements overrides named gain stages after Gain is applied
+	// (sdr.devices[].gain_elements, issue #1431), e.g. {"VGA": 5} on an
+	// Airspy. Applied only to a device implementing GainElementSetter;
+	// others log a warning and open normally. Nil = no override.
+	GainElements map[string]int
 	// gainSet distinguishes "Gain not configured" (apply auto) from
 	// the explicit "auto" choice. The daemon sets this when it parses
 	// the YAML; tests that don't care can leave Hint zero-valued and
@@ -246,7 +304,7 @@ func (p *Pool) OpenWith(opts PoolOpenOptions) error {
 			}
 			continue
 		}
-		if h.Role == RoleControl {
+		if h.Role == RoleControl && !h.Dedicated {
 			controlClaimed = true
 		}
 	}
@@ -286,7 +344,19 @@ func (p *Pool) OpenWith(opts PoolOpenOptions) error {
 		if hinted {
 			role = hint.Role
 		}
-		if role == RoleAuto {
+		switch {
+		case hinted && hint.Dedicated:
+			// Pinned to a single-channel decoder (#1316): never a control
+			// or voice candidate, whatever the operator wrote. Before this
+			// an `auto` APRS dongle could become THE control SDR (rigctld
+			// and the CC hunter then retuned it) or a spare voice SDR
+			// (the manual-tune scanner and a live hunt took it).
+			if role != RoleAuto && role != RoleDedicated {
+				p.log.Warn("sdr: device is pinned to a single-channel decoder; its configured role is ignored and it is reserved for that decoder",
+					"driver", d.drv.Name(), "serial", d.info.Serial, "configured_role", role.String())
+			}
+			role = RoleDedicated
+		case role == RoleAuto:
 			if !controlClaimed {
 				role = RoleControl
 				controlClaimed = true
@@ -306,11 +376,23 @@ func (p *Pool) OpenWith(opts PoolOpenOptions) error {
 		if p.wrapDevice != nil {
 			dev = p.wrapDevice(dev)
 		}
-		if err := dev.SetSampleRate(rate); err != nil {
+		devRate := rate
+		if hinted && hint.SampleRateHz != 0 {
+			devRate = hint.SampleRateHz
+		}
+		if err := dev.SetSampleRate(devRate); err != nil {
 			p.log.Error("set sample rate failed",
-				"driver", d.drv.Name(), "serial", d.info.Serial, "rate_hz", rate, "err", err)
+				"driver", d.drv.Name(), "serial", d.info.Serial, "rate_hz", devRate, "err", err)
 			_ = dev.Close()
 			continue
+		}
+		if hinted && hint.SampleRateHz != 0 {
+			if err := checkDeviceRate(dev, hint.SampleRateHz); err != nil {
+				p.log.Error("device cannot run at its configured sample_rate; not using it",
+					"driver", d.drv.Name(), "serial", d.info.Serial, "err", err)
+				_ = dev.Close()
+				continue
+			}
 		}
 		// Apply per-device tuning supplied via Hint. Failures are
 		// non-fatal — the device is still usable, just possibly
@@ -320,7 +402,7 @@ func (p *Pool) OpenWith(opts PoolOpenOptions) error {
 		if hinted {
 			p.applyHintSettings(dev, d.info, hint)
 		}
-		entry := &PoolEntry{Driver: d.drv, Device: dev, Info: d.info, Role: role, Hint: hint}
+		entry := &PoolEntry{Driver: d.drv, Device: dev, Info: d.info, Role: role, Hint: hint, rateHz: devRate}
 		p.entries = append(p.entries, entry)
 		if hinted {
 			hintUsed[hi] = true
@@ -335,7 +417,7 @@ func (p *Pool) OpenWith(opts PoolOpenOptions) error {
 			"driver", d.drv.Name(),
 			"serial", d.info.Serial,
 			"role", role.String(),
-			"rate_hz", rate,
+			"rate_hz", devRate,
 			"ppm", hint.PPM,
 			"bias_tee", hint.BiasTee)
 		p.logTunerDiag(dev, d.info)
@@ -562,6 +644,28 @@ func (p *Pool) applyHintSettings(dev Device, info Info, h Hint) {
 		p.log.Info("sdr: no explicit gain hint; relying on the driver's AGC default — set a specific tenth-dB `gain:` (e.g. \"496\" = 49.6 dB) if reception is weak",
 			"serial", info.Serial, "role", h.Role.String())
 	}
+	// Out-of-range fixed gain (#1431): applied as asked, but say why it may
+	// leave the receiver deaf. Skipped when gain_elements names the stages,
+	// since those are explicit.
+	if h.gainSet && h.Gain >= 0 && len(h.GainElements) == 0 {
+		if gw, ok := dev.(GainWarner); ok {
+			if msg, warn := gw.GainWarning(h.Gain); warn {
+				p.log.Warn("sdr: fixed gain is outside the documented usable range; applied as configured",
+					"serial", info.Serial, "driver", info.Driver, "gain", h.Gain, "detail", msg)
+			}
+		}
+	}
+	if len(h.GainElements) > 0 {
+		if gs, ok := dev.(GainElementSetter); !ok {
+			p.log.Warn("sdr: gain_elements set but this driver has no per-stage gain control; ignoring it",
+				"serial", info.Serial, "driver", info.Driver)
+		} else if err := gs.SetGainElements(h.GainElements); err != nil {
+			p.log.Warn("sdr: set gain_elements failed", "serial", info.Serial, "err", err)
+		} else {
+			p.log.Info("sdr: per-stage gain set",
+				"serial", info.Serial, "role", h.Role.String(), "elements", h.GainElements)
+		}
+	}
 	if h.BiasTee {
 		if err := dev.SetBiasTee(true); err != nil {
 			p.log.Warn("set bias_tee failed", "serial", info.Serial, "err", err)
@@ -743,9 +847,18 @@ func (p *Pool) Reacquire(serial string, sampleRateHz uint32) (*PoolEntry, error)
 		// pre-decimation) to the re-opened device, as OpenWith did originally.
 		dev = p.wrapDevice(dev)
 	}
+	if hint.SampleRateHz != 0 {
+		rate = hint.SampleRateHz // the device's own rate wins, as in OpenWith
+	}
 	if err := dev.SetSampleRate(rate); err != nil {
 		_ = dev.Close()
 		return nil, fmt.Errorf("sdr: Reacquire: set sample rate on serial %q: %w", serial, err)
+	}
+	if hint.SampleRateHz != 0 {
+		if err := checkDeviceRate(dev, hint.SampleRateHz); err != nil {
+			_ = dev.Close()
+			return nil, fmt.Errorf("sdr: Reacquire: serial %q: %w", serial, err)
+		}
 	}
 	// Re-apply per-device tuning (PPM, gain, bias-tee). applyHintSettings
 	// only logs failures — it is non-fatal in the original Open path and
@@ -764,6 +877,7 @@ func (p *Pool) Reacquire(serial string, sampleRateHz uint32) (*PoolEntry, error)
 	p.mu.Lock()
 	entry.Device = dev
 	entry.Info = mergedInfo
+	entry.rateHz = rate
 	p.mu.Unlock()
 
 	p.publish(events.KindSDRAttached, entry.Snapshot(true))

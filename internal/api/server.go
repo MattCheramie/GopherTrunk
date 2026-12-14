@@ -12,6 +12,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MattCheramie/GopherTrunk/internal/alerts"
@@ -241,12 +242,28 @@ type ManualTuneRequest struct {
 	// (issue #1219); ignored for fm/nfm. 0 = the scanner default.
 	SquelchCNDb float64 `json:"squelch_cn_db"`
 	HangtimeMs  int     `json:"hangtime_ms"`
+	// SquelchOpenMs is the channel's squelch_open_ms: how long it must stay
+	// above its threshold before a call opens. 0 = open on the first chunk
+	// (default); at most 1000.
+	SquelchOpenMs int `json:"squelch_open_ms"`
+	// NoiseSquelch is the channel's noise_squelch (fm / nfm): unset or
+	// true leaves the noise squelch on, false opens on the level alone
+	// (issue #1329). Ignored for other modes.
+	NoiseSquelch *bool `json:"noise_squelch,omitempty"`
 }
 
 // ScannerStatus is the JSON shape returned by GET /api/v1/scanner —
 // a unified view over all three scanner-subsystem read surfaces.
 type ScannerStatus struct {
-	ScanMode            string                `json:"scan_mode"`
+	// ScanMode is the global scan mode ("all" / "list"): the one PATCH
+	// /api/v1/scanner flips, and the mode of every system that is not in
+	// SystemScanModes.
+	ScanMode string `json:"scan_mode"`
+	// SystemScanModes lists the trunked systems that set their own scan
+	// mode (trunking.systems[].scan_mode, issue #1476), system name ->
+	// "all" / "list". Those systems keep that mode when ScanMode is
+	// flipped. Absent when no system has one.
+	SystemScanModes     map[string]string     `json:"system_scan_modes,omitempty"`
 	Systems             []SystemHuntStatusDTO `json:"systems"`
 	Conventional        ConvScannerStatusDTO  `json:"conventional"`
 	TalkgroupScanCount  int                   `json:"tg_scan_count"`
@@ -284,26 +301,132 @@ type SystemHuntStatusDTO struct {
 	// since a genuine level is negative). Present as soon as the CC locks.
 	SignalDbFS float64 `json:"signal_dbfs,omitempty"`
 	HasSignal  bool    `json:"has_signal,omitempty"`
+	// WidebandSerial is set on a system decoded by a role: wideband dongle
+	// rather than the control-channel hunter: the dongle's serial. Such a
+	// system is never hunted, so hold / resume / retune do not apply, and
+	// its state is "locked" while a control channel decodes, otherwise
+	// "listening" (or "camped" for a conventional / direct-mode protocol).
+	WidebandSerial string `json:"wideband_serial,omitempty"`
+	// WidebandGroup is the sdr.groups entry WidebandSerial belongs to, when
+	// the dongle is a member of one.
+	WidebandGroup string `json:"wideband_group,omitempty"`
+	// SymbolProto is the /diag/symbols receiver this system's channels are
+	// demodulated with ("p25-c4fm", "p25-cqpsk", "p25-phase2", "tetra",
+	// "dmr", "nxdn"), from the system's own configuration; "" when its
+	// protocol has no symbol receiver. Always present, so a client can tell
+	// "none" from a daemon too old to say. A per-system meter reads this
+	// rather than the SDR's symbol_proto: an SDR's row names one receiver,
+	// and one wideband SDR can carry a C4FM and a CQPSK system (#1495).
+	SymbolProto string `json:"symbol_proto"`
 }
 
 // ConvScannerStatusDTO is the conventional FM scanner's read shape.
 type ConvScannerStatusDTO struct {
-	Enabled      bool                   `json:"enabled"`
-	State        string                 `json:"state,omitempty"`
-	DeviceSerial string                 `json:"device_serial,omitempty"`
-	CursorIndex  int                    `json:"cursor_index,omitempty"`
-	Channels     []ConvChannelStatusDTO `json:"channels"`
+	Enabled      bool   `json:"enabled"`
+	State        string `json:"state,omitempty"`
+	DeviceSerial string `json:"device_serial,omitempty"`
+	// DeviceSerials lists every SDR the scanner runs on, one scanner per
+	// SDR (issue #1260); DeviceSerial and CursorIndex describe the shared
+	// scanner SDR, which also takes manual-tune channels.
+	DeviceSerials []string               `json:"device_serials,omitempty"`
+	CursorIndex   int                    `json:"cursor_index,omitempty"`
+	Channels      []ConvChannelStatusDTO `json:"channels"`
+	// WidebandChannels lists the sdr.devices[].conventional channels: each
+	// on its own channelizer tap of a role: wideband dongle, always on,
+	// never scanned (issue #1288). They are a separate list because they
+	// are not in the scan list: Channels' indexes (which the dwell /
+	// lockout / tune endpoints take) are unchanged, and Enabled still
+	// describes the scan list alone.
+	WidebandChannels []WidebandConvChannelDTO `json:"wideband_channels"`
 }
+
+// WidebandConvChannelDTO is one continuous wideband conventional channel.
+type WidebandConvChannelDTO struct {
+	Label       string    `json:"label"`
+	FrequencyHz uint32    `json:"frequency_hz"`
+	Mode        string    `json:"mode"`
+	Active      bool      `json:"active"`
+	LastBreakAt time.Time `json:"last_break_at,omitempty"`
+	// WidebandSerial is the role: wideband dongle the channel's tap is on;
+	// CallSerial the virtual serial its calls run under, as active calls
+	// and history show it.
+	WidebandSerial string `json:"wideband_serial"`
+	CallSerial     string `json:"call_serial"`
+	TalkgroupID    uint32 `json:"talkgroup_id,omitempty"`
+	// Tone names the channel's CTCSS / DCS gate ("CTCSS 123.0 Hz",
+	// "DCS 023N"); empty when untoned. Logical channels sharing one
+	// frequency are told apart by it.
+	Tone string `json:"tone,omitempty"`
+	// NAC is a p25 channel's NAC filter ("293"; "F7E" receives any),
+	// which tells p25 channels sharing one frequency apart.
+	NAC string `json:"nac,omitempty"`
+	// Decoders lists the channel's data decoders (mdc1200, fleetsync, acars).
+	Decoders []string `json:"decoders,omitempty"`
+	// Health is the tap's IQ flow (issue #1288 §12), independent of RF
+	// activity — a quiet channel's tap still carries noise IQ, so silence on
+	// the air never reads as a fault: "ok" (IQ advancing), "suspended" (the
+	// wideband SDR is lent to a control-channel hunt), "stalled" (no IQ for
+	// WidebandConvStallAfter while the pump should be running) or "no_iq"
+	// (none yet, e.g. just after start-up).
+	Health string `json:"health,omitempty"`
+	// LastIQAt is when the tap last delivered IQ; IQDrops counts chunks its
+	// consumers missed because they fell behind (lifetime, all consumers).
+	LastIQAt time.Time `json:"last_iq_at,omitempty"`
+	IQDrops  uint64    `json:"iq_drops,omitempty"`
+}
+
+// WidebandConvStallAfter is how long a wideband conventional tap may go
+// without IQ before its health reads "stalled". The bank emits a chunk every
+// few milliseconds, so seconds of silence is a stopped stream, not a lull.
+const WidebandConvStallAfter = 3 * time.Second
+
+// Wideband conventional channel health values (WidebandConvChannelDTO.Health).
+const (
+	ConvHealthOK        = "ok"
+	ConvHealthSuspended = "suspended"
+	ConvHealthStalled   = "stalled"
+	ConvHealthNoIQ      = "no_iq"
+)
 
 // ConvChannelStatusDTO mirrors conventional.ChannelStatus.
 type ConvChannelStatusDTO struct {
-	Index       int       `json:"index"`
+	// Index is the channel's place in this status's list: the handle the
+	// dwell and lockout endpoints take. With the scan list split across SDRs
+	// it is NOT the channel's place in scanner.conventional.
+	Index int `json:"index"`
+	// TalkgroupID is the synthetic talkgroup ID the channel's calls carry:
+	// scanner.conventional[].talkgroup_id when set, otherwise 0x80000000 |
+	// the channel's place in scanner.conventional. It is what
+	// /api/v1/audio/stream?talkgroup=, call history and the events name the
+	// channel by, and it cannot be worked out from Index (#1479).
+	TalkgroupID uint32    `json:"talkgroup_id"`
 	Label       string    `json:"label"`
 	FrequencyHz uint32    `json:"frequency_hz"`
 	Mode        string    `json:"mode"`
 	Active      bool      `json:"active"`
 	LockedOut   bool      `json:"locked_out,omitempty"`
 	LastBreakAt time.Time `json:"last_break_at,omitempty"`
+	// DeviceSerial is the SDR this channel scans on (issue #1260).
+	DeviceSerial string `json:"device_serial,omitempty"`
+	// LevelDbFS is the channel's live in-channel power in dBFS — the number
+	// squelch_dbfs is compared with — smoothed over ~200 ms; LevelCNDb the
+	// AM channel equivalent (carrier-to-noise, compared with squelch_cn_db).
+	// Unset until the scanner has visited the channel; LevelAt is when it
+	// was last measured (the scanner measures a channel only while on it).
+	// SquelchDbFS / SquelchCNDb are the thresholds in effect, defaults
+	// applied. Issue #1321 follow-up.
+	LevelDbFS *float64 `json:"level_dbfs,omitempty"`
+	LevelCNDb *float64 `json:"level_cn_db,omitempty"`
+	// QuietingDb is an fm / nfm channel's noise squelch reading: how far
+	// the FM discriminator's noise sits below what an empty channel gives.
+	// About 0 dB on noise whatever the gain, 3 dB where the squelch opens,
+	// 15 dB and up on a usable signal. Unset on other modes, with
+	// noise_squelch: false, and until the channel has been visited. Issue
+	// #1329.
+	QuietingDb  *float64  `json:"quieting_db,omitempty"`
+	LevelAt     time.Time `json:"level_at,omitempty"`
+	SquelchDbFS float64   `json:"squelch_dbfs,omitempty"`
+	SquelchCNDb float64   `json:"squelch_cn_db,omitempty"`
 }
 
 // Server hosts the GopherTrunk HTTP/SSE/WebSocket API. A separate gRPC
@@ -370,6 +493,9 @@ type Server struct {
 	// routes. nil disables the routes. Implemented by the daemon
 	// over its iqtap broker map.
 	spectrum SpectrumProvider
+	// listenSessions counts the open GET /api/v1/spectrum/listen streams,
+	// which are capped at maxListenSessions.
+	listenSessions atomic.Int32
 
 	// capture is the optional provider backing the runtime
 	// POST /api/v1/siglab/capture route (record raw IQ off a live
@@ -415,6 +541,11 @@ type Server struct {
 	// routes (pager log). nil disables the routes. Implemented
 	// by the daemon over the SQLite-backed storage.PagerLog.
 	pager PagerProvider
+
+	// voiceDiag is the optional provider backing GET /api/v1/diag/voice
+	// (per-call voice diagnostic records, issue #1438). nil (no voice
+	// composer) answers 503. Implemented by the voice composer.
+	voiceDiag VoiceDiagProvider
 
 	// aprs is the optional provider backing /api/v1/aprs/...
 	// routes (APRS / AX.25 packet log). nil disables the routes.
@@ -715,6 +846,42 @@ type HistoryFilter struct {
 	Protocol  string
 	Encrypted *bool
 	Emergency *bool
+	// IDs, when non-empty, keeps only these call rows.
+	IDs []int64
+}
+
+// FinalizedRecording is one entry of GET /api/v1/recordings, the
+// finalized-recording feed (issue #1288 §10): a recording file the recorder
+// finished and attached to its call. ID is the feed's cursor; it follows
+// completion order (see storage.DB.RecordingFeed). The file path is never
+// exposed: AudioURL serves the original file.
+type FinalizedRecording struct {
+	ID        int64     `json:"id"`
+	CallID    int64     `json:"call_id"`
+	Segment   int       `json:"segment"`
+	StartedAt time.Time `json:"started_at"`
+	EndedAt   time.Time `json:"ended_at,omitempty"`
+	// Format is the file's container from its extension: wav, flac or mp3.
+	Format   string `json:"format"`
+	AudioURL string `json:"audio_url"`
+	// Partial is true when IQ was lost during the call, so the audio has
+	// gaps; IQLostChunks says how much (issue #1288). A consumer archiving
+	// recordings must not treat a partial file as a complete capture.
+	Partial      bool   `json:"partial"`
+	IQLostChunks uint64 `json:"iq_lost_chunks,omitempty"`
+	// SourceID is the radio heard in THIS file. Call.SourceID is the call's
+	// last talker, so on a multi-over call the two differ.
+	SourceID uint32 `json:"source_id,omitempty"`
+	// Call is the recording's call row (nil if retention removed it).
+	Call *CallRow `json:"call,omitempty"`
+	path string
+}
+
+// RecordingFeedProvider is the optional HistoryQuery capability behind
+// GET /api/v1/recordings and GET /api/v1/recordings/{id}/audio.
+type RecordingFeedProvider interface {
+	RecordingFeed(ctx context.Context, afterID int64, limit int) ([]FinalizedRecording, error)
+	RecordingFileByID(ctx context.Context, id int64) (string, error)
 }
 
 // CallRow mirrors storage.CallRow as a JSON-friendly row. Lives in the
@@ -752,6 +919,10 @@ type CallRow struct {
 	// unresolved. Snapshotted onto the row at call time, so renaming a radio
 	// later does not retro-fix history.
 	SourceAlpha string `json:"source_alpha,omitempty"`
+	// Talkers lists every radio heard in the call, in the order each first
+	// spoke, when there was more than one. SourceID is only the call's last
+	// talker (#1379). Omitted for a single-radio call.
+	Talkers []uint32 `json:"talkers,omitempty"`
 	// SignalDbFS is the call's mean received channel power in dBFS
 	// (channel power, not calibrated RSSI or SNR). nil when unmeasured.
 	SignalDbFS *float64 `json:"signal_dbfs,omitempty"`
@@ -980,6 +1151,11 @@ type ServerOptions struct {
 	// DisplayLoc is the timezone the GET /api/v1/health daemon-time renders in.
 	// Nil means time.Local (the daemon passes display.timezone).
 	DisplayLoc *time.Location
+	// VoiceDiag, when non-nil, serves the per-call voice diagnostic
+	// records (log.voice_diagnostics, issue #1438) on
+	// GET /api/v1/diag/voice and GET /api/v1/diag/voice/{call_id}. The
+	// daemon passes its voice composer; nil answers 503.
+	VoiceDiag VoiceDiagProvider
 	// Pager, when non-nil, enables the
 	// GET /api/v1/pager/messages route serving recent decoded
 	// POCSAG (and eventually FLEX) pager messages. Wired by the
@@ -1169,6 +1345,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 		verboseErrors:  opts.VerboseErrors,
 		displayLoc:     orLocal(opts.DisplayLoc),
 		pager:          opts.Pager,
+		voiceDiag:      opts.VoiceDiag,
 		aprs:           opts.APRS,
 		ais:            opts.AIS,
 		dsc:            opts.DSC,
@@ -1323,6 +1500,8 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /api/v1/runtime", s.handleRuntime)
 	mux.HandleFunc("GET /api/v1/version", s.handleVersion)
 	mux.HandleFunc("GET /api/v1/diag/banner", s.handleDiagBanner)
+	mux.HandleFunc("GET /api/v1/diag/voice", s.handleVoiceDiagList)
+	mux.HandleFunc("GET /api/v1/diag/voice/{call_id}", s.handleVoiceDiagGet)
 	mux.HandleFunc("GET /api/v1/systems", s.handleListSystems)
 	mux.HandleFunc("GET /api/v1/systems/{name}", s.handleGetSystem)
 	mux.HandleFunc("GET /api/v1/systems/{name}/report", s.handleGetSystemReport)
@@ -1331,6 +1510,8 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /api/v1/calls/active", s.handleActiveCalls)
 	mux.HandleFunc("GET /api/v1/calls/history", s.handleCallHistory)
 	mux.HandleFunc("GET /api/v1/calls/{id}/audio", s.handleCallAudio)
+	mux.HandleFunc("GET /api/v1/recordings", s.handleRecordingFeed)
+	mux.HandleFunc("GET /api/v1/recordings/{id}/audio", s.handleRecordingAudio)
 	mux.HandleFunc("GET /api/v1/locations", s.handleLocations)
 	mux.HandleFunc("GET /api/v1/affiliations", s.handleAffiliations)
 	mux.HandleFunc("GET /api/v1/patches", s.handlePatches)
@@ -1446,6 +1627,10 @@ func (s *Server) routes() *http.ServeMux {
 	// the broker map wasn't wired).
 	mux.HandleFunc("GET /api/v1/spectrum/devices", s.handleSpectrumDevices)
 	mux.HandleFunc("GET /api/v1/spectrum/stream", s.handleSpectrumStream)
+	// Listen: demodulated audio of one frequency inside the span a device
+	// is already receiving, as an open-ended WAV body. Nothing is retuned
+	// or stored, so it is open like the other read routes.
+	mux.HandleFunc("GET /api/v1/spectrum/listen", s.handleSpectrumListen)
 	mux.HandleFunc("POST /api/v1/spectrum/devices/{serial}/tune", s.gate(s.handleSpectrumTune))
 
 	// Bookmarks / frequency manager. Read endpoint is always open;
@@ -1513,9 +1698,7 @@ func (s *Server) routes() *http.ServeMux {
 		if s.siglabAssets != nil {
 			if _, err := fs.Stat(s.siglabAssets, "index.html"); err == nil {
 				mux.Handle("GET /siglab/", s.siglabSpaHandler())
-				mux.HandleFunc("GET /siglab", func(w http.ResponseWriter, r *http.Request) {
-					http.Redirect(w, r, "/siglab/", http.StatusMovedPermanently)
-				})
+				mux.HandleFunc("GET /siglab", redirectToConsoleDir("siglab"))
 				s.siglabConsole = true
 			}
 		}
@@ -1558,9 +1741,7 @@ func (s *Server) routes() *http.ServeMux {
 		if s.configBuilder.assets != nil {
 			if _, err := fs.Stat(s.configBuilder.assets, "index.html"); err == nil {
 				mux.Handle("GET /config/", s.configSpaHandler())
-				mux.HandleFunc("GET /config", func(w http.ResponseWriter, r *http.Request) {
-					http.Redirect(w, r, "/config/", http.StatusMovedPermanently)
-				})
+				mux.HandleFunc("GET /config", redirectToConsoleDir("config"))
 			}
 		}
 	}
@@ -1606,6 +1787,25 @@ func (s *Server) routes() *http.ServeMux {
 	}
 
 	return mux
+}
+
+// redirectToConsoleDir answers a sibling console's path without its trailing
+// slash ("/config") with a permanent redirect to the directory the console is
+// served from ("/config/"), where its relative asset URLs resolve.
+//
+// The Location is RELATIVE ("config/"), which the browser resolves against the
+// URL it asked for. http.Redirect would turn it into the absolute path
+// "/config/", and that is wrong whenever a reverse proxy serves the daemon
+// under a path prefix: the browser asked for /sdr-scanner/1/config, the proxy
+// stripped the prefix, and "/config/" sends it to the host root, outside the
+// proxied prefix (#1472). A proxy rewrites a Location that names its upstream
+// URL, not a bare path. With no proxy the relative form resolves to the same
+// "/config/" as before.
+func redirectToConsoleDir(name string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", name+"/")
+		w.WriteHeader(http.StatusMovedPermanently)
+	}
 }
 
 // spaHandler serves the embedded SPA, falling back to index.html
@@ -1762,13 +1962,71 @@ func (s *Server) gate(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// writeJSON sends body as a JSON response with the given status.
+//
+// The body is encoded BEFORE the status line goes out. It used to be encoded
+// straight into the connection after WriteHeader, with the encoder's error
+// dropped, so a value encoding/json refuses (a NaN or ±Inf float, which several
+// measured fields can become on a marginal carrier) left the client with the
+// requested status and an empty body: issue #1492, where one call row with an
+// infinite EVM turned the whole History response into "200, zero bytes" and
+// the web console into a JSON parse error.
+//
+// A body that fails on a non-finite float is encoded again with those floats
+// replaced by zero (scrubNonFinite, the rule the event stream already follows),
+// so the request is still answered; the occurrence is logged, because the
+// handler should not have let the value through. A body that cannot be encoded
+// at all answers 500 with the standard error envelope, never an empty success.
 func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
 	if body == nil {
+		w.WriteHeader(status)
 		return
 	}
-	_ = json.NewEncoder(w).Encode(body)
+	b, err := encodeJSONBody(body)
+	if err != nil {
+		slog.Error("api: a response could not be encoded as JSON; answering 500", "err", err)
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":"the response could not be encoded as JSON"}` + "\n"))
+		return
+	}
+	w.WriteHeader(status)
+	_, _ = w.Write(b)
+}
+
+// encodeJSONBody is the encoding half of writeJSON: body as one line of JSON,
+// newline included, exactly what json.Encoder wrote before.
+func encodeJSONBody(body any) ([]byte, error) {
+	b, err := json.Marshal(body)
+	var unsupported *json.UnsupportedValueError
+	if errors.As(err, &unsupported) {
+		noteNonFiniteResponse(unsupported.Str)
+		b, err = json.Marshal(scrubNonFinite(body))
+	}
+	if err != nil {
+		return nil, err
+	}
+	return append(b, '\n'), nil
+}
+
+// lastNonFiniteWarn is when noteNonFiniteResponse last logged, in Unix
+// nanoseconds; a polled endpoint would otherwise repeat the line every poll.
+var lastNonFiniteWarn atomic.Int64
+
+// nonFiniteWarnEvery is the least interval between those lines.
+const nonFiniteWarnEvery = time.Minute
+
+func noteNonFiniteResponse(value string) {
+	now := time.Now().UnixNano()
+	last := lastNonFiniteWarn.Load()
+	if last != 0 && now-last < int64(nonFiniteWarnEvery) {
+		return
+	}
+	if !lastNonFiniteWarn.CompareAndSwap(last, now) {
+		return
+	}
+	slog.Warn("api: a response carried a number JSON cannot represent; it was sent as 0",
+		"value", value)
 }
 
 // writeError emits the standard {"error": "..."} JSON envelope. When

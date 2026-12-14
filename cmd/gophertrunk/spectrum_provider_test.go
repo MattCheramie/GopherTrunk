@@ -226,6 +226,27 @@ func TestSpectrumProviderOpenStreamBadFFTSize(t *testing.T) {
 	}
 }
 
+// The three tables below were written against three separate resolvers, one
+// per field. The fields are one answer now (resolveDeviceControl, #1495);
+// these read one field of it so the tables still say what each must be.
+func p25ModulationFor(systems []trunking.System, centerHz, sampleRateHz uint32) string {
+	return resolveDeviceControl(systems, nil, "", centerHz, sampleRateHz).P25Modulation
+}
+
+func symbolProtoFor(systems []trunking.System, centerHz, sampleRateHz uint32) string {
+	return resolveDeviceControl(systems, nil, "", centerHz, sampleRateHz).SymbolProto
+}
+
+// controlChannelFor takes the frequencies being decoded somewhere in the
+// daemon, with no SDR named: the "another SDR is decoding it" case.
+func controlChannelFor(systems []trunking.System, locked []uint32, centerHz, sampleRateHz uint32) uint32 {
+	live := make([]liveControlChannel, 0, len(locked))
+	for _, f := range locked {
+		live = append(live, liveControlChannel{FreqHz: f, Decoding: true})
+	}
+	return resolveDeviceControl(systems, live, "", centerHz, sampleRateHz).ControlChannelHz
+}
+
 // TestP25ModulationFor covers the per-device modulation resolution that
 // lets the web symbol/constellation panels auto-select C4FM vs CQPSK.
 func TestP25ModulationFor(t *testing.T) {
@@ -341,9 +362,18 @@ func TestControlChannelFor(t *testing.T) {
 
 	const sr = 2_048_000 // ±1.024 MHz passband
 
+	// importedSites stands in for a RadioReference site dump: every
+	// frequency of every site, none of them the one being decoded.
+	importedSites := trunking.System{
+		Name:            "Imported-sites",
+		Protocol:        trunking.ProtocolP25,
+		ControlChannels: []uint32{851_087_500, 851_112_500, 851_900_000},
+	}
+
 	tests := []struct {
 		name       string
 		systems    []trunking.System
+		locked     []uint32
 		centerHz   uint32
 		sampleRate uint32
 		want       uint32
@@ -384,17 +414,75 @@ func TestControlChannelFor(t *testing.T) {
 			want:       0,
 		},
 		{
-			name:       "no P25 systems configured is absent",
+			// Until #1495 the configured fallback was P25-only, so this
+			// read 0 beside symbol_proto "dmr". The channel and the
+			// receiver are one answer now: the row that says "dmr" names
+			// the DMR channel it means.
+			name:       "a configured channel of another protocol is shown too",
 			systems:    []trunking.System{dmr},
 			centerHz:   451_000_000,
 			sampleRate: sr,
+			want:       451_000_000,
+		},
+		{
+			name: "a protocol with no symbol receiver has no configured fallback",
+			systems: []trunking.System{{
+				Name: "MPT", Protocol: trunking.ProtocolMPT1327,
+				ControlChannels: []uint32{451_000_000},
+			}},
+			centerHz:   451_000_000,
+			sampleRate: sr,
 			want:       0,
+		},
+		{
+			// The wideband regression: an imported site list puts
+			// every site's frequencies in the config, so an unused
+			// entry can sit nearer the tuner than the CC actually
+			// being decoded. The locked one must win.
+			name:       "locked CC beats a configured CC nearer the centre",
+			systems:    []trunking.System{multiCC, importedSites},
+			locked:     []uint32{851_500_000},
+			centerHz:   851_100_000,
+			sampleRate: sr,
+			want:       851_500_000,
+		},
+		{
+			name:       "locked CC out of band falls back to configured",
+			systems:    []trunking.System{multiCC},
+			locked:     []uint32{900_000_000},
+			centerHz:   851_100_000,
+			sampleRate: sr,
+			want:       851_000_000,
+		},
+		{
+			name:       "two locked CCs in band returns the closer one",
+			systems:    []trunking.System{multiCC},
+			locked:     []uint32{851_000_000, 851_500_000},
+			centerHz:   851_400_000,
+			sampleRate: sr,
+			want:       851_500_000,
+		},
+		{
+			name:       "no locked CCs keeps the configured behaviour",
+			systems:    []trunking.System{multiCC},
+			locked:     nil,
+			centerHz:   851_100_000,
+			sampleRate: sr,
+			want:       851_000_000,
+		},
+		{
+			name:       "a zero locked frequency is ignored",
+			systems:    []trunking.System{multiCC},
+			locked:     []uint32{0},
+			centerHz:   851_100_000,
+			sampleRate: sr,
+			want:       851_000_000,
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := controlChannelFor(tc.systems, tc.centerHz, tc.sampleRate)
+			got := controlChannelFor(tc.systems, tc.locked, tc.centerHz, tc.sampleRate)
 			if got != tc.want {
 				t.Fatalf("controlChannelFor() = %d, want %d", got, tc.want)
 			}

@@ -1,54 +1,49 @@
-// Package dpmr decodes dPMR (digital PMR446 / ETSI TS 102 658) Mode 3
-// trunking signalling. dPMR is a 4-level FSK protocol designed for
-// 6.25 kHz channel spacing — the digital successor to analogue PMR446
-// in Europe and a sibling of NXDN in framing philosophy. Three
-// operating modes are defined:
+// Package dpmr decodes dPMR (ETSI TS 102 658 V2.6.1): 4-level FSK at 2400
+// symbols a second on 6.25 kHz channels. The standard defines three modes:
 //
-//	Mode 1   peer-to-peer (no infrastructure)
-//	Mode 2   managed direct (no repeater, but a dispatch channel)
-//	Mode 3   centralised trunking (a dedicated control channel that
-//	         grants voice / data calls onto traffic channels)
+//	Mode 1   peer-to-peer, no infrastructure (dPMR446 handhelds)
+//	Mode 2   repeater or base station
+//	Mode 3   trunked: a beacon channel sets calls up and sends the
+//	         radios to traffic channels
 //
-// This package targets Mode 3 — the only mode where the standard
-// "see CC opcode → retune Voice device → follow grant" loop applies.
-// Modes 1 and 2 don't have a control channel for the engine to hunt.
+// Everything here follows the standard's air format and has been checked
+// against two decoders that receive dPMR (dsdcc and DSD-FME) where they
+// cover it. No dPMR transmission has been decoded through it yet.
 //
-// What this package gives you:
+// The traffic channel, voice:
 //
-//	sync.go      Frame Sync 1 / 2 / 3 constants and a tolerant
-//	             SyncDetector matching the shape used by the other
-//	             trunked-protocol packages.
-//	csbk.go      CSBK (Common Signalling Block) parser — 80-bit
-//	             signalling unit with a 5-bit message type, source
-//	             and destination IDs, and opcode-specific fields.
-//	opcodes.go   MessageType enum + per-message accessors
-//	             (VoiceServiceAllocation, IndividualCall,
-//	             DataServiceAllocation, Status, Release, …).
-//	bandplan.go  Channel-number → Hz resolver, linear and table.
-//	control.go   State machine that ingests CSBKs and publishes
-//	             events.KindCCLocked / events.KindGrant on the bus
-//	             with `trunking.Grant.Protocol = "dpmr"`.
+//	airframe.go   The sync words FS1..FS4, the payload frame (FS2 or
+//	              channel code, control channel, four TCH blocks), and the
+//	              control channel's coding: CRC7, Hamming (12,8), the 12 x 6
+//	              interleave and the scrambler.
+//	traffic.go    TrafficChannel: locks onto the superframe grid at an FS2,
+//	              follows a transmission to its end frame and hands out the
+//	              vocoder frames of a voice call.
+//	voice.go, voice_ambe.go
+//	              The four 72-bit TCH blocks of a payload frame and the
+//	              AMBE+2 vocoder frame in each (DMR's layout bit for bit).
 //
-// Also wired now:
+// The Mode 3 beacon channel, call set-up (clauses 4.2.3.7, 5.2, 5.5.32):
 //
-//	receiver/    The IQ → 4FSK dibit chain (2400 sym/s C4FM with
-//	             α=0.20 RRC + Mueller-Müller clock recovery).
-//	traffic.go   FS1/FS2-anchored voice-traffic adapter that carves
-//	             the TCH payload out of each 80 ms frame.
-//	voice.go     TCH → 4 × 72-bit AMBE+2 frame carve.
-//	voice_ambe.go The AMBE+2 FEC (Golay(23,12) + descramble) to the
-//	             49-bit vocoder payload, rendered by
-//	             internal/voice/ambe2's "ambe2-dmr" decoder via the
-//	             composer's dpmr voice chain.
+//	beacon_air.go The message field (CRC8, Hamming, 12 x 10 interleave,
+//	              scrambler) and the SYScast block (three CRC7 fields, each
+//	              sent twice, 12 x 6 interleave, one 216-bit scramble).
+//	beacon_msg.go Message_Type, the Aloha and Goto Channel broadcasts, the
+//	              SYScast fields, the frequency coding (BAND + SEP x field)
+//	              and the B2 address mapping of annex A.
+//	beacon.go     BeaconFramer: FS1, then 264-dibit framesets of a message
+//	              slot and a SYScast (or appended-data) slot.
+//	control.go    ControlChannel: locks on the beacon's System Identity
+//	              Code and publishes each Goto Channel for voice as a
+//	              `trunking.Grant` with Protocol "dpmr".
 //
-// What's NOT yet wired (honest deferrals):
+// The internal/scanner/conventional package's dpmr scan-list mode reaches
+// the same voice chain without a beacon, for Mode 1 and Mode 2.
 //
-//   - The interleaver + FEC over CSBK bits. Mode 3 CSBKs use a
-//     short-block cyclic code with rate-3/4 convolutional outer
-//     coding; the parsing here assumes the upstream caller has
-//     already corrected errors.
-//   - ⚠️ The whole voice path is UNVERIFIED ON AIR — the TCH
-//     interleave table is a documented placeholder and the frame
-//     geometry is spec-derived; a real dPMR voice capture is the
-//     gate (see voice_ambe.go).
+// receiver/ is a plain IQ to dibit chain without carrier correction; the
+// production paths use the NXDN receiver at dPMR's rate instead.
 package dpmr
+
+// DibitSink consumes the dibit stream a receiver decodes from IQ. baseIdx
+// is the absolute dibit index of dibits[0], monotonically increasing.
+type DibitSink func(dibits []uint8, baseIdx int)

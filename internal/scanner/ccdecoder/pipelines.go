@@ -13,12 +13,10 @@ import (
 	"github.com/MattCheramie/GopherTrunk/internal/radio/dmr/tier2"
 	"github.com/MattCheramie/GopherTrunk/internal/radio/dmr/tier3"
 	"github.com/MattCheramie/GopherTrunk/internal/radio/dpmr"
-	dpmrrx "github.com/MattCheramie/GopherTrunk/internal/radio/dpmr/receiver"
 	"github.com/MattCheramie/GopherTrunk/internal/radio/dstar"
 	dstarrx "github.com/MattCheramie/GopherTrunk/internal/radio/dstar/receiver"
 	"github.com/MattCheramie/GopherTrunk/internal/radio/edacs"
 	edacsrx "github.com/MattCheramie/GopherTrunk/internal/radio/edacs/receiver"
-	"github.com/MattCheramie/GopherTrunk/internal/radio/framing"
 	"github.com/MattCheramie/GopherTrunk/internal/radio/ltr"
 	ltrrx "github.com/MattCheramie/GopherTrunk/internal/radio/ltr/receiver"
 	"github.com/MattCheramie/GopherTrunk/internal/radio/motorola"
@@ -265,13 +263,7 @@ func newP25Phase1Pipeline(opts PipelineOptions) (ProtocolPipeline, error) {
 	if len(opts.System.P25BandPlan) > 0 {
 		bandPlan = &p25phase1.BandPlan{}
 		for _, e := range opts.System.P25BandPlan {
-			bandPlan.Apply(p25phase1.IdentifierUpdate{
-				ChannelID:   e.ChannelID,
-				BaseHz:      e.BaseHz,
-				SpacingHz:   e.SpacingHz,
-				TxOffsetHz:  e.TxOffsetHz,
-				BandwidthHz: e.BandwidthHz,
-			})
+			bandPlan.Apply(p25phase1.IdentifierUpdateFromSeed(e))
 			log.Info("ccdecoder: p25/phase1 band-plan seeded",
 				"system", opts.SystemName,
 				"id", e.ChannelID, "base_hz", e.BaseHz,
@@ -347,7 +339,10 @@ func newP25Phase1Pipeline(opts PipelineOptions) (ProtocolPipeline, error) {
 		// once autotune re-centres, hiding an offset the WARN still flags
 		// (issue #815). With autotune off CarrierBiasHz returns 0.
 		CarrierOffsetHz: func() float64 {
-			off := rx.AFCOffsetHz()
+			// The C4FM AFC's residual or the CQPSK carrier loop's (each
+			// reads 0 in the other mode): an LSM control channel's lock
+			// line read 0 Hz whatever the carrier did.
+			off := rx.AFCOffsetHz() + rx.CQPSKCarrierOffsetHz()
 			if opts.CarrierBiasHz != nil {
 				off += opts.CarrierBiasHz()
 			}
@@ -453,6 +448,11 @@ func (p *p25Phase1Pipeline) Reset() {
 }
 func (p *p25Phase1Pipeline) Close() error { return nil }
 
+// DecodedFrames / MarkLost let the decoder end a lock that has stopped
+// decoding (quietloss.go, issue #1487).
+func (p *p25Phase1Pipeline) DecodedFrames() uint64 { return uint64(p.cc.Stats().TSBKDecoded) }
+func (p *p25Phase1Pipeline) MarkLost()             { p.cc.MarkLost() }
+
 // AFCOffsetHz reports the receiver's current estimate of the true carrier
 // offset in Hz, so the decoder's autotune tracker can fold it into the
 // per-dongle running average. 0 on the CQPSK path (no AFC stage). Satisfies
@@ -466,6 +466,20 @@ func (p *p25Phase1Pipeline) AFCOffsetHz() float64 { return p.rx.AFCOffsetHz() }
 // consumer (e.g. TETRA) no longer floods the debug log with a correction it never
 // applies. See autotuneApplier in decoder.go.
 func (p *p25Phase1Pipeline) appliesAutotune() {}
+
+// CarrierResidualHz is the carrier offset the demodulator is tracking on top
+// of the autotune correction: the C4FM AFC's, or the CQPSK carrier loop's
+// (each reads 0 in the other mode). AFCOffsetHz stays the C4FM AFC alone,
+// which is what the autotune average was calibrated on. Satisfies
+// carrierResidualReporter (issue #1438).
+func (p *p25Phase1Pipeline) CarrierResidualHz() float64 {
+	return p.rx.AFCOffsetHz() + p.rx.CQPSKCarrierOffsetHz()
+}
+
+// SymbolClock and SamplesPerSymbol expose the receiver's timing loop for
+// the decoder's symbol-rate measurement (symbolClockReporter).
+func (p *p25Phase1Pipeline) SymbolClock() (int64, float64, bool) { return p.rx.SymbolClock() }
+func (p *p25Phase1Pipeline) SamplesPerSymbol() float64           { return p.rx.SamplesPerSymbol() }
 
 // TSBKCounts reports the control channel's cumulative decoded and failed
 // (Viterbi + CRC) TSBK block counts. Satisfies the unexported ccHealthReporter
@@ -487,16 +501,12 @@ func (p *p25Phase1Pipeline) TopologySnapshot() *trunking.TopologySnapshot {
 
 // newP25Phase2Pipeline wires internal/radio/p25/phase2/receiver into
 // p25phase2.ControlChannel.Process. The receiver's DibitSink forwards
-// H-DQPSK dibits into the state machine (20-dibit outbound sync
-// detect → 146-channel-dibit trellis decode → MAC PDU parse →
-// Ingest), which publishes cc.locked on the first non-idle MAC PDU
-// and grants on GroupVoiceChannelGrant variants.
-//
-// Trellis FEC is on by default: the factory always runs
-// p25phase2.ParseTrellisMode over the per-system config string,
-// which maps an empty string to TrellisOn. Operators feeding
-// pre-stripped MAC-PDU fixtures opt out per-system with
-// `p25_phase2_trellis_mode: off`.
+// H-DQPSK dibits into cc.ProcessAir (TDMA air framing → signalling
+// burst RS(63,35) + CRC decode → MAC messages → Ingest), which
+// publishes cc.locked on the first non-idle MAC message and grants on
+// GroupVoiceChannelGrant variants. The trellis / RS / interleave /
+// scrambler mode knobs are still stamped onto the CC (and the grants
+// it publishes) but the air path does not consult them.
 //
 // The connector wires the receiver with `ClockMode: ClockGardner`
 // — Gardner timing recovery on complex IQ replaces the receiver's
@@ -534,21 +544,14 @@ func newP25Phase2Pipeline(opts PipelineOptions) (ProtocolPipeline, error) {
 		opts.Log.Warn("ccdecoder: unrecognised p25_phase2_scrambler_mode; falling back to on",
 			"system", opts.SystemName, "value", opts.System.P25Phase2ScramblerMode)
 	}
-	if scramblerMode == p25phase2.ScramblerProbe && !rsMode.Enabled() {
-		opts.Log.Warn("ccdecoder: p25_phase2_scrambler_mode=probe requires p25_phase2_rs_mode=on or =correct; descrambler will degrade to offset 0",
-			"system", opts.SystemName)
-	}
 	cc.SetScramblerMode(scramblerMode)
-	// Derive the PN44 seed from (WACN, SystemID, low-12 bits of Site
-	// as the spec's Color Code = NAC) per TIA-102.BBAC-1 §7.2.5
-	// equation (5). System operators who haven't configured these
-	// values end up with a zero-input seed that maps to (2^44 - 1)
-	// per spec — the descrambler runs but with an unlikely-to-help
-	// sequence. Future PRs derive the seed from the Network Status
-	// Broadcast MAC message at runtime instead of static config.
-	cc.SetScramblerSeed(framing.PN44SeedFromIdentity(
-		opts.System.WACN, opts.System.SystemID, uint16(opts.System.Site),
-	))
+	// No descramble seed is installed here: the seed is (WACN, System ID,
+	// Color Code = NAC) per TIA-102.BBAC-1 §7.2.5 equation (5), the
+	// configuration carries none of them, and the seed this used to build
+	// from the system's Site (8 bits, not the 12-bit Color Code) named a
+	// sequence no site sends. The control channel installs the real seed
+	// from the clear LCCH's Network Status Broadcast, and until then its
+	// grants carry no seed rather than a wrong one (issue #1364).
 	softDecision, softOK := p25phase2rx.ParseSoftDecision(opts.System.P25Phase2SoftDecision)
 	if !softOK {
 		opts.Log.Warn("ccdecoder: unrecognised p25_phase2_soft_decision; falling back to off",
@@ -576,20 +579,21 @@ func newP25Phase2Pipeline(opts PipelineOptions) (ProtocolPipeline, error) {
 		opts.Log.Warn("ccdecoder: unrecognised p25_phase2_clock_mode; falling back to gardner",
 			"system", opts.SystemName, "value", opts.System.P25Phase2ClockMode)
 	}
-	// The receiver's dibit stream drives a SuperframeDecoder: it locks
-	// the 360 ms TDMA superframe, slices the 12 sub-frames, decodes
-	// each ISCH SlotType, and IngestSuperframe routes the MAC-bearing
-	// sub-frames into the control-channel state machine. cc.Process
-	// (the flat sync-window adapter) stays available for callers that
-	// feed pre-stripped fixtures, but the live pipeline is structured.
-	sfDec := p25phase2.NewSuperframeDecoder()
+	// The receiver's dibit stream is framed in the real TDMA air format
+	// (cc.ProcessAir: S-/I-ISCH timeslot grid, DUID, RS(63,35) + CRC
+	// signalling decode). A receiver reset restarts the dibit count, which
+	// the framer reads as a discontinuity and re-hunts.
+	// The soft path slices the same hard dibits and adds their
+	// reliabilities, which the signalling decode uses to retry a burst it
+	// cannot correct with its least reliable symbols erased (issue #1364).
+	var rel []float32
 	rx := p25phase2rx.New(p25phase2rx.Options{
 		SampleRateHz: opts.SampleRateHz,
-		DibitSink: func(dibits []uint8, baseIdx int) {
+		SoftDecision: true,
+		SoftSink: func(dibits []uint8, soft []complex64, baseIdx int) {
 			opts.tapDibits(dibits, baseIdx)
-			for _, sf := range sfDec.Process(dibits, baseIdx) {
-				cc.IngestSuperframe(sf)
-			}
+			rel = p25phase2.SoftReliability(soft, rel)
+			cc.ProcessAirSoft(dibits, rel, baseIdx)
 		},
 		ClockMode: clockMode,
 		// Tuned smaller than the 0.03 default — H-DQPSK at
@@ -600,8 +604,14 @@ func newP25Phase2Pipeline(opts PipelineOptions) (ProtocolPipeline, error) {
 		// Only applied when ClockMode == ClockGardner.
 		GardnerGain: 0.005,
 	})
+	// A hunt dwell, a retune and a drought resync all start the receiver at
+	// an arbitrary point in the symbol timing of a carrier that is already
+	// up. The timing loop alone took 0.27 s and 0.99 s to find the frame grid
+	// from two of eight start phases of a real Phase 2 carrier; the
+	// feed-forward seed finds it within the first superframe (issue #1364).
+	rx.ArmTimingAcquisition()
 	return &p25Phase2Pipeline{
-		rx: rx, cc: cc, sfDec: sfDec, log: opts.Log, system: opts.SystemName,
+		rx: rx, cc: cc, log: opts.Log, system: opts.SystemName,
 		guard: resyncGuard{rateHz: opts.SampleRateHz, window: p25Phase2ResyncWindow},
 	}, nil
 }
@@ -609,7 +619,6 @@ func newP25Phase2Pipeline(opts PipelineOptions) (ProtocolPipeline, error) {
 type p25Phase2Pipeline struct {
 	rx     *p25phase2rx.Receiver
 	cc     *p25phase2.ControlChannel
-	sfDec  *p25phase2.SuperframeDecoder
 	log    *slog.Logger
 	system string
 	guard  resyncGuard
@@ -619,11 +628,11 @@ func (p *p25Phase2Pipeline) Process(iq []complex64) {
 	p.rx.Process(iq)
 	// Signal-time decode-drought watchdog (see resyncGuard): a full window
 	// of processed signal with no MAC PDU reaching Ingest forces a fast
-	// reacquire — receiver loops to centre plus the superframe decoder's
-	// sync state, the same pair Reset clears.
+	// reacquire — receiver loops to centre (the air framer re-hunts on the
+	// restarted dibit count), the same reset Reset does.
 	if p.guard.check(len(iq), p.cc.LastActivityNano()) {
 		p.rx.Reset()
-		p.sfDec.Reset()
+		p.rx.ArmTimingAcquisition()
 		if p.log != nil {
 			p.log.Debug("p25/phase2: dsp resync (signal-time decode drought; reacquiring from centre)",
 				"system", p.system)
@@ -633,10 +642,14 @@ func (p *p25Phase2Pipeline) Process(iq []complex64) {
 
 func (p *p25Phase2Pipeline) Reset() {
 	p.rx.Reset()
-	p.sfDec.Reset()
+	p.rx.ArmTimingAcquisition()
 	p.guard.reset()
 }
 func (p *p25Phase2Pipeline) Close() error { return nil }
+
+// DecodedFrames / MarkLost: see quietloss.go (issue #1487).
+func (p *p25Phase2Pipeline) DecodedFrames() uint64 { return p.cc.DecodedFrames() }
+func (p *p25Phase2Pipeline) MarkLost()             { p.cc.MarkLost() }
 
 // AFCOffsetHz reports the receiver's carrier-recovery estimate (coarse seed +
 // Costas residual; 0 under ClockNaive), so the Decoder surfaces
@@ -645,6 +658,20 @@ func (p *p25Phase2Pipeline) Close() error { return nil }
 // appliesAutotune marker stays P1-only, so this adds no autotune sampling or
 // its log traffic (the TETRA lesson recorded on autotuneApplier).
 func (p *p25Phase2Pipeline) AFCOffsetHz() float64 { return p.rx.CarrierOffsetHz() }
+
+// SymbolClock and SamplesPerSymbol expose the receiver's timing loop for
+// the decoder's symbol-rate measurement (symbolClockReporter).
+// SymbolClockBreaks counts what puts a step in the loop's phase: a
+// feed-forward seed setting it from outside, and the air framer laying its
+// grid down again (samples went missing, or the carrier came back).
+// SymbolClockOnCarrier says the framer is on its grid (the loop coasts on
+// noise otherwise, and a lock outlives its carrier by seconds).
+func (p *p25Phase2Pipeline) SymbolClock() (int64, float64, bool) { return p.rx.SymbolClock() }
+func (p *p25Phase2Pipeline) SamplesPerSymbol() float64           { return p.rx.SamplesPerSymbol() }
+func (p *p25Phase2Pipeline) SymbolClockBreaks() int {
+	return p.rx.TimingSeeds() + p.cc.AirGridChanges()
+}
+func (p *p25Phase2Pipeline) SymbolClockOnCarrier() bool { return p.cc.OnAirGrid() }
 
 // newTETRAPipeline wires internal/radio/tetra/receiver into
 // tetra.ControlChannel.Process. The receiver's DibitSink forwards
@@ -1000,7 +1027,7 @@ func (p *tetraPipeline) checkPayloadResync(n int) {
 			p.log.Warn("tetra: payload drought persists across resyncs (sync bursts decoding, no SCH payload) — declaring lock lost to force a re-hunt",
 				"system", p.system, "attempts", tetraPayloadResyncMaxAttempts)
 		}
-		p.cc.MarkLost()
+		p.cc.MarkLostReason("payload drought: sync bursts decoding, no SCH payload")
 		return
 	}
 	p.rx.Reset()
@@ -1132,12 +1159,18 @@ func (p *ysfPipeline) Process(iq []complex64) { p.rx.Process(iq) }
 func (p *ysfPipeline) Reset()                 { p.rx.Reset() }
 func (p *ysfPipeline) Close() error           { return nil }
 
-// newDPMRPipeline wires internal/radio/dpmr/receiver into
-// dpmr.ControlChannel.Process. The receiver's DibitSink forwards
-// dibits + baseIdx straight into the state machine's Process
-// method (sync detect → 80-bit CSBK slice → CSBKFromBits →
-// Ingest), which publishes events.KindCCLocked +
-// events.KindGrant on the bus.
+// newDPMRPipeline frames a dPMR Mode 3 beacon channel (#1374):
+// dpmr.ControlChannel locks on the beacon's System Identity Code and
+// publishes each Goto Channel for a voice call as a "dpmr" grant.
+//
+// The receiver is the NXDN one at dPMR's 2400 symbols a second, as the dPMR
+// voice chain runs it (composer.newDPMRVoiceReceiver): the two are one
+// physical layer, and dPMR's inner symbols sit only 350 Hz from the carrier,
+// so the carrier tracking a dongle's error needs is not optional. The plain
+// dPMR receiver this pipeline used had none. The feed-forward timing
+// acquisition is armed at start and again whenever the beacon framer is not
+// locked: from about one sub-symbol start phase in four the Mueller-Müller
+// loop never pulled a 2400-baud stream in (measured on the voice chain).
 func newDPMRPipeline(opts PipelineOptions) (ProtocolPipeline, error) {
 	cc := dpmr.New(dpmr.Options{
 		Bus:         opts.Bus,
@@ -1145,29 +1178,66 @@ func newDPMRPipeline(opts PipelineOptions) (ProtocolPipeline, error) {
 		SystemName:  opts.SystemName,
 		FrequencyHz: opts.FrequencyHz,
 	})
-	rx := dpmrrx.New(dpmrrx.Options{
+	rx := nxdnrx.New(nxdnrx.Options{
 		SampleRateHz: opts.SampleRateHz,
-		// dPMR Mode 3 peak deviation — half of P25 / DMR / YSF,
-		// matching the 6.25 kHz channel spacing. Calibrates
-		// slicer thresholds against the FM-discriminator output
-		// level so live captures slice correctly.
-		DeviationHz: 900.0,
+		SymbolRateHz: nxdnrx.SymbolRateNXDN48,
+		// ETSI TS 102 658 clause 14.2.2.1: the outer symbols are +-1050 Hz.
+		DeviationHz:           dpmrDeviationHz,
+		EnableAFC:             true,
+		EnableCarrierTracking: true,
+		EnableChannelFilter:   true,
 		DibitSink: func(dibits []uint8, baseIdx int) {
 			opts.tapDibits(dibits, baseIdx)
 			cc.Process(dibits, baseIdx)
 		},
 	})
-	return &dpmrPipeline{rx: rx, cc: cc}, nil
+	rx.ArmTimingAcquisition()
+	return &dpmrPipeline{
+		rx: rx, cc: cc, log: opts.Log, system: opts.SystemName,
+		guard: resyncGuard{rateHz: opts.SampleRateHz, window: dpmrResyncWindow},
+	}, nil
 }
+
+// dpmrDeviationHz is the deviation of dPMR's outer symbols.
+const dpmrDeviationHz = 1050.0
 
 type dpmrPipeline struct {
-	rx *dpmrrx.Receiver
-	cc *dpmr.ControlChannel
+	rx     *nxdnrx.Receiver
+	cc     *dpmr.ControlChannel
+	log    *slog.Logger
+	system string
+	guard  resyncGuard
 }
 
-func (p *dpmrPipeline) Process(iq []complex64) { p.rx.Process(iq) }
-func (p *dpmrPipeline) Reset()                 { p.rx.Reset() }
-func (p *dpmrPipeline) Close() error           { return nil }
+func (p *dpmrPipeline) Process(iq []complex64) {
+	p.rx.Process(iq)
+	if !p.cc.Framer().Locked() && !p.rx.TimingAcquisitionPending() {
+		p.rx.ArmTimingAcquisition()
+	}
+	// A beacon transmits continuously, so a window of signal with nothing
+	// decoded means the receiver lost the eye (see resyncGuard).
+	if p.guard.check(len(iq), p.cc.LastActivityNano()) {
+		p.rx.Reset()
+		p.cc.ResyncReset()
+		p.rx.ArmTimingAcquisition()
+		if p.log != nil {
+			p.log.Debug("dpmr: dsp resync (signal-time decode drought)", "system", p.system)
+		}
+	}
+}
+
+func (p *dpmrPipeline) Reset() {
+	p.rx.Reset()
+	p.cc.ResyncReset()
+	p.guard.reset()
+	p.rx.ArmTimingAcquisition()
+}
+
+func (p *dpmrPipeline) Close() error { return nil }
+
+// DecodedFrames / MarkLost: see quietloss.go (issue #1487).
+func (p *dpmrPipeline) DecodedFrames() uint64 { return p.cc.DecodedFrames() }
+func (p *dpmrPipeline) MarkLost()             { p.cc.MarkLost() }
 
 // newDMRTier3Pipeline wires internal/radio/dmr/receiver into
 // dmr/tier3.ControlChannel.Process. The receiver's DibitSink
@@ -1254,6 +1324,10 @@ func (p *dmrPipeline) Reset() {
 	p.guard.reset()
 }
 func (p *dmrPipeline) Close() error { return nil }
+
+// DecodedFrames / MarkLost: see quietloss.go (issue #1487).
+func (p *dmrPipeline) DecodedFrames() uint64 { return p.cc.DecodedFrames() }
+func (p *dmrPipeline) MarkLost()             { p.cc.MarkLost() }
 
 // TopologySnapshot surfaces the DMR Tier III system topology (identity +
 // adjacent sites) the control channel accumulated, mapped to the neutral
@@ -1390,12 +1464,12 @@ func (p *dmrTier1Pipeline) Close() error           { return nil }
 
 // newNXDNPipeline wires internal/radio/nxdn/receiver into
 // nxdn.ControlChannel.Process. The receiver's DibitSink forwards
-// dibits into the state machine, which detects the outbound 8-dibit
-// FSW, parses the LICH from the next 16 wire bits, and pulls the
-// first 44 dibits of the Info field as raw CAC bits. The CAC FEC
-// layer (K=5 ½-rate Viterbi + interleaver + puncture) is a
-// follow-up; until it ships the adapter will sync on FSW + LICH
-// but typically fail the CAC CRC on real on-air signals.
+// dibits into the state machine, which frames them in the real air
+// format (nxdn/air_cac.go: FSW, scrambled LICH + CAC, Viterbi and
+// CRC) and locks / grants from the CAC's SITE_INFO, SRV_INFO and
+// VCALL_ASSGN messages (#1261). The legacy invented-layout paths the
+// nxdn_viterbi_mode knob selects still run beside it for their own
+// synthetic fixtures; real air never matches them.
 func newNXDNPipeline(opts PipelineOptions) (ProtocolPipeline, error) {
 	cc := nxdn.NewControlChannel(opts.Bus, opts.Log, opts.FrequencyHz, nxdn.Rate9600)
 	viterbiMode, ok := nxdn.ParseViterbiMode(opts.System.NXDNViterbiMode)
@@ -1437,6 +1511,13 @@ func newNXDNPipeline(opts PipelineOptions) (ProtocolPipeline, error) {
 		SampleRateHz: opts.SampleRateHz,
 		DeviationHz:  deviationHz,
 		EnableAFC:    enableAFC,
+		// The real control channel is PN9-scrambled like a voice frame, so
+		// the pre-discriminator carrier tracker applies here too. On the
+		// #1261 control channel (≈ -650 Hz off and drifting) this pipeline
+		// decoded 0 CAC frames without it. (The voice chain's channel
+		// filter is not needed for that, and on the siglab wideband survey
+		// it turned DMR leakage into a false NXDN guess, so it stays off.)
+		EnableCarrierTracking: true,
 	}
 	if softDecision {
 		// Soft path (nxdn_soft_decision): the receiver derives per-bit LLRs
@@ -1494,15 +1575,25 @@ func (p *nxdnPipeline) Reset() {
 }
 func (p *nxdnPipeline) Close() error { return nil }
 
+// DecodedFrames / MarkLost: see quietloss.go (issue #1487).
+func (p *nxdnPipeline) DecodedFrames() uint64 { return p.cc.DecodedFrames() }
+func (p *nxdnPipeline) MarkLost()             { p.cc.MarkLost() }
+
 // TopologySnapshot surfaces the NXDN single-site identity (System/Site/Location)
 // the control channel accumulated. No adjacent sites for NXDN.
 func (p *nxdnPipeline) TopologySnapshot() *trunking.TopologySnapshot {
 	t := p.cc.Topology()
-	return &trunking.TopologySnapshot{
-		SystemID:     uint32(t.SystemID),
-		Site:         uint8(t.SiteID),
-		LocationArea: t.LocationID,
+	snap := &trunking.TopologySnapshot{
+		SystemID: t.SystemID,
+		Site:     uint8(t.SiteID),
 	}
+	// A real-air location ID is 24 bits (category + system + site, which
+	// SystemID / Site already carry); only a value that fits is surfaced
+	// as the area rather than a truncated one.
+	if t.LocationID <= 0xFFFF {
+		snap.LocationArea = uint16(t.LocationID)
+	}
+	return snap
 }
 
 // newEDACSPipeline wires internal/radio/edacs/receiver into
@@ -1544,6 +1635,10 @@ func (p *edacsPipeline) Process(iq []complex64) { p.rx.Process(iq) }
 func (p *edacsPipeline) Reset()                 { p.rx.Reset() }
 func (p *edacsPipeline) Close() error           { return nil }
 
+// DecodedFrames / MarkLost: see quietloss.go (issue #1487).
+func (p *edacsPipeline) DecodedFrames() uint64 { return p.cc.DecodedFrames() }
+func (p *edacsPipeline) MarkLost()             { p.cc.MarkLost() }
+
 // TopologySnapshot surfaces the EDACS system identity + adjacent sites the
 // control channel accumulated. EDACS has no RFSS; only SystemID + neighbors.
 func (p *edacsPipeline) TopologySnapshot() *trunking.TopologySnapshot {
@@ -1580,8 +1675,34 @@ func newMotorolaPipeline(opts PipelineOptions) (ProtocolPipeline, error) {
 			"the SmartNet OSW FEC (interleave + parity ECC + CRC-10) always runs",
 			"system", opts.SystemName, "value", v)
 	}
-	plan, ok := motorola.ParseBandPlan(opts.System.MotorolaBandPlan)
-	if !ok {
+	var plan motorola.BandPlan
+	if motorola.IsCustomBandPlan(opts.System.MotorolaBandPlan) {
+		// VHF/UHF (OBT): the channel-number → frequency mapping is not a
+		// fixed formula, so the operator supplies base/high/spacing/offset.
+		cbp := opts.System.MotorolaCustomBandPlan
+		if cbp == nil {
+			opts.Log.Warn("ccdecoder: motorola_band_plan selects the custom VHF/UHF plan but motorola_custom_band_plan is missing; falling back to 800_standard",
+				"system", opts.SystemName, "value", opts.System.MotorolaBandPlan)
+			plan, _ = motorola.ParseBandPlan("")
+		} else if p, err := motorola.NewCustomBandPlan(motorola.CustomBandPlanParams{
+			BaseHz:    cbp.BaseHz,
+			HighHz:    cbp.HighHz,
+			SpacingHz: cbp.SpacingHz,
+			Offset:    cbp.Offset,
+		}); err != nil {
+			opts.Log.Warn("ccdecoder: invalid motorola_custom_band_plan; falling back to 800_standard",
+				"system", opts.SystemName, "err", err)
+			plan, _ = motorola.ParseBandPlan("")
+		} else {
+			plan = p
+			opts.Log.Info("ccdecoder: motorola custom VHF/UHF band plan",
+				"system", opts.SystemName, "base_hz", cbp.BaseHz, "high_hz", cbp.HighHz,
+				"spacing_hz", cbp.SpacingHz, "offset", cbp.Offset)
+		}
+	} else if p, ok := motorola.ParseBandPlan(opts.System.MotorolaBandPlan); ok {
+		plan = p
+	} else {
+		plan = p
 		opts.Log.Warn("ccdecoder: unrecognised motorola_band_plan; falling back to 800_standard",
 			"system", opts.SystemName, "value", opts.System.MotorolaBandPlan)
 	}
@@ -1613,6 +1734,10 @@ func (p *motorolaPipeline) Reset() {
 	p.cc.ResetFraming()
 }
 func (p *motorolaPipeline) Close() error { return nil }
+
+// DecodedFrames / MarkLost: see quietloss.go (issue #1487).
+func (p *motorolaPipeline) DecodedFrames() uint64 { return p.cc.DecodedFrames() }
+func (p *motorolaPipeline) MarkLost()             { p.cc.MarkLost() }
 
 // TopologySnapshot surfaces the Motorola system identity plus the
 // alternate/adjacent control channels the OSW stream advertised.
@@ -1746,6 +1871,10 @@ func (p *mpt1327Pipeline) Process(iq []complex64) { p.rx.Process(iq) }
 func (p *mpt1327Pipeline) Reset()                 { p.rx.Reset() }
 func (p *mpt1327Pipeline) Close() error           { return nil }
 
+// DecodedFrames / MarkLost: see quietloss.go (issue #1487).
+func (p *mpt1327Pipeline) DecodedFrames() uint64 { return p.cc.DecodedFrames() }
+func (p *mpt1327Pipeline) MarkLost()             { p.cc.MarkLost() }
+
 // newDStarPipeline wires internal/radio/dstar/receiver into
 // dstar.ControlChannel.Process. D-STAR is the JARL DV-mode amateur
 // digital voice + data protocol — GMSK at 4800 bps with BT = 0.5,
@@ -1759,9 +1888,9 @@ func (p *mpt1327Pipeline) Close() error           { return nil }
 // tuned frequency, so the engine + recorder + composer don't need to
 // know D-STAR is conventional.
 //
-// The convolutional rate-1/2 inner FEC + scrambler + interleaver
-// the on-air PCH carries are documented follow-ups; this pipeline
-// works on synthesized fixtures and pre-FEC-stripped inputs.
+// The header is decoded in the on-air format (frame sync, K=3 FEC,
+// interleave, scrambler and CRC from the MMDVM firmware, #1261) under
+// the default dstar_fec_mode; not yet verified on a real capture.
 func newDStarPipeline(opts PipelineOptions) (ProtocolPipeline, error) {
 	cc := dstar.New(dstar.Options{
 		Bus:         opts.Bus,
@@ -1771,7 +1900,7 @@ func newDStarPipeline(opts PipelineOptions) (ProtocolPipeline, error) {
 	})
 	fecMode, fecOK := dstar.ParseFECMode(opts.System.DStarFECMode)
 	if !fecOK {
-		opts.Log.Warn("ccdecoder: unrecognised dstar_fec_mode; falling back to off",
+		opts.Log.Warn("ccdecoder: unrecognised dstar_fec_mode; falling back to on",
 			"system", opts.SystemName, "value", opts.System.DStarFECMode)
 	}
 	cc.SetFECMode(fecMode)

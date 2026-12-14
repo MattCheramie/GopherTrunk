@@ -25,19 +25,28 @@ const controlStallSettle = 5 * time.Millisecond
 // Once armed, an intermittent RUNTIME stall — most visibly the SetI2CRepeater
 // toggle inside a SetCenterFreq retune on the RTL-SDR Blog V4's R828D
 // (issue #753) — is settled and retried once in place instead of aborting the
-// whole tune. A full device reset is deliberately NOT used at runtime: it
-// would tear down the live IQ stream mid-tune.
+// whole tune. A full device reset is not used here: it would tear down a
+// live IQ stream mid-tune. A stall that survives this retry while NO stream
+// is running is escalated to a reset plus re-bring-up one layer up
+// (purego/recover.go) — the software replug the #753 Pi 5 reporter needed.
 func (d *Demod) EnableControlStallRetry() {
 	d.mu.Lock()
 	d.stallRetry = true
 	d.mu.Unlock()
 }
 
-// isControlPipeStall reports whether err is a recoverable control-pipe STALL:
-// raw syscall.EPIPE on Linux/usbdevfs, usb.ErrPipeStalled on Windows/WinUSB
-// and macOS/IOKit.
+// isControlPipeStall reports whether err is a control-transfer failure worth
+// one settle-and-retry: a STALL (raw syscall.EPIPE on Linux/usbdevfs,
+// usb.ErrPipeStalled on Windows/WinUSB and macOS/IOKit) or a macOS
+// kIOReturnAborted (usb.ErrTransferAborted), the host stack abandoning the
+// request mid-flight. The abort is the transient the open-time envelope
+// already retries; after bring-up it used to fail the call outright, which
+// lost the second of two dongles on one Mac to a single aborted
+// SetSampleRate write (issue #1135).
 func isControlPipeStall(err error) bool {
-	return errors.Is(err, syscall.EPIPE) || errors.Is(err, usb.ErrPipeStalled)
+	return errors.Is(err, syscall.EPIPE) ||
+		errors.Is(err, usb.ErrPipeStalled) ||
+		errors.Is(err, usb.ErrTransferAborted)
 }
 
 // ctrlOut issues a vendor-OUT control transfer, settling and retrying ONCE on

@@ -1,7 +1,7 @@
-// Package receiver wires the IQ → C4FM dibit chain that feeds the
-// NXDN control-channel state machine for the 9600-baud 4-FSK
-// variant (the most common deployment; the 4800-baud BFSK variant
-// uses a 2-level slicer and lives in a follow-up).
+// Package receiver wires the IQ → C4FM dibit chain for NXDN. Both channel
+// widths are 4-FSK with the same frame: NXDN96 (12.5 kHz) at 4800 sym/s,
+// the default, and NXDN48 (6.25 kHz) at 2400 sym/s via
+// Options.SymbolRateHz (issue #1261).
 //
 //	IQ samples
 //	  → FM discriminator (internal/dsp/demod.FM)
@@ -39,6 +39,7 @@ import (
 	"math"
 
 	"github.com/MattCheramie/GopherTrunk/internal/dsp/demod"
+	"github.com/MattCheramie/GopherTrunk/internal/dsp/filter"
 	"github.com/MattCheramie/GopherTrunk/internal/dsp/sync"
 	"github.com/MattCheramie/GopherTrunk/internal/radio/nxdn"
 )
@@ -50,19 +51,51 @@ const (
 	// 9600 bps. The BFSK variant uses the same symbol rate but only
 	// 1 bit per symbol — a separate receiver path.
 	SymbolRate = 4800.0
+	// SymbolRateNXDN48 is the 6.25 kHz (NXDN48, 4800 bps) channel's
+	// symbol rate: the same 4-FSK and the same 192-dibit frame, at half
+	// the symbol rate (issue #1261).
+	SymbolRateNXDN48 = 2400.0
 	// RolloffAlpha matches the standard NXDN / P25 Phase 1 / YSF /
 	// DMR receiver pulse shape.
 	RolloffAlpha = 0.20
 	// PulseSpanSymbols is the half-span of the RRC pulse on each
 	// side of the symbol time.
 	PulseSpanSymbols = 8
+
+	// ChannelCutoffHz and ChannelCutoffHzNXDN48 are the one-sided cutoffs
+	// of the optional channel-select low-pass (Options.EnableChannelFilter):
+	// half the 12.5 kHz NXDN96 channel spacing, and a little over half the
+	// 6.25 kHz NXDN48 spacing. 3.5 kHz, not 3.125, because the NXDN48
+	// signal reaches ±~2 kHz and real radios sit a few hundred hertz off
+	// (both #1261 captures ~400 Hz): swept on the reporter's NXDN48
+	// capture, 3.5 kHz kept every clean-capture frame and all of them under
+	// a same-power neighbour 6.25 kHz away (the 6.25 kHz cutoff decoded 4).
+	// The voice chains feed the receiver a 48 kHz stream whose front end
+	// barely band-limits (an 81-tap anti-alias FIR at the SDR's 2.4 MS/s
+	// has a skirt over 100 kHz wide), so without this the FM discriminator
+	// sees ±24 kHz: several NXDN48 channels' worth of noise and neighbours
+	// for a signal only ±~2 kHz wide (issue #1261, the DMR #836 lesson).
+	ChannelCutoffHz       = 6250.0
+	ChannelCutoffHzNXDN48 = 3500.0
 )
+
+// channelFilterSpanSymbols sets the channel-select FIR length to
+// 2*span*sps+1 taps (Kaiser β=8.6): 181 taps for NXDN96 and 361 for NXDN48
+// at 48 kHz, so the skirt scales with the symbol rate — ~1.5 kHz and
+// ~0.75 kHz wide. Mirrors the DMR receiver's channel filter.
+const channelFilterSpanSymbols = 9
+
+// channelFilterBeta is the Kaiser shape of the channel-select FIR.
+const channelFilterBeta = 8.6
 
 // Options configures a Receiver.
 type Options struct {
 	// SampleRateHz is the IQ sample rate after any upstream
-	// channelization. Required; must be ≥ 2 × SymbolRate.
+	// channelization. Required; must be ≥ 2 × the symbol rate.
 	SampleRateHz float64
+	// SymbolRateHz selects the channel rate: SymbolRate (4800, NXDN96,
+	// the default when <= 0) or SymbolRateNXDN48 (2400).
+	SymbolRateHz float64
 	// DibitSink receives the raw dibit stream the receiver decodes
 	// from IQ. Required.
 	DibitSink nxdn.DibitSink
@@ -113,6 +146,29 @@ type Options struct {
 	// DeviationHz > 0 (the calibrated-slicer path).
 	EnableAFC bool
 
+	// EnableCarrierTracking de-rotates the IQ by a tracked carrier offset
+	// AHEAD of the channel filter, discriminator and timing loop (#1261).
+	// EnableAFC alone removes the offset only after the Mueller-Müller
+	// loop, which still sees the raw DC bias and fails once the offset is a
+	// couple of inner-symbol deviations: on the reporter's NXDN48 capture
+	// decoding collapsed for |offset| ≈ 750-1250 Hz (0-12 of 56 frames),
+	// i.e. a dongle drifting ~1-2 ppm at 447 MHz. The tracker is a slow
+	// first-order loop on the discriminator mean (carrierTrackSymbols), so
+	// it also follows thermal drift through a call, and it holds while the
+	// discriminator looks like noise. It assumes a balanced symbol stream,
+	// which the PN9-scrambled real air frame is. The voice chain turns it
+	// on; the control-channel paths, still on the invented CAC layout, do
+	// not yet.
+	EnableCarrierTracking bool
+
+	// EnableChannelFilter inserts a channel-select low-pass ahead of the FM
+	// discriminator: ±ChannelCutoffHz for NXDN96, ±ChannelCutoffHzNXDN48
+	// for NXDN48, or ±ChannelCutoffOverrideHz when set. Off by default so
+	// existing fixtures stay byte-identical; the voice chain turns it on.
+	EnableChannelFilter bool
+	// ChannelCutoffOverrideHz overrides the default cutoff when > 0.
+	ChannelCutoffOverrideHz float64
+
 	// SoftDecision enables soft-decision output (nxdn_soft_decision,
 	// mirroring the P25 Phase 2 receiver's contract): alongside the hard
 	// dibits the receiver derives, per dibit, two per-bit log-likelihood
@@ -130,10 +186,13 @@ type Options struct {
 
 // Receiver is the composed IQ → dibit pipeline.
 type Receiver struct {
+	chanFilt  *filter.FIR
+	filtered  []complex64
 	fm        *demod.FM
 	mf        *demod.C4FM
 	clock     *sync.MuellerMuller
 	afc       *demod.CoarseAFC
+	track     *carrierTracker
 	agc       demod.C4FMSymbolAGC
 	dibitSink nxdn.DibitSink
 	dibitBase int
@@ -153,11 +212,24 @@ type Receiver struct {
 	eyeSPS     int
 	eyeBuf     []float32
 
-	disc    []float32
-	matched []float32
-	symbols []float32
-	sliced  []int8
-	dibits  []uint8
+	disc     []float32
+	matched  []float32
+	symbols  []float32
+	symbols2 []float32
+	sliced   []int8
+	dibits   []uint8
+
+	// Feed-forward symbol-timing acquisition (ArmTimingAcquisition).
+	sps         float64
+	sampleBase  int // matched-filter samples processed since New / Reset
+	acqPending  bool
+	acqSkip     int
+	acqBuf      []float32
+	acqStart    int
+	acqHaveCand bool
+	acqCandInst float64
+	acqWindows  int
+	timingSeeds int
 }
 
 // New constructs a Receiver. Panics if SampleRateHz or DibitSink are
@@ -173,9 +245,13 @@ func New(opts Options) *Receiver {
 	} else if opts.DibitSink == nil {
 		panic("receiver: DibitSink is required")
 	}
-	sps := opts.SampleRateHz / SymbolRate
+	symRate := opts.SymbolRateHz
+	if symRate <= 0 {
+		symRate = SymbolRate
+	}
+	sps := opts.SampleRateHz / symRate
 	if sps < 2 {
-		panic("receiver: SampleRateHz must be >= 2*SymbolRate (9600 Hz)")
+		panic("receiver: SampleRateHz must be >= 2x the symbol rate")
 	}
 	span := opts.PulseSpanSymbols
 	if span <= 0 {
@@ -222,11 +298,34 @@ func New(opts Options) *Receiver {
 		afc = demod.NewCoarseAFC(1)
 	}
 
+	var chanFilt *filter.FIR
+	var chanTaps []float32
+	if opts.EnableChannelFilter {
+		fc := opts.ChannelCutoffOverrideHz
+		if fc <= 0 {
+			fc = ChannelCutoffHz
+			if symRate == SymbolRateNXDN48 {
+				fc = ChannelCutoffHzNXDN48
+			}
+		}
+		taps := 2*channelFilterSpanSymbols*int(sps+0.5) + 1
+		chanTaps = filter.LowpassKaiser(taps, fc/opts.SampleRateHz, channelFilterBeta)
+		chanFilt = filter.NewFIR(chanTaps)
+	}
+
+	var track *carrierTracker
+	if opts.EnableCarrierTracking {
+		track = newCarrierTracker(opts.SampleRateHz, carrierTrackSymbols*sps,
+			carrierTrackNoiseFraction*noiseDiscVariance(chanTaps))
+	}
+
 	return &Receiver{
-		fm:    demod.NewFM(),
-		mf:    demod.NewC4FM(int(sps+0.5), span, alpha, slicerScale),
-		clock: sync.NewMuellerMuller(sps, gain),
-		afc:   afc,
+		track:    track,
+		chanFilt: chanFilt,
+		fm:       demod.NewFM(),
+		mf:       demod.NewC4FM(int(sps+0.5), span, alpha, slicerScale),
+		clock:    sync.NewMuellerMuller(sps, gain),
+		afc:      afc,
 		// Symbol-AGC bridges the level mismatch between the unit-energy
 		// RRC matched filter and the 4-level slicer's fixed thresholds.
 		// The RRC has a DC gain of ~3.1 (it is normalised to unit
@@ -254,7 +353,123 @@ func New(opts Options) *Receiver {
 		// The inner/outer decision boundary demod.C4FM.Slice uses; the
 		// sign axis boundary is 0. Anchors the per-bit LLR derivation.
 		llrThreshold: float32(2 * slicerScale / 3),
+		sps:          sps,
 	}
+}
+
+// Feed-forward symbol-timing acquisition, the YSF and DMR receivers'
+// (issues #836, #1261). The Mueller-Müller loop pulls a bad start phase in
+// at gain·error per symbol, and from near half a symbol (its unstable
+// equilibrium) it can take longer than a whole transmission: a dPMR call at
+// 2400 symbols a second, started at twenty sub-symbol phases of a 48 kHz
+// stream, decoded nothing from five of them and lost part of the call from
+// five more (issue #1374). A caller that starts the receiver on a carrier
+// that may already be up (a scan-list call gate, a voice chain at a grant)
+// arms an acquisition: the next timingAcqSkipSymbols symbols are skipped
+// (the filters' transient), then windows of timingAcqSymbols symbols of
+// matched-filter output are measured with sync.EstimateSymbolPhase, and the
+// loop is seeded (MuellerMuller.SetPhase) once two consecutive windows agree
+// within timingAcqAgreeSamples. After timingAcqMaxWindows disagreeing
+// windows it gives up and the loop pulls in on its own, as before. Off
+// unless armed, so every existing stream is byte-identical.
+const (
+	timingAcqSkipSymbols  = 10
+	timingAcqSymbols      = 96
+	timingAcqAgreeSamples = 1.0
+	timingAcqMaxWindows   = 4
+)
+
+// ArmTimingAcquisition schedules a feed-forward symbol-timing acquisition on
+// the samples that follow. Call after New and after each Reset when the
+// stream may already carry a transmission.
+func (r *Receiver) ArmTimingAcquisition() {
+	r.acqPending = true
+	r.acqSkip = int(timingAcqSkipSymbols * r.sps)
+	r.acqBuf = r.acqBuf[:0]
+	r.acqHaveCand = false
+	r.acqWindows = 0
+}
+
+// TimingSeeds is the number of feed-forward timing seeds applied so far.
+func (r *Receiver) TimingSeeds() int { return r.timingSeeds }
+
+// TimingAcquisitionPending reports whether an armed acquisition is still
+// measuring: it ends with a seed, or after timingAcqMaxWindows windows that
+// gave no agreeing estimate (on noise, for one). A caller that wants to catch
+// a transmission which starts later re-arms it then.
+func (r *Receiver) TimingAcquisitionPending() bool { return r.acqPending }
+
+// observeTimingAcq fills the armed acquisition window from this block's
+// matched-filter output. When a window completes and its estimate is
+// confirmed by the previous window's, it returns the block index k at which
+// the clock must be seeded (samples [0,k) are timed as before, [k,…) after
+// the seed) and the seed value mu: the loop's next symbol instant, in
+// samples past block sample k−1. The YSF receiver's logic, unchanged.
+func (r *Receiver) observeTimingAcq() (k int, mu float64, seed bool) {
+	if !r.acqPending {
+		return 0, 0, false
+	}
+	window := int(timingAcqSymbols * r.sps)
+	for i := range r.matched {
+		if r.acqSkip > 0 {
+			r.acqSkip--
+			continue
+		}
+		if len(r.acqBuf) == 0 {
+			r.acqStart = r.sampleBase + i
+		}
+		r.acqBuf = append(r.acqBuf, r.matched[i])
+		if len(r.acqBuf) < window {
+			continue
+		}
+		tau, ok := sync.EstimateSymbolPhase(r.acqBuf, r.sps)
+		start := r.acqStart
+		r.acqBuf = r.acqBuf[:0]
+		r.acqWindows++
+		if !ok {
+			if r.acqWindows >= timingAcqMaxWindows {
+				r.acqPending = false
+				r.acqHaveCand = false
+				return 0, 0, false
+			}
+			continue
+		}
+		inst := float64(start) + tau
+		if !r.acqHaveCand {
+			r.acqHaveCand = true
+			r.acqCandInst = inst
+			continue
+		}
+		d := math.Mod(inst-r.acqCandInst, r.sps)
+		if d > r.sps/2 {
+			d -= r.sps
+		} else if d < -r.sps/2 {
+			d += r.sps
+		}
+		if math.Abs(d) > timingAcqAgreeSamples {
+			r.acqCandInst = inst
+			if r.acqWindows >= timingAcqMaxWindows {
+				r.acqPending = false
+				r.acqHaveCand = false
+				return 0, 0, false
+			}
+			continue
+		}
+		r.acqPending = false
+		r.acqHaveCand = false
+		// The loop's next instant must be the first of those past the last
+		// sample it will have processed before the seed, block sample i.
+		last := float64(r.sampleBase + i)
+		if inst <= last {
+			inst += math.Ceil((last-inst)/r.sps) * r.sps
+			if inst <= last {
+				inst += r.sps
+			}
+		}
+		r.timingSeeds++
+		return i + 1, inst - last, true
+	}
+	return 0, 0, false
 }
 
 // Process pushes one chunk of complex64 IQ samples through the chain.
@@ -264,9 +479,45 @@ func (r *Receiver) Process(iq []complex64) {
 	if len(iq) == 0 {
 		return
 	}
+	// The carrier tracker corrects the NEXT block from this one's
+	// discriminator mean, so it runs on its own short blocks: fed whole, an
+	// 85 ms chunk would decode entirely at the uncorrected offset before the
+	// loop could act, and the result would depend on the caller's chunking.
+	if r.track != nil && len(iq) > r.track.block {
+		for len(iq) > 0 {
+			n := min(r.track.block, len(iq))
+			r.process(iq[:n])
+			iq = iq[n:]
+		}
+		return
+	}
+	r.process(iq)
+}
+
+func (r *Receiver) process(iq []complex64) {
+	if r.track != nil {
+		iq = r.track.mix(iq)
+	}
+	if r.chanFilt != nil {
+		r.filtered = r.chanFilt.Process(r.filtered, iq)
+		iq = r.filtered
+	}
 	r.disc = r.fm.Process(r.disc, iq)
+	if r.track != nil {
+		r.track.update(r.disc)
+	}
 	r.matched = r.mf.MatchedFilter(r.matched, r.disc)
-	r.symbols = r.clock.Process(r.symbols, r.matched)
+	if k, mu, seed := r.observeTimingAcq(); seed {
+		// Seed the clock between the two halves of this block so every
+		// symbol after the acquisition window is timed from the estimate.
+		r.symbols = r.clock.Process(r.symbols, r.matched[:k])
+		r.clock.SetPhase(mu)
+		r.symbols2 = r.clock.Process(r.symbols2, r.matched[k:])
+		r.symbols = append(r.symbols, r.symbols2...)
+	} else {
+		r.symbols = r.clock.Process(r.symbols, r.matched)
+	}
+	r.sampleBase += len(r.matched)
 	if len(r.symbols) == 0 {
 		return
 	}
@@ -356,10 +607,29 @@ func (r *Receiver) Process(iq []complex64) {
 // Reset returns the receiver to its initial state.
 func (r *Receiver) Reset() {
 	r.dibitBase = 0
+	r.sampleBase = 0
+	r.acqPending = false
+	r.acqBuf = r.acqBuf[:0]
+	r.acqHaveCand = false
 	r.agc.Reset()
 	if r.afc != nil {
 		r.afc.Reset()
 	}
+	if r.track != nil {
+		r.track.reset()
+	}
+	if r.chanFilt != nil {
+		r.chanFilt.Reset()
+	}
+}
+
+// CarrierOffsetHz reports the carrier offset the pre-discriminator tracker
+// is removing (Options.EnableCarrierTracking), or 0 when it is off.
+func (r *Receiver) CarrierOffsetHz() float64 {
+	if r.track == nil {
+		return 0
+	}
+	return r.track.offHz
 }
 
 // AGCLevel and AGCTarget expose the shared symbol-AGC's running mean|x|

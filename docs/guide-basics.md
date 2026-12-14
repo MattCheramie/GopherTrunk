@@ -43,7 +43,11 @@ ways to listen:
   tablet you tap once to enable audio — a browser rule, not a GopherTrunk one.)
 - **From history.** Open any past call in the **History** panel and play it back.
   Every recording is saved with its talkgroup and timestamp, so you can always
-  go back and re-listen.
+  go back and re-listen. **Previous** and **Next** in the call's window step
+  through the calls of the current filter in time order (Next is the later
+  call, however the table is sorted). Tick **Auto-play next** to hear a run of
+  calls back to back: when a recording ends, the next call that has one starts
+  on its own.
 
 ## Tidy up your talkgroups
 
@@ -80,6 +84,10 @@ GopherTrunk will hunt across them. The **scan mode** decides how much it follows
 - **All** — follow every call on every system (the default).
 - **List** — follow only the talkgroups you've put on your scan list, so a busy
   system doesn't drown out the channels you came for.
+
+One system can also have its own scan mode (the **Scan mode** box on the system
+in the Config Builder), for example List on the system you have curated and All
+on one you are still exploring. A system without its own uses the one above.
 
 ## Share your feed
 

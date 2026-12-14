@@ -176,6 +176,25 @@ func (c *Composer) runP25Phase1VoiceChain(ctx context.Context, serial, system st
 	// so the voice channel's own LCO-0 LCs are how we tag a decoded
 	// alias with the right radio.
 	var lastSourceID uint32
+	// publishSource backfills the call's source radio from an LCO-0 link
+	// control. A grant set up by a Group Voice Channel Update – Explicit
+	// (opcode 0x03) carries no source unit, so the voice channel's LC is
+	// the only place the keyed radio is named (#1242: every call on such a
+	// site logged SRC=0). Published only when the source changes — every
+	// LDU1 repeats the same LC — so a reply from another radio still
+	// updates it. The engine's backfill is additive.
+	var publishedSourceID uint32
+	publishSource := func(src uint32) {
+		if src == 0 || src == publishedSourceID {
+			return
+		}
+		publishedSourceID = src
+		c.publishCallSource(trunking.CallSourceUpdate{
+			DeviceSerial: serial,
+			SourceID:     src,
+			At:           time.Now().UTC(),
+		})
+	}
 	// publishMotorolaAlias surfaces a completed voice-channel talker
 	// alias on the bus (the affiliation tracker binds it onto the RID).
 	// Shared by the LDU1 link-control path and the TDULC terminator
@@ -234,6 +253,22 @@ func (c *Composer) runP25Phase1VoiceChain(ctx context.Context, serial, system st
 		lcRSUncorrectable  atomic.Uint64
 		essRSUncorrectable atomic.Uint64
 	)
+	// txq splits these counters per transmission and names the radio
+	// (#1242). rx is assigned below; the receiver only calls Sink from
+	// Process, after that.
+	var rx *p25p1rx.Receiver
+	// symClock measures the received symbol rate off the receiver's timing
+	// loop (issue #1438); assigned with rx.
+	var symClock *symbolTiming
+	txq := &p25p1TxQuality{log: c.log, serial: serial}
+	counters := func() p25p1TxCounters {
+		short, missing := rx.FrameSlips()
+		return p25p1TxCounters{
+			ldus: frames.Load(), uncorrectable: uncorrectableLDUs.Load(),
+			corrErrBits: corrErrBits.Load(), lcRS: lcRSUncorrectable.Load(),
+			essRS: essRSUncorrectable.Load(), shortLDUs: short, missingSymbols: missing,
+		}
+	}
 	// writeFrame hands one FEC-decoded 11-byte IMBE frame and its
 	// corrected-bit count to the recorder. The per-frame count feeds the
 	// IMBE decoder's adaptive smoothing (via the recorder) so it can track
@@ -263,10 +298,10 @@ func (c *Composer) runP25Phase1VoiceChain(ctx context.Context, serial, system st
 	// to before: ciphertext is recorded as ciphertext.
 	var adp *p25ADPState
 	if c.keyResolver != nil {
-		adp = newP25ADPState(c, serial, system)
+		adp = newP25ADPState(c, serial, system, grantTG)
 		defer adp.finish(writeFrame)
 	}
-	rx := p25p1rx.New(p25p1rx.Options{
+	rx = p25p1rx.New(p25p1rx.Options{
 		SampleRateHz: symbolHz,
 		DeviationHz:  p25p1DeviationHz,
 		DemodMode:    mode,
@@ -309,6 +344,8 @@ func (c *Composer) runP25Phase1VoiceChain(ctx context.Context, serial, system st
 							src := uint32(content[6])<<16 | uint32(content[7])<<8 | uint32(content[8])
 							if src != 0 {
 								lastSourceID = src
+								publishSource(src)
+								txq.sourceSeen(src, counters(), rx.AFCOffsetHz())
 							}
 						}
 					}
@@ -317,10 +354,19 @@ func (c *Composer) runP25Phase1VoiceChain(ctx context.Context, serial, system st
 					adp.flushHeld(writeFrame)
 				}
 				bt.onTransmissionEnd()
+				txq.end(counters(), rx.AFCOffsetHz())
 				return
 			}
+			// The counters before this LDU: if its link control names a
+			// new radio, the LDU belongs to that radio's transmission.
+			preLDU := counters()
 			// Count LDU delivery for the decode-quality telemetry.
 			frames.Add(1)
+			// The carrier offset the receiver is tracking: the autotune
+			// correction already mixed out, and on top of it the residual
+			// the demodulator tracks, the C4FM AFC's or the CQPSK carrier
+			// loop's (each reads 0 in the other mode) (issue #1438).
+			bt.noteCarrierParts(float64(atApplied), rx.AFCOffsetHz()+rx.CQPSKCarrierOffsetHz())
 
 			var blocks [phase1.LDULCESBlockCount][]byte
 			haveBlocks := false
@@ -430,6 +476,8 @@ func (c *Composer) runP25Phase1VoiceChain(ctx context.Context, serial, system st
 							"tg", lc.TalkgroupID, "src", lc.SourceID)
 						if lc.LCFormat == phase1.LCOGroupVoiceChannelUser && lc.SourceID != 0 {
 							lastSourceID = lc.SourceID
+							publishSource(lc.SourceID)
+							txq.sourceSeen(lc.SourceID, preLDU, rx.AFCOffsetHz())
 						}
 					}
 				}
@@ -482,6 +530,7 @@ func (c *Composer) runP25Phase1VoiceChain(ctx context.Context, serial, system st
 			}
 		},
 	})
+	symClock = newSymbolTiming(bt, rx, symbolHz)
 
 	// At end-of-call fold this call's residual carrier offset into the
 	// dongle's running average — but only from a call that decoded *cleanly*.
@@ -527,21 +576,56 @@ func (c *Composer) runP25Phase1VoiceChain(ctx context.Context, serial, system st
 	// 180 ms per LDU) so it does not spam the log every touch tick.
 	var lastQualityLogLDUs uint64
 	const qualityLogEveryLDUs = 25
+	// decodeAttrs is the decode-quality line's counters, also the call's
+	// diagnostic record's decode half (issue #1438).
+	decodeAttrs := func() []any {
+		shortLDUs, missing := rx.FrameSlips()
+		attrs := []any{
+			"serial", serial, "demod_mode", mode,
+			"ldus", frames.Load(), "uncorrectable_ldus", uncorrectableLDUs.Load(),
+			"gated_ldus", gatedLDUs.Load(),
+			"corrected_bit_errs", corrErrBits.Load(),
+			"lc_rs_uncorrectable", lcRSUncorrectable.Load(),
+			"ess_rs_uncorrectable", essRSUncorrectable.Load(),
+			"short_ldus", shortLDUs, "missing_symbols", missing,
+		}
+		if mode == p25p1rx.DemodCQPSK {
+			// How often the blind equalizer was lost and put back to
+			// pass-through (issue #1492): a few per key-up is normal, a count
+			// that keeps climbing means the signal is too poor for it.
+			attrs = append(attrs, "equalizer_reseeds", rx.CQPSKEqualizerReseeds())
+		}
+		return attrs
+	}
 	logDecodeQuality := func(final bool) {
 		n := frames.Load()
 		if n == 0 || (!final && n-lastQualityLogLDUs < qualityLogEveryLDUs) {
 			return
 		}
 		lastQualityLogLDUs = n
-		c.log.Info("composer: p25p1 decode quality",
-			"serial", serial, "demod_mode", mode,
-			"ldus", n, "uncorrectable_ldus", uncorrectableLDUs.Load(),
-			"gated_ldus", gatedLDUs.Load(),
-			"corrected_bit_errs", corrErrBits.Load(),
-			"lc_rs_uncorrectable", lcRSUncorrectable.Load(),
-			"ess_rs_uncorrectable", essRSUncorrectable.Load())
+		if final {
+			// The chain's last transmission had no terminator yet.
+			txq.end(counters(), rx.AFCOffsetHz())
+		}
+		shortLDUs, missing := rx.FrameSlips()
+		c.log.Info("composer: p25p1 decode quality", decodeAttrs()...)
+		if final && shortLDUs > 0 {
+			// An LDU is always 864 symbols; one whose successor's frame
+			// sync arrived early lost IQ before this chain saw it. That
+			// garbles its audio at any signal level (#1242: the "noise and
+			// tones" calls were 2-3.5 % of the IQ missing in 8-14 ms gaps).
+			// Say so here, where the call is, so a log alone tells a
+			// dropped stream from a weak signal.
+			c.log.Warn("composer: p25p1 voice IQ has holes — frame syncs arrived early, so samples were lost upstream of the decoder and the audio of those LDUs is damaged; check this log for wbvoice dropped-IQ and soapyremote overrun/host_drops lines, and CPU load",
+				"serial", serial, "short_ldus", shortLDUs, "ldus", n,
+				"missing_symbols", missing,
+				"missing_ms", missing*1000/int(p25p1rx.SymbolRate))
+		}
 	}
 
+	// The record takes the counters even for a call that decoded no LDU,
+	// which logs no quality line.
+	defer func() { bt.recordDecode(decodeAttrs()) }()
 	for {
 		select {
 		case <-ctx.Done():
@@ -565,6 +649,14 @@ func (c *Composer) runP25Phase1VoiceChain(ctx context.Context, serial, system st
 				samples = atNCO.Mix(samples, samples)
 			}
 			rx.Process(samples)
+			// The symbol rate, off the timing loop (issue #1438). A decoded
+			// LDU within the last 0.4 s is the evidence that the loop is on
+			// the call's carrier, and an LDU that arrived short says the
+			// symbol stream has a hole in it: the line being fitted has a
+			// step there.
+			short, _ := rx.FrameSlips()
+			symClock.discontinuity(short)
+			symClock.observeFrames(int64(frames.Load()))
 		}
 	}
 }

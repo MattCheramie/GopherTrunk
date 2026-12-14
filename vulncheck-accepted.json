@@ -9,10 +9,10 @@
   ],
   "accepted": [
     {
-      "id": "GO-2026-6115",
-      "reason": "DoS-only (OOM / infinite loop / stack overflow on malformed input) in github.com/ledongthuc/pdf, reached solely from extractPDFRows in the operator-initiated `gophertrunk import` CLI parsing an operator-supplied channel-list PDF — no daemon or network surface. No fixed release exists in rsc.io/pdf or any fork (upstream hardening PR ledongthuc/pdf#78 still open), so there is nothing to upgrade to. The advisory was withdrawn upstream on 2026-08-18 pending Go-CNA CVE processing and is expected to return under a formal CVE; this entry covers both the stale-database window and the re-published advisory. At review: check for a fixed release or a merged ledongthuc/pdf#78, else re-justify or replace the parser.",
-      "added": "2026-08-18",
-      "review_by": "2026-11-18"
+      "id": "GO-2026-6278",
+      "reason": "Gorilla WebSocket's weak-PRNG finding is in the CLIENT frame-masking path (RFC 6455 requires clients to mask, servers must not). Production GopherTrunk uses gorilla/websocket only as a server (websocket.Upgrader in internal/api); the only websocket.Dialer usage is in _test.go files, which is why govulncheck reaches the symbol. The mask key is an anti-cache-poisoning obfuscation, not a confidentiality or integrity control, and no fixed release exists (v1.5.3 is the latest tag). Revisit if a patched version ships or a server-reachable path appears.",
+      "added": "2026-11-24",
+      "review_by": "2027-02-24"
     }
   ]
 }

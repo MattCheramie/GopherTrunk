@@ -6,6 +6,9 @@
 // toggle that promotes the token to `localStorage` for convenience on
 // trusted personal devices.
 
+import { MAX_VOLUME, clampVolume } from "../audio/volume";
+import { mountPath } from "../api/baseURL";
+
 const LS_KEYS = {
   serverURL: "gt.server.url",
   rememberToken: "gt.token.persist",
@@ -126,28 +129,65 @@ function writeSS(key: string, value: string | null) {
   }
 }
 
+// The connection — which daemon this console talks to, and its token — is
+// kept per MOUNT. Browser storage is per origin, not per path, so several
+// consoles a reverse proxy serves under one origin (/sdr-scanner/1/,
+// /sdr-scanner/2/, …) would otherwise share one entry: connecting the first
+// silently pointed every other one at the same daemon, and a second daemon's
+// token replaced the first's (#1472). A console at the origin root keeps the
+// plain keys, so an existing installation's stored connection is still
+// found. Everything else here (theme, volume, panel settings) stays shared
+// by all consoles of the origin.
+const MOUNT_SCOPED_LS: readonly string[] = [
+  LS_KEYS.serverURL,
+  LS_KEYS.rememberToken,
+  LS_KEYS.tokenPersistent,
+];
+const MOUNT_SCOPED_SS: readonly string[] = [SS_KEYS.tokenSession];
+
+function mountScoped(key: string): string {
+  const mount = mountPath();
+  return mount === "/" ? key : `${key}:${encodeURIComponent(mount)}`;
+}
+
+// removeScopedKeys drops every mount's copy of the given keys.
+function removeScopedKeys(storage: () => Storage, keys: readonly string[]) {
+  try {
+    const s = storage();
+    for (let i = s.length - 1; i >= 0; i--) {
+      const k = s.key(i);
+      if (k && keys.some((base) => k.startsWith(`${base}:`))) s.removeItem(k);
+    }
+  } catch {
+    /* see readLS. */
+  }
+}
+
 export const prefs = {
   serverURL(): string | null {
-    return readLS(LS_KEYS.serverURL);
+    return readLS(mountScoped(LS_KEYS.serverURL));
   },
   setServerURL(url: string | null) {
-    writeLS(LS_KEYS.serverURL, url);
+    writeLS(mountScoped(LS_KEYS.serverURL), url);
   },
 
   /** Return the active token regardless of which storage tier it lives in. */
   token(): string | null {
-    return readLS(LS_KEYS.tokenPersistent) ?? readSS(SS_KEYS.tokenSession);
+    return (
+      readLS(mountScoped(LS_KEYS.tokenPersistent)) ??
+      readSS(mountScoped(SS_KEYS.tokenSession))
+    );
   },
   setToken(token: string | null, persist: boolean) {
     // Replace whichever tier currently holds the token. The two
     // tiers are mutually exclusive so the SPA never has a stale
     // value lurking in the other one.
-    writeLS(LS_KEYS.tokenPersistent, persist ? token : null);
-    writeSS(SS_KEYS.tokenSession, persist ? null : token);
-    writeLS(LS_KEYS.rememberToken, persist ? "1" : "0");
+    writeLS(mountScoped(LS_KEYS.tokenPersistent), persist ? token : null);
+    writeSS(mountScoped(SS_KEYS.tokenSession), persist ? null : token);
+    writeLS(mountScoped(LS_KEYS.rememberToken), persist ? "1" : "0");
   },
   rememberToken(): boolean {
-    return readLS(LS_KEYS.rememberToken) === "1";
+    return readLS(mountScoped(LS_KEYS.rememberToken)) === "1";
   },
 
   theme(): Theme {
@@ -211,10 +251,10 @@ export const prefs = {
     const raw = readLS(LS_KEYS.audioVolume);
     if (raw === null) return 0.8;
     const n = Number(raw);
-    return Number.isFinite(n) && n >= 0 && n <= 1 ? n : 0.8;
+    return Number.isFinite(n) && n >= 0 && n <= MAX_VOLUME ? n : 0.8;
   },
   setAudioVolume(v: number) {
-    writeLS(LS_KEYS.audioVolume, String(Math.max(0, Math.min(1, v))));
+    writeLS(LS_KEYS.audioVolume, String(clampVolume(v)));
   },
 
   lastTab(): string | null {
@@ -438,9 +478,13 @@ export const prefs = {
     writeLS(LS_KEYS.histogramProto, p);
   },
 
-  /** Clear all GopherTrunk-owned keys. Used by Settings → "forget this device". */
+  /** Clear all GopherTrunk-owned keys. Used by Settings → "forget this device".
+   *  That includes the connection of every other console mounted under this
+   *  origin: the device is forgotten, not one mount. */
   clearAll() {
     for (const k of Object.values(LS_KEYS)) writeLS(k, null);
     for (const k of Object.values(SS_KEYS)) writeSS(k, null);
+    removeScopedKeys(() => window.localStorage, MOUNT_SCOPED_LS);
+    removeScopedKeys(() => window.sessionStorage, MOUNT_SCOPED_SS);
   },
 };

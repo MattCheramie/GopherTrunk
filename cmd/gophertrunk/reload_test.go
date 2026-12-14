@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -8,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/MattCheramie/GopherTrunk/internal/config"
+	"github.com/MattCheramie/GopherTrunk/internal/events"
+	"github.com/MattCheramie/GopherTrunk/internal/voice/composer"
 )
 
 const reloadInitialYAML = `log:
@@ -170,4 +173,66 @@ func contains(ss []string, want string) bool {
 		}
 	}
 	return false
+}
+
+type noVoiceDevices struct{}
+
+func (noVoiceDevices) FindBySerial(string) composer.IQSource { return nil }
+
+// log.voice_diagnostics (#1438) is hot-reloadable: an operator turns it on
+// while a symptom is live and off again afterwards, without a restart that
+// would clear the symptom.
+func TestDaemonReloadTogglesVoiceDiagnostics(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(path, []byte(reloadInitialYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("load initial: %v", err)
+	}
+	d, err := NewDaemonWithPath(cfg, path, "test", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("new daemon: %v", err)
+	}
+	if d.composer == nil {
+		// This config has no SDR, so the daemon built no voice path; give
+		// it a composer so the reload has something to switch.
+		bus := events.NewBus(8)
+		t.Cleanup(bus.Close)
+		comp, err := composer.New(composer.Options{Bus: bus, Devices: noVoiceDevices{}, IQSampleRate: 48_000})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.composer = comp
+	}
+	if d.composer.VoiceDiagnosticsEnabled() {
+		t.Fatal("voice diagnostics on before the reload")
+	}
+
+	on := strings.Replace(reloadInitialYAML, "  level: info\n", "  level: info\n  voice_diagnostics: true\n", 1)
+	if err := os.WriteFile(path, []byte(on), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	summary, err := d.Reload()
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if !strings.Contains(summary, "log.voice_diagnostics") {
+		t.Errorf("applied list %q lacks log.voice_diagnostics", summary)
+	}
+	if !d.composer.VoiceDiagnosticsEnabled() {
+		t.Error("voice diagnostics still off after reloading voice_diagnostics: true")
+	}
+
+	if err := os.WriteFile(path, []byte(reloadInitialYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Reload(); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if d.composer.VoiceDiagnosticsEnabled() {
+		t.Error("voice diagnostics still on after removing the key")
+	}
 }

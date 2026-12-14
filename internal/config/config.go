@@ -345,7 +345,10 @@ func (a BasebandAutoRecordConfig) CooldownDuration() (time.Duration, error) {
 
 // BasebandRecordConfig taps one tuner's IQ to WAV recordings.
 type BasebandRecordConfig struct {
-	// Serial is the SDR serial whose IQ stream is recorded.
+	// Serial is the SDR serial whose IQ stream is recorded. It may name an
+	// sdr.groups entry instead: every member then records its own file (the
+	// serial is in each file name) and the group's plan is written beside
+	// them so the files can be lined up by frequency.
 	Serial string `yaml:"serial"`
 	// Dir is the directory recordings are written into.
 	Dir string `yaml:"dir"`
@@ -511,9 +514,10 @@ type AudioConfig struct {
 	// (or "default") routes to the system default sink. "null"
 	// forces the no-op backend even when Enabled=true.
 	Device string `yaml:"device"`
-	// SampleRate is the host playback rate in Hz. Default 8000;
-	// must match recordings.sample_rate so the composer's PCM
-	// frames don't need a resample stage.
+	// SampleRate is the host playback and live-stream rate in Hz.
+	// Default: recordings.sample_rate, else 8000. Live PCM is resampled
+	// into it (decoded digital voice is 8 kHz, analog FM runs at
+	// recordings.sample_rate), so any value plays at the right speed.
 	SampleRate uint32 `yaml:"sample_rate"`
 	// BufferMs is the depth of the playback queue. Default 80.
 	BufferMs int `yaml:"buffer_ms"`
@@ -603,8 +607,8 @@ type CCHuntConfig struct {
 type ConvChannelConfig struct {
 	Label       string  `yaml:"label"`
 	FrequencyHz uint32  `yaml:"frequency_hz"`
-	Mode        string  `yaml:"mode"`         // "fm" | "nfm" | "am" (#1219)
-	SquelchDbFS float64 `yaml:"squelch_dbfs"` // in-channel power (±8 kHz); default -50; ignored for mode am
+	Mode        string  `yaml:"mode"`         // "fm" | "nfm" | "am" (#1219) | "p25" (#1239)
+	SquelchDbFS float64 `yaml:"squelch_dbfs"` // in-channel power (±8 kHz); default -50; ignored for mode am; fm/nfm also need a carrier (noise_squelch)
 	// SquelchCNDb is an AM channel's squelch: the carrier's
 	// carrier-to-noise ratio (dB, in a ~188 Hz bin) measured from the
 	// channel's own spectrum, so it does not move with gain the way a
@@ -621,7 +625,24 @@ type ConvChannelConfig struct {
 	// squelch_dbfs before a chunk counts as inactive during a call.
 	// Default 3 dB; 0 = default.
 	SquelchHysteresisDb float64 `yaml:"squelch_hysteresis_db"`
-	Priority            int     `yaml:"priority"` // 1..10, 0 = unset
+	// SquelchOpenMs is how long the channel must stay above its squelch
+	// threshold before a call opens: activity_debounce_ms for the leading
+	// edge, so a click above squelch_dbfs does not open a hangtime-length
+	// call and a channel with impulsive noise can run a lower squelch.
+	// 0 (default) opens on the first chunk above the threshold; at most
+	// 1000. Issue #1321 follow-up.
+	SquelchOpenMs int `yaml:"squelch_open_ms"`
+	// NoiseSquelch is an fm / nfm channel's noise squelch: the channel
+	// opens, and a call stays open, only while a carrier quiets the FM
+	// discriminator, as well as clearing squelch_dbfs. Receiver noise
+	// never does at any level, so a squelch_dbfs set below the noise
+	// floor, or a tuner on automatic gain, no longer opens calls on an
+	// empty channel. It measures a ratio, not a level, so it needs no
+	// setting. Unset (default) and true turn it on; false leaves
+	// squelch_dbfs as the only carrier test, for a channel listed as fm
+	// to record something that is not FM. fm / nfm only. Issue #1329.
+	NoiseSquelch *bool `yaml:"noise_squelch,omitempty"`
+	Priority     int   `yaml:"priority"` // 1..10, 0 = unset
 	// TalkgroupID pins the synthetic talkgroup ID this channel surfaces
 	// under (API, call log, scan-type upload consumers such as Rdio
 	// Scanner / OpenMHz / Broadcastify Calls). Unset (0) keeps the
@@ -638,6 +659,23 @@ type ConvChannelConfig struct {
 	// device's own gain — and if no channel sets one, the scanner never
 	// touches the gain. Issue #1239.
 	Gain string `yaml:"gain"`
+	// Device pins this channel to one SDR, by serial (an sdr.devices entry
+	// with role: voice). Channels naming the same device form one scan list
+	// on that SDR, and each SDR scans its list in parallel with the others
+	// — so air-band AM, VHF FM and UHF can each have their own dongle,
+	// antenna and gain. An SDR named here is taken out of the trunking
+	// voice pool. Empty (default) runs the channel on the shared scanner
+	// SDR, as before: the last role: voice SDR no channel names. Issue
+	// #1260.
+	Device string `yaml:"device"`
+	// AudioGainDB is a gain in dB applied to this channel's recovered audio
+	// (the recording, the live stream and broadcast uploads alike), so a
+	// mixed scan list can be balanced: an air-band AM channel, an NFM
+	// repeater and a P25 channel otherwise each arrive at their own level.
+	// 0 (default) leaves the audio unchanged; range ±30 dB. Output is
+	// clamped at full scale, so a large boost on a loud channel clips.
+	// Issue #1239.
+	AudioGainDB float64 `yaml:"audio_gain_db"`
 	// Tone is the optional CTCSS / DCS sub-audible squelch gate.
 	// Zero / "none" disables tone gating (default).
 	Tone ConvToneConfig `yaml:"tone"`
@@ -650,6 +688,25 @@ type ConvChannelConfig struct {
 	// mid-burst holds the channel so the burst is not cut off. Empty (the
 	// default) runs none. Issue #1220.
 	Decoders []string `yaml:"decoders"`
+	// EncryptionKeys are this channel's decryption keys, the same entries
+	// as trunking.systems[].encryption_keys: today an NXDN channel's
+	// 15-bit scrambler keys (algorithm "scrambler", decimal key 1..32767,
+	// key_id as the radios' SACCH VCALL names it). The NXDN voice chain
+	// descrambles a call in-process when the VCALL's key ID matches an
+	// entry. Digital modes only. Issue #1261.
+	EncryptionKeys []EncryptionKeyConfig `yaml:"encryption_keys"`
+	// NAC is a mode p25 channel's NAC filter, three hex digits ("293",
+	// "0x293"): the scanner opens and holds the channel only while it
+	// decodes a NID carrying this NAC, so another system's P25 traffic on
+	// the same frequency is skipped, the P25 analogue of a CTCSS gate.
+	// "F7E" / "F7F" accept any NAC but still only P25. Empty (default):
+	// any carrier above the squelch opens the channel. Issue #1262.
+	NAC string `yaml:"nac"`
+	// P25Phase1DemodMode is a mode p25 channel's demod: "" / "c4fm"
+	// (default) or "cqpsk" (aliases "lsm", "linear") for a transmitter
+	// using linear simulcast modulation, as on a trunked system's
+	// p25_phase1_demod_mode. Issue #1262.
+	P25Phase1DemodMode string `yaml:"p25_phase1_demod_mode"`
 }
 
 // ConvToneConfig configures CTCSS / DCS gating for one conventional
@@ -688,6 +745,29 @@ type LogConfig struct {
 	// SSE/WS streams emit. Unlike MessageLog it captures all event kinds,
 	// so a session can be recorded and replayed/inspected offline.
 	EventLog EventLogConfig `yaml:"event_log"`
+	// File copies the daemon's own diagnostic log (the slog lines that go
+	// to stderr: composer/recorder/decoder quality and WARN lines) to a
+	// rotating file as well. Those lines never reach message_log or
+	// event_log, and on Windows or under the TUI stderr is easy to lose,
+	// so this is the one place a support request can point to (#1242).
+	File LogFileConfig `yaml:"file"`
+	// VoiceDiagnostics ends every voice call with one "composer: voice call
+	// diagnostics" line: the grant, what the IQ source delivered to the
+	// voice chain (chunks, level, dropped chunks, the DDC tap's offset and
+	// rates), the chain's decode counters and how the call ended. The last
+	// 256 records are also served by GET /api/v1/diag/voice. Off by default;
+	// a config reload switches it (issue #1438).
+	VoiceDiagnostics bool `yaml:"voice_diagnostics"`
+}
+
+// LogFileConfig copies the daemon's diagnostic log to a file. Empty Path
+// (or Enabled false) disables it. The file receives exactly what stderr
+// receives, at the same level and format, and keeps receiving it while
+// the in-process TUI owns the terminal.
+type LogFileConfig struct {
+	Enabled   bool   `yaml:"enabled"`
+	Path      string `yaml:"path"`
+	MaxSizeMB int    `yaml:"max_size_mb"` // default 16
 }
 
 // MessageLogConfig configures the decoded-message log. Empty Path (or
@@ -771,8 +851,27 @@ type SDRConfig struct {
 	// (issue #815). Zero selects the built-in default (4000 Hz); raise it for a
 	// high-drift dongle whose legitimate crystal error would otherwise trip the
 	// warning. Advisory only — it never changes tuning or decode.
-	CarrierOffsetWarnHz uint32         `yaml:"carrier_offset_warn_hz"`
-	Devices             []DeviceConfig `yaml:"devices"`
+	CarrierOffsetWarnHz uint32 `yaml:"carrier_offset_warn_hz"`
+	// ClockCorrection lets a wideband SDR's voice and signalling taps
+	// follow the clock error its own control channel has measured (issue
+	// #1438). An SDR whose reference is off receives every channel off
+	// frequency by the same parts per million; the control channel's
+	// receiver tolerates that and measures it, while a voice chain has to
+	// find the carrier afresh at every key-up and gives out a few kHz off.
+	// The correction is established only when the control channel's
+	// carrier AND its symbol rate are off by the same ppm (a wrong
+	// frequency moves the carrier alone), which needs a P25 control
+	// channel on the same SDR; each tap is then moved by its channel's
+	// frequency times that error. It changes no hardware setting and
+	// nothing but those taps. Unset = on; set false to keep every tap on
+	// its nominal frequency.
+	ClockCorrection *bool          `yaml:"clock_correction,omitempty"`
+	Devices         []DeviceConfig `yaml:"devices"`
+	// Groups gang several role: wideband SDRs into one logical wideband
+	// receiver covering more spectrum than one of them can (see
+	// SDRGroupConfig and docs/sdr-groups.md). Members name their group
+	// with sdr.devices[].group.
+	Groups []SDRGroupConfig `yaml:"groups"`
 	// RTLTCP lists remote rtl_tcp endpoints (host:port + optional
 	// per-endpoint metadata) to mount as virtual tuners. Each entry
 	// becomes a pool device alongside any locally-attached USB
@@ -800,6 +899,13 @@ type SDRConfig struct {
 	// group, and resolves `.local` instance names via mDNS. Plaintext
 	// multicast like rtl_tcp / soapy_remote — use on trusted LANs (issue #765).
 	Ka9qRadio []Ka9qRadioConfig `yaml:"ka9q_radio"`
+	// IIO lists Pluto-firmware AD936x boards (ADALM-Pluto, PlutoSky and
+	// compatibles) reached through iiod, the libiio daemon running on the
+	// board itself, over TCP port 30431. GopherTrunk speaks iiod's protocol
+	// directly, so the host needs no SoapySDR, SoapyPlutoSDR or libiio
+	// (issue #1329). Each entry becomes one pool device. Plaintext like
+	// rtl_tcp — use on trusted networks only.
+	IIO []IIOConfig `yaml:"iio"`
 	// Sidecar lists external IQ producers to mount as virtual tuners. A
 	// sidecar is any process that owns a radio and writes raw IQ to a pipe or
 	// socket — a UHD/RFNoC program, a GNU Radio flowgraph, a hardware-specific
@@ -1168,6 +1274,33 @@ type Ka9qRadioConfig struct {
 	ConnectTimeoutMs int `yaml:"connect_timeout_ms"`
 }
 
+// IIOConfig describes one Pluto-style AD936x board reached through its iiod
+// daemon. Addr is required; Serial / Role / Gain follow the local devices
+// block.
+type IIOConfig struct {
+	// Addr is the board's address: "192.168.2.1" (the USB-network default),
+	// "pluto.local", "host:port", or a libiio URI "ip:192.168.2.1". The port
+	// defaults to 30431. Required.
+	Addr string `yaml:"addr"`
+	// Serial is the virtual device serial reported by the pool. Empty
+	// generates one from Addr.
+	Serial string `yaml:"serial"`
+	// Role hints the pool's role assignment: control|voice|auto|dedicated.
+	Role string `yaml:"role"`
+	// Gain is "auto" / "" for the AD9361 AGC (slow_attack), otherwise
+	// tenths of a dB ("400" = 40 dB; the RX range is about 0-73 dB).
+	Gain string `yaml:"gain"`
+	// RFBandwidthHz pins the AD9361 RX analog bandwidth. Zero follows
+	// sdr.sample_rate (clamped to 200 kHz..56 MHz).
+	RFBandwidthHz uint32 `yaml:"rf_bandwidth_hz"`
+	// RFPort selects the RX input (the AD9361 rf_port_select attribute,
+	// e.g. "A_BALANCED"). Empty leaves the board's setting.
+	RFPort string `yaml:"rf_port"`
+	// ConnectTimeoutMs caps the TCP dial and each control command in
+	// milliseconds. Zero picks the driver default (5000).
+	ConnectTimeoutMs int `yaml:"connect_timeout_ms"`
+}
+
 type DeviceConfig struct {
 	Serial string `yaml:"serial"`
 	Role   string `yaml:"role"`
@@ -1178,6 +1311,15 @@ type DeviceConfig struct {
 	// gain table (e.g. "496" → 49.6 dB). Use `gophertrunk sdr
 	// list` to see the supported values per device.
 	Gain string `yaml:"gain"`
+	// GainElements sets named gain stages after Gain is applied (issue
+	// #1431). On an Airspy R2 / Mini / HydraSDR the stages are LNA, MIX and
+	// VGA, each 0-15 (the names SoapyAirspy uses); a stage left out keeps
+	// what Gain set, and the AGC mode is Gain's (`auto` keeps LNA / mixer
+	// AGC on). Other drivers ignore it with a startup warning. Example:
+	//
+	//   gain: "1200"
+	//   gain_elements: {LNA: 15, MIX: 15, VGA: 5}
+	GainElements map[string]int `yaml:"gain_elements"`
 	// BiasTee enables the dongle's 5V bias-tee output, used to
 	// power external LNAs through the antenna SMA. Off by
 	// default. Most modern RTL-SDR clones (e.g. NooElec NESDR
@@ -1185,6 +1327,22 @@ type DeviceConfig struct {
 	// GPIO bit that goes nowhere — librtlsdr accepts the call
 	// either way.
 	BiasTee bool `yaml:"bias_tee"`
+
+	// SampleRate, when non-zero, runs THIS device at its own IQ rate
+	// instead of sdr.sample_rate (issue #1260) — for a radio that cannot
+	// reach the shared rate, e.g. an AirspyHF (≤ 912 kS/s) beside 2.4 MS/s
+	// RTL-SDRs. Supported on a role: voice SDR that a
+	// scanner.conventional channel names with `device:` (the scanner then
+	// owns it outright), on an SDR a single-channel decoder section
+	// (aprs / ais / dsc / adsb / paging / m17 / mdc1200 / fleetsync / lora)
+	// pins by serial (#1316: the decoder is built for the pool's rate for
+	// that device), on a role: control SDR and on a standalone role:
+	// wideband SDR (#1411: a narrow control SDR at 2.5 MS/s beside a 10 MS/s
+	// voice-only wideband SDR; every consumer of those devices is built from
+	// the device's own rate). A shared voice SDR, role: auto and an
+	// sdr.groups member still assume the shared rate, so config validation
+	// rejects it there, and alongside sdr.input_sample_rate.
+	SampleRate uint32 `yaml:"sample_rate"`
 
 	// NarrowbandFilter engages the HackRF Pro's switchable narrowband
 	// anti-alias filter. It tightens adjacent-channel rejection for
@@ -1222,6 +1380,13 @@ type DeviceConfig struct {
 	BlogV4     bool `yaml:"blog_v4"`
 	BlogV4Lite bool `yaml:"blog_v4_lite"`
 
+	// Group makes this role: wideband SDR a member of the named
+	// sdr.groups entry. A member takes its channel plan, voice/signalling
+	// taps and tuner strategy from the group and its centre frequency from
+	// the group planner (unless center_freq_hz pins it); it keeps its own
+	// gain, ppm and bias_tee.
+	Group string `yaml:"group"`
+
 	// CenterFreqHz pins a `role: wideband` dongle to the centre of
 	// the IQ band it should cover. Every Channels[].FrequencyHz must
 	// fall within ±sample_rate/2 of this value, with a 5 % guard.
@@ -1246,6 +1411,18 @@ type DeviceConfig struct {
 	// frequency to a configured trunking.systems[].name. Ignored
 	// for non-wideband roles.
 	Channels []DeviceChannelConfig `yaml:"channels"`
+
+	// Conventional lists analog FM / NFM channels a wideband dongle
+	// monitors CONTINUOUSLY, each on its own channelizer tap: every
+	// channel has its own squelch, tone gate, hangtime and call, so
+	// overlapping transmissions on several channels record as separate
+	// simultaneous calls instead of one scanner dwelling on one channel
+	// at a time (issue #1288). Entries take the scanner.conventional
+	// channel fields; mode must be fm or nfm, and gain, device, nac and
+	// p25_phase1_demod_mode do not apply (the dongle is never retuned).
+	// Every frequency must sit inside the dongle's IQ band like
+	// channels. Ignored for non-wideband roles.
+	Conventional []ConvChannelConfig `yaml:"conventional"`
 
 	// VoiceTaps is the number of per-grant DDC tuners the daemon
 	// allocates from this wideband dongle's IQ stream so trunked
@@ -1280,6 +1457,34 @@ type DeviceConfig struct {
 	// linearly per tap; the daemon warns above 16. Out-of-window grants
 	// are skipped silently.
 	SignallingTaps int `yaml:"signalling_taps"`
+
+	// ControlHunt gives a wideband device ONE retunable control tap that
+	// walks a P25 system's control_channels (#1412), the way a role:
+	// control SDR's hunter does, instead of one fixed `channels:` tap per
+	// candidate: it dwells control_dwell_ms on each, parks on the first
+	// that decodes, and moves on when the parked one stops decoding. CPU
+	// scales with one control tap, not with the number of candidates. Every
+	// candidate must sit inside this device's IQ window; the system must
+	// not also have a fixed `channels:` entry. P25 Phase 1 / Phase 2 only,
+	// tuner_strategy auto or ddc.
+	ControlHunt bool `yaml:"control_hunt"`
+	// ControlSystem names the trunking.systems entry ControlHunt follows;
+	// required when more than one system is configured.
+	ControlSystem string `yaml:"control_system"`
+	// ControlDwellMs is how long ControlHunt tries each candidate, in
+	// milliseconds of signal. 0 = 5000.
+	ControlDwellMs int `yaml:"control_dwell_ms"`
+
+	// ControlHunts is the multi-system form of ControlHunt: one
+	// independent retunable control tap per listed trunking system on
+	// this same wideband device. Each entry walks only that system's
+	// control_channels, so two systems on one dongle each get their own
+	// hunt instead of one hunting and the other needing a fixed tap.
+	// Every system must be P25 Phase 1 / Phase 2, every candidate must
+	// sit inside this device's IQ window, and no listed system may also
+	// have a fixed channels: entry. Mutually exclusive with
+	// control_hunt/control_system/control_dwell_ms.
+	ControlHunts []ControlHuntConfig `yaml:"control_hunts"`
 
 	// IQCorrect enables blind I/Q-imbalance correction on this device's
 	// raw IQ before decimation (issue #402). Off by default. An
@@ -1326,6 +1531,14 @@ type DeviceConfig struct {
 	// at/below the channel rate (no room to offset). Applies to control and
 	// voice roles alike.
 	DCAvoidOffsetHz int `yaml:"dc_avoid_offset_hz"`
+}
+
+// ControlHuntConfig is one system's independent control hunt on a
+// multi-hunt wideband device. DwellMs is per-hunt; 0 means 5000 ms. The
+// list form has no separate global control_dwell_ms.
+type ControlHuntConfig struct {
+	System  string `yaml:"system"`
+	DwellMs int    `yaml:"dwell_ms,omitempty"`
 }
 
 // DeviceChannelConfig is one repeater carrier carried by a
@@ -1377,7 +1590,9 @@ type TrunkingConfig struct {
 	// Defaults to 30 000 (30 s) when zero. Negative values are
 	// rejected by Validate; setting it explicitly lets operators tune
 	// teardown on systems whose signaling is consistently clean
-	// (lower) or chatty with long pauses (higher). Issue #356.
+	// (lower) or chatty with long pauses (higher). Issue #356. The daemon
+	// raises it to VoiceHangtimeMs + 5 s when it is shorter, so a long
+	// hangtime is not cut off by the watchdog (#1242).
 	CallTimeoutMs int `yaml:"call_timeout_ms"`
 
 	// VoiceHangtimeMs is the universal "end of transmission" window
@@ -1432,6 +1647,37 @@ type EncryptedCallsConfig struct {
 	// the engine default (1500 ms). Negative values are rejected by
 	// Validate. Ignored in "follow" / "ignore" modes.
 	MetadataFollowMs int `yaml:"metadata_follow_ms"`
+
+	// RecheckMs is how long (milliseconds) a P25 transmission that
+	// "metadata" or "ignore" turned away as encrypted is remembered. The
+	// control channel repeats a call's grant for as long as the call is up,
+	// mostly in a form that does not say whether it is encrypted; while the
+	// transmission is remembered those repeats are not followed again. When
+	// the time is up the next grant is followed, which is how a clear reply
+	// that nothing announced is picked up. A grant that names another radio,
+	// or says the call is clear, is followed at once whatever is remembered.
+	// 0 uses the engine default (4000 ms); -1 turns the memory off, so every
+	// repeat is followed again as before issue #1475. Any other negative
+	// value is rejected by Validate. Ignored in "follow" mode.
+	RecheckMs int `yaml:"recheck_ms"`
+}
+
+// DataCallsConfig configures how data (non-voice) grants are handled on a
+// system (issue #1429). A data grant carries no voice, but under "follow" it
+// binds a voice SDR / wideband tap for the whole call like a voice grant, so
+// on a busy system data sessions crowd clear voice out of a small pool. The
+// only decoder that flags data grants today is P25 Phase 1 (SNDCP data
+// channel grants).
+type DataCallsConfig struct {
+	// Mode selects the policy:
+	//   "follow" (default / empty) — allocate a voice SDR to a data grant,
+	//     exactly like a voice grant.
+	//   "metadata" — never allocate one; log each distinct data grant at
+	//     INFO (once while the control channel repeats it). The grant event
+	//     stays on the events bus (SSE, grant webhook).
+	//   "ignore" — never allocate one; log at DEBUG only.
+	// Emergency grants are always followed. Any other value is rejected.
+	Mode string `yaml:"mode"`
 }
 
 // SiteConfig names one P25 site by its RFSS and Site IDs. It is pure
@@ -1457,6 +1703,14 @@ type SystemConfig struct {
 	Protocol        string   `yaml:"protocol"`
 	ControlChannels []uint32 `yaml:"control_channels"`
 	TalkgroupFile   string   `yaml:"talkgroup_file"`
+	// ScanMode is this system's own scan mode (issue #1476): "all"
+	// follows every grant on the system that is not locked out, "list"
+	// follows only talkgroups whose Scan flag is set. Empty (the default)
+	// uses scanner.scan_mode. A value set here is not changed by a
+	// runtime flip of the global mode (TUI / web / PATCH /api/v1/scanner
+	// / scanner_scan_mode); it changes with the config file, and a
+	// reload applies it without a restart.
+	ScanMode string `yaml:"scan_mode"`
 	// RIDAliasFile is the optional path to a per-system CSV or JSON
 	// catalogue of radio-ID (subscriber unit) aliases — the per-RID
 	// equivalent of TalkgroupFile. CSV format: a Decimal/DEC/ID column
@@ -1765,15 +2019,23 @@ type SystemConfig struct {
 	// frequency table for Motorola Type II systems. Recognised
 	// values (case-insensitive): "" / "800" / "800_standard" (the
 	// default — the domestic 800 MHz plan), "800_rebanded" /
-	// "800_reband", "800_splinter", "900". Ignored for non-Motorola
-	// protocols.
+	// "800_reband", "800_splinter", "900", and the custom VHF/UHF plan
+	// ("custom" / "obt" / "400" / "400_custom" / "vhf" / "uhf" — all
+	// aliases). The custom plan requires MotorolaCustomBandPlan. Ignored
+	// for non-Motorola protocols.
 	MotorolaBandPlan string `yaml:"motorola_band_plan"`
-	// DStarFECMode enables the JARL DV-mode header FEC chain on
-	// the D-STAR Process adapter (conv R=1/2 K=5 + PN15 scrambler
-	// + 22×30 block interleaver). Recognised values: "" / "off" /
-	// "false" / "0" (the default — 328 info bits straight off the
-	// wire) or "on" / "true" / "1" (660 on-wire bits → full FEC
-	// chain → 328 info bits → ParseHeader). Ignored for non-D-STAR
+	// MotorolaCustomBandPlan supplies the base frequency, spacing and
+	// base-channel offset for a VHF/UHF (OBT) SmartNet / SmartZone system,
+	// whose channel-number → frequency mapping is not a fixed formula.
+	// REQUIRED when MotorolaBandPlan selects the custom plan; ignored
+	// otherwise. See MotorolaCustomBandPlanConfig.
+	MotorolaCustomBandPlan *MotorolaCustomBandPlanConfig `yaml:"motorola_custom_band_plan"`
+	// DStarFECMode selects how the D-STAR header after each frame
+	// sync is read. "" / "on" / "true" / "1" (the default since
+	// #1261): the 660-bit on-air FEC section (K=3 rate-1/2 code,
+	// 24-column interleave, x^7+x^4+1 scrambler), which is what every
+	// D-STAR radio sends. "off" / "false" / "0": 328 unencoded header
+	// bits, for input de-FEC'd elsewhere. Ignored for non-D-STAR
 	// protocols.
 	DStarFECMode string `yaml:"dstar_fec_mode"`
 
@@ -1812,6 +2074,14 @@ type SystemConfig struct {
 	// protocols without an encryption decoder. See issue #276.
 	EncryptionKeys []EncryptionKeyConfig `yaml:"encryption_keys"`
 
+	// EncryptionKeyFiles loads more decryption keys from KFDtool encrypted
+	// key containers (.ekc), so the keys stay encrypted at rest instead of
+	// sitting in this file (issue #1305). The daemon decrypts each at
+	// startup and adds its traffic keys (TEKs) to EncryptionKeys; an
+	// encryption_keys entry with the same key_id wins. The decrypted keys
+	// are held in memory only, never written back to the config.
+	EncryptionKeyFiles []EncryptionKeyFileConfig `yaml:"encryption_key_files"`
+
 	// EncryptedCalls controls how the engine allocates scarce voice SDRs
 	// to encrypted calls on this system, so a few long encrypted calls
 	// can't monopolize a limited voice pool and starve clear traffic.
@@ -1819,6 +2089,11 @@ type SystemConfig struct {
 	// "follow" / "ignore" on another. Empty mode = "follow" (the
 	// pre-issue-711 behaviour). Issue #711.
 	EncryptedCalls EncryptedCallsConfig `yaml:"encrypted_calls"`
+
+	// DataCalls controls whether data (non-voice) grants on this system
+	// take a voice SDR. Empty mode = "follow" (the behaviour before issue
+	// #1429).
+	DataCalls DataCallsConfig `yaml:"data_calls"`
 }
 
 // P25BandPlanEntryConfig is one operator-supplied IDEN_UP slot seed
@@ -1828,13 +2103,41 @@ type SystemConfig struct {
 // internal/radio/p25/phase1/identifier.go for the bit layout. Most
 // operators only need to populate ChannelID + BaseHz + SpacingHz +
 // TxOffsetHz; BandwidthHz is informational and BandPlan.Frequency
-// does not consult it.
+// does not consult it. SlotsPerCarrier marks a TDMA (Phase 2 voice)
+// channel ID: 2 or 4 logical channels per carrier, so a grant's channel
+// number is divided by it (the IDEN_UP_TDMA channel type, issue #1273);
+// 0 or 1 is FDMA.
 type P25BandPlanEntryConfig struct {
-	ChannelID   uint8  `yaml:"channel_id"`
-	BaseHz      uint64 `yaml:"base_hz"`
-	SpacingHz   uint32 `yaml:"spacing_hz"`
-	TxOffsetHz  int64  `yaml:"tx_offset_hz"`
-	BandwidthHz uint32 `yaml:"bandwidth_hz"`
+	ChannelID       uint8  `yaml:"channel_id"`
+	BaseHz          uint64 `yaml:"base_hz"`
+	SpacingHz       uint32 `yaml:"spacing_hz"`
+	TxOffsetHz      int64  `yaml:"tx_offset_hz"`
+	BandwidthHz     uint32 `yaml:"bandwidth_hz"`
+	SlotsPerCarrier uint8  `yaml:"slots_per_carrier"`
+}
+
+// MotorolaCustomBandPlanConfig is the operator-supplied VHF/UHF (OBT —
+// "Other Band Trunking") SmartNet / SmartZone band plan. On 800/900 MHz the
+// channel-number → frequency mapping is a fixed formula, but VHF (136–174 MHz)
+// and UHF (380–512 MHz) SmartNet systems each define their own, so the operator
+// supplies the base frequency, channel spacing and base-channel offset — the
+// same four values RadioReference publishes and trunk-recorder's SmartnetParser
+// consumes. A channel number ch resolves to base_hz + spacing_hz × (ch − offset).
+// REQUIRED when motorola_band_plan selects the custom plan.
+type MotorolaCustomBandPlanConfig struct {
+	// BaseHz is the downlink frequency of the base channel (the channel
+	// numbered Offset).
+	BaseHz uint32 `yaml:"base_hz"`
+	// HighHz is the downlink frequency of the highest channel in the plan,
+	// inclusive. It bounds which command values read as channel numbers — a
+	// SmartNet grant is "group + channel" with no opcode, so too wide a range
+	// makes control commands decode as bogus grants.
+	HighHz uint32 `yaml:"high_hz"`
+	// SpacingHz is the channel step, commonly 12500 or 25000.
+	SpacingHz uint32 `yaml:"spacing_hz"`
+	// Offset is the channel number that maps to BaseHz. OBT systems rarely
+	// number from 0; 380 is a common base offset.
+	Offset uint16 `yaml:"offset"`
 }
 
 // DMRBandPlanConfig is the operator-supplied DMR Tier III LCN→frequency
@@ -1888,20 +2191,106 @@ type NXDNBandPlanTableEntryConfig struct {
 }
 
 // EncryptionKeyConfig is one operator-supplied decryption key for a
-// trunking system. KeyID matches the key identifier the radios carry
-// in the protocol's privacy header, so a system that rotates between
-// several keys still resolves to the right one. Key is the raw key
-// hex-encoded; surrounding whitespace, internal spaces, and an
-// optional "0x" prefix are tolerated.
+// trunking system (or a conventional scan-list channel). KeyID matches
+// the key identifier the radios carry in the protocol's privacy header,
+// so a system that rotates between several keys still resolves to the
+// right one. Key is the raw key hex-encoded; surrounding whitespace,
+// internal spaces, and an optional "0x" prefix are tolerated. For the
+// NXDN scrambler (algorithm "scrambler") Key is the radio's 15-bit key
+// as a decimal number 1..32767, the way the codeplug shows it ("0x" hex
+// is accepted too); KeyBytes returns it as two big-endian bytes.
+//
+// Talkgroup, when non-zero, scopes the entry to calls on that talkgroup:
+// systems that program every talkgroup with the same key ID but a
+// different key (issue #1261 — an NXDN site where TG 21 and TG 10 both
+// carry key ID 0 with different scrambler keys) list one entry per
+// talkgroup. A talkgroup entry wins over an unscoped entry with the same
+// key ID; 0 (the default) matches every talkgroup, as before.
 type EncryptionKeyConfig struct {
 	KeyID     uint16 `yaml:"key_id"`
+	Talkgroup uint32 `yaml:"talkgroup,omitempty"`
 	Algorithm string `yaml:"algorithm"`
 	Key       string `yaml:"key"`
 }
 
+// EncryptionKeyScope identifies one encryption_keys entry for duplicate
+// detection: a key ID, optionally scoped to one talkgroup (0 = any).
+type EncryptionKeyScope struct {
+	KeyID     uint16
+	Talkgroup uint32
+}
+
+// Scope is k's (key ID, talkgroup) identity.
+func (k EncryptionKeyConfig) Scope() EncryptionKeyScope {
+	return EncryptionKeyScope{KeyID: k.KeyID, Talkgroup: k.Talkgroup}
+}
+
+// String renders the scope for error messages: "key_id 3" or
+// "key_id 0 / talkgroup 21".
+func (s EncryptionKeyScope) String() string {
+	if s.Talkgroup == 0 {
+		return fmt.Sprintf("key_id %d", s.KeyID)
+	}
+	return fmt.Sprintf("key_id %d / talkgroup %d", s.KeyID, s.Talkgroup)
+}
+
+// EncryptionKeyFileConfig is one KFDtool key container to load keys from.
+type EncryptionKeyFileConfig struct {
+	// Path is the .ekc file.
+	Path string `yaml:"path"`
+	// Password unlocks the container. Leave it (and PasswordEnv) empty to
+	// be asked for it on the terminal at startup.
+	Password string `yaml:"password"`
+	// PasswordEnv names an environment variable holding the password.
+	PasswordEnv string `yaml:"password_env"`
+	// Keyset loads only the keys of this KFD keyset ID; 0 loads every
+	// keyset, and where two keysets share a key ID the active one wins.
+	Keyset int `yaml:"keyset"`
+}
+
+// Validate checks one key file entry on its own.
+func (f EncryptionKeyFileConfig) Validate() error {
+	if strings.TrimSpace(f.Path) == "" {
+		return fmt.Errorf("path is required")
+	}
+	if f.Password != "" && f.PasswordEnv != "" {
+		return fmt.Errorf("password and password_env are mutually exclusive")
+	}
+	if f.Keyset < 0 {
+		return fmt.Errorf("keyset %d must be 0 (all keysets) or a keyset ID", f.Keyset)
+	}
+	return nil
+}
+
 // KeyBytes decodes Key: hex, with surrounding whitespace, internal spaces
 // and an optional 0x prefix tolerated (the same rule validation applies).
-func (k EncryptionKeyConfig) KeyBytes() ([]byte, error) { return decodeHexKey(k.Key) }
+func (k EncryptionKeyConfig) KeyBytes() ([]byte, error) {
+	if k.NormalizedAlgorithm() == "scrambler" {
+		v, err := parseScramblerKey(k.Key)
+		if err != nil {
+			return nil, err
+		}
+		return []byte{byte(v >> 8), byte(v)}, nil
+	}
+	return decodeHexKey(k.Key)
+}
+
+// parseScramblerKey reads an NXDN scrambler key: decimal 1..32767 (the
+// codeplug's representation), or hex with a 0x prefix.
+func parseScramblerKey(s string) (uint16, error) {
+	t := strings.TrimSpace(s)
+	if t == "" {
+		return 0, fmt.Errorf("key is empty")
+	}
+	v, err := strconv.ParseUint(t, 0, 32)
+	if err != nil {
+		return 0, fmt.Errorf("a scrambler key is a decimal number 1..32767 (the radio's 15-bit key), got %q", s)
+	}
+	if v < 1 || v > 32767 {
+		return 0, fmt.Errorf("scrambler key %d outside 1..32767", v)
+	}
+	return uint16(v), nil
+}
 
 // Validate checks one key on its own: a supported algorithm and a hex key
 // of a length the algorithm's decoder accepts (DES 8 bytes, TDES 16 or 24,
@@ -1914,10 +2303,27 @@ func (k EncryptionKeyConfig) Validate() error {
 	case "rc4", "des", "tdes", "aes":
 		// supported: the RC4 family (DMR Enhanced Privacy / P25 ADP) and
 		// the P25 OFB family (DES-OFB, two-/three-key TDES, AES-128/256)
+	case "scrambler":
+		// the NXDN 15-bit scrambler: a decimal key, not hex
+		if k.KeyID > 63 {
+			return fmt.Errorf("an NXDN scrambler key_id is 0..63 (the VCALL's 6-bit key ID), got %d", k.KeyID)
+		}
+		_, err := parseScramblerKey(k.Key)
+		return err
+	case "hytera-bp":
+		// Hytera DMR "Basic Privacy": a 40-bit (5-byte) static-keystream key.
+		b, err := decodeHexKey(k.Key)
+		if err != nil {
+			return err
+		}
+		if len(b) == 0 || len(b) > 5 {
+			return fmt.Errorf("a hytera-bp key is 1..5 bytes (40-bit Basic Privacy; 2..10 hex digits), got %d bytes", len(b))
+		}
+		return nil
 	case "":
-		return fmt.Errorf("algorithm is required (use \"rc4\", \"adp\", \"des\", \"tdes\" or \"aes\")")
+		return fmt.Errorf("algorithm is required (use \"rc4\", \"adp\", \"des\", \"tdes\", \"aes\", \"scrambler\" or \"hytera-bp\")")
 	default:
-		return fmt.Errorf("unknown algorithm %q (use \"rc4\", \"adp\", \"des\", \"tdes\" or \"aes\")", k.Algorithm)
+		return fmt.Errorf("unknown algorithm %q (use \"rc4\", \"adp\", \"des\", \"tdes\", \"aes\", \"scrambler\" or \"hytera-bp\")", k.Algorithm)
 	}
 	b, err := decodeHexKey(k.Key)
 	if err != nil {
@@ -1950,7 +2356,11 @@ func (k EncryptionKeyConfig) Validate() error {
 //     "tdes", "3des", "triple-des" — the key length picks the variant);
 //   - "aes" for P25 AES (ALGID 0x85 AES-128, 0x84 / 0x89 AES-256; "aes",
 //     "aes-128", "aes-256", "aes128", "aes256" — the key length picks the
-//     variant).
+//     variant);
+//   - "scrambler" for the NXDN 15-bit voice scrambler (SACCH VCALL cipher
+//     type 1; "scrambler", "nxdn", "nxdn-scrambler", "type1");
+//   - "hytera-bp" for Hytera DMR "Basic Privacy" — a 40-bit static-keystream
+//     voice scramble ("hytera-bp", "hytera-basic-privacy", "hytera-basic").
 func (k EncryptionKeyConfig) NormalizedAlgorithm() string {
 	a := strings.ToLower(strings.TrimSpace(k.Algorithm))
 	a = strings.NewReplacer("-", "", "_", "", " ", "").Replace(a)
@@ -1963,6 +2373,10 @@ func (k EncryptionKeyConfig) NormalizedAlgorithm() string {
 		return "tdes"
 	case "aes", "aes128", "aes256", "aesofb", "aes256ofb", "aes128ofb":
 		return "aes"
+	case "scrambler", "nxdn", "nxdnscrambler", "type1", "nxdntype1", "scramble":
+		return "scrambler"
+	case "hyterabp", "hyterabasicprivacy", "hyterabasic", "hyterabpdmr":
+		return "hytera-bp"
 	default:
 		return a
 	}
@@ -2091,7 +2505,9 @@ type RecordingsConfig struct {
 	// produce no MBE file (dsd-fme has no playback mode for them).
 	MBEFiles bool `yaml:"mbe_files"`
 	// SkipEncrypted, when true, suppresses recording of calls flagged
-	// encrypted. A call whose grant already signals encryption is never
+	// encrypted that no encryption_keys entry decrypts (a call a configured
+	// key covers is decrypted in-process and records as usual, #1261).
+	// A call whose grant already signals encryption is never
 	// opened; a call whose encryption is only discovered mid-stream has
 	// its in-progress WAV/raw files closed and deleted. Live follow /
 	// playback is unaffected. Default false (record everything).
@@ -2113,6 +2529,14 @@ type RecordingsConfig struct {
 	// id) is never muted. Default false (legacy: ciphertext through the
 	// vocoder).
 	MuteEncrypted bool `yaml:"mute_encrypted"`
+	// MinDurationMs discards a finished recording whose decoded AUDIO is
+	// shorter than this many milliseconds (issue #1288 §5): the files are
+	// deleted and no CallComplete is published, so a sub-second key-up or a
+	// one-frame false grant never reaches History, the uploaders or the
+	// transcriber. Measured on the written audio, not the call's wall-clock
+	// span (which includes hangtime). Applied per transmission segment.
+	// 0 (default) keeps every non-empty recording, as before.
+	MinDurationMs int `yaml:"min_duration_ms"`
 	// CryptoCapturePath, when set, opts into the cryptolab crypto-frame
 	// bridge: for each encrypted P25 Phase 1 superframe — and each
 	// encrypted DMR voice superframe (issue #1187) — the voice composer
@@ -2264,6 +2688,20 @@ type RecordingsConfig struct {
 	// range is 2500..50000. Digital-voice protocols set their own channel-select
 	// width and are unaffected.
 	FMChannelBandwidthHz int `yaml:"fm_channel_bandwidth_hz"`
+	// FMTrunkSquelch is the carrier squelch on trunked analog voice calls
+	// (Motorola Type II / SmartNet, LTR, MPT 1327, analog EDACS; issue
+	// #1408). The control channel says when such a call starts but nothing
+	// says when the transmitter unkeys, so the voice chain watches its own
+	// channel for a carrier, the way the scan list's noise squelch does: a
+	// carrier quiets the FM discriminator and receiver noise never does, at
+	// any gain. Only audio a carrier covers is recorded and streamed, and
+	// only that counts as voice, so the call ends voice_hangtime_ms after
+	// the carrier drops instead of recording the open channel until the
+	// control channel gives the call up. It needs no setting. Unset = on;
+	// false records everything on the frequency for as long as the call
+	// lasts, as before (the A/B, and for a channel that carries something
+	// that is not FM). Scan-list channels have their own noise_squelch.
+	FMTrunkSquelch *bool `yaml:"fm_trunk_squelch,omitempty"`
 }
 
 // FM de-emphasis time constants for RecordingsConfig.FMDeEmphasis; the values
@@ -2530,6 +2968,7 @@ func (c *Config) resolvePaths(base string) {
 	c.Log.MessageLog.Path = resolve(c.Log.MessageLog.Path)
 	c.Log.PowerLog.Path = resolve(c.Log.PowerLog.Path)
 	c.Log.EventLog.Path = resolve(c.Log.EventLog.Path)
+	c.Log.File.Path = resolve(c.Log.File.Path)
 	c.API.Auth.TokenFile = resolve(c.API.Auth.TokenFile)
 	if c.Baseband.AutoRecord.Dir != "" {
 		c.Baseband.AutoRecord.Dir = resolve(c.Baseband.AutoRecord.Dir)

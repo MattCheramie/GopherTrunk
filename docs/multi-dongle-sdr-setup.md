@@ -77,6 +77,17 @@ With serials set, you assign **roles**: which dongle tracks a
 wideband capture. GopherTrunk coordinates the pool so grants read on the control dongle
 are followed on a voice dongle without missing calls.
 
+A dongle you pin to a single-channel decoder — `aprs.channels`, `adsb.channels`,
+`ais.channels`, `dsc.channels`, `paging.*`, `m17.channels`, `mdc1200.channels`,
+`fleetsync.channels`, `lora.channels` — gets the **`dedicated`** role automatically,
+whatever `sdr.devices` says for it. The pool never hands a dedicated dongle out by
+role, so the trunking voice pool, the conventional scanner's "spare voice SDR"
+manual-tune auto-enable, a live hunt's auto-selection and rigctld cannot retune it
+under its decoder. Before this, four `auto` dongles with APRS and ADS-B pinned to two
+of them left the pool treating those two as one control and one voice SDR, and any
+of those consumers could pull them off frequency with no warning. A dedicated dongle
+may also run at its own `sample_rate`.
+
 ## Remote SDRs over the network
 
 Dongles do not have to hang off the same machine. Run **[rtl_tcp](/reference/rtl-tcp/)**
@@ -117,6 +128,17 @@ harder here than with a single dongle:
 > transmitter degrades *all* of them at once. Put a
 > [broadcast notch or bandpass filter](/sdr-filters/) ahead of the split, keep gain
 > conservative on wideband captures, and check the noise floor before blaming the decoder.
+
+## Ganging dongles for a wider span
+
+When a system's channels spread wider than one dongle's window, put several
+`role: wideband` dongles in an **[SDR group](/sdr-groups.html)**. You give the
+group the span and the channel list; GopherTrunk tunes each dongle so their
+windows tile the span with overlap, decodes every channel on the dongle that
+covers it, follows voice grants anywhere in the span, and shows the whole
+group as one stitched waterfall. Three 2.4 MS/s RTL-SDRs cover about 6.3 MHz.
+The dongles' IQ is never merged into one stream, so ordinary sticks with
+independent clocks are fine.
 
 ## Bottom line
 

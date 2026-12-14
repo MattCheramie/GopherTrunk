@@ -22,6 +22,22 @@ log:
   # clip%) for diagnosing robotic/over-driven audio. Output clipping is
   # surfaced as a WARN even at `info`.
   format: text      # text | json
+  # Per-call voice diagnostics: at each voice call's end, one INFO line
+  # "composer: voice call diagnostics" with the grant (frequency, timeslot,
+  # NAC), the IQ tap (chunks, samples, drops, RMS/peak, DDC offset and
+  # rates), the decode counters (per-slot voice bursts on P25 Phase 2) and
+  # what ended the call. The last 256 records are also served at
+  # GET /api/v1/diag/voice. Off by default; applies on reload, from the
+  # next call. See docs/voice-diagnostics.md.
+  # voice_diagnostics: true
+  # Diagnostic log file: a copy of what the daemon prints to stderr (the
+  # composer/recorder decode-quality lines and every WARN). These never
+  # reach message_log or event_log, and stderr is easy to lose on Windows
+  # or under the TUI, so this is the file to attach to a bug report.
+  # file:
+  #   enabled: true
+  #   path: "../logs/debug.log"
+  #   max_size_mb: 16          # rotates to debug.log.1 past this
   # Decoded-message log: a human-readable text log of every trunking
   # event (grants, CC lock/loss, affiliations, patches, locations).
   # message_log:
@@ -179,7 +195,8 @@ storage:
 
 recordings:
   dir: "../recordings"
-  sample_rate: 8000
+  sample_rate: 8000          # analog (FM/AM) recordings only: digital voice (P25, DMR,
+                             # NXDN, …) is always recorded at the vocoder's 8 kHz
   # format: flac             # wav (default, 16-bit mono PCM) | flac (lossless,
   #                          #   ~half the size for speech; web playback, loudness
   #                          #   normalization and MP3 uploads all read it the same)
@@ -220,12 +237,16 @@ recordings:
       attack_ms: 5       # envelope attack (default 5)
       release_ms: 80     # envelope release (default 80)
       makeup_db: 0       # fixed post-compression gain (default 0)
-  write_raw: true   # also append a .raw sidecar with the vocoder frames
+  write_raw: true   # also append a .raw sidecar with the vocoder frames (every
+                    # digital protocol, DMR and TETRA included; EDACS ProVoice
+                    # always gets one since it has no built-in vocoder)
   mbe_files: false  # also write a dsd-fme-playable sidecar per call (.imb for
                     # P25 Phase 1, .amb for DMR/NXDN/P25p2) so recordings can be
                     # decoded offline with `dsd-fme -r <file>`; TETRA/ProVoice/
                     # analog have no dsd-fme playback mode and produce none
-  skip_encrypted: false  # don't write files for calls flagged encrypted.
+  skip_encrypted: false  # don't write files for calls flagged encrypted that
+                         # no encryption_keys entry decrypts (calls a key
+                         # covers are decrypted and recorded as usual).
                          # NOTE: true also suppresses the completed-call
                          # broadcast backends (webhook/rdioscanner) for
                          # encrypted calls — keep false to deliver them.
@@ -236,6 +257,9 @@ recordings:
                          # .raw/.imb/.amb sidecars keep the ciphertext and the
                          # call is logged / uploaded as before. A call decrypted
                          # in-process (key configured) is never muted.
+  min_duration_ms: 0   # discard a recording whose decoded AUDIO is shorter than
+                       # this (files deleted, no history row / upload); 0 keeps
+                       # every non-empty recording. e.g. 500 drops key-ups.
   unvoiced_gain: 0     # vocoder unvoiced (fricative) band level vs a voiced harmonic of the same
                        # amplitude. 0 = default 5.49 (mbelib / DSD level; the old GopherTrunk
                        # scaling sat 6-15 dB below it = muffled, consonant-less speech);
@@ -268,6 +292,16 @@ recordings:
                              # channel noise), 25000 = a 25 kHz wideband channel. 0 = the
                              # legacy 25 kHz front end; range 2500..50000. Digital voice
                              # protocols size their own filter and are unaffected.
+  # fm_trunk_squelch: true   # carrier squelch on TRUNKED analog voice calls (Motorola
+                             # Type II / SmartNet, LTR, MPT 1327, analog EDACS). Nothing
+                             # on the control channel says when the transmitter unkeys,
+                             # so the voice chain watches its own channel: a carrier
+                             # quiets the FM discriminator, receiver noise never does, at
+                             # any gain. Only audio a carrier covers is recorded and
+                             # streamed, and the call ends voice_hangtime_ms after the
+                             # carrier drops. On by default and needs no setting; false
+                             # records the open channel until the call ends, as before
+                             # (issue #1408). Scan-list channels have noise_squelch.
   normalize:
     enabled: false       # EBU R128 loudness-normalize each finished recording
     apply_to: recording  # recording (rewrite WAV) | distributed (MP3 only) | both
@@ -289,6 +323,15 @@ sdr:
   # that window (e.g. a narrow 200_000 capture, or 10_000_000 wideband)
   # are only usable with a source like soapy_remote (USRP, LimeSDR, …).
   sample_rate: 2_400_000
+  # input_sample_rate: the NATIVE rate the tuners run at when it must be
+  # higher than you want to decode at — an Airspy Mini cannot stream below
+  # 3 MS/s, an R2 below 2.5 MS/s. The daemon integer-decimates that stream
+  # to sample_rate (an exact divisor) before any decoder, recording tap or
+  # spectrum view sees it, so the decode rate — and the IQ files — stay
+  # small. 0 (default) = the hardware runs at sample_rate. Note the wideband
+  # DDC strategy already decimates its shared stream to what the channel
+  # plan needs (#1321), so this is mainly for recordings and the other roles.
+  # input_sample_rate: 3_000_000   # with sample_rate: 1_000_000 → decimate by 3
   # watchdog_interval_ms: periodic USB-disconnect watchdog cadence
   # (default 30000 = 30 s). Catches dongles that vanish from the bus
   # while idle and re-acquires them by serial on reappear so the next
@@ -304,9 +347,24 @@ sdr:
   # ppm/error value you can paste into the device block. Off by default;
   # safe to leave on (the correction stays near zero on a good crystal).
   autotune: false
+  # clock_correction: a `role: wideband` SDR whose clock is a few ppm off
+  # receives every channel off frequency by the same ppm. Its control channel
+  # still locks (and measures the error); voice has to find the carrier afresh
+  # at every key-up and P25 Phase 2 voice gives out about 3.4 kHz off. With
+  # this on (the default), once a P25 control channel on the SDR shows its
+  # carrier AND its symbol rate off by the same ppm, that SDR's voice_taps and
+  # signalling_taps are moved by each channel's frequency times that error, so
+  # voice arrives centred. No hardware setting changes; calibrating the SDR is
+  # still the real fix. Set false to keep every tap on its nominal frequency.
+  # clock_correction: true
   devices:
     - serial: "00000001"   # match `gophertrunk sdr list`; first-found wins when blank
-      role: control        # control | voice | auto
+      role: control        # control | voice | auto | wideband | dedicated
+                           # A dongle an aprs/ais/dsc/adsb/paging/m17/mdc1200/
+                           # fleetsync/lora section pins by serial is reserved
+                           # for that decoder automatically (role: dedicated):
+                           # trunking, the scanner, hunt and rigctld never
+                           # retune it, whatever role you write here.
       ppm: 0               # 0 is fine for TCXO-equipped units like the NESDR Smart v5
       gain: "auto"         # TENTHS of a dB — NOT dB. "496" = 49.6 dB. SDRTrunk/
                            # OP25/gqrx users: multiply your dB figure by 10
@@ -318,10 +376,30 @@ sdr:
                            # Run `gophertrunk sdr list --probe` to print each
                            # device's supported gain ladder (tenths of dB).
                            # Typical ranges: RTL-SDR R820T 0–496; Airspy R2/Mini
-                           # 0–500 (~0–50 dB, spread across LNA/mixer/VGA);
-                           # HackRF One 0–560 (~0–56 dB). HackRF has no true AGC,
-                           # so "auto" maps to a fixed LNA 16 / VGA 20 dB split.
+                           # 0–1350 in steps of 30 that fill LNA, then mixer,
+                           # then VGA — use 1200–1350, as below ~1200 the mixer
+                           # and VGA sit near 0 and nothing locks (a WARN says
+                           # so, #1431); HackRF One 0–560 (~0–56 dB). HackRF has
+                           # no true AGC, so "auto" maps to a fixed LNA 16 / VGA
+                           # 20 dB split.
+      # gain_elements: { VGA: 5 } # Airspy R2/Mini/HydraSDR: set tuner stages by
+                           # name after gain (LNA, MIX, VGA, each 0–15, the
+                           # SoapyAirspy names); stages left out keep what gain
+                           # set, and gain still picks AGC or manual (#1431).
+                           # Other SDRs ignore it with a startup warning.
       bias_tee: false      # enable the 5V bias-tee output for an external LNA
+      # sample_rate: 768000 # this SDR's own IQ rate instead of sdr.sample_rate
+                           # (#1260), for a radio that cannot reach the shared
+                           # rate, e.g. an AirspyHF (768000) beside
+                           # 2.4 MS/s RTL-SDRs. Allowed on a role: control SDR,
+                           # a role: wideband SDR (#1411: e.g. a 2500000 control
+                           # SDR beside a 10000000 voice-only wideband one; not
+                           # on an sdr.groups member), a role: voice SDR that
+                           # scanner.conventional channels name with device:, or
+                           # on an SDR an aprs/ais/dsc/adsb/paging/m17/mdc1200/
+                           # fleetsync/lora section pins (#1316: e.g. 240000 for
+                           # an APRS-only stick; ADS-B needs >= 2000000);
+                           # the radio must run the exact rate or it is not used.
       # rf_amp: true       # engage the front-end RF amplifier on the "auto"
                            # gain preset (the HackRF's ~14 dB amp). Lowers the
                            # noise figure for weak signals but can overload a
@@ -560,6 +638,43 @@ sdr:
     # the signalling stream instead, the way SDRTrunk does (#376). Set
     # 2-4 on such a system; CPU scales ~linearly per tap (warns above 16),
     # and out-of-window grants are skipped.
+    # `control_hunt: true` (#1412) gives a P25 system ONE retunable
+    # control tap on this dongle instead of a `channels:` tap per
+    # candidate: it walks the system's control_channels like a role:
+    # control SDR's hunter (`control_dwell_ms` per candidate, 0 = 5000),
+    # parks on the one that decodes and moves on when it stops decoding
+    # for 10 s. CPU scales with one control tap, not with the candidate
+    # count. Every candidate must be inside the IQ window; leave the
+    # system out of `channels:`; `control_system` names it when more than
+    # one system is configured.
+    # - serial: "00000006"
+    #   role: wideband
+    #   sample_rate: 10_000_000
+    #   center_freq_hz: 855_368_750
+    #   voice_taps: 3
+    #   control_hunt: true
+    #   control_system: "regional-p25"
+    #   # control_dwell_ms: 5000
+    #
+    # `control_hunts:` (#1467) is the same for TWO OR MORE systems on one
+    # dongle: a list, one retunable control tap per listed system, each
+    # walking only its own system's control_channels and each parking,
+    # losing and re-hunting by itself. Use it INSTEAD of control_hunt /
+    # control_system / control_dwell_ms (both on one device is refused).
+    # A listed system has no `channels:` entry here, two listed systems
+    # may not share a control channel frequency, and every candidate of
+    # every listed system must be inside the IQ window. Each hunt is one
+    # more always-on tap; the voice taps are shared by all the systems.
+    # - serial: "00000007"
+    #   role: wideband
+    #   sample_rate: 10_000_000
+    #   center_freq_hz: 771_875_000
+    #   voice_taps: 4
+    #   control_hunts:
+    #     - system: "county-north-p25"
+    #     - system: "county-south-p25"
+    #       dwell_ms: 3000        # optional, per system; 0 or absent = 5000
+    #
     # - serial: "00000005"
     #   role: wideband
     #   center_freq_hz: 851_500_000
@@ -580,6 +695,57 @@ sdr:
     #   channels:
     #     - frequency_hz: 851_037_500
     #       system: "regional-dmr-t3"
+    #
+    # CONTINUOUS CONVENTIONAL FM / AM (issue #1288): `conventional:` lists
+    # analog FM / NFM / AM channels this wideband dongle monitors ALL THE
+    # TIME, each on its own tap with its own squelch, tone gate,
+    # hangtime and call. Overlapping transmissions on different
+    # channels record as separate, simultaneous calls; nothing scans
+    # or dwells, so a call on one channel never hides another. Entries
+    # take the scanner.conventional channel fields (label, mode,
+    # squelch_dbfs, noise_squelch, hangtime_ms, tone, talkgroup_id,
+    # audio_gain_db, decoders, nac, ...) and every scan-list mode: fm, nfm, am (an am
+    # channel squelches on squelch_cn_db, default 12, not squelch_dbfs),
+    # p25 (nac, p25_phase1_demod_mode), dmr, nxdn, nxdn48, dstar, ysf, dpmr.
+    # gain and device do not apply (every tap shares this dongle's gain
+    # and centre). P25 channels may share a frequency when each has its
+    # own nac (not F7E/F7F); the other digital modes cannot. Each
+    # frequency must fit the IQ band like channels:, and the two lists
+    # can be mixed on one dongle (e.g. a P25 control channel plus FM
+    # dispatch channels). No trunking system is needed for these.
+    # Several entries may share ONE frequency when each has a tone
+    # gate that tells its transmissions apart (two agencies on one
+    # carrier, CTCSS 100.0 vs DCS 023): the carrier is extracted once
+    # and each entry records only the transmissions carrying its tone.
+    # Rejected: an untoned entry on a shared frequency, the same tone
+    # twice, CTCSS tones under 2 Hz apart (150.0 / 151.4) or a DCS
+    # alias (023N = 047I), different modes, and decoders on more than
+    # one of them (decoders ignore the tone gate).
+    # - serial: "00000008"
+    #   role: wideband
+    #   center_freq_hz: 460_500_000
+    #   conventional:
+    #     - label: "Fire Dispatch"
+    #       frequency_hz: 460_100_000
+    #       mode: nfm
+    #       squelch_dbfs: -50
+    #       hangtime_ms: 1500
+    #     - label: "EMS"
+    #       frequency_hz: 460_200_000
+    #       mode: nfm
+    #       tone: { mode: ctcss, ctcss_hz: 123.0 }
+    #     - label: "Ops (AM)"     # air-band AM works the same on a dongle centred there
+    #       frequency_hz: 460_300_000
+    #       mode: am
+    #       squelch_cn_db: 12
+    #     - label: "Fire North"   # two logical channels on one carrier,
+    #       frequency_hz: 460_400_000   # told apart by their tones
+    #       mode: nfm
+    #       tone: { mode: ctcss, ctcss_hz: 100.0 }
+    #     - label: "Fire South"
+    #       frequency_hz: 460_400_000
+    #       mode: nfm
+    #       tone: { mode: dcs, dcs_code: "023" }
     #
     # P25 Phase 2 control channel on a wideband dongle. The
     # referenced system carries `protocol: p25-phase2`; the
@@ -610,6 +776,42 @@ sdr:
     #     - frequency_hz: 467_875_000
     #       system: "250_208"
 
+  # SDR groups: gang several role: wideband sticks into ONE logical
+  # receiver covering more spectrum than one of them can (three 2.4 MS/s
+  # RTL-SDRs cover ~6.3 MHz). Each member is an ordinary sdr.devices entry
+  # with `role: wideband` and `group: <name>`; it keeps its own gain, ppm
+  # and bias_tee, and may pin center_freq_hz (otherwise the planner picks
+  # it). The group carries the channel plan: the planner tiles the span
+  # with the members' windows (overlapping by the widest channel tap +
+  # 25 kHz, so a carrier near a seam sits wholly inside one member), moves
+  # auto centres off any channel's DC spur, and gives every channel to the
+  # member that covers it. The members' IQ is never combined, so ordinary
+  # dongles with independent clocks work. The daemon logs the plan at
+  # start-up ("sdr group member" lines), the web Spectrum panel shows the
+  # group as one stitched panorama (group:<name>), and a baseband.record
+  # entry may name the group to record every member. Set low_hz / high_hz
+  # to the system's whole voice band so trunked voice grants anywhere in
+  # it are followed on a member's voice taps. See docs/sdr-groups.md.
+  #
+  # devices:
+  #   - { serial: "00000011", role: wideband, group: south, gain: "auto" }
+  #   - { serial: "00000012", role: wideband, group: south, gain: "auto" }
+  #   - { serial: "00000013", role: wideband, group: south, gain: "auto" }
+  # groups:
+  #   - name: south
+  #     low_hz: 851_000_000        # optional span; 0/0 = the channel extent
+  #     high_hz: 857_000_000
+  #     overlap_hz: 0              # 0 = auto
+  #     voice_taps: 2              # allocated on EVERY member
+  #     signalling_taps: 0         # P25 Phase 2 alias harvesters, per member
+  #     tuner_strategy: auto
+  #     channels:                  # same entries as a wideband device's
+  #       - frequency_hz: 851_012_500
+  #         system: "Metro P25"
+  #       - frequency_hz: 856_987_500
+  #         system: "Metro P25"
+  #     conventional: []           # same entries as a wideband device's
+
   # rtl_tcp remote SDRs. Each entry mounts a host:port rtl_tcp server
   # as a virtual tuner alongside any local USB dongles. Use when the
   # SDR hardware lives on a different host from the daemon (e.g. a
@@ -635,6 +837,12 @@ sdr:
   # control. Run `SoapySDRServer --bind` on the host with the radio.
   # Plaintext like rtl_tcp — keep it on trusted networks or behind a
   # tunnel.
+  #
+  # A network entry here (or under rtl_tcp / iio / ka9q_radio / sidecar)
+  # says how to reach a radio. To give it role: wideband (channels,
+  # voice_taps, control_hunt), dc_avoid, iq_correct, a group or its own
+  # sample_rate, add an sdr.devices entry with the SAME serial: that
+  # entry is the radio's plan (#1404). Put role on the plan only.
   #
   # soapy_remote:
   #   - addr: "192.168.1.60:55132"  # bare host gets :55132 appended
@@ -780,6 +988,23 @@ sdr:
   #     channels: 0                 # pin output channels (2 for raw IQ)
   #     connect_timeout_ms: 3000
 
+  # ADALM-Pluto / PlutoSky / other Pluto-firmware AD936x boards, reached
+  # through iiod, the libiio daemon running ON the board (TCP 30431, over
+  # Ethernet or the USB-network link). GopherTrunk speaks iiod's protocol
+  # itself, so the host needs no SoapySDR, SoapyPlutoSDR or libiio (#1329).
+  # Samples are 12-bit (full scale 2048). Without a FIR filter loaded the
+  # AD9361 RX rate must be 260417 Hz - 61.44 MHz; sdr.sample_rate applies.
+  # The AD9361 has no ppm trim here. Plaintext — trusted networks only.
+  #
+  # iio:
+  #   - addr: "192.168.2.1"         # board address, host:port, or "ip:..." URI
+  #     serial: "plutosky"
+  #     role: control               # control | voice | auto | dedicated
+  #     gain: "400"                 # tenths of a dB (40 dB), or "auto" (AGC)
+  #     rf_bandwidth_hz: 0          # 0 = follow sdr.sample_rate
+  #     rf_port: ""                 # e.g. "A_BALANCED"; empty = board default
+  #     connect_timeout_ms: 5000
+
 # Paging decoders. The pocsag / flex lists each dedicate one SDR to a
 # single paging frequency: the SDR is tuned directly to FrequencyHz
 # (full sample-rate IQ, no DDC). The wideband list groups several
@@ -802,7 +1027,8 @@ sdr:
 #       frequency_hz: 152_007_500  # local commercial paging / fire
 #                                  #  dispatch / DAPNET / etc.
 #       baud_hz: 1200              # 512 / 1200 / 2400; default 1200
-#   flex:                          # Motorola FLEX (1600 bps / 2-level)
+#   flex:                          # Motorola FLEX: 1600 / 3200 / 6400 bps,
+#                                  #  detected per frame (no rate to set)
 #     - serial: "antenna-pi2"      # SDR serial; shares the pager_log
 #                                  #  table / panel, tagged protocol=flex
 #       frequency_hz: 929_612_500  # local FLEX paging channel
@@ -830,8 +1056,9 @@ sdr:
 #
 # aprs:
 #   channels:
-#     - serial: "antenna-pi"          # SDR serial (must be in sdr.devices
-#                                     #  or sdr.rtl_tcp)
+#     - serial: "antenna-pi"          # the serial of an open SDR (sdr.devices,
+#                                     #  sdr.iio, sdr.rtl_tcp, …); the decoder
+#                                     #  takes that SDR for itself
 #       frequency_hz: 144_390_000     # NA primary; EU R1 144.575,
 #                                     #  ISS digipeater 145.825
 #       drop_bad_fcs: false           # true to silently drop CRC-failed
@@ -1012,6 +1239,10 @@ trunking:
   # 30000 (30 s) when omitted or zero. Lower it on clean systems
   # for snappier teardown; raise it on chatty systems with long
   # transmission pauses. Issue #356.
+  # Motorola Type II calls also end 3 s after the control channel
+  # stops repeating their grant, and the moment their voice channel
+  # is granted to another talkgroup, however long the channel keeps
+  # carrying audio (issue #1408).
   call_timeout_ms: 30000
 
   # voice_hangtime_ms: universal "end of transmission" window applied to
@@ -1058,6 +1289,22 @@ trunking:
         - 851_000_000
         - 852_000_000
       talkgroup_file: "../config/talkgroups-p25.csv"
+      # Optional: this system's own scan mode. "all" follows every grant
+      # on this system that is not locked out; "list" follows only the
+      # talkgroups whose Scan flag is set. Leave it out to use
+      # scanner.scan_mode (below). Use it when several systems run on one
+      # rig and only some of them have a curated scan list.
+      #   * A value here is not changed by the runtime scan-mode toggle
+      #     (TUI `m`, the web console's flip, PATCH /api/v1/scanner): that
+      #     flips scanner.scan_mode, which only systems without their own
+      #     value use. Change it here and reload the config with SIGHUP
+      #     (no restart needed; on Windows, restart the daemon).
+      #   * A talkgroup heard for the first time gets Scan off on a
+      #     "list" system and Scan on on an "all" system.
+      #   * The talkgroup catalogue is one table for all systems, keyed by
+      #     talkgroup ID: an ID two systems share has one entry (the
+      #     talkgroup_file loaded last wins) and so one Scan flag for both.
+      # scan_mode: list       # all | list
       # Optional per-system radio-ID alias catalogue — the per-RID
       # equivalent of talkgroup_file. CSV (Decimal/DEC/ID column +
       # optional Alias/Description/Tag/Group/Owner/Priority/Lockout/
@@ -1066,6 +1313,30 @@ trunking:
       # to let the affiliation tracker surface RIDs live without any
       # operator-configured aliases.
       # rid_alias_file: "../config/rids-p25.csv"
+      # Optional static band plan, for a site that grants voice on a
+      # channel ID it never announces with an IDEN_UP TSBK. Those grants
+      # cannot be turned into a frequency, so their calls are not
+      # followed; the daemon WARNs ("voice grants name a channel ID the
+      # site has not announced") with the ID, a channel number and the
+      # IDs the site did announce. An entry here seeds that ID at
+      # startup (downlink = base_hz + channel_number × spacing_hz);
+      # an over-the-air IDEN_UP for the same ID replaces it. An entry is
+      # FDMA (one call per channel number) unless slots_per_carrier is
+      # 2 or 4: a TDMA (Phase 2 voice) ID, whose channel numbers count
+      # timeslots, so downlink = base_hz + (channel_number ÷ slots) ×
+      # spacing_hz (issue #1273).
+      # p25_band_plan:
+      #   - channel_id: 2
+      #     base_hz: 851_006_250
+      #     spacing_hz: 12_500
+      #     tx_offset_hz: -45_000_000
+      #     bandwidth_hz: 12_500
+      #   - channel_id: 3          # a 2-slot Phase 2 voice band
+      #     base_hz: 762_006_250
+      #     spacing_hz: 12_500
+      #     tx_offset_hz: 30_000_000
+      #     bandwidth_hz: 12_500
+      #     slots_per_carrier: 2
       # Optional human-readable names for the P25 sites of this system,
       # keyed by their RFSS and Site IDs (issue #698). GT discovers a
       # site's RFSS/Site from the control channel; these names are pure
@@ -1101,6 +1372,16 @@ trunking:
       #     voice SDR. 0 uses the engine default (1500 ms). On P25 Phase 2 the
       #     talker alias arrives during call hangtime, so allow 1500-2000 ms
       #     to catch the full alias block sequence.
+      #   recheck_ms: metadata / ignore modes, P25 only — how long (ms) a
+      #     transmission found encrypted is remembered. A P25 control channel
+      #     repeats a call's grant while the call is up, mostly in a form that
+      #     does not say whether it is encrypted; while the transmission is
+      #     remembered those repeats are not followed again (each used to
+      #     start a new sub-second call). When the time is up the next grant
+      #     is followed, which picks up a clear reply nothing announced. A
+      #     grant that names another radio, or says the call is clear, is
+      #     followed at once. 0 uses the engine default (4000 ms); -1 turns
+      #     the memory off (every repeat is followed again).
       # A call whose key_id matches a configured encryption_keys entry below
       # is exempt and always followed (you intend to capture / decode it).
       # DMR rc4 (Enhanced Privacy) and P25 ADP (RC4, ALGID 0xAA) keys are
@@ -1109,6 +1390,22 @@ trunking:
       # encrypted_calls:
       #   mode: metadata
       #   metadata_follow_ms: 1500
+      #   recheck_ms: 4000
+      #
+      # data_calls: whether data (non-voice) grants on THIS system take a
+      # voice SDR (issue #1429). Today only P25 Phase 1 flags data grants
+      # (SNDCP data channel grants); they carry no audio, and on a busy
+      # system they can outnumber clear voice calls several to one.
+      #   mode:
+      #     follow   (default) — take a voice SDR for the data call, like a
+      #                voice grant.
+      #     metadata — never take one; log each data grant once at INFO
+      #                (repeats of the same grant are not logged again).
+      #     ignore   — never take one; log at DEBUG only.
+      # Either way the grant stays on the events stream and grant webhook,
+      # and emergency grants are always followed.
+      # data_calls:
+      #   mode: metadata
 
     # DMR Tier III trunked system. A T3 voice-grant CSBK references its
     # traffic channel by a 12-bit Logical Channel Number (LCN), never an
@@ -1184,6 +1481,22 @@ trunking:
   #     control_channels: [851_012_500]
   #     motorola_bch_mode: "off"        # pre-stripped 32-bit raw OSWs
   #
+  #   # Motorola SmartNet / SmartZone on VHF or UHF (an "OBT" system).
+  #   # 800/900 MHz use a fixed channel-number -> frequency formula, but
+  #   # VHF (136-174) and UHF (380-512) systems each define their own, so
+  #   # supply base/high/spacing/offset (the same four values RadioReference
+  #   # lists, and that trunk-recorder calls bandplan_base/high/spacing/offset).
+  #   # A channel number ch resolves to base_hz + spacing_hz * (ch - offset).
+  #   - name: "UHF-SmartZone"
+  #     protocol: motorola
+  #     control_channels: [453_500_000]
+  #     motorola_band_plan: custom       # aliases: obt, 400, 400_custom, vhf, uhf
+  #     motorola_custom_band_plan:
+  #       base_hz: 453_000_000           # downlink freq of the base channel
+  #       high_hz: 454_000_000           # downlink freq of the highest channel (inclusive)
+  #       spacing_hz: 12_500             # channel step (commonly 12_500 or 25_000)
+  #       offset: 380                    # channel number that maps to base_hz
+  #
   #   - name: "Legacy-LTR"
   #     protocol: ltr
   #     control_channels: [935_012_500]
@@ -1201,8 +1514,27 @@ trunking:
   #     #                               # (off by default: NXDN's unwhitened
   #     #                               # CAC runs drift the coarse tracker)
   #     # nxdn_deviation_hz: 2400       # override 1800 Hz spec default
+  #
+  #   - name: "dPMR-Mode3"
+  #     protocol: dpmr                  # a dPMR Mode 3 beacon channel (#1374):
+  #     control_channels: [446_100_000] # locks on its System Identity Code;
+  #     # each Goto Channel names its traffic channel's frequency itself,
+  #     # so no band plan is needed (the standard's "custom" band excepted).
+  #     # Untrunked dPMR (dPMR446 handhelds) is a `mode: dpmr` scan-list
+  #     # channel under scanner.conventional instead.
   #                                     # for non-spec transmitters (see
   #                                     # samples/nxdn/README.md sweep recipe)
+  #     # nxdn_band_plan:               # REQUIRED to follow NXDN voice: a
+  #     #                               # grant names a channel NUMBER, and
+  #     #                               # without a plan every grant drops.
+  #     #                               # Give exactly one of linear/table.
+  #     #   linear:                     # freq = base + (ch - offset) × spacing
+  #     #     base_hz: 453_150_000
+  #     #     spacing_hz: 12_500
+  #     #     offset: 1                 # channels numbered from 1
+  #     #   table:                      # or one entry per channel (#1261)
+  #     #     - { channel: 1, freq_hz: 453_775_000 }
+  #     #     - { channel: 2, freq_hz: 453_675_000 }
   #
   #   - name: "Linear-CQPSK-P25"
   #     protocol: p25
@@ -1231,15 +1563,14 @@ trunking:
   #   - name: "Legacy-P25-Phase2"
   #     protocol: p25
   #     control_channels: [851_006_250]
-  #     p25_phase2_trellis_mode: "off"  # legacy 72-dibit raw MAC PDU
-  #     # p25_phase2_rs_mode: "correct" # RS(24,16,9): "on"=syndrome drop,
-  #     #                              # "correct"=fix up to 4 symbol errors
-  #     #                              # (weak-frame source-RID recovery, #915)
-  #     # p25_phase2_interleave_mode: "on"    # per-burst block deinterleave
-  #     # p25_phase2_scrambler_mode: "probe"  # blind PN44 slot probe
-  #     #                              # (degrades to off without rs on/correct)
-  #     # p25_phase2_soft_decision: "on"      # soft-decision MAC trellis
-  #     #                              # (~1.5-2 dB; recovers weak-signal RIDs)
+  #     # p25_phase2_trellis_mode / _rs_mode / _interleave_mode /
+  #     # _scrambler_mode are still accepted but no longer read: Phase 2
+  #     # signalling decodes on the real TDMA air format (RS(63,35) + CRC,
+  #     # PN44 from the site identity), whose coding is fixed. Set
+  #     # wacn / system_id / site, or let the CC's Network Status Broadcast
+  #     # supply them.
+  #     # p25_phase2_soft_decision: "on"      # soft-decision demod; the MAC
+  #     #                              # decode itself is hard-decision
   #     # p25_phase2_equalizer: "on"          # blind CMA equalizer: removes
   #     #                              # residual ISI (multipath/timing/RRC)
   #     #                              # ahead of the differential decode (#915)
@@ -1286,8 +1617,8 @@ trunking:
   #   - name: "Legacy-DStar"
   #     protocol: dstar
   #     control_channels: [144_000_000]
-  #     dstar_fec_mode: "on"            # default off — flip on for raw 660-bit
-  #                                     # on-wire D-STAR JARL DV-mode headers
+  #     dstar_fec_mode: "on"            # the default (#1261): the on-air header
+  #                                     # FEC; "off" reads unencoded header bits
   #
   # Encrypted DMR systems (ARC4 / RC4 "Enhanced Privacy") and P25 systems
   # using ADP (RC4, ALGID 0xAA). If you are authorized to monitor a system
@@ -1302,8 +1633,12 @@ trunking:
   # carry in the privacy header / Encryption Sync (a system may rotate
   # between several keys). `key` is hex (40-bit = 10 digits); whitespace
   # and an optional "0x" prefix are ignored. `algorithm` accepts "rc4" /
-  # "arc4" / "adp" — all the same cipher family; DES / AES are rejected
-  # at load ("not supported yet").
+  # "arc4" / "adp" — all the same cipher family — "hytera-bp" for Hytera
+  # Basic Privacy (a 40-bit static voice scramble; reference-derived, not
+  # yet on-air verified — docs/dmr-encryption.md), "des" / "tdes" / "aes"
+  # (P25 OFB family), and "scrambler" for the NXDN 15-bit scrambler, whose
+  # key is the radio's decimal key 1..32767 (#1261; also accepted per
+  # scan-list channel, see scanner.conventional below).
   #
   #   - name: "Example-DMR-Encrypted"
   #     protocol: dmr
@@ -1313,6 +1648,14 @@ trunking:
   #       - key_id: 1
   #         algorithm: rc4              # rc4 / arc4 / adp
   #         key: "0123456789"           # hex-encoded key
+  #
+  #   - name: "Example-Hytera-BasicPrivacy"
+  #     protocol: dmr
+  #     control_channels: [451_000_000]
+  #     encryption_keys:
+  #       - key_id: 0                   # Hytera Basic Privacy rides key id 0
+  #         algorithm: hytera-bp        # 40-bit static keystream, no MI
+  #         key: "13579BDF02"           # the 40-bit (10 hex digit) key
   #
   #   - name: "Example-P25-ADP"
   #     protocol: p25
@@ -1327,11 +1670,44 @@ trunking:
   #       - key_id: 3
   #         algorithm: des              # P25 DES-OFB (ALGID 0x81)
   #         key: "0123456789abcdef"
+  #
+  #   # One key ID, a different key per talkgroup (#1261): give each entry
+  #   # the `talkgroup` it belongs to. A talkgroup entry wins over an entry
+  #   # without one for the same key_id; omitted / 0 = every talkgroup.
+  #   - name: "Example-NXDN-Scrambler"
+  #     protocol: nxdn
+  #     control_channels: [453_775_000]
+  #     encryption_keys:
+  #       - key_id: 0
+  #         talkgroup: 21
+  #         algorithm: scrambler
+  #         key: "12345"
+  #       - key_id: 0
+  #         talkgroup: 10
+  #         algorithm: scrambler
+  #         key: "22122"
+  #     # Keys can also come from KFDtool encrypted key containers (.ekc),
+  #     # so they stay encrypted at rest instead of sitting in this file.
+  #     # The daemon decrypts each at startup and adds its traffic keys
+  #     # (TEKs; KEKs are skipped) to encryption_keys; an encryption_keys
+  #     # entry with the same key_id wins. Decrypted keys stay in memory
+  #     # and are never written back. Check a container with
+  #     # `gophertrunk ekc -in keys.ekc`; create and edit one with
+  #     # `gophertrunk ekc create|add|remove|passwd`, or move this system's
+  #     # encryption_keys into one with `gophertrunk ekc import`. (#1305)
+  #     encryption_key_files:
+  #       - path: "../config/keys.ekc"
+  #         password_env: GT_EKC_PASSWORD   # or password: "..." (stored in clear);
+  #                                         # set neither to be asked at startup
+  #         keyset: 0                       # 0 = every keyset (the active one wins
+  #                                         # on a shared key ID), or one keyset ID
 
 # Police-scanner subsystems:
 #   - scan_mode controls the engine's per-grant gate. "all" follows every
 #     non-locked-out grant (the original behavior). "list" only follows
 #     grants whose talkgroup carries Scan=true; Emergency grants bypass.
+#     A system can set its own with trunking.systems[].scan_mode; this
+#     one is the mode of every system that does not.
 #   - cc_hunt is the multi-system control-channel scanner. Operator can
 #     hold/resume/force-retune any system from the TUI Scanner panel.
 #   - conventional is the fixed-frequency analog FM scan list. Requires
@@ -1385,13 +1761,44 @@ scanner:
   #     # filter): other carriers elsewhere in the SDR's span no longer
   #     # hold squelch open (#1239).
   #     squelch_dbfs: -48
+  #     # Noise squelch (fm / nfm, on by default, #1329): the channel
+  #     # opens, and a call stays open, only while a carrier quiets the FM
+  #     # discriminator, as well as clearing squelch_dbfs. Receiver noise
+  #     # never does, at any level, so a squelch_dbfs under the noise floor
+  #     # or a tuner on automatic gain (gain: auto) no longer opens calls
+  #     # on an empty channel. It measures a ratio, so there is nothing to
+  #     # set. false leaves squelch_dbfs as the only test, for a channel
+  #     # listed as fm to record something that is not FM. The live
+  #     # reading is quieting_db in GET /api/v1/scanner: about 0 on noise,
+  #     # 3 where the squelch opens, 15 and up on a usable signal.
+  #     # noise_squelch: true
   #     # Optional per-channel tuner gain on the scanner SDR (#1239):
   #     # "auto" or tenths of a dB, like sdr.devices[].gain. Lets a mixed
   #     # scan list (VHF FM, air-band AM, UHF) give each channel its own
   #     # gain. Empty = the device's gain; if no channel sets one the
   #     # scanner never touches the gain.
   #     # gain: "280"
+  #     # Optional gain in dB on this channel's recovered audio (#1239):
+  #     # balances a mixed list (an AM, an NFM and a P25 channel each
+  #     # arrive at their own level). 0 = unchanged; ±30 dB; clamps at
+  #     # full scale.
+  #     # audio_gain_db: 6
+  #     # Optional SDR for this channel (#1260): the serial of a role: voice
+  #     # SDR. Channels naming the same device are that SDR's scan list,
+  #     # and every SDR scans in parallel — e.g. air-band AM on one dongle,
+  #     # VHF FM on another, each with its own antenna and gain. A named
+  #     # SDR is taken out of the trunking voice pool. Empty = the shared
+  #     # scanner SDR (the last role: voice SDR no channel names). A
+  #     # named SDR may run at its own rate (sdr.devices[].sample_rate),
+  #     # e.g. an AirspyHF at 768000 beside 2.4 MS/s RTL-SDRs.
+  #     # device: "00000002"
   #     hangtime_ms: 1500
+  #     # Optional: how long the channel must stay above its squelch before
+  #     # a call opens (#1321). A click above squelch_dbfs then no longer
+  #     # opens a hangtime-length "call", so a channel with impulsive noise
+  #     # can run a lower squelch. 0 (default) opens at once; at most 1000.
+  #     # The first squelch_open_ms of each transmission is not recorded.
+  #     # squelch_open_ms: 60
   #     priority: 4
   #     # Optional fixed talkgroup ID for the API / call log / scan-type
   #     # upload consumers (Rdio Scanner, OpenMHz, Broadcastify Calls).
@@ -1437,6 +1844,54 @@ scanner:
   #     frequency_hz: 131550000   # also 131.525, 130.025, 129.125, 131.125 …
   #     mode: am
   #     decoders: [acars]
+  #   # P25 Phase 1 conventional channel (#1239), e.g. the national P25
+  #   # interoperability channels. Squelches on in-channel power like FM
+  #   # (squelch_dbfs) and decodes the call with the P25 Phase 1 IMBE voice
+  #   # chain. Every talkgroup keyed on the channel is recorded under this
+  #   # channel's label / talkgroup_id. tone and decoders are analog-only
+  #   # and rejected here.
+  #   - label: "VCALL10"
+  #     frequency_hz: 155752500
+  #     mode: p25
+  #     squelch_dbfs: -50
+  #     nac: "293"                  # optional (#1262): open only on P25 frames
+  #                                 # with this NAC (3 hex digits), so another
+  #                                 # system on the frequency is skipped; "F7E"
+  #                                 # = any NAC, P25 only; empty = no filter
+  #     p25_phase1_demod_mode: c4fm # optional: c4fm (default) | cqpsk (LSM)
+  #   # DMR, NXDN, D-STAR and System Fusion conventional channels (#1261):
+  #   # the same power squelch, decoded by that protocol's voice chain. A
+  #   # DMR repeater's two timeslots: the slot that carries voice first is
+  #   # recorded. ysf decodes V/D mode 2 (DN) only. nxdn is the 12.5 kHz
+  #   # NXDN96 mode, nxdn48 the 6.25 kHz NXDN48 mode. dpmr (#1374) is dPMR on
+  #   # a 6.25 kHz channel, e.g. a dPMR446 handheld (446.1-446.2 MHz). D-STAR,
+  #   # YSF and dPMR voice decode is experimental (unverified on air).
+  #   - label: "DMR Rptr"
+  #     frequency_hz: 442387500
+  #     mode: dmr                   # dmr | nxdn | nxdn48 | dstar | ysf | dpmr
+  #     squelch_dbfs: -50
+  #   # An NXDN channel whose radios use the built-in 15-bit scrambler
+  #   # (Kenwood / Icom "scrambler" privacy, #1261): list the keys and the
+  #   # voice chain descrambles in-process when a call's SACCH VCALL names a
+  #   # matching key_id (the key slot the radios were programmed with). The
+  #   # key is the radio's DECIMAL 15-bit key, 1..32767. Several groups on
+  #   # one channel with different keys = one entry per key_id, or, when
+  #   # they share a key_id, one entry per `talkgroup` (the VCALL's
+  #   # destination). The same
+  #   # entries are accepted on a trunking system's encryption_keys. Calls
+  #   # whose key is not listed record as ciphertext (see recordings.
+  #   # mute_encrypted); NXDN DES / AES are identified, not decrypted. The
+  #   # scrambler only ciphers the voice slots (the SACCH/CAC signalling
+  #   # stays clear), and there is no shipped offline voice-key brute yet;
+  #   # see docs/nxdn-scrambler.md for the full workflow.
+  #   - label: "Plant ops"
+  #     frequency_hz: 447100000
+  #     mode: nxdn
+  #     squelch_dbfs: -50
+  #     encryption_keys:
+  #       - key_id: 3
+  #         algorithm: scrambler
+  #         key: "32767"
 
 # audio routes decoded PCM to the host's speakers. Disabled by default;
 # WAV recording is unaffected and continues whether audio is on or off.
@@ -1449,7 +1904,8 @@ audio:
                        # libasound2 entirely (direct kernel ioctl on
                        # /dev/snd/pcmC*D*p — useful for distroless /
                        # Alpine containers without libasound2.so.2)
-  sample_rate: 8000    # must match recordings.sample_rate
+  sample_rate: 8000    # host speaker + live stream rate; 0 = recordings.sample_rate.
+                       # Live PCM is resampled into it, so any 4000..48000 works.
   buffer_ms: 80        # playback queue depth; higher = more jitter-tolerant
   volume: 0.8          # 0..1 software gain
   muted: false
@@ -1806,6 +2262,10 @@ broadcast:
 #     format: cs16               # cs16 (default) | wav (Audacity-ready) | flac
 #                                #   (lossless, ~30–50% smaller). All wrap the
 #                                #   same 16-bit body and stay replayable.
+#                                #   FLAC cannot carry a rate above 1048575 Hz,
+#                                #   so a voice tap at a full SDR rate (a
+#                                #   physical voice tuner at 2.4 MS/s) is
+#                                #   captured as cs16 instead, with one WARN.
 #     max_mb: 512                # per-call size cap (0 = default 512 MB);
 #                                #   the sidecar notes truncation when hit
 

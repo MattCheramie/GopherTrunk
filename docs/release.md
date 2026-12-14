@@ -82,14 +82,29 @@ tag. Anything failing means the tag isn't ready.
    git push origin vX.Y.Z
    ```
 
-3. **Watch the release workflow.** The push triggers
+   **Or start the release from the Actions tab** instead of pushing a
+   tag: *Actions → Release → Run workflow*, pick the branch (`main`
+   for an ordinary release) and type the version. The workflow then
+   creates the tag itself, on the commit it built. The version box has
+   no default, so the run cannot start until you type one.
+
+3. **Watch the release workflow.** The push (or the dispatch) triggers
    `.github/workflows/release.yml`, which:
+   - checks the version first (the `preflight` job) and stops before
+     building anything if it is wrong; see
+     [The version check](#the-version-check) below,
    - builds `gophertrunk.exe` (amd64 + arm64) and the Windows
-     installer (Zadig-bundled, Inno Setup),
+     installer (Zadig-bundled, Inno Setup); both binaries are linked
+     with a version resource and a manifest, and the build fails if
+     either lacks them (see
+     [Windows builds and antivirus](#windows-builds-and-antivirus)),
    - builds Linux + macOS tarballs for amd64 and arm64,
    - builds all three web consoles (standard + Signal Lab + Config
-     Builder) and stages them under `gophertrunk-web/` alongside
-     every artifact,
+     Builder), embeds them in every binary, and stages them under
+     `gophertrunk-web/` in the Linux and macOS tarballs and the Windows
+     installer, and on their own as `gophertrunk-<version>-web-consoles.zip`.
+     The Windows portable ZIPs leave them out (see
+     [Windows builds and antivirus](#windows-builds-and-antivirus)),
    - computes `SHA256SUMS` over every file,
    - attaches everything to a new GitHub Release whose body is
      the fixed per-platform install blurb from `release.yml` plus
@@ -102,6 +117,98 @@ tag. Anything failing means the tag isn't ready.
    a fresh patch number — do not delete-and-recreate a tag that
    ever went public, since GitHub's tag deletion is not retroactive
    for clones.
+
+## Windows builds and antivirus
+
+The Windows builds are not code-signed. Microsoft Defender removed the
+v1.4.8 portable `.zip` while the browser downloaded it, and accepted the
+installer (issue #1460). The detection was `Program:Script/Wacapew.A!ml`
+on the `.zip`: a cloud machine-learning verdict on script content. The
+only scripts in that `.zip` were the standalone web consoles' JavaScript
+under `gophertrunk-web/`, which the binary already serves from its own
+embedded copy.
+
+What the workflow does about it:
+
+- `scripts/windows-resource.sh <version>` generates
+  `cmd/gophertrunk/rsrc_windows_{amd64,arm64}.syso` from
+  `installer/windows/winres.json.in` with a pinned
+  `github.com/tc-hib/go-winres` (run with `go run pkg@version`, so nothing
+  is added to `go.mod`). The Go toolchain links a `.syso` that sits beside
+  a package into its binary, so the two `go build` steps need no change.
+  The objects hold a version resource (product, description, version,
+  original file name) and an application manifest (`asInvoker`, long
+  paths, Windows 10 and later).
+- `scripts/check-windows-resource.py <exe> <version>` reads each built
+  `gophertrunk.exe` and fails the job unless both are there with this
+  release's version. Nothing else notices when the generation step is
+  skipped: the build succeeds without the resource.
+- The PR workflow (`installer.yml`) runs the same two steps, for both
+  architectures.
+- The portable ZIPs (amd64 and arm64) are built without `gophertrunk-web/`,
+  and `scripts/check-windows-zip.py <zip>` fails the job if any script
+  file (`.js`, `.html`, `.ps1`, `.bat`, `.vbs` and the like) is in one, or
+  `gophertrunk.exe` is missing. The PR workflow builds the amd64 ZIP the
+  same way and runs the check. The consoles ship as their own
+  `gophertrunk-<version>-web-consoles.zip`. Its tests run in
+  `make release-refs-test`.
+
+The objects are build products (`.gitignore`). `make windows-resource`
+makes them for a local Windows cross-build and `make clean` removes them;
+a stale one left in `cmd/gophertrunk/` would be linked into every later
+Windows build with the old version in it.
+
+None of this is a signature, and whether it changes any scanner's verdict
+has not been measured. When a release is reported as detected:
+
+1. Ask for the detection name and the affected file (Windows Security →
+   Protection history). A name ending in `!ml` is a cloud heuristic.
+2. Submit the file at <https://www.microsoft.com/wdsi/filesubmission> as
+   a software developer, "incorrectly detected". A withdrawn detection
+   covers that file only; the next release is a new file.
+3. Do not rebuild or re-upload an asset of a published release to get a
+   different hash: `SHA256SUMS` and everyone's downloads would no longer
+   agree.
+
+Signing the binaries and the installer (an Authenticode certificate, or a
+signing service for open-source projects) is what removes the cause. It
+needs an identity and a certificate the project does not have, so it is
+not part of the workflow.
+
+## The version check
+
+The first job of the release workflow runs
+`python3 scripts/release-refs.py preflight <version>` on the commit
+being released, and every build job waits for it. It refuses the run
+unless all three hold:
+
+- the version is a well-formed `vX.Y.Z`, or `vX.Y.Z-suffix` for a
+  prerelease;
+- a tag of that name does not already exist on a *different* commit
+  (a published tag is never moved);
+- the version is newer than every release tag already in that commit's
+  history.
+
+The third rule looks at the commit's own history, not at every tag in
+the repository. A patch release cut from an older release branch (see
+[Patch releases](#patch-releases)) therefore still passes, while
+`v1.4.1` typed on `main` after `v1.4.2` does not.
+
+It exists because of release run #140 (20 November 2026). The dispatch
+form used to pre-fill a placeholder, the run was started with it still
+in the box, and nothing looked at the version: every artifact was built
+and published as a `v0.0.0` pre-release, tagged on the v1.4.2 commit.
+
+To try a version before a release, on a full clone (`git fetch --tags`
+first; the check refuses a shallow clone, because it cannot see the
+history):
+
+```sh
+python3 scripts/release-refs.py preflight vX.Y.Z
+```
+
+`make release-refs-test` runs the check's own tests; CI runs them in
+the `version-refs` job.
 
 ## Post-release
 
