@@ -38,6 +38,9 @@ type mergeResult struct {
 type csvOutput struct {
 	Path string
 	Data []byte
+	// System is the trunking system whose talkgroup_file this is: the
+	// importer loads it into that system's catalogue (issue #1510).
+	System string
 }
 
 // mergeIntoConfig is the atomic merge entry point. It validates the
@@ -108,7 +111,7 @@ func mergeIntoConfig(systems []parsedSystem, opts mergeOptions) (mergeResult, er
 		if err != nil {
 			return res, fmt.Errorf("import-pdf: build CSV for %q: %w", sys.Name, err)
 		}
-		res.CSVs = append(res.CSVs, csvOutput{Path: csvPath, Data: csvBytes})
+		res.CSVs = append(res.CSVs, csvOutput{Path: csvPath, Data: csvBytes, System: sys.Name})
 
 		// Collision check.
 		if idx, ok := existing[strings.ToLower(sys.Name)]; ok {

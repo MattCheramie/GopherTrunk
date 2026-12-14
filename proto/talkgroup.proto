@@ -7,7 +7,8 @@ import "events.proto";
 option go_package = "github.com/MattCheramie/GopherTrunk/internal/api/pb/v1;apiv1";
 
 message ListTalkgroupsRequest {
-  // Optional system filter; empty = all systems.
+  // Optional system filter: that system's records and the ones that apply to
+  // every system. Empty = all systems.
   string system = 1;
 }
 
@@ -17,6 +18,9 @@ message ListTalkgroupsResponse {
 
 message GetTalkgroupRequest {
   uint32 id = 1;
+  // The system whose talkgroup this is. Empty: the one record with this id;
+  // FAILED_PRECONDITION if more than one system has one (#1510).
+  string system = 2;
 }
 
 message GetTalkgroupResponse {

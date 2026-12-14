@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
@@ -12,7 +12,11 @@ vi.mock("../api/client", async (importOriginal) => {
 });
 
 vi.mock("../api/write", () => ({
-  writes: { updateTalkgroup: vi.fn() },
+  writes: {
+    updateTalkgroup: vi.fn(),
+    holdTalkgroup: vi.fn(),
+    avoidTalkgroup: vi.fn(),
+  },
 }));
 
 import { api } from "../api/client";
@@ -27,7 +31,7 @@ const tg: TalkgroupDTO = {
   scan: true,
 };
 
-function resetStore(canMutate: boolean) {
+function resetStore(canMutate: boolean, talkgroups: TalkgroupDTO[] = [tg]) {
   useShared.setState({
     serverURL: "http://localhost:8080",
     token: null,
@@ -42,7 +46,7 @@ function resetStore(canMutate: boolean) {
     activeCalls: [],
     devices: [],
     systems: [],
-    talkgroups: [tg],
+    talkgroups,
     health: null,
     audio: null,
     scanner: null,
@@ -138,6 +142,45 @@ describe("Talkgroups panel", () => {
     expect(
       await screen.findByText(/Enable write mode in Settings/),
     ).toBeInTheDocument();
+  });
+
+  // Issue #1510: two systems that use one number are two talkgroups. Both
+  // rows show, and an edit or a hold on one names its system.
+  it("keeps two systems' talkgroups with one number apart", async () => {
+    const kg: TalkgroupDTO = { id: 100, system: "King George County", alpha_tag: "KGFR Main", scan: true };
+    const stars: TalkgroupDTO = { id: 100, system: "Virginia STARS", alpha_tag: "VSP App 3", scan: false };
+    const shared: TalkgroupDTO = { id: 900, alpha_tag: "EVERY SYSTEM", scan: true };
+    resetStore(true, [kg, stars, shared]);
+    vi.mocked(api.talkgroups).mockResolvedValue([kg, stars, shared]);
+    vi.mocked(writes.updateTalkgroup).mockResolvedValue({ ...stars, scan: true });
+    vi.mocked(writes.holdTalkgroup).mockResolvedValue(undefined);
+    const user = userEvent.setup();
+    renderPanel();
+
+    const starsRow = (await screen.findByText("VSP App 3")).closest("tr")!;
+    expect(screen.getByText("KGFR Main")).toBeInTheDocument();
+
+    await user.click(within(starsRow).getByTitle("Toggle scan"));
+    await waitFor(() => expect(writes.updateTalkgroup).toHaveBeenCalledTimes(1));
+    const [, id, patch, system] = vi.mocked(writes.updateTalkgroup).mock.calls[0];
+    expect([id, patch, system]).toEqual([100, { scan: true }, "Virginia STARS"]);
+    // Only STARS' row took the reply.
+    await waitFor(() => {
+      const rows = useShared.getState().talkgroups;
+      expect(rows.find((r) => r.system === "Virginia STARS")?.scan).toBe(true);
+    });
+    expect(useShared.getState().talkgroups.find((r) => r.system === "King George County")?.alpha_tag)
+      .toBe("KGFR Main");
+
+    await user.click(within(starsRow).getByTitle(/^Hold/));
+    await waitFor(() => expect(writes.holdTalkgroup).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(writes.holdTalkgroup).mock.calls[0].slice(1)).toEqual([100, "Virginia STARS"]);
+
+    // The shared row is named by an empty system.
+    const sharedRow = screen.getByText("EVERY SYSTEM").closest("tr")!;
+    await user.click(within(sharedRow).getByTitle("Toggle scan"));
+    await waitFor(() => expect(writes.updateTalkgroup).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(writes.updateTalkgroup).mock.calls[1][3]).toBe("");
   });
 
   it("offers a CSV export of the names", async () => {

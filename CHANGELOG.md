@@ -33,6 +33,27 @@ for tagged releases.
   has run Defender on the new archive yet.
 
 ### Fixed
+- **Two systems that use the same talkgroup number keep a talkgroup each**
+  (#1510). The talkgroup catalogue was keyed by the number alone, so the
+  system whose `talkgroup_file` loaded last owned it for every system: its
+  alpha tag and its `Scan`, `Lockout`, `Priority`, `Stream`, `Record` and
+  `Mute` applied to the other system's calls too. With `scan_mode: list`, a
+  `Scan=N` in one system's file stopped the other system's talkgroup with
+  the same number from ever being followed or recorded. Each system's
+  file is now its own catalogue. A system with no file of its own (the
+  conventional scanner's channels, or a system whose talkgroups are listed
+  only in another system's file) still sees a number's record when exactly
+  one system has it.
+  `GET /api/v1/talkgroups` returns a row per system with its `system`;
+  `GET` and `PATCH /api/v1/talkgroups/{id}` take `?system=` and answer
+  `409 Conflict` without it when more than one system has the number, so
+  an edit can no longer change another system's talkgroup. Names saved
+  from the consoles are stored under the row's system; names saved before
+  this release apply to every system's record with the number, as they
+  did. The web console and the TUI show a System column and send the
+  row's system with edits, hold and avoid; live audio takes `?system=`
+  (gRPC `StreamAudio`: `systems`) beside `?talkgroup=`. gRPC
+  `TalkGroup` gains `system`, and `GetTalkgroupRequest` takes one.
 - **P25 Phase 1 control channels no longer panic on 32-bit ARM** (#1504,
   fix by PR #1505). The control channel's frame counters were plain `int64`
   fields updated with `sync/atomic`, at offsets that are not 8-byte aligned

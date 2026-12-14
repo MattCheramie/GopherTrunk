@@ -51,7 +51,7 @@ func (c *Client) EndCall(ctx context.Context, deviceSerial, reason string) error
 
 // UpdateTalkgroup calls PATCH /api/v1/talkgroups/{id}. Pass nil for
 // fields you don't want to change.
-func (c *Client) UpdateTalkgroup(ctx context.Context, id uint32, priority *int, lockout *bool, scan *bool) (TalkgroupDTO, error) {
+func (c *Client) UpdateTalkgroup(ctx context.Context, system string, id uint32, priority *int, lockout *bool, scan *bool) (TalkgroupDTO, error) {
 	body := map[string]any{}
 	if priority != nil {
 		body["priority"] = *priority
@@ -66,8 +66,10 @@ func (c *Client) UpdateTalkgroup(ctx context.Context, id uint32, priority *int, 
 		return TalkgroupDTO{}, fmt.Errorf("client: supply priority, lockout, or scan")
 	}
 	var out TalkgroupDTO
+	// ?system= is always sent: a row is one system's talkgroup, and an empty
+	// value names the record every system shares (issue #1510).
 	if err := c.do(ctx, http.MethodPatch,
-		fmt.Sprintf("/api/v1/talkgroups/%d", id),
+		fmt.Sprintf("/api/v1/talkgroups/%d?system=%s", id, url.QueryEscape(system)),
 		body, &out); err != nil {
 		return TalkgroupDTO{}, err
 	}

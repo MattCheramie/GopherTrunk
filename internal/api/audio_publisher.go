@@ -76,6 +76,11 @@ const audioSubChanCap = 256
 type AudioSubFilter struct {
 	DeviceSerials []string
 	TalkgroupIDs  []uint32
+	// Systems limits the stream to calls of these trunking systems (the
+	// grant's System). Talkgroup numbers are per system (issue #1510): a
+	// subscriber who wants talkgroup 100 of one system names the system
+	// too, or it hears talkgroup 100 of every system.
+	Systems []string
 	// IncludeRaw mirrors the proto flag and is purely additive: false
 	// (the default, and what the WebUI sends) means PCM only; true means
 	// PCM *and* the verbatim un-decoded vocoder frames (IMBE / AMBE+2)
@@ -273,10 +278,10 @@ func (p *AudioPublisher) writePCM(deviceSerial string, callID uint64, samples []
 		// A talkgroup filter needs a known GroupID to evaluate;
 		// without a grant we can't prove a match, so skip rather than
 		// risk leaking unrelated audio.
-		if len(sub.filter.TalkgroupIDs) > 0 && !haveGrant {
+		if sub.filter.needsGrant() && !haveGrant {
 			continue
 		}
-		if !sub.filter.matches(deviceSerial, grant.GroupID) {
+		if !sub.filter.matches(deviceSerial, grant.System, grant.GroupID) {
 			continue
 		}
 		if frame == nil {
@@ -343,10 +348,10 @@ func (p *AudioPublisher) writeRaw(deviceSerial string, callID uint64, vocoder st
 		}
 		// A talkgroup filter needs a known GroupID to evaluate; without a
 		// grant we can't prove a match, so skip rather than risk a leak.
-		if len(sub.filter.TalkgroupIDs) > 0 && !haveGrant {
+		if sub.filter.needsGrant() && !haveGrant {
 			continue
 		}
-		if !sub.filter.matches(deviceSerial, grant.GroupID) {
+		if !sub.filter.matches(deviceSerial, grant.System, grant.GroupID) {
 			continue
 		}
 		if built == nil {
@@ -398,6 +403,7 @@ func (p *AudioPublisher) Subscribe(filter AudioSubFilter) *audioSubscriber {
 	p.log.Debug("audio subscriber connected",
 		"device_serials", filter.DeviceSerials,
 		"talkgroup_ids", filter.TalkgroupIDs,
+		"systems", filter.Systems,
 		"subscribers", n)
 	return sub
 }
@@ -423,10 +429,29 @@ func (p *AudioPublisher) Unsubscribe(sub *audioSubscriber) {
 	}
 }
 
+// needsGrant reports whether the filter can only be evaluated against a
+// known grant: a talkgroup or system filter cannot prove a match for PCM
+// whose call is unknown, so such PCM is skipped rather than leaked.
+func (f AudioSubFilter) needsGrant() bool {
+	return len(f.TalkgroupIDs) > 0 || len(f.Systems) > 0
+}
+
 // matches reports whether this subscriber wants a frame for the
-// given device serial + talkgroup ID. Empty filter slices match
+// given device serial, system + talkgroup ID. Empty filter slices match
 // everything; non-empty slices act as allow-lists.
-func (f AudioSubFilter) matches(serial string, groupID uint32) bool {
+func (f AudioSubFilter) matches(serial, system string, groupID uint32) bool {
+	if len(f.Systems) > 0 {
+		hit := false
+		for _, s := range f.Systems {
+			if s == system {
+				hit = true
+				break
+			}
+		}
+		if !hit {
+			return false
+		}
+	}
 	if len(f.DeviceSerials) > 0 {
 		hit := false
 		for _, s := range f.DeviceSerials {

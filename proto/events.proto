@@ -113,4 +113,7 @@ message TalkGroup {
   string mode        = 6;
   int32  priority    = 7;
   bool   lockout     = 8;
+  // The system this record belongs to; empty when it applies to every
+  // system. Two systems can each have a talkgroup with one id (#1510).
+  string system      = 9;
 }

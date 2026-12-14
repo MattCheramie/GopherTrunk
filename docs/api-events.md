@@ -395,6 +395,7 @@ table). Present only when the talkgroup is known.
 | field | type | notes |
 |---|---|---|
 | `id` | number | |
+| `system` | string | *omitempty* — the system whose talkgroup this is; absent for a record every system shares (#1510) |
 | `alpha_tag` | string | |
 | `description` | string | *omitempty* |
 | `tag` | string | *omitempty* |

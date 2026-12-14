@@ -99,11 +99,11 @@ func TestEngineDiscoversTalkgroupFromGrant(t *testing.T) {
 	e, _, bus, _ := mkEngine(t, 1)
 	defer bus.Close()
 
-	if e.talkgroups.Lookup(555) != nil {
+	if e.talkgroups.Lookup("", 555) != nil {
 		t.Fatal("precondition: TG 555 should be unknown")
 	}
 	e.HandleGrant(Grant{System: "X", Protocol: "p25", GroupID: 555, FrequencyHz: 851_000_000})
-	tg := e.talkgroups.Lookup(555)
+	tg := e.talkgroups.Lookup("", 555)
 	if tg == nil {
 		t.Fatalf("group grant should have catalogued TG 555")
 	}
@@ -113,7 +113,7 @@ func TestEngineDiscoversTalkgroupFromGrant(t *testing.T) {
 
 	// Individual (unit-to-unit) grant: must NOT be catalogued.
 	e.HandleGrant(Grant{System: "X", Protocol: "p25", GroupID: 140957, FrequencyHz: 852_000_000, Individual: true})
-	if e.talkgroups.Lookup(140957) != nil {
+	if e.talkgroups.Lookup("", 140957) != nil {
 		t.Errorf("individual grant should not be catalogued as a talkgroup")
 	}
 
@@ -121,7 +121,7 @@ func TestEngineDiscoversTalkgroupFromGrant(t *testing.T) {
 	// silently widens a curated scan list.
 	e.SetScanMode(ScanModeList)
 	e.HandleGrant(Grant{System: "X", Protocol: "p25", GroupID: 556, FrequencyHz: 853_000_000})
-	if tg := e.talkgroups.Lookup(556); tg == nil {
+	if tg := e.talkgroups.Lookup("", 556); tg == nil {
 		t.Errorf("group grant should catalogue TG 556 even in ScanModeList")
 	} else if tg.Scan {
 		t.Errorf("discovered TG in ScanModeList should have Scan=false, got %+v", tg)
@@ -150,7 +150,7 @@ func TestEngineRetractsRadioIDLeakedAsTalkgroup(t *testing.T) {
 	leak := Grant{System: "X", Protocol: "tetra", GroupID: 1005387, SourceID: 1009000, FrequencyHz: 467_912_500}
 	e.HandleGrant(leak)
 	e.HandleGrant(leak) // second sighting corroborates the (mis-classified) TG
-	if tg := e.talkgroups.Lookup(1005387); tg == nil || tg.Tag != discoveredTag {
+	if tg := e.talkgroups.Lookup("", 1005387); tg == nil || tg.Tag != discoveredTag {
 		t.Fatalf("precondition: radio 1005387 should be leaked as a Discovered TG after two sightings, got %+v", tg)
 	}
 	// A real group call where 1005387 is the calling party reveals it as a radio;
@@ -158,15 +158,15 @@ func TestEngineRetractsRadioIDLeakedAsTalkgroup(t *testing.T) {
 	reveal := Grant{System: "X", Protocol: "tetra", GroupID: 1020529, SourceID: 1005387, FrequencyHz: 467_912_500}
 	e.HandleGrant(reveal)
 	e.HandleGrant(reveal)
-	if e.talkgroups.Lookup(1005387) != nil {
+	if e.talkgroups.Lookup("", 1005387) != nil {
 		t.Errorf("radio 1005387 was not retracted after being seen as a calling party")
 	}
-	if e.talkgroups.Lookup(1020529) == nil {
+	if e.talkgroups.Lookup("", 1020529) == nil {
 		t.Errorf("real group TG 1020529 should still be discovered")
 	}
 	// A later notification for the same radio must NOT re-discover it.
 	e.HandleGrant(Grant{System: "X", Protocol: "tetra", GroupID: 1005387, FrequencyHz: 467_912_500})
-	if e.talkgroups.Lookup(1005387) != nil {
+	if e.talkgroups.Lookup("", 1005387) != nil {
 		t.Errorf("radio 1005387 re-discovered as a TG after being known as a radio")
 	}
 
@@ -174,7 +174,7 @@ func TestEngineRetractsRadioIDLeakedAsTalkgroup(t *testing.T) {
 	// later bare notification for it is never catalogued.
 	e.HandleGrant(Grant{System: "X", Protocol: "tetra", GroupID: 1005574, FrequencyHz: 467_912_500, Individual: true})
 	e.HandleGrant(Grant{System: "X", Protocol: "tetra", GroupID: 1005574, FrequencyHz: 467_912_500})
-	if e.talkgroups.Lookup(1005574) != nil {
+	if e.talkgroups.Lookup("", 1005574) != nil {
 		t.Errorf("radio 1005574 (known individual) must not be discovered as a TG")
 	}
 
@@ -182,7 +182,7 @@ func TestEngineRetractsRadioIDLeakedAsTalkgroup(t *testing.T) {
 	// sighting must NEVER be retracted — only auto-"Discovered" entries are.
 	e.talkgroups.Add(&TalkGroup{ID: 4242, Tag: "Ops", AlphaTag: "Dispatch"})
 	e.HandleGrant(Grant{System: "X", Protocol: "tetra", GroupID: 1020529, SourceID: 4242, FrequencyHz: 467_912_500})
-	if tg := e.talkgroups.Lookup(4242); tg == nil {
+	if tg := e.talkgroups.Lookup("", 4242); tg == nil {
 		t.Errorf("operator-catalogued TG 4242 was wrongly retracted")
 	}
 }
@@ -233,7 +233,7 @@ func TestEngineReclassifiesKnownRadioGrantAsIndividual(t *testing.T) {
 	if !cs.Grant.Individual {
 		t.Errorf("grant to known radio 1009267 not reclassified Individual: %+v", cs.Grant)
 	}
-	if e.talkgroups.Lookup(1009267) != nil {
+	if e.talkgroups.Lookup("", 1009267) != nil {
 		t.Errorf("radio 1009267 must not be catalogued as a talkgroup")
 	}
 }

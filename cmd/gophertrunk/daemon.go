@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -1163,7 +1164,7 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 		}
 		d.systems = append(d.systems, s)
 		if sys.TalkgroupFile != "" {
-			n, err := d.talkgroups.LoadCSVFile(sys.TalkgroupFile)
+			n, err := d.talkgroups.LoadCSVFile(sys.Name, sys.TalkgroupFile)
 			if err != nil {
 				log.Warn("daemon: talkgroup load failed",
 					"system", sys.Name, "file", sys.TalkgroupFile, "err", err)
@@ -6456,6 +6457,12 @@ func applyLabels(ctx context.Context, store *storage.LabelStore,
 	if err != nil {
 		return 0, 0, fmt.Errorf("daemon: load operator labels: %w", err)
 	}
+	// Names saved for every system go on first and a system's own names
+	// after (issue #1510), so a system's name wins on its record whatever
+	// order the store returns the rows in.
+	sort.SliceStable(rows, func(i, j int) bool {
+		return rows[i].System == "" && rows[j].System != ""
+	})
 	for _, l := range rows {
 		switch l.Kind {
 		case storage.LabelKindRID:
@@ -6476,19 +6483,57 @@ func applyLabels(ctx context.Context, store *storage.LabelStore,
 			if tgs == nil {
 				continue
 			}
-			if existing := tgs.Lookup(l.TargetID); existing != nil {
-				warnLabelDivergence(log, "talkgroup", l, existing.AlphaTag)
-				tgs.UpdateFields(l.TargetID, func(tg *trunking.TalkGroup) { applyTalkgroupLabel(tg, l) })
-				applied++
-				continue
-			}
-			tg := &trunking.TalkGroup{ID: l.TargetID, Scan: true, Stream: true, Record: true}
-			applyTalkgroupLabel(tg, l)
-			tgs.Add(tg)
-			created++
+			a, c := applyTalkgroupLabelRow(tgs, l, log)
+			applied += a
+			created += c
 		}
 	}
 	return applied, created, nil
+}
+
+// applyTalkgroupLabelRow layers one persisted talkgroup label over the
+// catalogue, which keeps one record per system and id (issue #1510):
+//
+//   - a label for a named system goes on that system's record, which is
+//     created (from what the system sees for the id, else the loaders'
+//     defaults) when the system has none, so it never renames another
+//     system's talkgroup;
+//   - a label that names no system means "wherever the id is seen", as the
+//     API has always documented: it goes on every record with the id, or on
+//     a new record that applies to every system when there is none. Labels
+//     saved before the catalogue was split by system are of this kind.
+func applyTalkgroupLabelRow(tgs *trunking.TalkgroupDB, l storage.Label, log *slog.Logger) (applied, created int) {
+	apply := func(tg *trunking.TalkGroup) { applyTalkgroupLabel(tg, l) }
+	if l.System == "" {
+		found := tgs.Matching(l.TargetID)
+		if len(found) == 0 {
+			tg := &trunking.TalkGroup{ID: l.TargetID, Scan: true, Stream: true, Record: true}
+			apply(tg)
+			tgs.Add(tg)
+			return 0, 1
+		}
+		for _, tg := range found {
+			warnLabelDivergence(log, "talkgroup", l, tg.AlphaTag)
+			tgs.UpdateFields(tg.System, tg.ID, apply)
+		}
+		return len(found), 0
+	}
+	if existing := tgs.Lookup(l.System, l.TargetID); existing != nil {
+		warnLabelDivergence(log, "talkgroup", l, existing.AlphaTag)
+	}
+	hadOwn := false
+	for _, tg := range tgs.Matching(l.TargetID) {
+		if tg.System == l.System {
+			hadOwn = true
+		}
+	}
+	if _, err := tgs.Edit(l.System, l.TargetID, apply); err != nil {
+		return 0, 0 // a named system is never ambiguous
+	}
+	if hadOwn {
+		return 1, 0
+	}
+	return 0, 1
 }
 
 // warnLabelDivergence flags a stored name that disagrees with the alias file's,

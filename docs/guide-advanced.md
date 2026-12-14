@@ -201,9 +201,13 @@ depends on the path:
     restart, as long as the list of systems is the same.
   - A talkgroup heard for the first time is added with `Scan` off on a `list`
     system (traffic never widens a curated list) and on on an `all` system.
-  - The talkgroup catalogue is one table for all systems, keyed by talkgroup
-    ID. An ID two systems share has one entry (the `talkgroup_file` loaded
-    last wins) and so one `Scan` flag for both.
+  - Each system's `talkgroup_file` is that system's catalogue (#1510): two
+    systems that use one talkgroup number keep a record each, with their
+    own alpha tag and their own `Scan`, `Lockout`, `Priority`, `Stream`,
+    `Record` and `Mute`. A system with no `talkgroup_file` of its own (the
+    conventional scanner's, or systems that share one file) sees the record
+    of the one system that has the number. See
+    [Talkgroups shared between systems](#talkgroups-shared-between-systems).
   - Lockout, emergency grants, hold and avoid work as before: an emergency
     grant and a held talkgroup pass a system's own list as they pass the
     global one.
@@ -315,6 +319,48 @@ Either way, when the same call is heard on several networked or simulcast sites,
 `recordings.dedup` (a call with the same talkgroup + source already recorded from
 another monitored system within the window — default 60 s — is skipped). Live
 follow and monitoring are unaffected; the gate is recording-only.
+
+### Talkgroups shared between systems
+
+Two systems often use the same talkgroup number for different talkgroups.
+Each system's `talkgroup_file` is its own catalogue, so they never mix
+(#1510; before it, the file loaded last owned the number for every system,
+and in `scan_mode: list` a `Scan=N` in one system's file stopped the other
+system's talkgroup being followed).
+
+A call on a system uses, in order:
+
+1. that system's own record for the number;
+2. a record that applies to every system (one with no system, which an
+   operator creates from the API or the consoles, or a stored name saved
+   before this change);
+3. only for a system with no catalogue of its own (no `talkgroup_file`, no
+   named or edited talkgroups; discovered ones do not count), the record of
+   the one system that has the number. This keeps the conventional
+   scanner's channels and several systems configured with one file working
+   as before.
+
+Where a talkgroup is named:
+
+- `GET /api/v1/talkgroups` returns a row per system and talkgroup, each with
+  its `system`; `?system=<name>` keeps that system's rows and the shared
+  ones. The web console and the TUI show a System column.
+- `GET` and `PATCH /api/v1/talkgroups/{id}` take `?system=<name>`. Without
+  it, an ID that more than one system has is refused with `409 Conflict`
+  naming the systems, so an edit never lands on another system's talkgroup.
+  `?system=` with no value names the record every system shares. A PATCH
+  for a system that has no record of its own creates one, starting from
+  what that system sees for the number.
+- A name saved from a console is stored under the row's system (the
+  `labels` table) and goes back on that system's record at start-up. A name
+  stored with no system (every name saved before this change) goes on each
+  record with the number.
+- Hold and avoid from the Talkgroups page name the row's system.
+- Live audio: `GET /api/v1/audio/stream?talkgroup=100&system=<name>` (gRPC
+  `StreamAudio`: `systems`) plays one system's talkgroup 100; with
+  `talkgroup` alone it plays talkgroup 100 on every system.
+- The talkgroup CSV export (`/api/v1/labels/export?kind=talkgroup`) adds a
+  trailing `System` column when its rows come from more than one system.
 
 ## Remote and recorded sources
 

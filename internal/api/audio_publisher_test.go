@@ -425,10 +425,13 @@ func TestAudioSubFilter_Matches(t *testing.T) {
 		{"group allow-list miss", AudioSubFilter{TalkgroupIDs: []uint32{2}}, "X", 1, false},
 		{"both must match (hit)", AudioSubFilter{DeviceSerials: []string{"X"}, TalkgroupIDs: []uint32{1}}, "X", 1, true},
 		{"both must match (group miss)", AudioSubFilter{DeviceSerials: []string{"X"}, TalkgroupIDs: []uint32{2}}, "X", 1, false},
+		// Issue #1510: talkgroup numbers are per system.
+		{"system and group hit", AudioSubFilter{Systems: []string{"KG"}, TalkgroupIDs: []uint32{1}}, "X", 1, true},
+		{"same group, other system", AudioSubFilter{Systems: []string{"STARS"}, TalkgroupIDs: []uint32{1}}, "X", 1, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := tc.filter.matches(tc.serial, tc.group); got != tc.want {
+			if got := tc.filter.matches(tc.serial, "KG", tc.group); got != tc.want {
 				t.Errorf("matches = %v, want %v", got, tc.want)
 			}
 		})

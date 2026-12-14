@@ -394,6 +394,7 @@ func (e *Engine) Run(ctx context.Context) error {
 // in-memory TalkgroupDB).
 func (e *Engine) discoverTalkgroup(g Grant) *TalkGroup {
 	tg := &TalkGroup{
+		System: g.System,
 		ID:     g.GroupID,
 		Tag:    discoveredTag,
 		Mode:   discoveredMode(g),
@@ -495,7 +496,7 @@ func (e *Engine) noteRadio(ssi uint32, system string) {
 	if known {
 		return // already learned — any phantom was retracted on first sighting
 	}
-	if e.talkgroups.DeleteDiscovered(ssi) {
+	if e.talkgroups.DeleteDiscovered(system, ssi) {
 		e.log.Info("retracted auto-discovered talkgroup — SSI is a subscriber radio, not a talkgroup",
 			"tg", ssi, "system", system)
 	}
@@ -714,7 +715,7 @@ func (e *Engine) HandleGrant(g Grant) {
 	if !isTETRANotificationGrant(g) {
 		e.dropHeldNotification(channelKeyOf(g))
 	}
-	tg := e.talkgroups.Lookup(g.GroupID)
+	tg := e.talkgroups.Lookup(g.System, g.GroupID)
 	if tg == nil && g.GroupID != 0 && !g.Individual && !e.isKnownRadio(g.GroupID) && !isTETRANotificationGrant(g) && e.tetraDiscoveryCorroborated(g) {
 		// First time this talkgroup has been heard: catalogue it so
 		// Database → Talkgroups fills in from the air (the trunk-recorder
@@ -766,7 +767,7 @@ func (e *Engine) HandleGrant(g Grant) {
 	if e.scanModeFor(g.System) == ScanModeList && !g.Emergency && !held {
 		scanned := tg != nil && tg.Scan
 		for _, m := range g.PatchedGroups {
-			if mt := e.talkgroups.Lookup(m); mt != nil && mt.Scan {
+			if mt := e.talkgroups.Lookup(g.System, m); mt != nil && mt.Scan {
 				scanned = true
 				break
 			}
@@ -1699,7 +1700,7 @@ func (e *Engine) HandleSyntheticCall(g Grant, deviceSerial string) {
 	if g.At.IsZero() {
 		g.At = e.now()
 	}
-	tg := e.talkgroups.Lookup(g.GroupID)
+	tg := e.talkgroups.Lookup(g.System, g.GroupID)
 	ac := &ActiveCall{
 		Device:      &VoiceDevice{Serial: deviceSerial},
 		Grant:       g,

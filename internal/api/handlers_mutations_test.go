@@ -199,7 +199,7 @@ func TestUpdateTalkgroup_AppliesPriorityAndLockout(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("status=%d", resp.StatusCode)
 	}
-	tg := tgs.Lookup(42)
+	tg := tgs.Lookup("", 42)
 	if tg.Priority != 2 || !tg.Lockout {
 		t.Errorf("update not applied: %+v", tg)
 	}
@@ -228,7 +228,7 @@ func TestUpdateTalkgroup_AppliesScan(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("status=%d", resp.StatusCode)
 	}
-	if tgs.Lookup(42).Scan {
+	if tgs.Lookup("", 42).Scan {
 		t.Errorf("Scan still true after PATCH")
 	}
 }
@@ -256,7 +256,7 @@ func TestUpdateTalkgroup_UnknownIDIsCreated(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("status=%d, want 200", resp.StatusCode)
 	}
-	tg := tgs.Lookup(999)
+	tg := tgs.Lookup("", 999)
 	if tg == nil {
 		t.Fatal("talkgroup was not created")
 	}
@@ -354,25 +354,25 @@ func TestTalkgroupDB_UpdateFields(t *testing.T) {
 	db := trunking.NewTalkgroupDB()
 	db.Add(&trunking.TalkGroup{ID: 1, Priority: 5})
 
-	ok := db.UpdateFields(1, func(tg *trunking.TalkGroup) {
+	ok := db.UpdateFields("", 1, func(tg *trunking.TalkGroup) {
 		tg.Priority = 3
 		tg.Lockout = true
 	})
 	if !ok {
 		t.Fatalf("UpdateFields returned false for existing id")
 	}
-	got := db.Lookup(1)
+	got := db.Lookup("", 1)
 	if got.Priority != 3 || !got.Lockout {
 		t.Errorf("UpdateFields did not apply: %+v", got)
 	}
 
-	if db.UpdateFields(999, func(*trunking.TalkGroup) {}) {
+	if db.UpdateFields("", 999, func(*trunking.TalkGroup) {}) {
 		t.Errorf("UpdateFields(missing) returned true")
 	}
-	if !db.Delete(1) {
+	if !db.Delete("", 1) {
 		t.Errorf("Delete(existing) returned false")
 	}
-	if db.Delete(999) {
+	if db.Delete("", 999) {
 		t.Errorf("Delete(missing) returned true")
 	}
 }

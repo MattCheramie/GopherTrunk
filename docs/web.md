@@ -450,7 +450,8 @@ requiring TLS + token via your reverse proxy.
 Other players can open the same URL, for example
 `vlc http://127.0.0.1:8080/api/v1/audio/stream`, `mpv` or `ffplay` with
 the same address. `?device=<serial>` and `?talkgroup=<id>` restrict the
-stream to one SDR or one talkgroup. A conventional channel is a talkgroup
+stream to one SDR or one talkgroup; add `?system=<name>` when two systems
+use the talkgroup's number, or the stream carries it from every system. A conventional channel is a talkgroup
 here too: take its ID from `talkgroup_id` in `GET /api/v1/scanner`
 (`conventional.channels[]` for the scan list, `conventional.wideband_channels[]`
 for a wideband SDR's channels). Do not work it out from a scan-list

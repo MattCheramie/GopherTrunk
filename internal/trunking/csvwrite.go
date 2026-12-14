@@ -36,12 +36,33 @@ var RIDCSVHeader = []string{
 // WriteTalkgroupCSV writes tgs as a talkgroup_file, sorted by id. A nil or
 // empty slice still emits the header, so the file is loadable rather than
 // zero-length.
+//
+// When tgs hold more than one system's records (an all-systems export, where
+// two systems can each have a talkgroup with one id: issue #1510), the rows
+// gain a trailing System column, sorted by id then system. The loader reads
+// columns by header and ignores it, so a file of one system's rows loads as
+// before.
 func WriteTalkgroupCSV(w io.Writer, tgs []*TalkGroup) error {
 	cw := csv.NewWriter(w)
-	if err := cw.Write(TalkgroupCSVHeader); err != nil {
+	systems := map[string]bool{}
+	for _, tg := range tgs {
+		systems[tg.System] = true
+	}
+	withSystem := len(systems) > 1
+	header := TalkgroupCSVHeader
+	if withSystem {
+		header = append(append([]string(nil), TalkgroupCSVHeader...), "System")
+	}
+	if err := cw.Write(header); err != nil {
 		return fmt.Errorf("trunking: write talkgroup csv header: %w", err)
 	}
 	sorted := sortedByID(tgs, func(tg *TalkGroup) uint32 { return tg.ID })
+	sort.SliceStable(sorted, func(i, j int) bool {
+		if sorted[i].ID != sorted[j].ID {
+			return sorted[i].ID < sorted[j].ID
+		}
+		return sorted[i].System < sorted[j].System
+	})
 	for _, tg := range sorted {
 		row := []string{
 			strconv.FormatUint(uint64(tg.ID), 10),
@@ -54,6 +75,9 @@ func WriteTalkgroupCSV(w io.Writer, tgs []*TalkGroup) error {
 			optionalInt(tg.Priority),
 			yesNo(tg.Lockout),
 			yesNo(tg.Scan),
+		}
+		if withSystem {
+			row = append(row, tg.System)
 		}
 		if err := cw.Write(row); err != nil {
 			return fmt.Errorf("trunking: write talkgroup csv row: %w", err)

@@ -93,3 +93,48 @@ func TestTalkgroupsPanel_HoldAndAvoidKeys(t *testing.T) {
 		t.Fatalf("a on an avoided TG = %+v, want unavoid of 101", r)
 	}
 }
+
+// Issue #1510: two systems that use one number are two rows. The cursor
+// maps back by position (the ID column alone would pick the first system's
+// row), and every write names the row's system.
+func TestTalkgroupsPanel_RowsArePerSystem(t *testing.T) {
+	p := NewTalkgroups()
+	s := &state.SharedState{
+		Talkgroups: []client.TalkgroupDTO{
+			{ID: 100, System: "Virginia STARS", AlphaTag: "VSP App 3"},
+			{ID: 100, System: "King George County", AlphaTag: "KGFR Main", Scan: true},
+		},
+	}
+	_, _ = p.Update(tea.WindowSizeMsg{Width: 120, Height: 30}, s)
+	if p.RowCount() != 2 {
+		t.Fatalf("rows = %d, want 2", p.RowCount())
+	}
+	// Sorted by ID, then system: King George first, STARS second.
+	_, _ = p.Update(tea.KeyMsg{Type: tea.KeyDown}, s)
+
+	_, cmd := p.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'l'}}, s)
+	r := drainWriteRequest(t, cmd)
+	if r.UpdateTalkgroup == nil || r.UpdateTalkgroup.ID != 100 || r.UpdateTalkgroup.System != "Virginia STARS" {
+		t.Fatalf("l on STARS' row = %+v, want lockout of Virginia STARS 100", r.UpdateTalkgroup)
+	}
+
+	_, cmd = p.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'h'}}, s)
+	r = drainWriteRequest(t, cmd)
+	if r.TalkgroupHold == nil || r.TalkgroupHold.System != "Virginia STARS" {
+		t.Fatalf("h on STARS' row = %+v, want a hold on Virginia STARS", r.TalkgroupHold)
+	}
+
+	// A hold on King George's 100 is not a hold on STARS' 100...
+	s.Scanner.Hold = &client.TalkgroupHoldDTO{System: "King George County", Talkgroup: 100}
+	_, cmd = p.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'h'}}, s)
+	if r := drainWriteRequest(t, cmd); r.Kind != state.WriteKindTalkgroupHold {
+		t.Fatalf("h on STARS' row with King George held = %+v, want a hold", r)
+	}
+	// ...but an avoid for every system covers it, and is cleared as such.
+	s.Scanner.Avoids = []client.TalkgroupAvoidDTO{{Talkgroup: 100}}
+	_, cmd = p.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}}, s)
+	r = drainWriteRequest(t, cmd)
+	if r.Kind != state.WriteKindTalkgroupUnavoid || r.TalkgroupAvoid.System != "" {
+		t.Fatalf("a under an every-system avoid = %+v, want its unavoid", r)
+	}
+}

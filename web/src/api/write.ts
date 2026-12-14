@@ -68,6 +68,10 @@ export const writes = {
   // talkgroup_file / rid_alias_file are per-system config keys, so an export
   // has to be able to emit one file per system. Omitted, the name applies
   // wherever the id is seen.
+  // system names whose talkgroup this is (issue #1510). undefined sends no
+  // system: the daemon edits the one record with the id, or answers 409
+  // when several systems have it. "" names the record that applies to
+  // every system (?system= with no value).
   updateTalkgroup: (
     c: ClientConfig,
     id: number,
@@ -77,7 +81,9 @@ export const writes = {
     request<TalkgroupDTO>(
       c,
       "PATCH",
-      `/api/v1/talkgroups/${id}${systemQuery(system)}`,
+      `/api/v1/talkgroups/${id}${
+        system === undefined ? "" : `?system=${encodeURIComponent(system)}`
+      }`,
       patch,
     ),
 

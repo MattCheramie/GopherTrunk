@@ -105,7 +105,7 @@ func TestEnginePerSystemScanModeDiscovery(t *testing.T) {
 	if grantFollowed(e, tuners, scanGrant("A-list", 400)) {
 		t.Error("list system followed a talkgroup it had never heard")
 	}
-	if tg := e.talkgroups.Lookup(400); tg == nil {
+	if tg := e.talkgroups.Lookup("", 400); tg == nil {
 		t.Fatal("list system did not catalogue the talkgroup")
 	} else if tg.Scan {
 		t.Errorf("talkgroup discovered on a list system has Scan=true: %+v", tg)
@@ -114,7 +114,7 @@ func TestEnginePerSystemScanModeDiscovery(t *testing.T) {
 	if !grantFollowed(e, tuners, scanGrant("B-none", 401)) {
 		t.Error("system on the global all dropped a talkgroup it had never heard")
 	}
-	if tg := e.talkgroups.Lookup(401); tg == nil {
+	if tg := e.talkgroups.Lookup("", 401); tg == nil {
 		t.Fatal("all system did not catalogue the talkgroup")
 	} else if !tg.Scan {
 		t.Errorf("talkgroup discovered on an all system has Scan=false: %+v", tg)

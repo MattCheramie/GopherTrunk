@@ -23,7 +23,8 @@ const (
 
 type ListTalkgroupsRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Optional system filter; empty = all systems.
+	// Optional system filter: that system's records and the ones that apply to
+	// every system. Empty = all systems.
 	System        string `protobuf:"bytes,1,opt,name=system,proto3" json:"system,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -111,8 +112,11 @@ func (x *ListTalkgroupsResponse) GetTalkgroups() []*TalkGroup {
 }
 
 type GetTalkgroupRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            uint32                 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Id    uint32                 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	// The system whose talkgroup this is. Empty: the one record with this id;
+	// FAILED_PRECONDITION if more than one system has one (#1510).
+	System        string `protobuf:"bytes,2,opt,name=system,proto3" json:"system,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -152,6 +156,13 @@ func (x *GetTalkgroupRequest) GetId() uint32 {
 		return x.Id
 	}
 	return 0
+}
+
+func (x *GetTalkgroupRequest) GetSystem() string {
+	if x != nil {
+		return x.System
+	}
+	return ""
 }
 
 type GetTalkgroupResponse struct {
@@ -364,9 +375,10 @@ const file_talkgroup_proto_rawDesc = "" +
 	"\x16ListTalkgroupsResponse\x129\n" +
 	"\n" +
 	"talkgroups\x18\x01 \x03(\v2\x19.gophertrunk.v1.TalkGroupR\n" +
-	"talkgroups\"%\n" +
+	"talkgroups\"=\n" +
 	"\x13GetTalkgroupRequest\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\rR\x02id\"O\n" +
+	"\x02id\x18\x01 \x01(\rR\x02id\x12\x16\n" +
+	"\x06system\x18\x02 \x01(\tR\x06system\"O\n" +
 	"\x14GetTalkgroupResponse\x127\n" +
 	"\ttalkgroup\x18\x01 \x01(\v2\x19.gophertrunk.v1.TalkGroupR\ttalkgroup\"\x18\n" +
 	"\x16ListActiveCallsRequest\"\xda\x01\n" +

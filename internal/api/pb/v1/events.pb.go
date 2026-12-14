@@ -741,15 +741,18 @@ func (x *ErrorEvent) GetMessage() string {
 // TalkGroup mirrors trunking.TalkGroup. Used in CallStart/CallEnd
 // envelopes and as the row type for ListTalkgroups responses.
 type TalkGroup struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            uint32                 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
-	AlphaTag      string                 `protobuf:"bytes,2,opt,name=alpha_tag,json=alphaTag,proto3" json:"alpha_tag,omitempty"`
-	Description   string                 `protobuf:"bytes,3,opt,name=description,proto3" json:"description,omitempty"`
-	Tag           string                 `protobuf:"bytes,4,opt,name=tag,proto3" json:"tag,omitempty"`
-	Group         string                 `protobuf:"bytes,5,opt,name=group,proto3" json:"group,omitempty"`
-	Mode          string                 `protobuf:"bytes,6,opt,name=mode,proto3" json:"mode,omitempty"`
-	Priority      int32                  `protobuf:"varint,7,opt,name=priority,proto3" json:"priority,omitempty"`
-	Lockout       bool                   `protobuf:"varint,8,opt,name=lockout,proto3" json:"lockout,omitempty"`
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	Id          uint32                 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	AlphaTag    string                 `protobuf:"bytes,2,opt,name=alpha_tag,json=alphaTag,proto3" json:"alpha_tag,omitempty"`
+	Description string                 `protobuf:"bytes,3,opt,name=description,proto3" json:"description,omitempty"`
+	Tag         string                 `protobuf:"bytes,4,opt,name=tag,proto3" json:"tag,omitempty"`
+	Group       string                 `protobuf:"bytes,5,opt,name=group,proto3" json:"group,omitempty"`
+	Mode        string                 `protobuf:"bytes,6,opt,name=mode,proto3" json:"mode,omitempty"`
+	Priority    int32                  `protobuf:"varint,7,opt,name=priority,proto3" json:"priority,omitempty"`
+	Lockout     bool                   `protobuf:"varint,8,opt,name=lockout,proto3" json:"lockout,omitempty"`
+	// The system this record belongs to; empty when it applies to every
+	// system. Two systems can each have a talkgroup with one id (#1510).
+	System        string `protobuf:"bytes,9,opt,name=system,proto3" json:"system,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -840,6 +843,13 @@ func (x *TalkGroup) GetLockout() bool {
 	return false
 }
 
+func (x *TalkGroup) GetSystem() string {
+	if x != nil {
+		return x.System
+	}
+	return ""
+}
+
 var File_events_proto protoreflect.FileDescriptor
 
 const file_events_proto_rawDesc = "" +
@@ -909,7 +919,7 @@ const file_events_proto_rawDesc = "" +
 	"\n" +
 	"ErrorEvent\x12\x16\n" +
 	"\x06source\x18\x01 \x01(\tR\x06source\x12\x18\n" +
-	"\amessage\x18\x02 \x01(\tR\amessage\"\xcc\x01\n" +
+	"\amessage\x18\x02 \x01(\tR\amessage\"\xe4\x01\n" +
 	"\tTalkGroup\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\rR\x02id\x12\x1b\n" +
 	"\talpha_tag\x18\x02 \x01(\tR\balphaTag\x12 \n" +
@@ -918,7 +928,8 @@ const file_events_proto_rawDesc = "" +
 	"\x05group\x18\x05 \x01(\tR\x05group\x12\x12\n" +
 	"\x04mode\x18\x06 \x01(\tR\x04mode\x12\x1a\n" +
 	"\bpriority\x18\a \x01(\x05R\bpriority\x12\x18\n" +
-	"\alockout\x18\b \x01(\bR\alockoutB>Z<github.com/MattCheramie/GopherTrunk/internal/api/pb/v1;apiv1b\x06proto3"
+	"\alockout\x18\b \x01(\bR\alockout\x12\x16\n" +
+	"\x06system\x18\t \x01(\tR\x06systemB>Z<github.com/MattCheramie/GopherTrunk/internal/api/pb/v1;apiv1b\x06proto3"
 
 var (
 	file_events_proto_rawDescOnce sync.Once
