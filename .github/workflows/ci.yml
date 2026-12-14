@@ -71,6 +71,20 @@ jobs:
       - run: go test -race -count=1 -timeout 25m ./...
       - run: make integration
 
+  # The unit tests as a 32-bit build (#1504). The termux-armv7 release build is
+  # 32-bit ARM: int is 32 bits there, and a 64-bit atomic on a struct field
+  # that is not 8-byte aligned panics. The P25 Phase 1 control channel did, on
+  # its first frame, and nothing ran the tests on a 32-bit build to see it.
+  # GOARCH=386 shares those rules and runs on the hosted runner.
+  test-32bit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+      - run: make test-32bit
+
   # Android / Termux builds (#1230) are GOOS=android, linked with the NDK the
   # runner image preinstalls (ANDROID_NDK_HOME). scripts/check-android.sh fails
   # the job unless each binary uses Android's linker, links only Android system

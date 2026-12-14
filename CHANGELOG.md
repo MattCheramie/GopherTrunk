@@ -78,9 +78,18 @@ for tagged releases.
   until it is 5 s old, so a browser's preconnect, or an HTTP client's spare
   connection, could hold the daemon's shutdown for up to 5 s. The API server
   now closes those connections when it shuts down: none of them has
-  delivered a request. Found while moving to Go 1.27 (#1501), whose HTTP client leaves such
-  a connection behind in the daemon's own shutdown test about one run in
-  twenty.
+  delivered a request. Found while moving to Go 1.27 (#1501), whose HTTP
+  client leaves such a connection behind in the daemon's own shutdown test
+  about one run in twenty.
+- **P25 Phase 1 control channels no longer panic on 32-bit ARM** (#1504,
+  fix by PR #1505). The control channel's frame counters were plain `int64`
+  fields updated with `sync/atomic`, at offsets that are not 8-byte aligned
+  on 32-bit platforms, so the `termux-armv7` build stopped with `panic:
+  unaligned 64-bit atomic operation` as soon as a P25 Phase 1 control
+  channel counted a frame. The counters are now `atomic.Int64`, which Go
+  always aligns. CI now also runs the unit tests as a 32-bit build
+  (`make test-32bit`), and a source check refuses the function-style 64-bit
+  atomics anywhere in the program. The 32-bit run found no other crash.
 - **A locked control channel that stops decoding is now declared lost and
   hunted again** (#1487). On a `role: control` SDR only TETRA ever ended
   its own lock; a P25, Motorola, EDACS, MPT 1327, NXDN, DMR Tier III or
