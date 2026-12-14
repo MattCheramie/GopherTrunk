@@ -179,10 +179,14 @@ describe("Histogram panel", () => {
     streamOf(pointFrame("noise"));
 
     render(<Histogram />);
+    // Wait for the reading itself: the help text says "no signal" from the
+    // first render, so waiting on that phrase passed before any frame came
+    // and the next line raced the frame (it failed in CI on a busy runner).
     await waitFor(() => {
-      expect(screen.getByText("no signal")).toBeInTheDocument();
+      expect(screen.getByText("the symbols look like noise")).toBeInTheDocument();
     });
-    expect(screen.getByText("the symbols look like noise")).toBeInTheDocument();
+    const noSignal = screen.getAllByText("no signal");
+    expect(noSignal.filter((el) => el.tagName !== "EM")).toHaveLength(1);
     expect(screen.queryByText(/\d dB$/)).not.toBeInTheDocument();
   });
 
