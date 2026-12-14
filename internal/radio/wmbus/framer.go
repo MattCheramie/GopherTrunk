@@ -78,6 +78,7 @@ type FramerStats struct {
 	CodingError uint64 // T mode frames abandoned on an invalid 3-of-6 word
 	BadLength   uint64 // frames abandoned on an impossible L-field
 	Repaired    uint64 // CRCOK frames that needed a soft-decision repair
+	BadHeader   uint64 // S1 frames dropped on a failed header block CRC
 }
 
 // Framer turns a chip stream into frames. It is not safe for concurrent

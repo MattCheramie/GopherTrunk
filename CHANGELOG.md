@@ -7,6 +7,17 @@ for tagged releases.
 
 ## [Unreleased]
 
+### Fixed
+- **`wmbus -s1` no longer reports chance matches as S1 telegrams (#1256).**
+  S1's access code is 24 chips with one allowed wrong, which noise matches
+  about once in 10 s. On the reporter's 14 Dec walk all 78 S1 "telegrams"
+  were such matches: every block failed its CRC, the sender's included. An
+  S1 frame whose first block fails its CRC, after the usual repair, is now
+  dropped 6 ms in instead of being read for up to 140 ms and reported.
+  `-save-frames` also cut S1 snippets far too short: they were sized with
+  T1 / C1's chip rate, a quarter of an S1 telegram's air time, so a saved
+  S1 snippet could not be replayed. Not yet run on a phone.
+
 ### Changed
 - **`wmbus` repairs more C mode telegrams hit by bursts of noise (#1256).**
   When a block fails its CRC, the decoder tries flipping the bits it was

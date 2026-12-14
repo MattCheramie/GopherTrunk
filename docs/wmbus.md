@@ -25,6 +25,11 @@ capture file.
   -325 kHz, T1/C1 at +325 kHz). With `-freq 868300000 -offset 650000` the
   tuner sits on S1 itself. S1 is synthetic-verified only (no S1 capture has
   been decoded yet); a capture of an S1 meter is welcome on issue #1256.
+  An S1 telegram whose first block (the sender) fails its CRC is not
+  reported: S1's 24-chip access code turns up by chance about once in 10 s
+  of noise, and on a walk in December 2026 every S1 "telegram" reported was
+  one of those, CRC-failed in every block. A failed T1 / C1 telegram is
+  still reported.
 - **The sender** of every telegram: manufacturer code (e.g. `TCH` Techem,
   `QDS` Qundis, `KAM` Kamstrup), the 8-digit meter ID printed on the
   device, version and device type.
@@ -270,6 +275,13 @@ for many seconds elsewhere in the dongle's 1.6 MHz span raises what the
 detector takes for noise, and a weak telegram may then not open it.
 `-no-gate` runs the decoder on all of the IQ, as before, if you want to
 compare.
+
+`-s1` runs a second demodulator beside the T1 / C1 one, with a burst
+detector of its own. Where interference holds both detectors open, it
+nearly doubles the decoder's CPU: on a walk in December 2026 the gates were open
+about 90 % of the time in one area, the S1 chain added as much work as the
+T1 / C1 one, and that is where the run dropped IQ. Leave `-s1` off unless
+S1 meters are expected.
 
 - *Repaired* (`12 CRC-valid of which 2 repaired`) counts telegrams that
   passed only after a CRC repair; see **Weak telegrams** below.

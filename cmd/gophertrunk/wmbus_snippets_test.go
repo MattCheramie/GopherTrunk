@@ -123,3 +123,81 @@ func TestWMBusSaveFramesWritesReplayableSnippets(t *testing.T) {
 		}
 	}
 }
+
+// An S1 snippet holds the whole telegram (#1256, 14 Dec walk). S mode is
+// Manchester coded at 32.768 kchip/s, 16 chips a byte, so a telegram is
+// about four times as long on air as a T1 / C1 one of the same length; the
+// saver cut every S1 snippet with the T1 / C1 air time, and replaying the
+// walk's 78 S1 snippets found the access code in only two of them.
+func TestWMBusSaveFramesKeepsTheWholeS1Telegram(t *testing.T) {
+	const (
+		rate   = 1_600_000.0
+		offset = 325_000.0 // tuned between S1 and T1 / C1, as `wmbus -s1` does
+	)
+	r := rand.New(rand.NewSource(14))
+	data := make([]byte, 101) // L = 100: 115 bytes on air, 56 ms in S1
+	r.Read(data)
+	data[0] = byte(len(data) - 1)
+	data[1] = 0x44
+	noise := func(n int) []complex64 {
+		out := make([]complex64, n)
+		for i := range out {
+			out[i] = complex(float32(r.NormFloat64()*0.03), float32(r.NormFloat64()*0.03))
+		}
+		return out
+	}
+	iq := noise(int(0.3 * rate))
+	iq = append(iq, wmbus.Synthesize(data, wmbus.SynthOptions{Mode: wmbus.ModeS1, SampleRateHz: rate,
+		OffsetHz: offset + wmbus.S1OffsetFromChannelHz, NoiseRMS: 0.03, Seed: 3})...)
+	iq = append(iq, noise(int(0.3*rate))...)
+	dir := t.TempDir()
+	capPath := filepath.Join(dir, "s1.cu8")
+	if err := siglab.WriteCapture(capPath, iq, siglab.FormatU8); err != nil {
+		t.Fatal(err)
+	}
+	rxFor := func(rr float64, on func(wmbus.Frame, wmbus.FrameInfo)) *wmbus.Receiver {
+		rx, err := wmbus.NewReceiver(wmbus.ReceiverOptions{SampleRateHz: rr, OffsetHz: offset, S1: true,
+			S1OffsetHz: offset + wmbus.S1OffsetFromChannelHz, OnFrame: on})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rx
+	}
+
+	snipDir := filepath.Join(dir, "meters")
+	var saver *wmbusSnippetSaver
+	rateHz := rate
+	if _, err := decodeWMBusFile(capPath, "u8", &rateHz, func(rr float64) *wmbus.Receiver {
+		var err error
+		if saver, err = newWMBusSnippetSaver(snipDir, rr, 0, offset); err != nil {
+			t.Fatal(err)
+		}
+		return rxFor(rr, func(f wmbus.Frame, info wmbus.FrameInfo) {
+			tg, _ := wmbus.ParseTelegram(f)
+			saver.onFrame("t", f, tg, info, false)
+		})
+	}, func() *wmbusSnippetSaver { return saver }); err != nil {
+		t.Fatal(err)
+	}
+	if err := saver.flush(true); err != nil {
+		t.Fatal(err)
+	}
+	wavs, _ := filepath.Glob(filepath.Join(snipDir, "*.wav"))
+	if len(wavs) != 1 {
+		t.Fatalf("snippets = %v, want one", wavs)
+	}
+	var frames []wmbus.Frame
+	one := 1.0
+	if _, err := decodeWMBusFile(wavs[0], "u8", &one, func(rr float64) *wmbus.Receiver {
+		return rxFor(rr, func(f wmbus.Frame, _ wmbus.FrameInfo) {
+			if f.Mode == wmbus.ModeS1 && f.CRCOK {
+				frames = append(frames, f)
+			}
+		})
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(frames) != 1 || hex.EncodeToString(frames[0].Data) != hex.EncodeToString(data) {
+		t.Fatalf("the S1 snippet replays to %d CRC-valid S1 frames, want the telegram", len(frames))
+	}
+}

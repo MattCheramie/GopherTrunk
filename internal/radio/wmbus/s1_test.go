@@ -114,3 +114,77 @@ func TestS1RejectsAnOffsetThatDoesNotFit(t *testing.T) {
 		t.Error("S1 at -650 kHz accepted at 1 MS/s")
 	}
 }
+
+// s1SoftChips is encodeS1Chips as the framer receives it: +1 / -1 per chip.
+func s1SoftChips(raw []byte) []float64 {
+	var v []float64
+	for _, c := range encodeS1Chips(raw, 64) {
+		v = append(v, float64(c)*2-1)
+	}
+	return v
+}
+
+// Issue #1256, 14 Dec 2026 walk: the phone reported 78 S1 telegrams, every
+// one CRC-failed in every block, header included, with C-fields spread over
+// 0..255. They are chance syncs (25 in 2^24 chip patterns pass the access
+// code with one chip wrong), and the framer read each one to its "end" and
+// reported it. A frame whose header block fails its CRC is now dropped.
+func TestS1FramerDropsChanceSyncs(t *testing.T) {
+	r := rand.New(rand.NewSource(1256))
+	frames := 0
+	f := &s1Framer{deliver: func(Frame) { frames++ }}
+	const chips = 20_000_000 // about 10 minutes
+	for range chips {
+		f.push(r.Float64() - 0.5)
+	}
+	if f.stats.Syncs < 10 {
+		t.Fatalf("%d syncs in %d random chips: the sync rule changed, this test expects about 30", f.stats.Syncs, chips)
+	}
+	if frames != 0 {
+		t.Errorf("%d frames reported from %d chance syncs in random chips, want 0", frames, f.stats.Syncs)
+	}
+	if f.stats.BadHeader == 0 {
+		t.Errorf("no frame counted as a failed header (stats %+v)", f.stats)
+	}
+}
+
+// What the header check must not drop: a telegram whose header block fails
+// only on a weak bit the soft repair fixes, and one whose header passes and a
+// later block fails (still reported, CRC-failed, as before).
+func TestS1FramerKeepsRepairableHeaderAndFailedDataBlock(t *testing.T) {
+	data := mustHex(t, "1E44010620202021050778046D2E121032")
+	data[0] = byte(len(data) - 1)
+	raw := buildFrame(data, FormatA)
+	// Chip index of payload bit b: the chips start after the 64-chip
+	// preamble and the 24-chip access code, two chips per bit.
+	bitChips := func(b int) int { return 64 + s1AccessChips + 2*b }
+
+	t.Run("weak bit in the header", func(t *testing.T) {
+		v := s1SoftChips(raw)
+		c := bitChips(8*3 + 5)                // a bit of the M-field, in block 1
+		v[c], v[c+1] = 0.05*v[c+1], 0.05*v[c] // swapped and weak: wrong, unsure
+		var got []Frame
+		f := &s1Framer{deliver: func(fr Frame) { got = append(got, fr) }}
+		for _, x := range v {
+			f.push(x)
+		}
+		if len(got) != 1 || !got[0].CRCOK || !bytes.Equal(got[0].Data, data) || got[0].CorrectedBits != 1 {
+			t.Fatalf("frames %+v, want one CRC-valid repaired frame", got)
+		}
+	})
+	t.Run("failed data block", func(t *testing.T) {
+		v := s1SoftChips(raw)
+		for _, b := range []int{8*13 + 1, 8*14 + 2, 8*15 + 3, 8*16 + 4} { // block 2, confidently wrong
+			c := bitChips(b)
+			v[c], v[c+1] = v[c+1], v[c]
+		}
+		var got []Frame
+		f := &s1Framer{deliver: func(fr Frame) { got = append(got, fr) }}
+		for _, x := range v {
+			f.push(x)
+		}
+		if len(got) != 1 || got[0].CRCOK || len(got[0].FailedBlocks) != 1 || got[0].FailedBlocks[0] != 2 {
+			t.Fatalf("frames %+v, want one frame with block 2 failed", got)
+		}
+	})
+}
