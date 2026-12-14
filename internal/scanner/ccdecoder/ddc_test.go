@@ -104,7 +104,7 @@ func TestDownconverterDecimationRate(t *testing.T) {
 	}
 	in := make([]complex64, 204_800) // 0.1 s at 2.048 MHz
 	out := d.Process(nil, in)
-	want := len(in) * 48_000 / 2_048_000
+	want := int(int64(len(in)) * 48_000 / 2_048_000) // int64: the product overflows a 32-bit int
 	if diff := len(out) - want; diff < -8 || diff > 8 {
 		t.Errorf("len(out) = %d, want %d ± 8", len(out), want)
 	}

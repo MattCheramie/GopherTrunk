@@ -79,6 +79,7 @@ existing code; a few items worth calling out:
 | `make build` | Build `bin/gophertrunk` (Go-only — fast; daemon serves a helpful 404 at `/` until the SPA is bundled) |
 | `make dist` | Build `bin/gophertrunk` with the operator console embedded (`make web-build` then `make build`) |
 | `make test` | Unit tests, `-race`, `-count=1` |
+| `make test-32bit` | Unit tests as a 32-bit build (`GOARCH=386`): the `termux-armv7` release build is 32-bit (#1504) |
 | `make integration` | Daemon end-to-end test (no SDR) — exercises the full IQ-replay path |
 | `make integration-cc-<proto>` | Per-protocol "lights up live trunked reception" check (P25 P1 / P25 P2 / DMR / NXDN / dPMR / EDACS / Motorola / LTR / MPT 1327 / TETRA / YSF) |
 | `make test-dvsi` | DVSI hardware backend tests under `-tags dvsi` |

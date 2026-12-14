@@ -3484,6 +3484,19 @@ confirmation before any close-as-completed.
   `int` (four `EnhanceConfig` float64 fields and LoRa's int32 `OffsetHz` too). The widget is now for
   unsigned fields only; `TestEveryRowRendersAndCommits` renders and commits every row of every
   config struct, which `TestEveryLeafEditable` (kinds only) never did.
+- **A 64-bit atomic on a plain `int64` / `uint64` struct field panics on 32-bit platforms, and the
+  `termux-armv7` release build is one (#1504).** Go aligns such a field to 4 bytes on 386 and 32-bit ARM,
+  and only the FIRST word of an allocated struct (or an `atomic.Int64` / `atomic.Uint64` anywhere) is
+  8-byte aligned; `atomic.AddInt64(&c.stats.X, 1)` on anything else stops the program with `panic:
+  unaligned 64-bit atomic operation`. The P25 Phase 1 control channel's `CCStats` counters did, on its
+  first frame, from v1.0.0 on (offsets 388 / 468 / 1172 as fields were added before them; v0.2.5 was
+  aligned by luck). Fix by contributor PR #1505 (counters are `atomic.Int64`, layout pinned under 386 and
+  arm sizes by `TestControlChannelCountersAreAlignedOn32Bit`). Two guards now: `internal/tools/atomiccheck`
+  refuses every function-style 64-bit atomic outside tests (use the types), and CI's `test-32bit` job
+  (`make test-32bit` = `GOARCH=386`, `-tags nolibasound` so the binaries are static and need no 32-bit
+  libc; no `-race` on 386) runs the whole suite as 32-bit, about 6 min plus `cmd/gophertrunk`'s 4. Its
+  first run found nothing else in the program, only two TESTS that overflowed a 32-bit `int` (a product
+  of sample counts, an untyped constant above 2^31 passed to `%#x`). Write rate arithmetic in int64.
 - **Windows `gophertrunk.exe` is linked with a version resource + manifest from a generated
   `.syso` (#1460); nothing fails at build time when that step is skipped.** Defender removed the
   v1.4.8 portable zip and accepted the installer (same exe inside); the detection name was never
