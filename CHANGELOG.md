@@ -33,6 +33,16 @@ for tagged releases.
   has run Defender on the new archive yet.
 
 ### Fixed
+- **A wideband SDR that drops off USB decodes again once it is reopened**
+  (#1487, fix by PR #1503). After the reopen the daemon runs the same
+  wideband engine again, but the engine had stopped its tuner bank's worker
+  threads on the way out. The restarted engine waited on them forever on
+  its first chunk of IQ: the SDR streamed, no channel received any of it,
+  and the daemon could not stop that part of itself on shutdown. This hit
+  DDC banks with two or more channels and polyphase banks with 16 or more,
+  on hosts with at least four CPUs. A bank now starts its workers again on
+  the next chunk after a stop. Tested with a stand-in SDR that drops off
+  the bus; not yet seen on a real one.
 - **A locked control channel that stops decoding is now declared lost and
   hunted again** (#1487). On a `role: control` SDR only TETRA ever ended
   its own lock; a P25, Motorola, EDACS, MPT 1327, NXDN, DMR Tier III or
@@ -331,12 +341,6 @@ for tagged releases.
   [Per-call voice diagnostics](docs/voice-diagnostics.md).
 
 ### Fixed
-- **A wideband engine no longer hangs when it restarts after its SDR is
-  reacquired.** The engine closed its tuner bank's worker pool when `Run`
-  stopped, and the daemon then ran the same engine again, so its first chunk
-  waited for workers that had exited. This hit DDC banks with two or more
-  channels and polyphase banks with 16 or more, on hosts with at least four
-  CPUs. A bank now starts its workers again on the next chunk after a close.
 - **The History page no longer fails with a JSON parse error** (#1492,
   reported by @mmiller7). `GET /api/v1/calls/history` answered `200` with an
   empty body as soon as one call in the result had an infinite EVM, SNR or
