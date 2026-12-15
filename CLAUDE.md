@@ -1389,8 +1389,15 @@ confirmation before any close-as-completed.
   `retunableBank` / `perTapRateBank` interfaces, not `*tuner.DDCBank`. Output comes in 20 ms blocks plus a
   2.5 ms filter delay; a consumer that times itself by chunk arrival sees that. Pinned against independent
   references (tone phase across block edges, a naive DFT, `DDCBank` cross-correlation, MMR real-air yield within
-  1 % of DDC). Voice and signalling taps still run their own DDC; reading them off the engine's bank is #1517.
-  On air: minutes of P25 Phase 1 on an Airspy R2, nothing else (#764/#771).
+  1 % of DDC). On an `ols` engine the SDR's voice and P25 Phase 2 signalling taps read the engine's bank too
+  (#1517, `widebandt2.SharedTap` via `wbvoice.SharedTapProvider`, bound in `bindWidebandSharedTaps`): a call opens
+  a tap with `OpenSharedTap` and never falls back to a DDC (the composer was already told the shared tap's rate).
+  Two things a shared tap does that a tuner's own DDC did not, both handled: it stops while the engine is
+  SUSPENDED (a hunt borrowing the SDR; the old DDC got the hunt's off-frequency IQ instead), so the skipped
+  chunks count as the call's IQ loss (`SharedTap.Missed`); and the first tap at a rate designs its mask on the
+  opener's goroutine (33 ms at 2.4 MS/s, 87 ms at 10 MS/s here), so the binding prepares 48 kHz up front
+  (`PrepareSharedTaps`) for engines with no 48 kHz channel of their own. On air: minutes of P25 Phase 1 on an
+  Airspy R2, nothing else (#764/#771).
 - **`sdr.groups` (SDR ganging, Nov 2026) is a PLANNING layer, not a combiner.** Members are
   `role: wideband` devices naming the group; `config.ExpandSDRGroups` turns each into a plain
   wideband device (planned centre + its share of the channels) and `NewDaemonWithPath` builds from

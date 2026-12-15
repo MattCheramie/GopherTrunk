@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"math/cmplx"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -81,6 +82,9 @@ func TestEngineSharedTapDeliversToneAtOffset(t *testing.T) {
 		before := bank.TapCount()
 		if r, err := eng.SharedTapRateHz(48000); err != nil || r != 48000 {
 			t.Fatalf("SharedTapRateHz = %v, %v", r, err)
+		}
+		if err := eng.PrepareSharedTaps(0); err != nil {
+			t.Fatalf("PrepareSharedTaps: %v", err)
 		}
 		tap, err := eng.OpenSharedTap(tapOffset, 48000)
 		if err != nil {
@@ -166,6 +170,9 @@ func TestEngineSharedTapNeedsOverlapSave(t *testing.T) {
 		if _, err := eng.SharedTapRateHz(48000); !errors.Is(err, ErrNoSharedTaps) {
 			t.Errorf("%s: SharedTapRateHz: %v, want ErrNoSharedTaps", s, err)
 		}
+		if err := eng.PrepareSharedTaps(48000); !errors.Is(err, ErrNoSharedTaps) {
+			t.Errorf("%s: PrepareSharedTaps: %v, want ErrNoSharedTaps", s, err)
+		}
 	}
 	// An ols request that falls back to DDC (2.4002 MS/s does not divide
 	// into blocks) has none either.
@@ -181,5 +188,98 @@ func TestEngineSharedTapNeedsOverlapSave(t *testing.T) {
 	}
 	if eng.SharedTapsAvailable() {
 		t.Error("an ols request that fell back to DDC offers shared taps")
+	}
+}
+
+// fedDevice is a mockDevice whose stream is whatever the test sends on feed,
+// one chunk at a time, so a test can act between chunks.
+type fedDevice struct {
+	*mockDevice
+	feed chan []complex64
+}
+
+func (d *fedDevice) StreamIQ(context.Context) (<-chan []complex64, error) { return d.feed, nil }
+
+// A hunt that borrows the SDR suspends the engine, and a shared tap open
+// across it gets no IQ for that stretch. The tap reports the chunks the
+// engine skipped as missed (the voice tap counts them as the call's IQ loss),
+// a tap opened afterwards reports none, and nothing counts as dropped.
+func TestEngineSharedTapCountsChunksSkippedWhileSuspended(t *testing.T) {
+	const chunk = 48_000 // 20 ms at 2.4 MS/s: one bank block per chunk
+	chunks := toneChunks(2_400_000, 100_000, 22*0.02, chunk)
+	bus := events.NewBus(64)
+	t.Cleanup(bus.Close)
+	dev := &fedDevice{mockDevice: newMockDevice(nil), feed: make(chan []complex64)}
+	eng, err := New(Options{
+		Device: dev, Bus: bus, SampleRateHz: 2_400_000, CenterFreqHz: 453_500_000,
+		TunerStrategy: "ols", AllowNoChannels: true,
+		Systems: []trunking.System{t2System("x")}, Serial: "SHARED-SUSPEND",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tap, err := eng.OpenSharedTap(100_000, 48_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tap.Close()
+	var got atomic.Int64
+	go func() {
+		for b := range tap.C() {
+			got.Add(int64(len(b)))
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	runErr := make(chan error, 1)
+	go func() { runErr <- eng.Run(ctx) }()
+
+	waitFor := func(what string, cond func() bool) {
+		t.Helper()
+		for !cond() {
+			if ctx.Err() != nil {
+				t.Fatalf("timed out waiting for %s", what)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	send := func(cs [][]complex64) {
+		for _, c := range cs {
+			dev.feed <- c
+		}
+	}
+
+	send(chunks[:10])
+	waitFor("the first 10 blocks", func() bool { return got.Load() >= 10*960 })
+	eng.Suspend()
+	send(chunks[10:17])
+	waitFor("7 chunks skipped", func() bool { return eng.suspendedChunks.Load() == 7 })
+	eng.Resume()
+	late, err := eng.OpenSharedTap(-200_000, 48_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer late.Close()
+	go func() {
+		for range late.C() {
+		}
+	}()
+	send(chunks[17:])
+	close(dev.feed)
+	if err := <-runErr; err != nil && !errors.Is(err, ErrIQStreamClosed) {
+		t.Fatal(err)
+	}
+	if m := tap.Missed(); m != 7 {
+		t.Errorf("tap open across the suspend: missed %d chunks, want 7", m)
+	}
+	if m := late.Missed(); m != 0 {
+		t.Errorf("tap opened after the suspend: missed %d chunks, want 0", m)
+	}
+	if d := tap.Dropped(); d != 0 {
+		t.Errorf("dropped %d deliveries with a reading consumer", d)
+	}
+	waitFor("the last 5 blocks", func() bool { return got.Load() >= 15*960 })
+	if n := got.Load(); n != 15*960 {
+		t.Errorf("tap delivered %d samples, want %d (15 blocks: none while suspended)", n, 15*960)
 	}
 }

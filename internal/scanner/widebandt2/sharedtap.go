@@ -35,6 +35,10 @@ type SharedTap struct {
 	dropped atomic.Uint64
 	once    sync.Once
 	onClose func()
+	// missed reads the engine's count of chunks drained unprocessed while
+	// suspended; missedBase is its value when the tap opened.
+	missed     func() uint64
+	missedBase uint64
 }
 
 // C delivers the tap's narrowband IQ in whole blocks (20 ms each, several
@@ -43,6 +47,18 @@ func (t *SharedTap) C() <-chan []complex64 { return t.c }
 
 // Dropped is the number of deliveries lost because C was full.
 func (t *SharedTap) Dropped() uint64 { return t.dropped.Load() }
+
+// Missed is the number of input chunks the engine drained without
+// channelizing while the tap was open. The engine does that while a hunt
+// borrows its SDR (Suspend), and the tap delivers nothing for that stretch,
+// so a call recorded across it is missing that IQ: the voice tap counts it as
+// loss, as it counts the driver's dropped chunks.
+func (t *SharedTap) Missed() uint64 {
+	if t.missed == nil {
+		return 0
+	}
+	return t.missed() - t.missedBase
+}
 
 // RateHz is the tap's exact output rate.
 func (t *SharedTap) RateHz() float64 { return t.rateHz }
@@ -107,6 +123,24 @@ func (e *Engine) SharedTapRateHz(outRateHz float64) (float64, error) {
 	return ols.ActualRateFor(outRateHz), nil
 }
 
+// PrepareSharedTaps designs the mask a shared tap at outRateHz (≤ 0: 48 kHz)
+// uses, so that the first call to open one does not: an engine whose own
+// channels run at another rate, or that has none (a voice-only engine, a
+// group member, a TETRA-only engine), would otherwise design it inside that
+// call's StreamIQ, tens of milliseconds at 2.4 MS/s and over a hundred at
+// 10 MS/s before the call's first sample. The daemon calls it once, when it
+// binds the SDR's voice taps to the engine.
+func (e *Engine) PrepareSharedTaps(outRateHz float64) error {
+	ols, ok := e.bank.(*tuner.OverlapSaveBank)
+	if !ok {
+		return ErrNoSharedTaps
+	}
+	if outRateHz <= 0 {
+		outRateHz = narrowbandRateHz
+	}
+	return ols.PrepareTapRate(outRateHz)
+}
+
 // OpenSharedTap opens a tap at offsetHz from the dongle's centre on the
 // engine's overlap-save bank, emitting outRateHz (≤ 0: 48 kHz) through the
 // wide mask (the DDC-matching response a VirtualTuner's own DDC has). It
@@ -121,8 +155,10 @@ func (e *Engine) OpenSharedTap(offsetHz, outRateHz float64) (*SharedTap, error) 
 		outRateHz = narrowbandRateHz
 	}
 	t := &SharedTap{
-		bank: ols,
-		c:    make(chan []complex64, sharedTapDepth(ols.BlocksPerSecond())),
+		bank:       ols,
+		c:          make(chan []complex64, sharedTapDepth(ols.BlocksPerSecond())),
+		missed:     e.suspendedChunks.Load,
+		missedBase: e.suspendedChunks.Load(),
 	}
 	id, rate, err := ols.OpenTap(offsetHz, outRateHz, 0, t.sink)
 	if err != nil {

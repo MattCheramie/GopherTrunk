@@ -23,8 +23,10 @@ for tagged releases.
   small inverse FFT per 20 ms block) instead of running its own
   down-converter over the whole wide stream. The SDR clock correction
   (#1438), the voice diagnostics record (`tap.converter: overlap-save`)
-  and the lost-IQ count (#1288) work as before. With `ddc` or
-  `polyphase` nothing changes. On air so far for minutes only (P25
+  and the lost-IQ count (#1288) work as before; the stretch a hunt
+  borrows the SDR for counts as lost IQ. The 48 kHz filter is designed
+  when the taps are bound at start-up, not by the first call. With `ddc`
+  or `polyphase` nothing changes. On air so far for minutes only (P25
   Phase 1 on an Airspy R2).
 
 ### Fixed

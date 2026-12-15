@@ -113,10 +113,13 @@ type VirtualTuner struct {
 
 // SharedTap is a narrowband stream on a wideband engine's bank (the
 // widebandt2 overlap-save shared tap): C delivers IQ at RateHz, Dropped
-// counts deliveries lost to a full C, Close removes the tap and closes C.
+// counts deliveries lost to a full C, Missed counts input chunks the engine
+// drained without channelizing while the tap was open (a hunt borrowing the
+// SDR), Close removes the tap and closes C.
 type SharedTap interface {
 	C() <-chan []complex64
 	Dropped() uint64
+	Missed() uint64
 	RateHz() float64
 	Close()
 }
@@ -559,5 +562,8 @@ func (v *VirtualTuner) streamShared(ctx context.Context, p SharedTapProvider, ta
 			}
 		}
 	}()
-	return out, func() uint64 { return tap.Dropped() + (sdr.IQDropCount(physical) - base) }, nil
+	// Loss: what the call's own reader could not keep up with, what the
+	// engine skipped while a hunt borrowed the SDR, and what the driver
+	// dropped upstream of everything.
+	return out, func() uint64 { return tap.Dropped() + tap.Missed() + (sdr.IQDropCount(physical) - base) }, nil
 }

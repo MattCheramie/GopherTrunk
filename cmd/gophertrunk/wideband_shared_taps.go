@@ -69,6 +69,17 @@ func (d *Daemon) bindWidebandSharedTaps(serial string, eng *widebandt2.Engine, l
 		}
 		bound++
 	}
+	if bound == 0 {
+		return
+	}
+	// Design the 48 kHz mask now, once, instead of inside the first call's
+	// StreamIQ: on an engine with no 48 kHz channel of its own (voice only,
+	// a group member, TETRA only) that call would spend tens to hundreds of
+	// milliseconds on it before its first sample.
+	if err := eng.PrepareSharedTaps(wbvoice.NarrowbandRateHz); err != nil {
+		log.Warn("daemon: wideband: could not prepare the shared voice tap filter; the first call designs it",
+			"serial", serial, "err", err)
+	}
 	log.Info("daemon: wideband: virtual taps read the engine's overlap-save bank (shared taps)",
 		"serial", serial, "taps", bound)
 }

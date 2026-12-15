@@ -383,6 +383,10 @@ type Engine struct {
 	// starts the bank from a clean history (Reset) instead of a stale one.
 	sharedTaps atomic.Int64
 	bankIdle   bool
+	// suspendedChunks counts the chunks the pump drained unprocessed while
+	// suspended. A shared tap open across a suspend gets no IQ for that
+	// stretch and reports it as missed (SharedTap.Missed).
+	suspendedChunks atomic.Uint64
 
 	// health is the per-channel decode-health snapshot ChannelHealth serves
 	// (the web console's decode chip). Written by the pump once per
@@ -1544,6 +1548,7 @@ func (e *Engine) Run(ctx context.Context) error {
 			if e.suspended.Load() {
 				// SDR borrowed by a hunt and retuned: drop the off-frequency
 				// chunk (keeping the stream drained) without decoding it.
+				e.suspendedChunks.Add(1)
 				continue
 			}
 			e.widebandPwr.Add(chunk)

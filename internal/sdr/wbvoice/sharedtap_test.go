@@ -20,6 +20,7 @@ type fakeSharedTap struct {
 	c       chan []complex64
 	rate    float64
 	dropped atomic.Uint64
+	missed  atomic.Uint64
 	closed  atomic.Bool
 	once    sync.Once
 	mu      sync.Mutex
@@ -27,6 +28,7 @@ type fakeSharedTap struct {
 
 func (f *fakeSharedTap) C() <-chan []complex64 { return f.c }
 func (f *fakeSharedTap) Dropped() uint64       { return f.dropped.Load() }
+func (f *fakeSharedTap) Missed() uint64        { return f.missed.Load() }
 func (f *fakeSharedTap) RateHz() float64       { return f.rate }
 func (f *fakeSharedTap) Close() {
 	f.once.Do(func() {
@@ -221,8 +223,9 @@ func TestSharedTapStreamOpensAtCorrectedOffsetAndClosesOnCancel(t *testing.T) {
 	}
 }
 
-// Loss = the shared tap's own drops (a stalled consumer) + the physical SDR
-// driver's drops since the call began.
+// Loss = the shared tap's own drops (a stalled consumer) + the chunks the
+// engine skipped while a hunt borrowed the SDR + the physical SDR driver's
+// drops since the call began.
 func TestSharedTapStreamCountsLoss(t *testing.T) {
 	p := &fakeProvider{rate: 48000}
 	const serial = "SHR-LOSS"
@@ -249,8 +252,9 @@ func TestSharedTapStreamCountsLoss(t *testing.T) {
 	}
 	sdr.NotifyIQDrop(fake.info)
 	sdr.NotifyIQDrop(fake.info)
-	if got, want := loss(), tap.Dropped()+2; got != want {
-		t.Errorf("loss %d, want tap drops %d + 2 driver drops", got, tap.Dropped())
+	tap.missed.Add(3)
+	if got, want := loss(), tap.Dropped()+3+2; got != want {
+		t.Errorf("loss %d, want tap drops %d + 3 skipped while suspended + 2 driver drops", got, tap.Dropped())
 	}
 	_ = out
 }
