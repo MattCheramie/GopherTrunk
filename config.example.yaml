@@ -774,8 +774,9 @@ sdr:
     # so timeslot voice follows on this dongle too. With a single
     # `role: control`/`auto` tuner instead, the hunter follows systems
     # ONE AT A TIME and camps on the first that locks — the second is
-    # never decoded on a healthy site. TETRA forces the per-tap `ddc`
-    # tuner strategy (the polyphase channelizer cannot emit 144 kHz).
+    # never decoded on a healthy site. TETRA cannot run on `polyphase`
+    # (the channelizer cannot emit 144 kHz), so `auto` and `polyphase`
+    # use the per-tap `ddc` here; `ols` carries TETRA as it is.
     # - serial: "soapy-10_110_162_1_23313-00"
     #   role: wideband
     #   center_freq_hz: 467_893_750   # both CCs within ±90 kHz at 200 kS/s

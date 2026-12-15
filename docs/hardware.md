@@ -714,7 +714,7 @@ message that names the offending entry.
   `ols` is opt-in: `auto` never picks it. It needs `sample_rate`/40 to
   be a whole number with only the factors 2, 3 and 5 (2.4 MS/s,
   2.048 MS/s, 3.2 MS/s and 10 MS/s all fit). A rate that does not fit
-  gets a warning, in the log and at startup, and the device runs `ddc`.
+  gets a warning in the log, and the device runs `ddc`.
   `ols` has had only a short on-air run so far (P25 Phase 1 on an
   Airspy R2); please report what you see.
 
