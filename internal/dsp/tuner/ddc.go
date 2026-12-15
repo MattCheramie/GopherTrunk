@@ -78,6 +78,9 @@ type DDCBank struct {
 	// pool, when non-nil, runs the per-tap mix + resample + sink across worker
 	// goroutines (EnableWorkers); nil keeps the serial loop.
 	pool *tapPool
+	// workers is the pool size EnableWorkers asked for, so a Process after
+	// Close starts the pool again; 0 ⇒ serial.
+	workers int
 }
 
 type ddcTap struct {
@@ -289,13 +292,17 @@ func (b *DDCBank) EnableWorkers(workers int) {
 	if workers <= 1 || len(b.taps) < 2 {
 		return
 	}
+	b.workers = workers
 	b.pool = newTapPool(len(b.taps), workers)
 }
 
-// Close stops the worker pool, if any. Idempotent.
+// Close stops the worker pool, if any. Idempotent. A later Process starts the
+// pool again: the wideband engine closes its bank when Run stops and runs the
+// same bank after an SDR reacquire.
 func (b *DDCBank) Close() {
 	if b.pool != nil {
 		b.pool.close()
+		b.pool = nil
 	}
 }
 
@@ -327,6 +334,9 @@ func (b *DDCBank) Process(src []complex64) {
 	if b.predec != nil {
 		b.decBuf = b.predec.Process(b.decBuf, src)
 		wide = b.decBuf
+	}
+	if b.pool == nil && b.workers > 0 {
+		b.pool = newTapPool(len(b.taps), b.workers)
 	}
 	if b.pool != nil {
 		b.pool.run(func(i int) { b.processTap(b.taps[i], wide) })

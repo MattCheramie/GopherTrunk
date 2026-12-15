@@ -1550,6 +1550,14 @@ reopen ended the wideband engine and the daemon ran on with no voice
 path: the control channel kept granting, and every call was started
 and ended with no audio (#1487).
 
+Up to v1.5.0 a wideband SDR with two or more channels (16 or more with
+`tuner_strategy: polyphase`), on a host with at least four CPUs, was
+reopened and streamed again but decoded nothing after that: the
+restarted engine waited forever on worker threads it had stopped on its
+way out, and a shutdown waited on it in turn (#1487). If a wideband SDR
+logs `SDR reacquired` and its channels stay silent on an older build,
+restart the daemon.
+
 ### 2. Voice SDR — stale at next call
 
 A voice dongle that disconnected while idle leaves the trunking
