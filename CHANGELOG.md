@@ -7,6 +7,8 @@ for tagged releases.
 
 ## [Unreleased]
 
+## [v1.5.1] — 2026-12-15
+
 ### Fixed
 - **Airspy R2 / Mini: sample packing is switched off on open.** The firmware
   keeps packing on while powered, so after another program left it on,
