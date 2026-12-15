@@ -3623,5 +3623,13 @@ confirmation before any close-as-completed.
   holds that list against the factory map, so a new continuous protocol must be added there AND get the
   two methods. A single-candidate system is hunted again on the same frequency, `handleProgress` keeps the
   pipeline (idempotent retune), and the state machine locks again when frames return (pinned for Motorola
-  and P25). Synthetic-only; not seen on air (#764/#771). The wideband engine's restart hang after a
-  stream death (a closed tap worker pool reused) is a separate defect: contributor PR #1503.
+  and P25). Synthetic-only; not seen on air (#764/#771).
+  **The wideband engine's restart hang after a stream death is fixed too** (contributor PR #1503, carried
+  with a daemon-level test): `Run` closes its bank's tap worker pool on the way out, the retry loop runs
+  the SAME engine again, and the pool's barrier then waited forever for exited workers (DDC bank >= 2
+  taps, polyphase >= 16, and only with >= 4 CPUs, since `DefaultTapWorkers` = NumCPU - 2). `Close` now
+  drops the pool and the next `Process` builds a new one. `TestRunWidebandWithRetry_RestartedEngineProcessesIQ`
+  drops the SDR and requires IQ on a channel tap AFTER the reopen, then a clean shutdown; the older
+  wideband test passed straight through the hang because it only checked that the reopened SDR was
+  tuned and streamed. A test of "it recovered" has to read data downstream of every stage the restart
+  reuses.

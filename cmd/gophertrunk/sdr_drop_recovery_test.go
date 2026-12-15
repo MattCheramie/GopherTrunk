@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MattCheramie/GopherTrunk/internal/dsp/tuner"
 	"github.com/MattCheramie/GopherTrunk/internal/events"
 	"github.com/MattCheramie/GopherTrunk/internal/radio/motorola"
 	"github.com/MattCheramie/GopherTrunk/internal/scanner/ccdecoder"
@@ -254,6 +255,100 @@ func TestRunWidebandWithRetry_RetriesAFailedReacquire(t *testing.T) {
 	}
 	if fatal := d.takeFatal(); fatal != nil {
 		t.Errorf("recordFatal fired although the SDR came back within the budget: %v", fatal)
+	}
+}
+
+// TestRunWidebandWithRetry_RestartedEngineProcessesIQ: the test above only
+// checks that the reopened SDR is tuned and streamed. With two or more
+// channels the engine's tuner bank runs its taps on a worker pool, and Run
+// closes that pool when it returns. The restarted Run then hung in its first
+// bank.Process (the pool's barrier waits for workers that had exited): the
+// SDR streamed, no channel received any IQ, and the daemon could not stop the
+// component either (#1487, found by PR #1503).
+func TestRunWidebandWithRetry_RestartedEngineProcessesIQ(t *testing.T) {
+	if tuner.DefaultTapWorkers() < 2 {
+		t.Skip("this host has too few CPUs for the tuner bank's worker pool")
+	}
+	shortRetryBackoffs(t, 5*time.Millisecond, 10*time.Millisecond, 20*time.Millisecond, 40*time.Millisecond)
+	const serial, center = "DROP-WB-POOL", 856_750_000
+	const watched = 856_437_500
+
+	drv := &dropSDRDriver{name: "fake-drop-wideband-pool", serial: serial}
+	sdr.Register(drv)
+	log := slog.New(slog.DiscardHandler)
+	pool := sdr.NewPool(log)
+	if err := pool.Open(2_400_000, []sdr.Hint{{Serial: serial, Role: sdr.RoleWideband}}); err != nil {
+		t.Fatalf("pool.Open: %v", err)
+	}
+	defer pool.Close()
+	entry := pool.FindBySerial(serial)
+	if entry == nil {
+		t.Fatal("the wideband SDR is not in the pool")
+	}
+	br := iqtap.New(entry.Device, 0, log)
+	bus := events.NewBus(8)
+	defer bus.Close()
+	eng, err := widebandt2.New(widebandt2.Options{
+		Log: log, Bus: bus, Device: br, Serial: serial,
+		SampleRateHz: 2_400_000, CenterFreqHz: center,
+		TunerStrategy: "ddc", // two taps: the DDC bank starts its worker pool
+		Channels: []widebandt2.ChannelConfig{
+			{FrequencyHz: watched, SystemName: "wbsys"},
+			{FrequencyHz: 857_062_500, SystemName: "wbsys"},
+		},
+		Systems: []trunking.System{{Name: "wbsys", Protocol: trunking.ProtocolDMRTier2}},
+	})
+	if err != nil {
+		t.Fatalf("widebandt2.New: %v", err)
+	}
+	tap, unsub, ok := eng.SubscribeChannelIQ(watched)
+	if !ok {
+		t.Fatalf("no channel tap at %d Hz", watched)
+	}
+	defer unsub()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	d := &Daemon{log: log, bus: bus, pool: pool, iqBrokers: map[string]*iqtap.Broker{serial: br}, cancel: cancel}
+	done := make(chan error, 1)
+	go func() { done <- d.runWidebandWithRetry(ctx, eng) }()
+
+	first := drv.device(0)
+	eventually(t, "the engine to stream the SDR", func() bool { return first.streamCount() > 0 })
+	select {
+	case <-tap:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the channel received no IQ before the drop")
+	}
+
+	first.drop()
+	eventually(t, "the SDR to be reopened", func() bool { return drv.device(1) != nil })
+	second := drv.device(1)
+	eventually(t, "the engine to stream the reopened SDR", func() bool { return second.streamCount() > 0 })
+
+	// IQ from before the drop may still sit in the tap's queue: empty it,
+	// then wait for IQ the restarted engine produced.
+	for drained := false; !drained; {
+		select {
+		case <-tap:
+		default:
+			drained = true
+		}
+	}
+	select {
+	case <-tap:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the channel received no IQ after the SDR was reopened: the restarted engine is stuck in its tuner bank")
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil && !errors.Is(err, context.Canceled) {
+			t.Errorf("the loop returned %v on shutdown", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the wideband loop did not stop on shutdown")
 	}
 }
 
