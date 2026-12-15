@@ -33,6 +33,16 @@ for tagged releases.
   has run Defender on the new archive yet.
 
 ### Fixed
+- **A wideband SDR that drops off USB decodes again once it is reopened**
+  (#1487, fix by PR #1503). After the reopen the daemon runs the same
+  wideband engine again, but the engine had stopped its tuner bank's worker
+  threads on the way out. The restarted engine waited on them forever on
+  its first chunk of IQ: the SDR streamed, no channel received any of it,
+  and the daemon could not stop that part of itself on shutdown. This hit
+  DDC banks with two or more channels and polyphase banks with 16 or more,
+  on hosts with at least four CPUs. A bank now starts its workers again on
+  the next chunk after a stop. Tested with a stand-in SDR that drops off
+  the bus; not yet seen on a real one.
 - **P25 Phase 1 control channels no longer panic on 32-bit ARM** (#1504,
   fix by PR #1505). The control channel's frame counters were plain `int64`
   fields updated with `sync/atomic`, at offsets that are not 8-byte aligned
