@@ -8,6 +8,15 @@ for tagged releases.
 ## [Unreleased]
 
 ### Fixed
+- **P25 Phase 1 voice: "voice IQ has holes" no longer fires on terminators
+  and data PDUs.** After an over a site sends a train of TDULCs 216 dibits
+  apart, and often a data PDU ahead of it. The LDU assembler took a PDU, or a
+  TDULC whose NID did not decode, for an 864-dibit LDU: it handed that window
+  to the voice path and counted the next terminator's sync as IQ lost
+  upstream. It now skips PDUs and TSDUs after their NID, and treats a unit
+  with an undecodable NID as a terminator when the next frame sync arrives
+  in the first half of an LDU's length. On 360 calls captured off the air
+  the warning went from 18 calls to 1 with the same voice frames decoded.
 - **`wmbus -s1` no longer reports chance matches as S1 telegrams (#1256).**
   S1's access code is 24 chips with one allowed wrong, which noise matches
   about once in 10 s. On the reporter's 14 Dec walk all 78 S1 "telegrams"
