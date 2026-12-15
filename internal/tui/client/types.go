@@ -80,7 +80,10 @@ type NeighborDTO struct {
 
 // TalkgroupDTO mirrors api.TalkgroupDTO.
 type TalkgroupDTO struct {
-	ID          uint32 `json:"id"`
+	ID uint32 `json:"id"`
+	// System is the trunking system whose talkgroup this is; "" = a record
+	// that applies to every system (issue #1510).
+	System      string `json:"system,omitempty"`
 	AlphaTag    string `json:"alpha_tag"`
 	Description string `json:"description,omitempty"`
 	Tag         string `json:"tag,omitempty"`

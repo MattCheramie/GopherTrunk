@@ -101,6 +101,10 @@ export interface DMRBandPlanDTO {
 
 export interface TalkgroupDTO {
   id: number;
+  // system is the trunking system this talkgroup belongs to: two systems
+  // can use one number for two talkgroups, so (system, id) names a row
+  // (issue #1510). Absent: the record applies to every system.
+  system?: string;
   alpha_tag?: string;
   description?: string;
   tag?: string;

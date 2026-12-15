@@ -233,9 +233,10 @@ func (c *Client) SystemReport(ctx context.Context, name string) (string, error) 
 
 // Talkgroup calls GET /api/v1/talkgroups/{id} and returns the detail
 // record for one talkgroup. Used by the TUI's drill-in modal.
-func (c *Client) Talkgroup(ctx context.Context, id uint32) (TalkgroupDTO, error) {
+func (c *Client) Talkgroup(ctx context.Context, system string, id uint32) (TalkgroupDTO, error) {
 	var t TalkgroupDTO
-	if err := c.getJSON(ctx, "/api/v1/talkgroups/"+strconv.FormatUint(uint64(id), 10), &t); err != nil {
+	if err := c.getJSON(ctx, "/api/v1/talkgroups/"+strconv.FormatUint(uint64(id), 10)+
+		"?system="+url.QueryEscape(system), &t); err != nil {
 		return TalkgroupDTO{}, err
 	}
 	return t, nil

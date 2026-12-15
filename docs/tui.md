@@ -280,7 +280,7 @@ route (older build), the TUI assumes mutations are off and
 | `POST` | `/api/v1/scanner/manual_tune` | `{"frequency_hz":155895000,"label":"...","mode":"fm"}` (optional `squelch_dbfs`, `squelch_cn_db`, `hangtime_ms`, `squelch_open_ms`, `noise_squelch`) | Adds a runtime VFO channel and dwells. |
 | `DELETE` | `/api/v1/scanner/manual_tune/{index}` | — | Removes a VFO channel; a dwell in progress on it ends at once. |
 | `POST` | `/api/v1/calls/{deviceSerial}/end` | `{"reason":"manual"}` | 404 if no active call on that device. |
-| `PATCH` | `/api/v1/talkgroups/{id}` | `{"priority":3,"lockout":true,"scan":false}` | All fields optional; supply at least one. Returns the updated TalkgroupDTO. |
+| `PATCH` | `/api/v1/talkgroups/{id}?system=<name>` | `{"priority":3,"lockout":true,"scan":false}` | All fields optional; supply at least one. Returns the updated TalkgroupDTO. The TUI sends the row's system (empty for a row every system shares), so a number two systems use changes only that system's talkgroup. |
 | `POST` | `/api/v1/retention/sweep` | — | Synchronous; 503 if no call-log persistence configured. |
 | `POST` | `/api/v1/devices/{serial}/tone-reset` | — | 503 if the tone-out detector isn't wired. |
 

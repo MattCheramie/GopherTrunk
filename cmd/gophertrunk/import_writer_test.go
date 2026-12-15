@@ -78,7 +78,7 @@ func TestMergeIntoConfig_AddsSystem(t *testing.T) {
 
 	// Daemon's talkgroup loader accepts the CSV.
 	db := trunking.NewTalkgroupDB()
-	count, err := db.LoadCSVFile(res.CSVs[0].Path)
+	count, err := db.LoadCSVFile("", res.CSVs[0].Path)
 	if err != nil {
 		t.Fatalf("TalkgroupDB.LoadCSV: %v", err)
 	}
@@ -86,7 +86,7 @@ func TestMergeIntoConfig_AddsSystem(t *testing.T) {
 		t.Errorf("loaded %d talkgroups, expected %d", count, len(sys.Talkgroups))
 	}
 	// Spot-check first talkgroup ID round-trip.
-	if tg := db.Lookup(sys.Talkgroups[0].Dec); tg == nil {
+	if tg := db.Lookup("", sys.Talkgroups[0].Dec); tg == nil {
 		t.Errorf("talkgroup %d not found in DB after CSV reload", sys.Talkgroups[0].Dec)
 	} else if tg.AlphaTag != sys.Talkgroups[0].AlphaTag {
 		t.Errorf("AlphaTag round-trip = %q, want %q", tg.AlphaTag, sys.Talkgroups[0].AlphaTag)

@@ -430,6 +430,9 @@ func systemToDTO(s trunking.System) SystemDTO {
 
 // TalkgroupDTO mirrors trunking.TalkGroup for JSON.
 type TalkgroupDTO struct {
+	// System is the system this record belongs to; empty when it applies to
+	// every system. Two systems' talkgroups with one id are two rows.
+	System      string `json:"system,omitempty"`
 	ID          uint32 `json:"id"`
 	AlphaTag    string `json:"alpha_tag"`
 	Description string `json:"description,omitempty"`
@@ -454,6 +457,7 @@ func talkgroupToDTO(tg *trunking.TalkGroup) *TalkgroupDTO {
 		return nil
 	}
 	return &TalkgroupDTO{
+		System:      tg.System,
 		ID:          tg.ID,
 		AlphaTag:    tg.AlphaTag,
 		Description: tg.Description,

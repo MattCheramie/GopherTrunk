@@ -1,7 +1,8 @@
 import { useMemo, useRef, useState } from "react";
 import { useShared } from "../store/shared";
 import { groupEvents } from "../lib/groupEvents";
-import type { EventDTO, TalkgroupDTO } from "../api/types";
+import { talkgroupLookup, type TalkgroupLookup } from "../lib/talkgroups";
+import type { EventDTO } from "../api/types";
 import { PageHeader } from "../components/ui/PageHeader";
 import { RIDLink } from "../components/RIDLink";
 import { formatClock } from "../lib/formatTime";
@@ -77,8 +78,7 @@ export function CCActivity() {
   const [grouped, setGrouped] = useState(true);
 
   const rows = useMemo<Row[]>(() => {
-    const tgByID = new Map<number, TalkgroupDTO>();
-    for (const tg of talkgroups) tgByID.set(tg.id, tg);
+    const tgFor = talkgroupLookup(talkgroups);
     const list: Row[] = [];
     const source = grouped
       ? groupEvents(events)
@@ -87,7 +87,7 @@ export function CCActivity() {
       const ev = g.event;
       const label = CC_KINDS[ev.kind];
       if (!label) continue;
-      const row = renderRow(ev, label, tgByID);
+      const row = renderRow(ev, label, tgFor);
       if (!row) continue;
       if (systemFilter && !row.system.toLowerCase().includes(systemFilter.toLowerCase())) {
         continue;
@@ -215,7 +215,7 @@ export function CCActivity() {
 function renderRow(
   ev: EventDTO,
   label: string,
-  tgByID: Map<number, TalkgroupDTO>,
+  tgFor: TalkgroupLookup,
 ): Row | null {
   const payload = (ev.payload ?? {}) as Record<string, unknown>;
   switch (ev.kind) {
@@ -368,7 +368,8 @@ function renderRow(
       const op = payload.add === false || payload.cancelled || payload.removed ? "cancel" : "add";
       const verb = op === "add" ? "Patch Active" : "Patch Cancelled";
       const memberNodes = memberIDs.map((id, i) => {
-        const tg = tgByID.get(id);
+        // A patch member is a talkgroup of the patch's own system (#1510).
+        const tg = tgFor(system, id);
         const text = tg?.alpha_tag ? `${tg.alpha_tag} (${id})` : `TG ${id}`;
         return (
           <span key={id}>

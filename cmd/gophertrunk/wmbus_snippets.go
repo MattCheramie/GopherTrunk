@@ -26,7 +26,8 @@ import (
 
 const (
 	// wmbusSnippetHistorySec is how much IQ the saver keeps: longer than the
-	// longest frame (255 bytes + CRCs, 3-of-6 coded: ~40 ms) plus margins.
+	// longest frame (255 bytes + CRCs: ~40 ms 3-of-6 coded in T1, ~145 ms
+	// Manchester coded in S1) plus margins.
 	wmbusSnippetHistorySec = 0.5
 	// wmbusSnippetPreSec / PostSec pad the snippet around the frame. The
 	// pre-roll also covers the preamble, which varies by meter.
@@ -35,6 +36,8 @@ const (
 	// wmbusChipsPerByte bounds the on-air length of a byte: 3-of-6 coding
 	// (T1) spends 12 chips on it, NRZ (C1) 8.
 	wmbusChipsPerByte = 12
+	// wmbusS1ChipsPerByte is S mode's: Manchester, two chips a bit.
+	wmbusS1ChipsPerByte = 16
 	// wmbusSyncChips covers preamble + sync word ahead of the L-field.
 	wmbusSyncChips = 100
 )

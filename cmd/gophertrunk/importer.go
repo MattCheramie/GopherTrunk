@@ -122,7 +122,7 @@ func (i *daemonImporter) Commit(sources []api.ImportSource, force bool) (api.Imp
 	// tags appear without a daemon restart.
 	for _, c := range res.CSVs {
 		if i.d.talkgroups != nil {
-			_, _ = i.d.talkgroups.LoadCSVFile(c.Path)
+			_, _ = i.d.talkgroups.LoadCSVFile(c.System, c.Path)
 		}
 	}
 

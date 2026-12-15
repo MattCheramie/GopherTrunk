@@ -247,7 +247,11 @@ type StreamAudioRequest struct {
 	// Optional filter: only emit frames for these talkgroup IDs.
 	TalkgroupIds []uint32 `protobuf:"varint,2,rep,packed,name=talkgroup_ids,json=talkgroupIds,proto3" json:"talkgroup_ids,omitempty"`
 	// If true, also stream raw vocoder bytes (defaults false; PCM only).
-	IncludeRaw    bool `protobuf:"varint,3,opt,name=include_raw,json=includeRaw,proto3" json:"include_raw,omitempty"`
+	IncludeRaw bool `protobuf:"varint,3,opt,name=include_raw,json=includeRaw,proto3" json:"include_raw,omitempty"`
+	// Optional filter: only emit frames for calls of these trunking
+	// systems. Talkgroup numbers are per system, so name the system with
+	// talkgroup_ids to hear one system's talkgroup only.
+	Systems       []string `protobuf:"bytes,4,rep,name=systems,proto3" json:"systems,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -303,6 +307,13 @@ func (x *StreamAudioRequest) GetIncludeRaw() bool {
 	return false
 }
 
+func (x *StreamAudioRequest) GetSystems() []string {
+	if x != nil {
+		return x.Systems
+	}
+	return nil
+}
+
 var File_audio_proto protoreflect.FileDescriptor
 
 const file_audio_proto_rawDesc = "" +
@@ -324,12 +335,13 @@ const file_audio_proto_rawDesc = "" +
 	"\asamples\x18\x02 \x01(\fR\asamples\"A\n" +
 	"\x0fRawVocoderFrame\x12\x18\n" +
 	"\avocoder\x18\x01 \x01(\tR\avocoder\x12\x14\n" +
-	"\x05frame\x18\x02 \x01(\fR\x05frame\"\x81\x01\n" +
+	"\x05frame\x18\x02 \x01(\fR\x05frame\"\x9b\x01\n" +
 	"\x12StreamAudioRequest\x12%\n" +
 	"\x0edevice_serials\x18\x01 \x03(\tR\rdeviceSerials\x12#\n" +
 	"\rtalkgroup_ids\x18\x02 \x03(\rR\ftalkgroupIds\x12\x1f\n" +
 	"\vinclude_raw\x18\x03 \x01(\bR\n" +
-	"includeRaw2_\n" +
+	"includeRaw\x12\x18\n" +
+	"\asystems\x18\x04 \x03(\tR\asystems2_\n" +
 	"\fAudioService\x12O\n" +
 	"\vStreamAudio\x12\".gophertrunk.v1.StreamAudioRequest\x1a\x1a.gophertrunk.v1.AudioFrame0\x01B>Z<github.com/MattCheramie/GopherTrunk/internal/api/pb/v1;apiv1b\x06proto3"
 

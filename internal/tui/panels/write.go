@@ -27,7 +27,10 @@ type SystemDetailMsg struct{ Name string }
 
 // TalkgroupDetailMsg is emitted by the Talkgroups panel when the
 // operator presses Enter on a row.
-type TalkgroupDetailMsg struct{ ID uint32 }
+type TalkgroupDetailMsg struct {
+	ID     uint32
+	System string // the row's system; "" = the record every system shares
+}
 
 // EmitSystemDetail returns a Cmd delivering a SystemDetailMsg.
 func EmitSystemDetail(name string) tea.Cmd {
@@ -35,6 +38,6 @@ func EmitSystemDetail(name string) tea.Cmd {
 }
 
 // EmitTalkgroupDetail returns a Cmd delivering a TalkgroupDetailMsg.
-func EmitTalkgroupDetail(id uint32) tea.Cmd {
-	return func() tea.Msg { return TalkgroupDetailMsg{ID: id} }
+func EmitTalkgroupDetail(system string, id uint32) tea.Cmd {
+	return func() tea.Msg { return TalkgroupDetailMsg{ID: id, System: system} }
 }

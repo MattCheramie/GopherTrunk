@@ -7,6 +7,17 @@ for tagged releases.
 
 ## [Unreleased]
 
+### Fixed
+- **`wmbus -s1` no longer reports chance matches as S1 telegrams (#1256).**
+  S1's access code is 24 chips with one allowed wrong, which noise matches
+  about once in 10 s. On the reporter's 14 Dec walk all 78 S1 "telegrams"
+  were such matches: every block failed its CRC, the sender's included. An
+  S1 frame whose first block fails its CRC, after the usual repair, is now
+  dropped 6 ms in instead of being read for up to 140 ms and reported.
+  `-save-frames` also cut S1 snippets far too short: they were sized with
+  T1 / C1's chip rate, a quarter of an S1 telegram's air time, so a saved
+  S1 snippet could not be replayed. Not yet run on a phone.
+
 ### Changed
 - **`wmbus` repairs more C mode telegrams hit by bursts of noise (#1256).**
   When a block fails its CRC, the decoder tries flipping the bits it was
@@ -81,6 +92,27 @@ for tagged releases.
   delivered a request. Found while moving to Go 1.27 (#1501), whose HTTP
   client leaves such a connection behind in the daemon's own shutdown test
   about one run in twenty.
+- **Two systems that use the same talkgroup number keep a talkgroup each**
+  (#1510). The talkgroup catalogue was keyed by the number alone, so the
+  system whose `talkgroup_file` loaded last owned it for every system: its
+  alpha tag and its `Scan`, `Lockout`, `Priority`, `Stream`, `Record` and
+  `Mute` applied to the other system's calls too. With `scan_mode: list`, a
+  `Scan=N` in one system's file stopped the other system's talkgroup with
+  the same number from ever being followed or recorded. Each system's
+  file is now its own catalogue. A system with no file of its own (the
+  conventional scanner's channels, or a system whose talkgroups are listed
+  only in another system's file) still sees a number's record when exactly
+  one system has it.
+  `GET /api/v1/talkgroups` returns a row per system with its `system`;
+  `GET` and `PATCH /api/v1/talkgroups/{id}` take `?system=` and answer
+  `409 Conflict` without it when more than one system has the number, so
+  an edit can no longer change another system's talkgroup. Names saved
+  from the consoles are stored under the row's system; names saved before
+  this release apply to every system's record with the number, as they
+  did. The web console and the TUI show a System column and send the
+  row's system with edits, hold and avoid; live audio takes `?system=`
+  (gRPC `StreamAudio`: `systems`) beside `?talkgroup=`. gRPC
+  `TalkGroup` gains `system`, and `GetTalkgroupRequest` takes one.
 - **A wideband SDR that drops off USB decodes again once it is reopened**
   (#1487, fix by PR #1503). After the reopen the daemon runs the same
   wideband engine again, but the engine had stopped its tuner bank's worker

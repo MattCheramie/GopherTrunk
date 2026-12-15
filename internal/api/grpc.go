@@ -292,17 +292,32 @@ func (g *GRPCServer) GetSystem(_ context.Context, req *apiv1.GetSystemRequest) (
 
 // --- TalkgroupService ---
 
-func (g *GRPCServer) ListTalkgroups(_ context.Context, _ *apiv1.ListTalkgroupsRequest) (*apiv1.ListTalkgroupsResponse, error) {
+func (g *GRPCServer) ListTalkgroups(_ context.Context, req *apiv1.ListTalkgroupsRequest) (*apiv1.ListTalkgroupsResponse, error) {
+	system := strings.TrimSpace(req.GetSystem())
 	all := g.talkgroups.All()
 	out := make([]*apiv1.TalkGroup, 0, len(all))
 	for _, tg := range all {
+		if system != "" && tg.System != system && tg.System != "" {
+			continue
+		}
 		out = append(out, talkgroupToPB(tg))
 	}
 	return &apiv1.ListTalkgroupsResponse{Talkgroups: out}, nil
 }
 
 func (g *GRPCServer) GetTalkgroup(_ context.Context, req *apiv1.GetTalkgroupRequest) (*apiv1.GetTalkgroupResponse, error) {
-	tg := g.talkgroups.Lookup(req.GetId())
+	var tg *trunking.TalkGroup
+	if system := strings.TrimSpace(req.GetSystem()); system != "" {
+		tg = g.talkgroups.Lookup(system, req.GetId())
+	} else {
+		switch found := g.talkgroups.Matching(req.GetId()); len(found) {
+		case 0:
+		case 1:
+			tg = found[0]
+		default:
+			return nil, status.Error(codes.FailedPrecondition, ambiguousTalkgroup(req.GetId(), found).Error())
+		}
+	}
 	if tg == nil {
 		return nil, status.Errorf(codes.NotFound, "talkgroup %d not found", req.GetId())
 	}
@@ -492,6 +507,7 @@ func (g *GRPCServer) StreamAudio(req *apiv1.StreamAudioRequest, srv apiv1.AudioS
 	filter := AudioSubFilter{
 		DeviceSerials: append([]string(nil), req.GetDeviceSerials()...),
 		TalkgroupIDs:  append([]uint32(nil), req.GetTalkgroupIds()...),
+		Systems:       append([]string(nil), req.GetSystems()...),
 		IncludeRaw:    req.GetIncludeRaw(),
 	}
 	sub := g.audio.Subscribe(filter)
@@ -539,6 +555,7 @@ func talkgroupToPB(tg *trunking.TalkGroup) *apiv1.TalkGroup {
 		Mode:        tg.Mode,
 		Priority:    int32(tg.Priority),
 		Lockout:     tg.Lockout,
+		System:      tg.System,
 	}
 }
 

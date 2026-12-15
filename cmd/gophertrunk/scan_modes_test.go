@@ -166,10 +166,10 @@ func TestDaemonGatesGrantsByPerSystemScanMode(t *testing.T) {
 	// system's mode.
 	grant("Curated", 200)
 	grant("Everything", 201)
-	if tg := d.talkgroups.Lookup(200); tg == nil || tg.Scan {
+	if tg := d.talkgroups.Lookup("", 200); tg == nil || tg.Scan {
 		t.Errorf("talkgroup discovered on the list system = %+v, want Scan off", tg)
 	}
-	if tg := d.talkgroups.Lookup(201); tg == nil || !tg.Scan {
+	if tg := d.talkgroups.Lookup("", 201); tg == nil || !tg.Scan {
 		t.Errorf("talkgroup discovered on the all system = %+v, want Scan on", tg)
 	}
 }

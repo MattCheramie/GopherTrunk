@@ -290,9 +290,9 @@ func cmdEndCall(cli *client.Client, deviceSerial, reason, label string) tea.Cmd 
 	}
 }
 
-func cmdUpdateTalkgroup(cli *client.Client, id uint32, priority *int, lockout *bool, scan *bool, label string) tea.Cmd {
+func cmdUpdateTalkgroup(cli *client.Client, system string, id uint32, priority *int, lockout *bool, scan *bool, label string) tea.Cmd {
 	return func() tea.Msg {
-		_, err := cli.UpdateTalkgroup(context.Background(), id, priority, lockout, scan)
+		_, err := cli.UpdateTalkgroup(context.Background(), system, id, priority, lockout, scan)
 		return writeResultMsg{Label: label, Err: err}
 	}
 }
@@ -324,9 +324,9 @@ func cmdFetchSystemDetail(cli *client.Client, name string) tea.Cmd {
 	}
 }
 
-func cmdFetchTalkgroupDetail(cli *client.Client, id uint32) tea.Cmd {
+func cmdFetchTalkgroupDetail(cli *client.Client, system string, id uint32) tea.Cmd {
 	return func() tea.Msg {
-		tg, err := cli.Talkgroup(context.Background(), id)
+		tg, err := cli.Talkgroup(context.Background(), system, id)
 		return talkgroupDetailResultMsg{tg: tg, err: err}
 	}
 }

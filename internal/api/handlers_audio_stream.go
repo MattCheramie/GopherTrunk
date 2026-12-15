@@ -262,6 +262,11 @@ func parseAudioStreamFilter(r *http.Request) AudioSubFilter {
 			out.TalkgroupIDs = append(out.TalkgroupIDs, uint32(n))
 		}
 	}
+	for _, sys := range q["system"] {
+		if sys = strings.TrimSpace(sys); sys != "" {
+			out.Systems = append(out.Systems, sys)
+		}
+	}
 	return out
 }
 

@@ -113,7 +113,7 @@ func TestUpdateTalkgroupAppliesAlphaTagAndDescription(t *testing.T) {
 		body, _ := io.ReadAll(resp.Body)
 		t.Fatalf("status = %d (%s)", resp.StatusCode, body)
 	}
-	got := tgs.Lookup(1020545)
+	got := tgs.Lookup("", 1020545)
 	if got.AlphaTag != "TAC-1" || got.Description != "tactical" {
 		t.Errorf("talkgroup = %+v, want the name applied", *got)
 	}
@@ -133,7 +133,7 @@ func TestUpdateTalkgroupCreatesMissingTalkgroup(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d, want 200", resp.StatusCode)
 	}
-	got := tgs.Lookup(777)
+	got := tgs.Lookup("", 777)
 	if got == nil {
 		t.Fatal("talkgroup was not created")
 	}

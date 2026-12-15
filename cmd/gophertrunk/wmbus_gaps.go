@@ -58,9 +58,14 @@ func (g *wmbusGapLog) near(start, end int64) bool {
 
 // wmbusFrameSpan is the stretch of input samples a frame that ended at
 // info.Sample occupied on air (the longest mode's chips per byte, plus
-// preamble and sync).
+// preamble and sync). S mode runs at its own chip rate, Manchester coded:
+// sized with T1 / C1's, an S1 telegram's snippet held a quarter of it
+// (#1256).
 func wmbusFrameSpan(f wmbus.Frame, info wmbus.FrameInfo, rateHz float64) (start, end int64) {
 	frameSec := float64(len(f.Raw)*wmbusChipsPerByte+wmbusSyncChips) / wmbus.ChipRateHz
+	if f.Mode == wmbus.ModeS1 {
+		frameSec = float64(len(f.Raw)*wmbusS1ChipsPerByte+wmbusSyncChips) / wmbus.S1ChipRateHz
+	}
 	return info.Sample - int64(frameSec*rateHz), info.Sample
 }
 
