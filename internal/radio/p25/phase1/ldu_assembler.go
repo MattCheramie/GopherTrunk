@@ -60,7 +60,8 @@ type LDUAssembler struct {
 	buf       []uint8
 	pending   int // -1 = awaiting FSW; ≥0 = buf-relative FSW start
 	// frameLen is the on-air dibit length of the data unit at pending, read
-	// from its NID once nidPrefixDibits have arrived; 0 = not read yet.
+	// from its NID once nidPrefixDibits have arrived; 0 = not read yet,
+	// unitNIDError / unitNonVoice when the NID gives no length.
 	frameLen int
 	// shortFrames / missingDibits count LDUs whose successor's frame sync
 	// arrived early, and by how many dibits in total. See FrameSlips.
@@ -105,14 +106,23 @@ func ParseFrameNID(prefix []uint8) (NID, error) {
 	return nid, err
 }
 
+// frameLen values for a data unit the assembler cannot size from its NID.
+const (
+	// unitNIDError: the NID did not decode. The unit is taken for an LDU
+	// unless the next frame sync arrives too soon for one (see
+	// earlyNonLDUSync).
+	unitNIDError = -1
+	// unitNonVoice: a DUID that carries no voice and has no fixed length
+	// here, a data PDU or a TSDU. It is skipped.
+	unitNonVoice = -2
+)
+
 // dataUnitDibits reads the NID that follows a frame sync and returns the data
-// unit's on-air length in dibits. An undecodable NID, or a DUID with no fixed
-// length here (LDU, or anything unexpected on a voice channel), returns the
-// LDU length — the assembler's behaviour before it read NIDs.
+// unit's on-air length in dibits, or unitNIDError / unitNonVoice.
 func dataUnitDibits(prefix []uint8) int {
 	nid, err := ParseFrameNID(prefix)
 	if err != nil {
-		return LDUDibitCount
+		return unitNIDError
 	}
 	switch nid.DUID {
 	case DUIDHeader:
@@ -121,8 +131,10 @@ func dataUnitDibits(prefix []uint8) int {
 		return tduDibitCount
 	case DUIDTerminatorWithLC:
 		return tdulcDibitCount
+	case DUIDLogicalLink1, DUIDLogicalLink2:
+		return LDUDibitCount
 	}
-	return LDUDibitCount
+	return unitNonVoice
 }
 
 // NewLDUAssembler returns an LDUAssembler that forwards completed
@@ -177,6 +189,15 @@ func (a *LDUAssembler) Process(dibits []uint8) {
 		if a.frameLen == 0 && have >= nidPrefixDibits {
 			a.frameLen = dataUnitDibits(a.buf[a.pending : a.pending+nidPrefixDibits])
 		}
+		// A data PDU (a site sends them on a voice channel too, ahead of the
+		// TDULC train) or a TSDU carries no voice and its length is not fixed:
+		// hunt for the next frame sync after its NID instead of taking 864
+		// dibits for an LDU, which handed it to the sink as voice and counted
+		// the sync after it as an IQ hole.
+		if a.frameLen == unitNonVoice {
+			a.rehunt(a.pending + nidPrefixDibits)
+			continue
+		}
 		// An HDU carries no voice: drop it once complete and hunt for the
 		// LDU1 that follows. Handing it to the sink would decode header
 		// bits as IMBE frames.
@@ -191,10 +212,20 @@ func (a *LDUAssembler) Process(dibits []uint8) {
 		// after them are hunted again for the next frame sync.
 		if have >= LDUDibitCount {
 			lduStart := a.pending
+			if a.frameLen == unitNIDError {
+				if d := a.earlyNonLDUSync(lduStart); d > 0 {
+					// The next frame sync came too soon for this unit to
+					// be an LDU: it is a terminator (most often one of the
+					// TDULC train after an over) whose NID did not decode.
+					// No voice in it, and no IQ lost.
+					a.rehunt(lduStart + d)
+					continue
+				}
+			}
 			ldu := framing.DibitsToBits(a.buf[lduStart : lduStart+LDUDibitCount])
 			a.sink(ldu)
 			n := a.frameLen
-			if n == 0 {
+			if n <= 0 {
 				n = LDUDibitCount
 			}
 			if n == LDUDibitCount {
@@ -215,13 +246,34 @@ func (a *LDUAssembler) Process(dibits []uint8) {
 				a.consumeKeepTail(lduStart + LDUDibitCount)
 				continue
 			}
-			rest := append([]uint8(nil), a.buf[lduStart+n:]...)
-			a.buf = a.buf[:0]
-			a.pending = -1
-			a.frameLen = 0
-			a.Process(rest)
+			a.rehunt(lduStart + n)
 		}
 	}
+}
+
+// rehunt drops the first n buffered dibits and hunts for a frame sync in the
+// rest, then in the dibits that arrive next.
+func (a *LDUAssembler) rehunt(n int) {
+	rest := append([]uint8(nil), a.buf[n:]...)
+	a.buf = a.buf[:0]
+	a.pending = -1
+	a.frameLen = 0
+	a.Process(rest)
+}
+
+// earlyNonLDUSync looks for a frame sync in the first half of the window of a
+// unit whose NID did not decode, from the shortest data unit's length (a TDU,
+// 72 dibits) up, and returns its offset, or 0 when there is none. An LDU
+// followed by a sync that soon would have lost over half its dibits; on air
+// the unit is a terminator. A sync in the second half is still read as an IQ
+// hole in an LDU (earlySync).
+func (a *LDUAssembler) earlyNonLDUSync(start int) int {
+	for d := tduDibitCount; d < LDUDibitCount/2; d++ {
+		if a.fswMismatch(a.buf[start+d:start+d+24]) <= a.tolerance {
+			return d
+		}
+	}
+	return 0
 }
 
 // earlySync looks for the NEXT data unit's frame sync inside the LDU window

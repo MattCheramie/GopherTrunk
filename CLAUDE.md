@@ -290,7 +290,13 @@ confirmation before any close-as-completed.
   LDUs) and counts it (`FrameSlips`). The per-call `composer: p25p1 decode quality` line
   carries `short_ldus` / `missing_symbols`, and a `voice IQ has holes` WARN fires at call
   end. Read that WARN first on any garbled P25 Phase 1 call: present ⇒ IQ lost upstream;
-  absent ⇒ signal/demod.
+  absent ⇒ signal/demod. Before #1522 that rule broke on busy sites: the assembler sized a data
+  PDU, or a TDULC whose NID did not decode, as an 864-dibit LDU, sent it to the vocoder, and
+  counted the next terminator's sync as a hole (220 of ~4,000 calls overnight on four VHF sites,
+  all with `dropped_chunks=0`; missing counts whole multiples of 36 symbols, mostly 432 / 216 /
+  540). PDUs and TSDUs are now skipped after their NID, and an undecodable-NID unit followed by
+  a sync within the first half of an LDU is a terminator. A count that is a multiple of 36
+  symbols with no dropped chunks on a build without the fix is this, not IQ loss.
 - **P25 discovery: a PDU (DUID 0xC) on the control channel is Multi-Block
   Trunking, not noise — GT now decodes AMBT (`mbt.go`).** The operator's "only 1
   neighbor site, no WACN" report was this: their system broadcasts Network
