@@ -2266,6 +2266,30 @@ confirmation before any close-as-completed.
 - **`cmd/gophertrunk/integration_test.go` used to give `Run` 3 s and then move on silently**,
   which is why a 30 s shutdown stall never failed CI. A cleanup that swallows a timeout is not a
   test. It asserts now.
+- **`http.Server.Shutdown` waits up to 5 s for a connection that never sent a request (#1501),
+  and nothing in our code is involved.** The standard library counts a connection in `StateNew`
+  as busy until it is 5 s old (Go issue 22682), so a browser's preconnect or a client's spare
+  connection held Ctrl-C for 5 s with no line in the log. Go 1.27's HTTP client leaves such a
+  connection behind in `TestDaemonShutdownWithStreamingClientsAttached` about one run in twenty
+  (4 of 80 under Go 1.27.5, 0 of 80 under 1.26.12, main's code both times), which is how it was
+  found; `TestShutdownDoesNotWaitForAConnectionThatSentNothing` fails on Go 1.26 too. `api.Server`
+  tracks `StateNew` connections through `ConnState` and closes them from `RegisterOnShutdown`
+  (one that arrives after that is closed on arrival). None has delivered a request.
+  A second `http.Server` would need the same.
+- **Every FFT comes from go-fft (`github.com/go-fft/fft`) through `internal/dsp/fft`, and its
+  results depend on the CPU in the last bits (#1501, PR #1502).** The library picks a route per
+  CPU at start-up (AVX-512 or AVX2 with FMA on amd64, NEON on arm64, plain Go elsewhere), so one
+  input gives slightly different output on two machines. A test that compares an FFT's output
+  exactly, or a golden file of one, can pass on the CI runner and fail on a contributor's laptop:
+  compare within a tolerance. `Plan32` keeps GT's own radix-2 where go-fft has no assembly
+  (`simdFloat32` false: 386, 32-bit ARM), because go-fft's plain-Go route was slower for `power`
+  there. A route your machine does not take is checked with the build tag `gofft_cpusim` and
+  `GOFFT_CPUSIM=<zen4|cascadelake|zen3|haswell|generic|generic-intel>`; it can only take
+  capabilities away, so the AVX-512 classes need an AVX-512 host, and an unknown class panics.
+  Every package that depends on go-fft passed under all six classes before the change landed,
+  and the whole suite passed as `GOARCH=386` (`make test-32bit`). The library needs Go 1.27.1,
+  which is why the module requires it and why macOS 12 is no longer supported. Plans are cached
+  per length and safe to share between goroutines.
 - **Every SDR source list has to be named in the pool-construction gate at `daemon.go`.** The
   gate read `SDR.Devices || Baseband.Replay || SDR.RTLTCP` and the network drivers are registered
   INSIDE that block — so a config with only `sdr.soapy_remote` (or only `ka9q_radio`) registered

@@ -673,6 +673,49 @@ type Server struct {
 	mu     sync.Mutex
 	srv    *http.Server
 	closed bool
+
+	// newConns are the accepted connections that have not sent a request
+	// yet (http.StateNew). http.Server.Shutdown counts such a connection as
+	// busy until it is 5 s old (Go issue 22682), so a browser's preconnect,
+	// or a client's spare dial that lost a race to a pooled connection, held
+	// a clean shutdown for up to 5 s. dropNewConns closes them once the
+	// listener is closed. None has delivered a request; one whose first
+	// request is still arriving at that instant fails as it would have a
+	// moment later against the closed listener. newConnsDropping closes any
+	// that turns up after that.
+	newConnsMu       sync.Mutex
+	newConns         map[net.Conn]struct{}
+	newConnsDropping bool
+}
+
+// trackNewConn is the http.Server's ConnState hook: it keeps newConns.
+func (s *Server) trackNewConn(c net.Conn, st http.ConnState) {
+	s.newConnsMu.Lock()
+	defer s.newConnsMu.Unlock()
+	if st != http.StateNew {
+		delete(s.newConns, c)
+		return
+	}
+	if s.newConnsDropping {
+		_ = c.Close()
+		return
+	}
+	if s.newConns == nil {
+		s.newConns = make(map[net.Conn]struct{})
+	}
+	s.newConns[c] = struct{}{}
+}
+
+// dropNewConns closes every connection that has not sent a request. It runs
+// as the http.Server's shutdown hook, after Shutdown has closed the listener.
+func (s *Server) dropNewConns() {
+	s.newConnsMu.Lock()
+	defer s.newConnsMu.Unlock()
+	s.newConnsDropping = true
+	for c := range s.newConns {
+		_ = c.Close()
+		delete(s.newConns, c)
+	}
 }
 
 // closing returns the channel that is closed when the server begins shutting
@@ -1387,7 +1430,9 @@ func (s *Server) Run(ctx context.Context) error {
 		ReadTimeout:  30 * time.Second,
 		WriteTimeout: 30 * time.Second,
 		IdleTimeout:  120 * time.Second,
+		ConnState:    s.trackNewConn,
 	}
+	s.srv.RegisterOnShutdown(s.dropNewConns)
 	s.mu.Unlock()
 
 	errCh := make(chan error, 1)

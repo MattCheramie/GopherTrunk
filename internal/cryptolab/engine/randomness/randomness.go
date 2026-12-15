@@ -15,8 +15,8 @@
 // Bit sequences are represented as a []byte holding one 0/1 value per element
 // (the same convention as engine/lfsr), so callers convert packed capture
 // bytes with lfsr.BitsFromBytes. The incomplete-gamma p-values use gonum's
-// mathext.GammaIncRegComp and the spectral test uses gonum's real FFT, so the
-// suite stays pure-Go with no new dependencies.
+// mathext.GammaIncRegComp and the spectral test uses the tree's real FFT
+// (internal/dsp/fft), so the suite stays pure Go.
 package randomness
 
 import (
@@ -25,7 +25,7 @@ import (
 	"sort"
 
 	"github.com/MattCheramie/GopherTrunk/internal/cryptolab/engine/lfsr"
-	"gonum.org/v1/gonum/dsp/fourier"
+	"github.com/MattCheramie/GopherTrunk/internal/dsp/fft"
 	"gonum.org/v1/gonum/mathext"
 )
 
@@ -316,7 +316,7 @@ func Spectral(bits []byte) TestResult {
 			seq[i] = -1
 		}
 	}
-	coeff := fourier.NewFFT(n).Coefficients(nil, seq)
+	coeff := fft.RealForward(seq)
 	half := n / 2
 	t := math.Sqrt(math.Log(1/0.05) * float64(n))
 	n0 := 0.95 * float64(n) / 2

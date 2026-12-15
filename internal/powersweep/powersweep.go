@@ -473,10 +473,9 @@ func Sweep(ctx context.Context, src Source, p Plan, in Integration, stamp time.T
 // window and normalisation as spectrum.PowerDB (a unit-amplitude tone reads
 // ~0 dBFS in its bin).
 //
-// The transform is fft.Radix2 on complex64: on the #1230 reporter's 32-bit
-// phones the gonum (complex128) backend could not keep up with a 2.4 MS/s
-// dongle. The window step writes each sample straight into the FFT's
-// bit-reversed input slot, so there is no separate permutation pass.
+// The transform is a complex64 fft.Plan32, which windows and transforms in
+// one call: on the #1230 reporter's 32-bit phones a complex128 transform
+// could not keep up with a 2.4 MS/s dongle.
 //
 // # The tuner's DC line
 //
@@ -537,8 +536,7 @@ func Sweep(ctx context.Context, src Source, p Plan, in Integration, stamp time.T
 // DC bin.
 type accumulator struct {
 	n      int
-	plan   *fft.Radix2
-	rev    []int32
+	plan   *fft.Plan32
 	win    []float32
 	norm   float64
 	buf    []complex64
@@ -619,14 +617,9 @@ func newAccumulator(n int) *accumulator {
 		ws += w * w
 		win[i] = float32(w)
 	}
-	plan, err := fft.NewRadix2(n)
-	if err != nil {
-		panic(err) // Plan sizes are powers of two in [MinFFTSize, MaxFFTSize]
-	}
 	return &accumulator{
 		n:    n,
-		plan: plan,
-		rev:  plan.Rev(),
+		plan: fft.New32(n),
 		win:  win,
 		norm: 1 / (float64(n) * ws),
 		buf:  make([]complex64, n),
@@ -680,17 +673,13 @@ func (a *accumulator) closeDCBlock() {
 // add folds every whole FFT frame of iq into the average.
 func (a *accumulator) add(iq []complex64) {
 	half := a.n / 2
-	buf, rev, win := a.buf, a.rev[:a.n], a.win[:a.n]
+	buf, win := a.buf[:a.n], a.win[:a.n]
 	// FFT-shift as two straight runs instead of a per-bin modulo: bins
 	// [0, half) land at [half, n) and [half, n) at [0, half).
 	lowSum, highSum := a.sum[half:], a.sum[:half]
 	for off := 0; off+a.n <= len(iq); off += a.n {
 		frame := iq[off : off+a.n]
-		for i, w := range win {
-			s := frame[i]
-			buf[rev[i]] = complex(real(s)*w, imag(s)*w)
-		}
-		a.plan.TransformBitReversed(buf)
+		a.plan.ForwardWindowed(buf, frame, win)
 		for i, v := range buf[:half] {
 			re, im := float64(real(v)), float64(imag(v))
 			lowSum[i] += (re*re + im*im) * a.norm
