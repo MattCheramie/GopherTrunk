@@ -49,7 +49,8 @@ func channelOutRateHz(proto trunking.Protocol) float64 {
 
 // anyTETRA reports whether any configured channel belongs to a TETRA system.
 // The polyphase channelizer can only emit one bank-global rate, so a TETRA tap
-// (144 kHz) forces the per-tap DDC strategy.
+// (144 kHz) turns a polyphase choice into the per-tap DDC; the DDC and
+// overlap-save banks emit a rate per tap and carry it as they are.
 func anyTETRA(channels []ChannelConfig, byName map[string]trunking.System) bool {
 	for _, ch := range channels {
 		if sys, ok := byName[ch.SystemName]; ok && sys.Protocol == trunking.ProtocolTETRA {

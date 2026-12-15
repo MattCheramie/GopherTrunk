@@ -55,7 +55,7 @@ the group, and every member runs at `sdr.sample_rate`.
 | `low_hz`, `high_hz` | Optional span to cover. Leave both at 0 to cover just the channel list. For a trunked system, set them to the system's whole voice band so grants anywhere in it are followed. |
 | `overlap_hz` | How far adjacent windows overlap. 0 = auto: the widest channel tap (48 kHz, 144 kHz for TETRA) plus 25 kHz. |
 | `voice_taps`, `signalling_taps` | Allocated on **every** member (see the `sdr.devices` keys of the same name). |
-| `tuner_strategy` | Used on every member. |
+| `tuner_strategy` | Used on every member: `auto`, `ddc`, `polyphase` or `ols` (opt-in; see [the tuner strategies](hardware.md#tuner-strategy)). A member whose `sample_rate`/40 does not fit `ols` warns and uses `ddc`. |
 | `channels`, `conventional` | The same entries a standalone wideband device takes. |
 
 ## What the planner does

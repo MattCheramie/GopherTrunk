@@ -103,6 +103,7 @@ export interface DeviceConfig {
   // Continuous analog FM channels on a wideband dongle (issue #1288): each
   // has its own tap, squelch and calls. Mode fm / nfm; no gain or device.
   Conventional?: ConvChannelConfig[] | null;
+  // "" (auto) | "ddc" | "polyphase" | "ols" (overlap-save).
   TunerStrategy?: string;
   VoiceTaps?: number;
   SignallingTaps?: number;
@@ -204,6 +205,7 @@ export interface SDRGroupConfig {
   OverlapHz: number;
   VoiceTaps: number;
   SignallingTaps: number;
+  // "" (auto) | "ddc" | "polyphase" | "ols" (overlap-save).
   TunerStrategy: string;
   Channels?: DeviceChannelConfig[] | null;
   Conventional?: ConvChannelConfig[] | null;

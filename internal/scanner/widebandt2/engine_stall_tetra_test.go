@@ -58,7 +58,9 @@ func TestEngineTETRAPumpStalls(t *testing.T) {
 	center := uint32(467_912_500)
 
 	// Cells alternate either side of the centre, 37.5 kHz apart (all within
-	// the reporter's ±90 kHz for 4 cells).
+	// the reporter's ±90 kHz for 4 cells). GT_WB_STALL_SPACING_HZ spreads
+	// them: a plan the DDC bank cannot pre-decimate.
+	spacing := int64(atoiOr(os.Getenv("GT_WB_STALL_SPACING_HZ"), 37_500))
 	var chs []ChannelConfig
 	var sys []trunking.System
 	for i := 0; i < cells; i++ {
@@ -66,7 +68,7 @@ func TestEngineTETRAPumpStalls(t *testing.T) {
 		if i%2 == 1 {
 			step = -step
 		}
-		f := uint32(int64(center) + step*37_500)
+		f := uint32(int64(center) + step*spacing)
 		name := fmt.Sprintf("c%d", i)
 		chs = append(chs, ChannelConfig{FrequencyHz: f, SystemName: name})
 		sys = append(sys, tetraSystem(name, f))
@@ -85,8 +87,11 @@ func TestEngineTETRAPumpStalls(t *testing.T) {
 		Bus:          bus,
 		SampleRateHz: uint32(rate),
 		CenterFreqHz: center,
-		Channels:     chs,
-		Systems:      sys,
+		// GT_WB_BENCH_STRATEGY picks the tuner bank ("" = auto, "ddc",
+		// "polyphase", "ols"), for A/B runs.
+		TunerStrategy: os.Getenv("GT_WB_BENCH_STRATEGY"),
+		Channels:      chs,
+		Systems:       sys,
 	})
 	if err != nil {
 		t.Fatal(err)

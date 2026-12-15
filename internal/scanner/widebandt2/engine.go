@@ -252,7 +252,9 @@ type Options struct {
 
 	// TunerStrategy picks the Bank implementation. "" / "auto"
 	// auto-selects by channel count; "ddc" forces DDCBank;
-	// "polyphase" forces ChannelizerBank.
+	// "polyphase" forces ChannelizerBank; "ols" the overlap-save bank
+	// (opt-in: auto never picks it), falling back to DDC when the rates
+	// do not fit.
 	TunerStrategy string
 
 	// Gain is this wideband dongle's configured tuner gain string,
@@ -663,12 +665,15 @@ func New(opts Options) (*Engine, error) {
 	var huntSystems []trunking.System
 	var huntDwells []time.Duration
 	if len(specs) > 0 {
+		// A hunt retunes its tap in place: the DDC bank and the
+		// overlap-save bank can, the polyphase channelizer cannot.
 		switch opts.TunerStrategy {
 		case "", "auto", "ddc":
+			opts.TunerStrategy = "ddc"
+		case "ols":
 		default:
-			return nil, fmt.Errorf("widebandt2: control hunt needs tuner_strategy ddc (it retunes one DDC tap per hunt), not %q", opts.TunerStrategy)
+			return nil, fmt.Errorf("widebandt2: control hunt needs tuner_strategy ddc or ols (it retunes one tap per hunt), not %q", opts.TunerStrategy)
 		}
-		opts.TunerStrategy = "ddc"
 		seen := make(map[string]bool, len(specs))
 		huntChannels := make([]ChannelConfig, 0, len(specs))
 		for _, spec := range specs {
@@ -753,13 +758,40 @@ func New(opts Options) (*Engine, error) {
 	// bank-global rate and can't, so force the per-tap DDC strategy when any TETRA
 	// channel is present. Warn when this overrides a polyphase choice so the CPU
 	// trade-off (per-tap DDC is heavier at high channel counts) isn't silent.
-	if anyTETRA(opts.Channels, systemsByName) && strategy != "ddc" {
+	if anyTETRA(opts.Channels, systemsByName) && strategy == "polyphase" {
 		log.Warn("widebandt2: forcing DDC tuner strategy — a TETRA channel needs a 144 kHz tap the polyphase channelizer cannot emit; per-tap DDC costs more CPU at high channel counts",
 			"serial", opts.Serial, "channels", len(opts.Channels), "requested_strategy", tag)
 		strategy, tag = "ddc", "ddc(tetra-forced)"
 	}
 	var bank tuner.Bank
+	if strategy == "ols" {
+		// The overlap-save bank needs every rate to fit its block geometry
+		// (input rate/40 and each tap rate/40 whole numbers with only 2/3/5
+		// factors); anything else falls back to the per-tap DDC.
+		ols, err := tuner.NewOverlapSaveBank(float64(opts.SampleRateHz), narrowbandRateHz, guardFrac)
+		if err == nil {
+			for _, ch := range opts.Channels {
+				r := narrowbandRateHz
+				if sys, ok := systemsByName[ch.SystemName]; ok && !ch.Conventional {
+					r = channelOutRateHz(sys.Protocol)
+				}
+				if !ols.SupportsRate(r) {
+					err = fmt.Errorf("tap rate %.0f Hz does not fit the block geometry", r)
+					break
+				}
+			}
+		}
+		if err != nil {
+			log.Warn("widebandt2: overlap-save tuner strategy does not fit this plan (sample_rate/40 must be a whole number with only factors 2, 3 and 5); falling back to DDC",
+				"serial", opts.Serial, "sample_rate", opts.SampleRateHz, "err", err)
+			strategy, tag = "ddc", "ddc(overlap-save-fallback)"
+		} else {
+			bank = ols
+		}
+	}
 	switch strategy {
+	case "ols":
+		// built above
 	case "ddc":
 		// Span-aware: a 70-channel DMR plan spread across ±1.9 MHz of a
 		// 10 MS/s capture exceeds the default ±1.1 MHz reduced-band floor,
@@ -788,10 +820,13 @@ func New(opts Options) (*Engine, error) {
 	}
 
 	if len(huntSystems) > 0 {
-		ddc := bank.(*tuner.DDCBank) // forced above
+		rb, ok := bank.(retunableBank)
+		if !ok { // the strategy switch above admits only retunable banks
+			return nil, fmt.Errorf("widebandt2: control hunt: %s bank cannot retune a tap", tag)
+		}
 		for _, sys := range huntSystems {
 			for _, cc := range sys.ControlChannels {
-				if off := float64(cc) - float64(opts.CenterFreqHz); !ddc.OffsetInBand(off) {
+				if off := float64(cc) - float64(opts.CenterFreqHz); !rb.OffsetInBand(off) {
 					return nil, fmt.Errorf("widebandt2: control hunt candidate %d Hz of %q (offset %.0f Hz) is outside this dongle's IQ window",
 						cc, sys.Name, off)
 				}
@@ -833,7 +868,7 @@ func New(opts Options) (*Engine, error) {
 		// channelizer path (no TETRA present here) has a single bank-global rate.
 		// A conventional channel's zero-value Protocol takes the 48 kHz rate.
 		outRateHz := bank.OutputRateHz()
-		ddc, isDDC := bank.(*tuner.DDCBank)
+		ddc, isDDC := bank.(perTapRateBank)
 		if isDDC {
 			outRateHz = ddc.ActualRateFor(channelOutRateHz(sys.Protocol))
 		}
@@ -926,6 +961,9 @@ func New(opts Options) (*Engine, error) {
 		// into overruns. No-op below parallelTapThreshold taps. Run's defer
 		// closes the pool on teardown.
 		cb.EnableWorkers(tuner.DefaultTapWorkers())
+	}
+	if ols, ok := bank.(*tuner.OverlapSaveBank); ok {
+		ols.EnableWorkers(tuner.DefaultTapWorkers())
 	}
 	if ddc, ok := bank.(*tuner.DDCBank); ok {
 		// A DDC tap resamples the whole reduced-rate stream, so two taps are
@@ -1941,6 +1979,8 @@ func (ec *engineChannel) powerLabel() string {
 // honoured verbatim.
 func pickStrategy(requested string, channelCount int) (kind, tag string) {
 	switch requested {
+	case "ols":
+		return "ols", "ols(overlap-save)"
 	case "ddc":
 		return "ddc", "ddc"
 	case "polyphase":
@@ -1953,6 +1993,21 @@ func pickStrategy(requested string, channelCount int) (kind, tag string) {
 	default:
 		return requested, requested
 	}
+}
+
+// retunableBank is a bank that can move a tap in place: what a control hunt
+// needs (DDCBank, and the overlap-save bank). Taps are addressed by AddTap
+// order.
+type retunableBank interface {
+	RetuneTap(index int, offsetHz float64) error
+	OffsetInBand(offsetHz float64) bool
+}
+
+// perTapRateBank is a bank whose taps each emit their own rate (DDCBank, and
+// the overlap-save bank), so a TETRA tap can share it with 48 kHz taps.
+type perTapRateBank interface {
+	ActualRateFor(outRateHz float64) float64
+	AddTapAtRate(offsetHz, outRateHz float64, sink tuner.SinkFunc) (float64, error)
 }
 
 // tier2Diag is the receiver-internals view the deaf-tap self-heal logs before

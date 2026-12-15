@@ -4,7 +4,7 @@
 // different repeater carriers within the dongle's IQ bandwidth.
 //
 // A Bank owns the wide-band-to-narrow-band conversion and dispatches the
-// resulting per-offset IQ chunks to registered sinks. Two implementations
+// resulting per-offset IQ chunks to registered sinks. Three implementations
 // are provided:
 //
 //   - DDCBank: one independent complex-NCO mixer + rational polyphase
@@ -19,7 +19,16 @@
 //     across all taps, which wins at higher tap counts, and the
 //     oversampling keeps a tap on a bin edge as clean as one at a centre.
 //
-// Both implementations decimate to the same narrow-band rate - typically
+//   - OverlapSaveBank: fast convolution. One FFT of the wide-band input per
+//     20 ms block is shared by every tap; each tap then takes the bins
+//     around its offset, applies its filter there and runs a small inverse
+//     FFT at its own output rate. Taps can sit anywhere in the band, can
+//     each have their own rate (48 kHz beside 144 kHz TETRA), and can be
+//     retuned in place; the cost grows little with the tap count. Output
+//     comes in 20 ms blocks. See overlapsave.go for the geometry and the
+//     rates it accepts.
+//
+// All three decimate to the same narrow-band rate - typically
 // 48 kHz, matching what the existing 4800-baud C4FM receivers
 // (DMR / P25 / NXDN / dPMR / YSF / D-STAR) are matched-filter-tuned for.
 package tuner

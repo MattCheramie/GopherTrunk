@@ -1379,6 +1379,18 @@ confirmation before any close-as-completed.
   import, so when this fires, look at what got slower on the decode side (the DMO colour brute
   force above was one such cause) — and check for the companion
   `ccdecoder: decode can't keep up with real time` WARN, which confirms CPU rather than network.
+- **`tuner_strategy: ols` is the third wideband bank (`tuner.OverlapSaveBank`, #1509, by atmatthewat).** One
+  input FFT per 20 ms block (hop = rate/50, transform 1.25·hop, bins 40 Hz apart at every rate) is shared by
+  every tap; a tap takes the bins round its offset, filters there and runs an r/40-point inverse FFT at its own
+  rate, then a ≤ ±20 Hz residual NCO that also carries the per-block phase correction (Renfors et al. 2014
+  eq. 12), so blocks and in-place retunes stay phase-continuous. Opt-in: `auto` never picks it, and an input or
+  tap rate whose /40 has a prime factor other than 2, 3, 5 WARNs and runs `ddc`. Unlike `polyphase` it emits a
+  rate per tap (TETRA's 144 kHz beside 48 kHz) and retunes in place (control hunts): the engine asks for the
+  `retunableBank` / `perTapRateBank` interfaces, not `*tuner.DDCBank`. Output comes in 20 ms blocks plus a
+  2.5 ms filter delay; a consumer that times itself by chunk arrival sees that. Pinned against independent
+  references (tone phase across block edges, a naive DFT, `DDCBank` cross-correlation, MMR real-air yield within
+  1 % of DDC). Voice and signalling taps still run their own DDC; reading them off the engine's bank is #1517.
+  On air: minutes of P25 Phase 1 on an Airspy R2, nothing else (#764/#771).
 - **`sdr.groups` (SDR ganging, Nov 2026) is a PLANNING layer, not a combiner.** Members are
   `role: wideband` devices naming the group; `config.ExpandSDRGroups` turns each into a plain
   wideband device (planned centre + its share of the channels) and `NewDaemonWithPath` builds from

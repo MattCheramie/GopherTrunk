@@ -1402,6 +1402,15 @@ type DeviceConfig struct {
 	//                                resampler per channel.
 	//   - "polyphase"             — shared M-channel polyphase
 	//                                channelizer + fine-tune DDC.
+	//   - "ols"                   — overlap-save: one shared FFT per
+	//                                20 ms block, each channel a small
+	//                                inverse FFT. Opt-in only (auto
+	//                                never picks it); output comes in
+	//                                20 ms blocks plus a 2.5 ms filter
+	//                                delay. Needs sample_rate/40 to be
+	//                                a whole number with only factors
+	//                                2, 3 and 5, else the engine warns
+	//                                and uses ddc.
 	// Ignored for non-wideband roles. See internal/dsp/tuner for the
 	// trade-offs.
 	TunerStrategy string `yaml:"tuner_strategy"`

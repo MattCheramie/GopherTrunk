@@ -145,6 +145,7 @@ export function SDRSection() {
                     { value: "", label: "(auto)" },
                     { value: "ddc", label: "ddc" },
                     { value: "polyphase", label: "polyphase" },
+                    { value: "ols", label: "ols (overlap-save)" },
                   ]}
                 />
               </div>
@@ -406,6 +407,7 @@ function DeviceEditor(props: {
                 { value: "", label: "(auto)" },
                 { value: "ddc", label: "ddc" },
                 { value: "polyphase", label: "polyphase" },
+                { value: "ols", label: "ols (overlap-save)" },
               ]}
             />
             <NumberField label="Voice taps" value={d.VoiceTaps ?? 0} onChange={(x) => onChange({ ...d, VoiceTaps: x })} />
