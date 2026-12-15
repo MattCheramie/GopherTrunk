@@ -1687,6 +1687,22 @@ confirmation before any close-as-completed.
   interface. S1 is synthetic-only (rtl-wmbus's 868.625 sample holds a T1 telegram, not S1).
   Integer-constant trap that cost a round: `s1CutoffHz/procRateHz` is untyped-int division = 0, a filter
   of zeros; write `float64(x)/y`.
+- **wM-Bus S1 on air (#1256, 14 Dec walk, `-s1`): no S1 meter was heard; the 78 S1 "telegrams" were
+  chance syncs, and `-s1` is what dropped IQ.** All 78 failed every block, header included, C-fields
+  spread over 0..255 (every real telegram: 0x44), L 9..251, 1 of 78 within 200 ms of a T/C frame. The
+  24-chip access code with one chip wrong matches 25 in 2^24 random chips, ~0.1 sync/s of demodulated
+  noise over both polarities, and broadband interference at one place on the walk (whole 1.6 MHz span
+  15-18 dB hotter, DC and band edges alike) held both burst gates open ~90 %. There the S1 chain
+  demodulated as much IQ as the T/C chain (CPU 0.075 → 0.137 of real time on the dev box) and the
+  4076 dropped chunks all fell there. Fixed: the S1 framer drops a frame at 12 bytes when its header
+  block fails CRC after repair (`s1HeaderBlockOK`, `FramerStats.BadHeader`); 20M random chips: 23
+  reported → 0. A STRICTER SYNC WAS MEASURED AND REJECTED: requiring header chips before the code
+  (40 chips, 3 wrong: 150× fewer chance syncs, as sensitive at the cliff) lost ~1 telegram in 50 with
+  the shortest S header (S1-m / S2, 30 chips before the sync): the chip clock's phase is set by the
+  first crossing after the gate opens, from noise, and from half a chip off it reads ~20 header chips
+  as one value (32 chips / 1 wrong also lost 10-20 % at the cliff). `wmbusFrameSpan` sized S1
+  snippets with T/C's chip rate and 12 chips a byte, a quarter of an S1 telegram, so the walk's S1
+  snippets cannot be replayed (2 syncs in 78). Synthetic-pinned only.
 - **The single-channel decoders (APRS/AIS/DSC/POCSAG/FLEX/M17/MDC1200/FleetSync) ran their FM
   discriminator on the SDR's FULL-RATE IQ with no channel filter (#1316) — every APRS frame on
   the reporter's 144.39 MHz dongle was garbage with `fcs_ok=false`.** An FM discriminator's

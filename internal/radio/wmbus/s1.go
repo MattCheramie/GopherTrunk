@@ -265,11 +265,13 @@ func (r *s1Receiver) addStats(s *ReceiverStats) {
 		s.Framer.CRCOK += fs.CRCOK
 		s.Framer.BadLength += fs.BadLength
 		s.Framer.Repaired += fs.Repaired
+		s.Framer.BadHeader += fs.BadHeader
 		s.S1Framer.Syncs += fs.Syncs
 		s.S1Framer.Frames += fs.Frames
 		s.S1Framer.CRCOK += fs.CRCOK
 		s.S1Framer.BadLength += fs.BadLength
 		s.S1Framer.Repaired += fs.Repaired
+		s.S1Framer.BadHeader += fs.BadHeader
 	}
 }
 
@@ -333,6 +335,11 @@ func (f *s1Framer) push(v float64) {
 		}
 		return
 	}
+	if len(f.buf) == s1HeaderBlockBytes && !s1HeaderBlockOK(f.buf, f.rel) {
+		f.stats.BadHeader++
+		f.reset()
+		return
+	}
 	if len(f.buf) < f.need {
 		return
 	}
@@ -360,6 +367,40 @@ func (f *s1Framer) push(v float64) {
 	}
 	f.deliver(Frame{Mode: ModeS1, Format: FormatA, Raw: raw, Data: data, CRCOK: ok,
 		Blocks: blocks, FailedBlocks: failed, CorrectedBits: corrected})
+}
+
+// s1HeaderBlockBytes is format A's first CRC block: L, C, M, A and the CRC.
+const s1HeaderBlockBytes = 12
+
+// s1HeaderBlockOK reports whether a frame's first CRC block passes, as
+// received or after the soft repair the whole frame gets at its end
+// (repairBlock on a copy, so the end-of-frame repair finds and counts the
+// same flips). The S1 framer drops a frame whose header block fails there,
+// 6 ms into it, instead of reading on for up to 140 ms and reporting a
+// CRC-failed telegram.
+//
+// Issue #1256, 14 Dec 2026 walk: all 78 S1 frames the phone reported failed
+// every block, header included, with C-fields spread over 0..255 where every
+// real telegram of the walk has 0x44. They are chance matches of the access
+// code (one chip wrong of 24 lets 25 in 2^24 chip patterns through: about
+// one sync in 10 s of demodulated noise across the two polarities) in
+// interference that held the burst gate open. A header that fails its CRC
+// names no meter that can be trusted, so dropping it loses nothing a log
+// could use. (The T / C framer still reports such frames: there a failed
+// telegram has been the evidence of a weak meter nearby.)
+//
+// The sync was not made stricter instead. Requiring header chips before the
+// access code (40 chips, three wrong: 150 times fewer chance matches, and as
+// many weak telegrams) lost about one telegram in fifty with the shortest
+// header S1-m / S2 meters send, when the chip clock started half a chip off
+// and read the first 20 header chips as one value.
+func s1HeaderBlockOK(buf []byte, rel []float32) bool {
+	hdr := buf[:s1HeaderBlockBytes]
+	if CRC16(hdr[:s1HeaderBlockBytes-2]) == uint16(hdr[10])<<8|uint16(hdr[11]) {
+		return true
+	}
+	cp := append([]byte(nil), hdr...)
+	return repairBlock(cp, rel[:8*s1HeaderBlockBytes]) > 0
 }
 
 // encodeS1Chips is the S1 transmitter's chip stream, for tests and the
