@@ -567,3 +567,29 @@ func TestCallDiagCountsVoiceAndTimesTheTap(t *testing.T) {
 		t.Errorf("no_voice_window_ms = %d", o.NoVoiceWindowMs)
 	}
 }
+
+// A tap on the wideband engine's overlap-save bank says so in the record's
+// log line and JSON; a DDC tap's line and JSON carry no converter.
+func TestVoiceDiagLogsTapConverter(t *testing.T) {
+	line := func(g sdr.TapGeometry) (string, string) {
+		var rec VoiceDiagRecord
+		rec.Tap.DDC = &g
+		var b strings.Builder
+		slog.New(slog.NewTextHandler(&b, nil)).Info("x", rec.logAttrs()...)
+		j, err := json.Marshal(rec.Tap)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b.String(), string(j)
+	}
+	g := sdr.TapGeometry{PhysicalSerial: "AIRSPY-1", OffsetHz: 106_250, OutRateHz: 48_000}
+	l, j := line(g)
+	if strings.Contains(l, "converter") || strings.Contains(j, "converter") {
+		t.Errorf("DDC tap reports a converter: %s / %s", l, j)
+	}
+	g.Converter = sdr.ConverterOverlapSave
+	l, j = line(g)
+	if !strings.Contains(l, "tap.converter=overlap-save") || !strings.Contains(j, `"converter":"overlap-save"`) {
+		t.Errorf("shared tap's converter missing: %s / %s", l, j)
+	}
+}

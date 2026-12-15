@@ -16,8 +16,18 @@ for tagged releases.
   20 ms blocks plus a 2.5 ms filter delay. Opt-in only (`auto` still picks
   `ddc` up to 6 channels and `polyphase` above); `sample_rate`/40 must be a
   whole number with only factors 2, 3 and 5, or the device warns and uses
-  `ddc`. Voice and signalling taps are unchanged. On air so far for
-  minutes only (P25 Phase 1 on an Airspy R2).
+  `ddc`. On air so far for minutes only (P25 Phase 1 on an Airspy R2).
+- **Wideband voice taps on the overlap-save bank** (#1509). With
+  `tuner_strategy: ols`, a wideband voice tap or a P25 Phase 2 signalling
+  tap on the same SDR opens a tap on the engine's bank for the call (one
+  small inverse FFT per 20 ms block) instead of running its own
+  down-converter over the whole wide stream. The SDR clock correction
+  (#1438), the voice diagnostics record (`tap.converter: overlap-save`)
+  and the lost-IQ count (#1288) work as before; the stretch a hunt
+  borrows the SDR for counts as lost IQ. The 48 kHz filter is designed
+  when the taps are bound at start-up, not by the first call. With `ddc`
+  or `polyphase` nothing changes. On air so far for minutes only (P25
+  Phase 1 on an Airspy R2).
 
 ### Fixed
 - **Airspy R2 / Mini: sample packing is switched off on open (#1518).** The firmware

@@ -565,6 +565,11 @@ type Daemon struct {
 	// voice pool via collectVoiceDevices and into the composer via
 	// poolDevices.virtualMap. See internal/sdr/wbvoice.
 	virtualVoiceTuners []*wbvoice.VirtualTuner
+	// wbTapsBySerial indexes every wbvoice.VirtualTuner (voice taps and
+	// P25 Phase 2 signalling taps) by the wideband SDR it reads, so the
+	// engine built later for that SDR can hand them shared taps when it
+	// runs the overlap-save bank (bindWidebandSharedTaps).
+	wbTapsBySerial map[string][]*wbvoice.VirtualTuner
 	// dcAvoidVoiceTuners holds one offset-tuning wrapper per physical
 	// role:voice SDR that set dc_avoid in config. Each implements both
 	// trunking.Tuner (voice pool) and composer.IQSource (composer), tuning
@@ -2060,6 +2065,8 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 				return nil, fmt.Errorf("daemon: widebandt2 %q: %w", devCfg.Serial, err)
 			}
 			d.widebandT2 = append(d.widebandT2, eng)
+			d.warnOLSFallback(devCfg.Serial, devCfg.TunerStrategy, effectiveRate, eng)
+			d.bindWidebandSharedTaps(entry.Info.Serial, eng, log)
 			// This engine owns StreamIQ on the dongle's broker; mark the
 			// serial so a single-channel decoder pinned to the same dongle
 			// Subscribes instead of opening a second stream (#547).
@@ -5147,6 +5154,7 @@ func (d *Daemon) buildVirtualVoiceTuners(cfg config.Config, log *slog.Logger) er
 				return fmt.Errorf("daemon: wbvoice %q tap %d: %w", devCfg.Serial, i, err)
 			}
 			d.virtualVoiceTuners = append(d.virtualVoiceTuners, vt)
+			d.noteWidebandTap(entry.Info.Serial, vt)
 			log.Info("daemon: wideband: virtual voice tap registered",
 				"wideband_serial", entry.Info.Serial,
 				"tap_serial", vt.Serial())
@@ -5261,6 +5269,7 @@ func (d *Daemon) buildP25P2SignallingFollower(cfg config.Config, log *slog.Logge
 				return fmt.Errorf("daemon: sigfollow %q tap %d: %w", devCfg.Serial, i, err)
 			}
 			tuners = append(tuners, vt)
+			d.noteWidebandTap(entry.Info.Serial, vt)
 			log.Info("daemon: wideband: P25 Phase 2 signalling tap registered",
 				"wideband_serial", entry.Info.Serial, "tap_serial", vt.Serial())
 		}

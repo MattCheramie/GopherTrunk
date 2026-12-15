@@ -26,4 +26,16 @@ type TapGeometry struct {
 	// of the JSON) when no correction is applied.
 	ClockCorrectionHz float64 `json:"clock_correction_hz,omitempty"`
 	ClockPPM          float64 `json:"clock_ppm,omitempty"`
+	// Converter names how the tap is carved out when it is not a DDC of
+	// its own over the SDR's whole stream (left out of the JSON then).
+	// ConverterOverlapSave: the tap is a shared tap on the wideband
+	// engine's overlap-save bank (tuner_strategy: ols), which mixes by the
+	// same OffsetHz + ClockCorrectionHz and emits OutRateHz, but delivers
+	// its IQ in whole blocks (20 ms each) behind a 2.5 ms filter delay, so
+	// the chunk timing a record shows follows that cadence.
+	Converter string `json:"converter,omitempty"`
 }
+
+// ConverterOverlapSave is TapGeometry.Converter for a shared tap on a
+// wideband engine's overlap-save bank.
+const ConverterOverlapSave = "overlap-save"

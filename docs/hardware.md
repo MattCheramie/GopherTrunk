@@ -706,15 +706,22 @@ message that names the offending entry.
   each channel is then a small inverse FFT of the bins around it, so the
   cost grows little with the number of channels. It helps when one
   wideband SDR carries several channels, and TETRA channels (which force
-  `ddc` otherwise). Voice and signalling taps still run their own
-  down-converter, as with the other strategies. The cost is latency:
+  `ddc` otherwise). The device's voice taps and P25 Phase 2 signalling
+  taps read the same transform: a call costs one small inverse FFT per
+  block instead of its own down-converter over the whole wide stream. The
+  SDR clock correction, the voice diagnostics record (`tap.converter:
+  overlap-save`) and the lost-IQ count work as they do on the
+  down-converter. While a hunt borrows the SDR, the engine skips its IQ
+  and a call's shared tap gets none; the call counts that stretch as lost
+  IQ, so its recording is marked partial. The cost is latency:
   output comes in 20 ms blocks, plus a 2.5 ms filter delay. It works
   with `control_hunt` / `control_hunts` and with TETRA channels.
 
   `ols` is opt-in: `auto` never picks it. It needs `sample_rate`/40 to
   be a whole number with only the factors 2, 3 and 5 (2.4 MS/s,
   2.048 MS/s, 3.2 MS/s and 10 MS/s all fit). A rate that does not fit
-  gets a warning in the log, and the device runs `ddc`.
+  gets a warning in the log and among the startup warnings, and the
+  device runs `ddc` (its voice taps then keep their own down-converters).
   `ols` has had only a short on-air run so far (P25 Phase 1 on an
   Airspy R2); please report what you see.
 

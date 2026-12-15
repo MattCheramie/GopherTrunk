@@ -634,6 +634,30 @@ func (b *OverlapSaveBank) SupportsRate(outRateHz float64) bool {
 	return err == nil
 }
 
+// PrepareTapRate designs and caches the wide mask a tap at outRateHz (≤ 0:
+// the default rate) uses, so that the first OpenTap at that rate finds it
+// built instead of designing it on its own goroutine. The design evaluates
+// an overlap+1-tap filter at every output bin, which grows with the input
+// rate: tens of milliseconds at 2.4 MS/s and over a hundred at 10 MS/s,
+// which a voice call opening the first tap at its rate would otherwise
+// spend before its first sample. Safe from any goroutine; idempotent. It
+// returns the error OpenTap would give for the rate.
+func (b *OverlapSaveBank) PrepareTapRate(outRateHz float64) error {
+	if outRateHz <= 0 {
+		outRateHz = b.defOutHz
+	}
+	r := int(math.Round(outRateHz))
+	if float64(r) != outRateHz || r > b.inRate {
+		return fmt.Errorf("tuner: overlap-save tap rate %.3f Hz must be an integer ≤ the input rate", outRateHz)
+	}
+	_, _, nOut, err := olsGeometry(r, b.blockHz)
+	if err != nil {
+		return fmt.Errorf("tuner: overlap-save tap rate %d Hz: %w", r, err)
+	}
+	b.mask(r, nOut, b.WideCutoffHz(outRateHz))
+	return nil
+}
+
 // GroupDelayOutputSamples is a tap's delay through the mask, in its output
 // samples (ovl/2 input samples): 120 at 48 kHz with 20 ms blocks.
 func (b *OverlapSaveBank) GroupDelayOutputSamples(rate float64) float64 {
