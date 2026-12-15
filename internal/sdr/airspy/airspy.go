@@ -49,6 +49,7 @@ const (
 	reqSetMixerAGC    uint8 = 18
 	reqGPIOWrite      uint8 = 21
 	reqGetSamplerates uint8 = 25
+	reqSetPacking     uint8 = 26 // AIRSPY_SET_PACKING (HYDRASDR_SET_PACKING)
 )
 
 const (
@@ -233,11 +234,17 @@ func (d *Driver) openDevice(desc usb.Descriptor, idx int, serial string) (*Devic
 		dev.rates = rates
 	}
 	if dev.hydra {
-		// Per-rate ADC width, the bandwidth table and packing off (see
-		// hydraOpenInit; best effort, as libhydrasdr's old-firmware
-		// defaults apply without them).
+		// Per-rate ADC width and the bandwidth table (see hydraOpenInit;
+		// best effort, as libhydrasdr's old-firmware defaults apply
+		// without them).
 		dev.hydraOpenInit()
 	}
+	// Packing off, so the stream is the unpacked uint16 this driver
+	// converts. The firmware keeps packing while it is powered, whatever
+	// the last application left it in; packed samples read as uint16 come
+	// out near full scale on every sample, which looks like front-end
+	// overload. Best effort, like the rest of open.
+	_, _ = t.ControlIn(reqSetPacking, 0, 0, 1, controlTimeoutMs)
 	// The descriptor cannot tell an R2 from a Mini (#1428): settle the
 	// label from the firmware banner and the rate table just read.
 	dev.info.TunerName = d.openedTunerName(desc, t, dev.rates)
