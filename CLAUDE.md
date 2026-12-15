@@ -1880,6 +1880,20 @@ confirmation before any close-as-completed.
   the telegram's own chip transitions too, and dropping those samples lost most telegrams); zeroing
   bursts in the IQ (2 of 171). Pinned by `TestReceiverRealAirBurstNoise`. Instruments: per-snippet
   noise kurtosis and burst rate (scratch scripts; worth a progress-line field if it recurs).
+- **wM-Bus (#1256, 15 Dec, v1.5.1, standing still in a car): the central place was NOT overload, and a
+  USB-packet-periodic interference explains the bit errors on strong telegrams.** `-gain 100` then `-gain 0`
+  at one spot: the meters fell ~17 dB (the R820T step, not 10), the channel floor only 5.7 dB (−41.7 →
+  −47.4 dBFS), meter SNR fell ~11 dB and yield 17 → 7: the dongle's own noise, not intermodulation (which
+  would drop the floor ≥ 30 dB and RAISE SNR). The floor that day was ~3 dB over the quietest stretch, so it
+  does not settle the earlier 15-18 dB raised floor. New: at gain 100 the out-of-channel power repeats at
+  EXACTLY 256 samples (= one 512-byte USB packet of u8 IQ at 1.6 MS/s; 255 / 257 show nothing; absent at
+  gain 0, so it enters before the gain stage), and the bits the CRC repair flipped sit at one phase of that
+  cycle (26 of 29 within a 70-sample window). Same meters: 7/7 needed a 1-2 bit repair at 20-22 dB SNR at
+  gain 100, 5/6 decoded clean at 9-10 dB at gain 0. Weighting chip reliabilities by that phase was tried
+  and REJECTED (15 → 19 of 53 on one run, 29 → 29 and losses at other delays on another). Remedy is RF (USB
+  extension + ferrite); `-rate 1024000` is the test (USB packets still every 256 samples). Fixed the same
+  day: an L = 9 frame (link header only, no CI; ista HCAs) was refused as too short, printing no sender
+  (`Telegram.LinkOnly`). `-s1`: no S1 frame in 7 min; its 99 dropped chunks came as the floor stepped up.
 - **SoapyRemote RPC opcodes are an upstream enum, and a fake server cannot check them.**
   `callSetAntenna` was **600**, which is `HAS_DC_OFFSET_MODE`; `SET_ANTENNA` is **501**
   (`pothosware/SoapyRemote common/SoapyRemoteDefs.hpp`). The wire carries no schema, so the
