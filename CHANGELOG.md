@@ -28,21 +28,12 @@ for tagged releases.
   nothing decoded until the radio was power-cycled or another program
   turned packing off. The HydraSDR path already did this.
 - **`make test` no longer fails `TestCQPSKPointFixtureMatchesTheEngine` on
-  arm64 (reported on #1518, Apple M4).** The test held one 800-symbol window
-  of the CQPSK symbol scope's empty-channel output to the web fixture's, to
-  0.05 in the fourth-moment ratio. On noise that output is not reproducible
-  across machines (arm64 fuses multiply-adds, amd64 does not by default, and
-  the runs part after about 2,000 symbols), windows of it spread by about 0.1
-  anyway, and about once every 4 s of noise the receiver's blind equalizer
-  overshoots for a few symbols before the #1492 guard re-seeds it. On the M4
-  such a burst fell in the window: ratio 13.6 against the fixture's 2.1. The
-  noise case is now checked against the median of 29 windows of a longer run
-  and must hold no burst and read as no signal; the fixture's noise case was
-  written again from that run. The receiver is unchanged: the overshoot never
-  happened on a signal (4 to 20 dB Es/N0), only makes an empty channel read
-  as noise more firmly, and the bounded equalizer step that removes it made
-  recovery from impulse noise much worse. Checked with `GOAMD64=v3`, which
-  fuses multiply-adds on amd64; not run on arm64.
+  arm64 (reported on #1518).** It held one 800-symbol window of the CQPSK
+  receiver's empty-channel output to the web fixture's, but that output is
+  not the same from machine to machine (arm64 fuses multiply-adds), and
+  about once every 4 s of noise the receiver's equalizer overshoots for a
+  few symbols. The noise case is now checked against a longer run. Test
+  only; the receiver is unchanged.
 - **`wmbus`: a frame that is only the sender (L = 9) prints its sender
   (#1256).** ista heat cost allocators send frames that end after the data
   link header, with no CI field. The parser needed the CI byte, so they

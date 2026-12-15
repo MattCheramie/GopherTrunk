@@ -322,9 +322,9 @@ func cqpskNoiseRun(t *testing.T) ([][]complex64, float64) {
 	t.Helper()
 	windows := noiseWindows(cqpskScopePoints(t, false, 0, cqpskNoiseRunSymbols))
 	if len(windows) < 15 {
-		// Without the #1492 fix the engine's noise turns to NaN within
-		// seconds and there is nothing to compare the noise case with.
-		t.Skipf("only %d finite windows of the engine's noise (issue #1492); noise case not checked", len(windows))
+		// The engine's noise turned to NaN within seconds before the #1492
+		// equalizer guard; it must not again.
+		t.Fatalf("only %d finite windows of the engine's noise: the CQPSK receiver latches NaN on an empty channel again (issue #1492)", len(windows))
 	}
 	return windows, medianRatio(windows)
 }
