@@ -187,6 +187,8 @@ groups:
         url: /blog/series/dmr-end-to-end/
       - title: "Series: Beyond Voice"
         url: /blog/series/beyond-voice/
+      - title: "Series: The Legacy Family End to End"
+        url: /blog/series/legacy-family-end-to-end/
       - title: "Series: Squelch"
         url: /blog/series/squelch/
       - title: Tutorials
@@ -203,12 +205,16 @@ groups:
         url: /blog/series/operator-cookbook/
       - title: "Series: The Field Notebook"
         url: /blog/series/field-notebook/
+      - title: "Series: The Conventional Scanner"
+        url: /blog/series/conventional-scanner/
       - title: "Series: The Operator's Cookbook, Volume 2"
         url: /blog/series/operator-cookbook-volume-2/
       - title: Solution Postmortem
         url: /blog/category/solution-postmortem/
       - title: "Series: From the Issue Tracker"
         url: /blog/series/from-the-issue-tracker/
+      - title: "Series: From the Issue Tracker, Season 2"
+        url: /blog/series/from-the-issue-tracker-s2/
       - title: "Series: Rebuilt From the Air"
         url: /blog/series/rebuilt-from-the-air/
   - label: Hardware
