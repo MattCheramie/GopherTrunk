@@ -7,6 +7,8 @@ for tagged releases.
 
 ## [Unreleased]
 
+## [v1.5.1] — 2026-12-15
+
 ### Fixed
 - **`wmbus -s1` no longer reports chance matches as S1 telegrams (#1256).**
   S1's access code is 24 chips with one allowed wrong, which noise matches
