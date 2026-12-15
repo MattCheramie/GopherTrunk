@@ -60,7 +60,6 @@ const (
 	hydraDriverName = "hydrasdr"
 
 	reqSetRFBias              uint8 = 20  // HYDRASDR_SET_RF_BIAS_CMD
-	reqSetPacking             uint8 = 26  // HYDRASDR_SET_PACKING
 	reqGetCapabilities        uint8 = 29  // HYDRASDR_GET_CAPABILITIES
 	reqSetBandwidth           uint8 = 30  // HYDRASDR_SET_BANDWIDTH
 	reqGetBandwidths          uint8 = 31  // HYDRASDR_GET_BANDWIDTHS
@@ -218,15 +217,13 @@ func (d *Device) fetchHydraRateInfo() {
 }
 
 // hydraOpenInit runs the RFOne-only steps of opening, after the rate table
-// has been read: the per-rate ADC width, the bandwidth table, and packing
-// off. All are best effort, like the rest of open: a failure leaves the
-// device on the defaults old firmware streams with.
+// has been read: the per-rate ADC width and the bandwidth table. Both are
+// best effort, like the rest of open: a failure leaves the device on the
+// defaults old firmware streams with. Open then turns packing off, as on
+// every board.
 func (d *Device) hydraOpenInit() {
 	d.fetchHydraRateInfo()
 	d.fetchHydraBandwidths()
-	// Packing off, so the stream is the unpacked uint16 this driver
-	// converts, whatever the last application left the firmware in.
-	_, _ = d.t.ControlIn(reqSetPacking, 0, 0, 1, controlTimeoutMs)
 }
 
 // fetchHydraBandwidths reads the IF filter bandwidths (Hz) the firmware
