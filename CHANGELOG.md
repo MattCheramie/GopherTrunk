@@ -24,8 +24,8 @@ for tagged releases.
   down-converter over the whole wide stream. The SDR clock correction
   (#1438), the voice diagnostics record (`tap.converter: overlap-save`)
   and the lost-IQ count (#1288) work as before. With `ddc` or
-  `polyphase` nothing changes. On air so far for minutes only (P25
-  Phase 1 on an Airspy R2).
+  `polyphase` nothing changes. On air for one night so far (four P25
+  Phase 1 sites on an Airspy R2 at 10 MS/s, no IQ dropped on any call).
 
 ### Fixed
 - **Airspy R2 / Mini: sample packing is switched off on open (#1518).** The firmware
