@@ -32,6 +32,7 @@ func rateScript(rates ...uint32) []usb.CtrlExchange {
 		{BRequest: reqReceiverMode, WValue: receiverModeOff},
 		{In: true, BRequest: reqGetSamplerates, WValue: 0, WIndex: 0, Reply: count, N: 4},
 		{In: true, BRequest: reqGetSamplerates, WValue: 0, WIndex: uint16(len(rates)), Reply: list, N: 4 * len(rates)},
+		{In: true, BRequest: reqSetPacking, Reply: []byte{1}, N: 1},
 	}
 }
 
@@ -89,7 +90,8 @@ func TestEnumerateTellsMiniFromR2ByFirmwareBanner(t *testing.T) {
 }
 
 // Open labels from the rate table it already reads, so a normal open costs no
-// extra control transfer; the label then serves later enumerations.
+// extra control transfer for the label; the label then serves later
+// enumerations.
 func TestOpenLabelsFromRateTable(t *testing.T) {
 	opens := map[string]int{}
 	enum := twoBoards(t, opens, func(serial string, nth int) []usb.CtrlExchange {

@@ -19,6 +19,15 @@ for tagged releases.
   `ddc`. Voice and signalling taps are unchanged. On air so far for
   minutes only (P25 Phase 1 on an Airspy R2).
 
+### Fixed
+- **Airspy R2 / Mini: sample packing is switched off on open (#1518).** The firmware
+  keeps packing on while powered, so after another program left it on,
+  GopherTrunk read the packed 12-bit samples as 16-bit words: every sample
+  near full scale (+14.5 dBFS, 94 % at the rail on an R2 here), a
+  "wideband front end overloaded" warning that no gain setting cleared, and
+  nothing decoded until the radio was power-cycled or another program
+  turned packing off. The HydraSDR path already did this.
+
 ## [v1.5.1] — 2026-12-15
 
 ### Fixed
