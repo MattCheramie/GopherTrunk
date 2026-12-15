@@ -27,6 +27,12 @@ type Telegram struct {
 	CI    byte
 	AppCI byte
 
+	// LinkOnly reports a frame that ends with its data link header (L = 9):
+	// no CI field and no application data, so CI and AppCI are zero and
+	// mean nothing. ista heat cost allocators send such frames between
+	// their full telegrams (issue #1256).
+	LinkOnly bool
+
 	// Extended link layer (CI 0x8C / 0x8D), when present.
 	HasELL    bool
 	ELLAccess byte
@@ -80,8 +86,12 @@ type Telegram struct {
 func (t Telegram) DeviceTypeName() string { return DeviceTypeName(t.DeviceType) }
 
 // ErrTooShort is returned for a frame too short to hold the data link
-// header.
+// header (L, C, M and A: 10 bytes).
 var ErrTooShort = errors.New("wmbus: telegram shorter than the data link header")
+
+// linkHeaderBytes is the data link header: L, C, M (2 bytes) and A
+// (6 bytes: identification number, version, device type).
+const linkHeaderBytes = 10
 
 // ParseTelegram parses a frame's CRC-stripped data. Encrypted application
 // data is left encrypted; ParseTelegramKeys decrypts it.
@@ -94,7 +104,7 @@ func ParseTelegram(f Frame) (Telegram, error) { return ParseTelegramKeys(f, nil)
 func ParseTelegramKeys(f Frame, keys KeyLookup) (Telegram, error) {
 	t := Telegram{Mode: f.Mode, Format: f.Format, CRCOK: f.CRCOK}
 	d := f.Data
-	if len(d) < 11 {
+	if len(d) < linkHeaderBytes {
 		return t, ErrTooShort
 	}
 	t.C = d[1]
@@ -103,6 +113,12 @@ func ParseTelegramKeys(f Frame, keys KeyLookup) (Telegram, error) {
 	t.ID = bcdID(d[4:8])
 	t.Version = d[8]
 	t.DeviceType = d[9]
+	if len(d) == linkHeaderBytes {
+		// The link header alone (L = 9): the sender is known, and there is
+		// no application layer to parse.
+		t.LinkOnly = true
+		return t, nil
+	}
 	t.CI = d[10]
 	p := d[11:]
 	ci := t.CI

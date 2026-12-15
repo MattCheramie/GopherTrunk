@@ -32,7 +32,10 @@ capture file.
   still reported.
 - **The sender** of every telegram: manufacturer code (e.g. `TCH` Techem,
   `QDS` Qundis, `KAM` Kamstrup), the 8-digit meter ID printed on the
-  device, version and device type.
+  device, version and device type. Some meters (ista heat cost allocators,
+  for one) also send frames that hold nothing but the sender; those print
+  `link header only (no application data)`. Up to v1.5.1 they printed
+  `error: wmbus: telegram shorter than the data link header` with no sender.
 - **The readings of unencrypted meters**: the EN 13757-3 data records
   (volume, energy, heat cost allocation units, temperatures, dates, …),
   including historic values such as the reading at the last set day
@@ -325,11 +328,15 @@ add short bursts of broadband noise. The decoder takes those bursts into
 account when it repairs a telegram, but they still cost telegrams: on the
 reporter's 11 Dec walk, with the phone's screen kept on, the noise between
 telegrams came in bursts about every 175 µs, and telegrams decoded about
-6 dB worse than on a walk two weeks earlier at the same signal strength. If
+6 dB worse than on a walk two weeks earlier at the same signal strength. On
+a run on 15 Dec at `-gain 100`, standing still, the bursts repeated exactly
+every 256 samples (160 µs at 1.6 MS/s), which is the time one 512-byte USB
+packet of IQ takes, and the bits the CRC repair had to fix sat at one point
+of that cycle. That points at the USB link between the dongle and the phone
+(not proven). At `-gain 0` the bursts sank below the dongle's own noise. If
 many telegrams fail with their header OK (`CRC FAILED (block N of M; header
-OK)`), move the dongle away from the phone on a USB extension cable and
-compare a run with the screen off. Which part of the phone the bursts come
-from has not been measured.
+OK)`), move the dongle away from the phone on a USB extension cable (one with
+a ferrite helps) and compare a run with the screen off.
 
 **Gain.** `-gain` (on `wmbus` and `capture`) takes tenths of a dB: `-gain 200`
 is 20 dB, `-gain 0` the tuner's minimum, and `auto` lets the tuner's AGC

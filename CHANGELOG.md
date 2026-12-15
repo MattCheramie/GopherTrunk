@@ -7,6 +7,17 @@ for tagged releases.
 
 ## [Unreleased]
 
+### Fixed
+- **`wmbus`: a frame that is only the sender (L = 9) prints its sender
+  (#1256).** ista heat cost allocators send frames that end after the data
+  link header, with no CI field. The parser needed the CI byte, so they
+  printed `error: wmbus: telegram shorter than the data link header` with no
+  sender, and `-save-frames` named their snippets `unknown_unknown`. They now
+  print `link header only (no application data)` with the manufacturer, ID,
+  version and device type (`"link_only": true` in `-json`). Found on the
+  reporter's 15 Dec run: two CRC-valid frames from ista 61086486 and
+  61086473.
+
 ## [v1.5.1] — 2026-12-15
 
 ### Fixed

@@ -851,22 +851,25 @@ type wmbusJSON struct {
 	LevelDBFS float64 `json:"level_dbfs"`
 	// CarrierOffsetHz is where the frame's carrier sat relative to
 	// 868.95 MHz (mostly the tuner's own frequency error).
-	CarrierOffsetHz float64       `json:"carrier_offset_hz"`
-	Manufacturer    string        `json:"manufacturer"`
-	ID              string        `json:"id"`
-	Version         int           `json:"version"`
-	DeviceType      int           `json:"device_type"`
-	Device          string        `json:"device"`
-	CI              int           `json:"ci"`
-	AccessNumber    *int          `json:"access_number,omitempty"`
-	Status          *int          `json:"status,omitempty"`
-	SecurityMode    *int          `json:"security_mode,omitempty"`
-	Encrypted       bool          `json:"encrypted"`
-	Decrypted       bool          `json:"decrypted,omitempty"`
-	DecryptError    string        `json:"decrypt_error,omitempty"`
-	Records         []wmbusRecord `json:"records,omitempty"`
-	Error           string        `json:"error,omitempty"`
-	Frame           string        `json:"frame"`
+	CarrierOffsetHz float64 `json:"carrier_offset_hz"`
+	Manufacturer    string  `json:"manufacturer"`
+	ID              string  `json:"id"`
+	Version         int     `json:"version"`
+	DeviceType      int     `json:"device_type"`
+	Device          string  `json:"device"`
+	CI              int     `json:"ci"`
+	// LinkOnly: the frame is its data link header alone (L = 9), so it has
+	// no CI field and ci means nothing.
+	LinkOnly     bool          `json:"link_only,omitempty"`
+	AccessNumber *int          `json:"access_number,omitempty"`
+	Status       *int          `json:"status,omitempty"`
+	SecurityMode *int          `json:"security_mode,omitempty"`
+	Encrypted    bool          `json:"encrypted"`
+	Decrypted    bool          `json:"decrypted,omitempty"`
+	DecryptError string        `json:"decrypt_error,omitempty"`
+	Records      []wmbusRecord `json:"records,omitempty"`
+	Error        string        `json:"error,omitempty"`
+	Frame        string        `json:"frame"`
 	// CRC block detail, for a frame that failed: how many CRC blocks it
 	// has, which failed (1-based; block 1 is the link header), and the
 	// frame as received with its CRC bytes, so it can be checked offline.
@@ -930,7 +933,7 @@ func writeWMBusTelegram(w io.Writer, ts string, tg wmbus.Telegram, perr error, f
 			CI: int(tg.AppCI), Encrypted: tg.Encrypted, Decrypted: tg.Decrypted, DecryptError: tg.DecryptErr,
 			Frame:     hex.EncodeToString(f.Data),
 			CRCBlocks: f.Blocks, CRCFailedBlocks: f.FailedBlocks, HeaderCRCOK: f.HeaderCRCOK(),
-			CorrectedBits: f.CorrectedBits, IQGap: gap,
+			CorrectedBits: f.CorrectedBits, IQGap: gap, LinkOnly: tg.LinkOnly,
 		}
 		if !f.CRCOK {
 			j.Raw = hex.EncodeToString(f.Raw)
@@ -974,6 +977,8 @@ func writeWMBusTelegram(w io.Writer, ts string, tg wmbus.Telegram, perr error, f
 		if gap {
 			b.WriteString(" — cut by dropped IQ (the SDR dropped chunks during it), not a weak meter")
 		}
+	case tg.LinkOnly:
+		b.WriteString("  link header only (no application data)")
 	case tg.Encrypted && tg.DecryptErr != "":
 		fmt.Fprintf(&b, "  encrypted, key did not decrypt it (%s)", tg.DecryptErr)
 	case tg.Encrypted && tg.HasTPL:
