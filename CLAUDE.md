@@ -1016,10 +1016,29 @@ confirmation before any close-as-completed.
     mode only, or it would undo the key; a system's own mode changes with the file, and a reload
     applies it (`SetSystemScanModes`) while the system list is unchanged. `GET /api/v1/scanner`
     names those systems in `system_scan_modes`, so "toggle says all, this system still drops" has
-    an answer on screen. The talkgroup catalogue is ONE table keyed by ID across systems: two
-    systems sharing an ID share its `Scan` flag. Trap: `TestConfigSchemaCoveredByWebBuilder`
+    an answer on screen. The talkgroup catalogue is keyed by (system, id)
+    since #1510; see the catalogue note below. Trap: `TestConfigSchemaCoveredByWebBuilder`
     matches a field NAME anywhere in `types.ts`, so `SystemConfig.ScanMode` passed before the web
     builder declared it (`ScannerConfig.ScanMode` exists); grep the right interface by hand.
+  - **The talkgroup catalogue is keyed by (system, id) (#1510).** It was keyed by the ID, so the
+    `talkgroup_file` loaded last owned a shared number for every system (alpha tag, Scan, Lockout,
+    Priority, Stream, Record, Mute), and in list mode one system's `Scan=N` silently dropped another
+    system's talkgroup. `TalkgroupDB.Lookup(system, id)`: the system's own record, then a record
+    with System "" (shared: created from the API / consoles or by a pre-#1510 label), then, ONLY
+    for a system with no catalogue of its own (`catalogued` counts non-Discovered records), the
+    unique record any system has. Rule 3 is what keeps the conventional scanner (System
+    "scanner", whose rows live in a trunking system's file) and one-file-for-several-systems
+    configs working; do not drop it. `Edit(system, id)` is the API's create-or-update: named
+    system = its own record (created from what it sees now, Discovered tag cleared); "" = the one
+    record with the ID, or `*AmbiguousTalkgroupError` (409); `EditShared` / `Shared` address the
+    System "" record exactly (`?system=` with an empty value). Labels: System "" means "wherever
+    the id is seen" (the API always said so), applied to every record with the ID; `applyLabels`
+    sorts "" labels first so a system's own label wins whatever order the store returns. Every
+    client that writes by ID must send the row's system: web `writes.updateTalkgroup` sends
+    `?system=` when given a string (even ""), the TUI always does, and both map a selected row by
+    position or (system, id), never by the ID column. Live audio filters on `Systems` too. Not
+    done: a stable `systems[].id` slug (the reporter's composite-key proposal); systems are still
+    keyed by display name, as recordings, holds and labels already were.
   - **P25 unit signalling** (`phase1/opcodes_unit.go`): parsers are pinned by LITERAL
     vectors built from SDRTrunk's bit indexes with an encoder independent of the
     `Assemble*` inverses (`tsbkBits` in the test) — keep new TSBK parsers to that pattern.

@@ -42,6 +42,9 @@ func formatSystemDetail(s client.SystemDTO) string {
 func formatTalkgroupDetail(tg client.TalkgroupDTO) string {
 	var lines []string
 	lines = append(lines, fmt.Sprintf("ID:          %d", tg.ID))
+	if tg.System != "" {
+		lines = append(lines, "System:      "+tg.System)
+	}
 	if tg.AlphaTag != "" {
 		lines = append(lines, "Alpha:       "+tg.AlphaTag)
 	}

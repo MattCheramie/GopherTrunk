@@ -25,7 +25,7 @@ func TestWriteTalkgroupCSVRoundTripsThroughLoadCSV(t *testing.T) {
 	}
 
 	db := NewTalkgroupDB()
-	n, err := db.LoadCSV(&buf)
+	n, err := db.LoadCSV("", &buf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +33,7 @@ func TestWriteTalkgroupCSVRoundTripsThroughLoadCSV(t *testing.T) {
 		t.Fatalf("loaded %d rows, wrote %d", n, len(want))
 	}
 	for _, w := range want {
-		got := db.Lookup(w.ID)
+		got := db.Lookup("", w.ID)
 		if got == nil {
 			t.Fatalf("talkgroup %d did not survive the round trip", w.ID)
 		}
@@ -136,5 +136,37 @@ func TestWriteCSVIsSortedByID(t *testing.T) {
 	}
 	if strings.Join(ids, ",") != "10,20,30" {
 		t.Errorf("row order = %v, want ascending id", ids)
+	}
+}
+
+// Issue #1510: an export of more than one system's records names each row's
+// system, so two systems' talkgroup 100 are two distinguishable rows. One
+// system's records write the talkgroup_file shape unchanged.
+func TestWriteTalkgroupCSVAddsSystemColumnAcrossSystems(t *testing.T) {
+	var buf bytes.Buffer
+	err := WriteTalkgroupCSV(&buf, []*TalkGroup{
+		{System: "Virginia STARS", ID: 100, AlphaTag: "VSP App 3"},
+		{System: "King George County", ID: 100, AlphaTag: "KGFR Main", Scan: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := csv.NewReader(&buf).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 3 || rows[0][len(rows[0])-1] != "System" {
+		t.Fatalf("rows = %q, want a header ending in System and two rows", rows)
+	}
+	if got := rows[1][len(rows[1])-1] + "|" + rows[2][len(rows[2])-1]; got != "King George County|Virginia STARS" {
+		t.Errorf("row systems = %s, want King George then STARS", got)
+	}
+
+	buf.Reset()
+	if err := WriteTalkgroupCSV(&buf, []*TalkGroup{{System: "King George County", ID: 100}}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(buf.String(), "System") {
+		t.Errorf("one system's export gained a System column: %q", buf.String())
 	}
 }

@@ -2,9 +2,11 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/MattCheramie/GopherTrunk/internal/trunking"
 )
@@ -135,14 +137,18 @@ func (r updateTalkgroupRequest) empty() bool {
 //
 // A talkgroup that is not in the catalogue is CREATED rather than 404'd: an
 // operator naming a talkgroup they can see on the air should not first have to
-// add it to a file and restart the daemon. The optional ?system= scopes the
-// persisted label to one system; omitted, the name applies wherever the id is
-// seen, matching the daemon's single merged catalogue.
+// add it to a file and restart the daemon. ?system= names the system whose
+// talkgroup this is; two systems can each have one with this id (#1510).
+// Omitted, it edits the one record with this id, or creates one that applies
+// to every system; it is refused (409) when more than one system has the id.
+// Present but empty (?system=), it edits the record that applies to every
+// system, created if there is none.
 //
 // Responses:
 //
 //	200 with the updated TalkgroupDTO
 //	400 if the id can't be parsed or the body is malformed
+//	409 if no system was named and more than one system has the id
 //	503 if no talkgroup catalogue is wired
 func (s *Server) handleUpdateTalkgroup(w http.ResponseWriter, r *http.Request) {
 	if s.talkgroups == nil {
@@ -200,17 +206,33 @@ func (s *Server) handleUpdateTalkgroup(w http.ResponseWriter, r *http.Request) {
 			tg.Icon = *req.Icon
 		}
 	}
-	if !s.talkgroups.UpdateFields(uint32(id), apply) {
-		// Not catalogued: synthesise a record with the CSV loader's defaults
-		// so the row behaves like a loaded one. Deliberately NOT tagged
-		// Discovered — DeleteDiscovered would then silently retract the
-		// operator's name.
-		tg := &trunking.TalkGroup{ID: uint32(id), Scan: true, Stream: true, Record: true}
-		apply(tg)
-		s.talkgroups.Add(tg)
+	// Edit changes the record the operator means (issue #1510): with
+	// ?system= that system's own record, created from what the system sees
+	// if it has none, so an edit never reaches another system's talkgroup;
+	// without it, the one record with this id, or a new one that applies to
+	// every system. A talkgroup that is not catalogued gets the CSV loader's
+	// defaults so the row behaves like a loaded one, and is not tagged
+	// Discovered (DeleteDiscovered would then silently retract the name).
+	//
+	// ?system= present but empty names the record that applies to every
+	// system, which a bare id cannot once a system has its own.
+	var tg *trunking.TalkGroup
+	system := strings.TrimSpace(r.URL.Query().Get("system"))
+	if system == "" && r.URL.Query().Has("system") {
+		tg = s.talkgroups.EditShared(uint32(id), apply)
+	} else {
+		tg, err = s.talkgroups.Edit(system, uint32(id), apply)
 	}
-	tg := s.talkgroups.Lookup(uint32(id))
-	s.persistTalkgroupLabel(r.URL.Query().Get("system"), tg)
+	if err != nil {
+		var amb *trunking.AmbiguousTalkgroupError
+		if errors.As(err, &amb) {
+			s.writeError(w, http.StatusConflict, amb.Error()+" with ?system=")
+			return
+		}
+		s.writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.persistTalkgroupLabel(tg.System, tg)
 	writeJSON(w, http.StatusOK, talkgroupToDTO(tg))
 }
 

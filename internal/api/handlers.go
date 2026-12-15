@@ -254,9 +254,16 @@ func (s *Server) handleListTalkgroups(w http.ResponseWriter, r *http.Request) {
 	if v := r.URL.Query().Get("discovered"); v == "false" || v == "0" {
 		includeDiscovered = false
 	}
+	// ?system= keeps the records that system's calls use: its own and the
+	// ones that apply to every system. Each row carries its `system`, so two
+	// systems' talkgroups with one number are two rows (issue #1510).
+	system := strings.TrimSpace(r.URL.Query().Get("system"))
 	all := s.talkgroups.All()
 	out := make([]*TalkgroupDTO, 0, len(all))
 	for _, tg := range all {
+		if system != "" && tg.System != system && tg.System != "" {
+			continue
+		}
 		if tg.Tag == trunking.DiscoveredTag {
 			// A discovered entry whose id is really a subscriber radio is a leaked
 			// phantom (the RadioID→TGID retraction race); never surface it, even
@@ -274,6 +281,14 @@ func (s *Server) handleListTalkgroups(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"talkgroups": out})
 }
 
+// handleGetTalkgroup returns one talkgroup.
+//
+//	GET /api/v1/talkgroups/{id}?system=<name>
+//
+// With ?system= it is the record that system's calls use; with an empty
+// ?system=, the record every system shares. Without it, the one record with
+// this id; 409 if more than one system has one (issue #1510), so a client
+// never gets another system's record by accident.
 func (s *Server) handleGetTalkgroup(w http.ResponseWriter, r *http.Request) {
 	idStr := r.PathValue("id")
 	id, err := strconv.ParseUint(idStr, 10, 32)
@@ -281,12 +296,40 @@ func (s *Server) handleGetTalkgroup(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, "invalid talkgroup id")
 		return
 	}
-	tg := s.talkgroups.Lookup(uint32(id))
+	var tg *trunking.TalkGroup
+	if system := strings.TrimSpace(r.URL.Query().Get("system")); system != "" {
+		tg = s.talkgroups.Lookup(system, uint32(id))
+	} else if r.URL.Query().Has("system") {
+		// ?system= with no value: the record every system shares.
+		tg = s.talkgroups.Shared(uint32(id))
+	} else {
+		switch found := s.talkgroups.Matching(uint32(id)); len(found) {
+		case 0:
+		case 1:
+			tg = found[0]
+		default:
+			s.writeError(w, http.StatusConflict, ambiguousTalkgroup(uint32(id), found).Error())
+			return
+		}
+	}
 	if tg == nil {
 		s.writeError(w, http.StatusNotFound, "talkgroup not found")
 		return
 	}
 	writeJSON(w, http.StatusOK, talkgroupToDTO(tg))
+}
+
+// ambiguousTalkgroup names the systems that have a talkgroup id.
+func ambiguousTalkgroup(id uint32, found []*trunking.TalkGroup) *trunking.AmbiguousTalkgroupError {
+	systems := make([]string, 0, len(found))
+	for _, tg := range found {
+		name := tg.System
+		if name == "" {
+			name = "(every system)"
+		}
+		systems = append(systems, name)
+	}
+	return &trunking.AmbiguousTalkgroupError{ID: id, Systems: systems}
 }
 
 func (s *Server) handleActiveCalls(w http.ResponseWriter, _ *http.Request) {

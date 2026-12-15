@@ -44,6 +44,10 @@ message StreamAudioRequest {
   repeated uint32 talkgroup_ids  = 2;
   // If true, also stream raw vocoder bytes (defaults false; PCM only).
   bool include_raw = 3;
+  // Optional filter: only emit frames for calls of these trunking
+  // systems. Talkgroup numbers are per system, so name the system with
+  // talkgroup_ids to hear one system's talkgroup only.
+  repeated string systems = 4;
 }
 
 service AudioService {

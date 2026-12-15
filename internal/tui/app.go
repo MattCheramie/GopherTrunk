@@ -387,7 +387,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, cmdFetchSystemDetail(m.cli, msg.Name))
 
 	case panels.TalkgroupDetailMsg:
-		cmds = append(cmds, cmdFetchTalkgroupDetail(m.cli, msg.ID))
+		cmds = append(cmds, cmdFetchTalkgroupDetail(m.cli, msg.System, msg.ID))
 
 	case systemDetailResultMsg:
 		if msg.err != nil {
@@ -674,6 +674,7 @@ func (m *Model) dispatchWrite(r state.WriteRequest) tea.Cmd {
 			return nil
 		}
 		return cmdUpdateTalkgroup(m.cli,
+			r.UpdateTalkgroup.System,
 			r.UpdateTalkgroup.ID,
 			r.UpdateTalkgroup.Priority,
 			r.UpdateTalkgroup.Lockout,

@@ -3,6 +3,7 @@ package panels
 import (
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/table"
@@ -43,6 +44,10 @@ type TalkgroupsPanel struct {
 	lastCount int
 	lastSort  talkgroupsSort
 	lastQuery string
+	// view is the rows on screen, in table order: a row is one system's
+	// talkgroup, and two systems can use one number (issue #1510), so the
+	// cursor maps back by position, never by the ID column.
+	view []client.TalkgroupDTO
 }
 
 func NewTalkgroups() *TalkgroupsPanel {
@@ -80,22 +85,25 @@ func (TalkgroupsPanel) Keys() []key.Binding {
 
 // selectedTalkgroup returns the currently-highlighted row's
 // underlying TalkgroupDTO, respecting the active filter+sort.
-func (p *TalkgroupsPanel) selectedTalkgroup(tgs []client.TalkgroupDTO) (client.TalkgroupDTO, bool) {
+func (p *TalkgroupsPanel) selectedTalkgroup() (client.TalkgroupDTO, bool) {
 	idx := p.tbl.Cursor()
-	rows := p.tbl.Rows()
-	if idx < 0 || idx >= len(rows) {
+	if idx < 0 || idx >= len(p.view) {
 		return client.TalkgroupDTO{}, false
 	}
-	// First column is the ID as a string. Map back to the source
-	// slice; refresh() never re-orders without invalidating the
-	// table, so this is safe.
-	idStr := rows[idx][0]
-	for _, tg := range tgs {
-		if fmt.Sprintf("%d", tg.ID) == idStr {
-			return tg, true
-		}
+	return p.view[idx], true
+}
+
+// tgLabel names a talkgroup row for a toast: its system too, when it has one.
+func tgLabel(tg client.TalkgroupDTO) string {
+	if tg.System != "" {
+		return fmt.Sprintf("TG %d (%s)", tg.ID, tg.System)
 	}
-	return client.TalkgroupDTO{}, false
+	return fmt.Sprintf("TG %d", tg.ID)
+}
+
+// sameSystem compares system names the way the daemon's hold / avoid do.
+func sameSystem(a, b string) bool {
+	return strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b))
 }
 
 // FilterValue exposes the current filter for testing.
@@ -153,83 +161,91 @@ func (p *TalkgroupsPanel) Update(msg tea.Msg, s *state.SharedState) (Panel, tea.
 			p.filter.Focus()
 			return p, textinput.Blink
 		case m.String() == "enter":
-			tg, ok := p.selectedTalkgroup(s.Talkgroups)
+			tg, ok := p.selectedTalkgroup()
 			if !ok {
 				return p, nil
 			}
-			return p, EmitTalkgroupDetail(tg.ID)
+			return p, EmitTalkgroupDetail(tg.System, tg.ID)
 		case key.Matches(m, tgSortKey):
 			p.sortBy = (p.sortBy + 1) % 3
 			p.lastSort = -1 // force refresh
 			p.refresh(s.Talkgroups)
 			return p, nil
 		case key.Matches(m, tgLockoutKey):
-			tg, ok := p.selectedTalkgroup(s.Talkgroups)
+			tg, ok := p.selectedTalkgroup()
 			if !ok {
 				return p, nil
 			}
 			next := !tg.Lockout
 			req := state.WriteRequest{
 				// No confirmation — toggling lockout is reversible.
-				Label: fmt.Sprintf("set lockout=%v on TG %d", next, tg.ID),
+				Label: fmt.Sprintf("set lockout=%v on %s", next, tgLabel(tg)),
 				Kind:  state.WriteKindUpdateTalkgroup,
 				UpdateTalkgroup: &state.UpdateTalkgroupReq{
 					ID:      tg.ID,
+					System:  tg.System,
 					Lockout: &next,
 				},
 			}
 			return p, Emit(req)
 		case key.Matches(m, tgScanKey):
-			tg, ok := p.selectedTalkgroup(s.Talkgroups)
+			tg, ok := p.selectedTalkgroup()
 			if !ok {
 				return p, nil
 			}
 			next := !tg.Scan
 			req := state.WriteRequest{
-				Label: fmt.Sprintf("set scan=%v on TG %d", next, tg.ID),
+				Label: fmt.Sprintf("set scan=%v on %s", next, tgLabel(tg)),
 				Kind:  state.WriteKindUpdateTalkgroup,
 				UpdateTalkgroup: &state.UpdateTalkgroupReq{
-					ID:   tg.ID,
-					Scan: &next,
+					ID:     tg.ID,
+					System: tg.System,
+					Scan:   &next,
 				},
 			}
 			return p, Emit(req)
 		case key.Matches(m, tgHoldKey):
-			tg, ok := p.selectedTalkgroup(s.Talkgroups)
+			tg, ok := p.selectedTalkgroup()
 			if !ok {
 				return p, nil
 			}
-			// Toggle: pressing hold on the held talkgroup releases it.
-			if h := s.Scanner.Hold; h != nil && h.Talkgroup == tg.ID {
+			// Toggle: pressing hold on the held talkgroup releases it. A
+			// hold with no system holds the number on every system.
+			if h := s.Scanner.Hold; h != nil && h.Talkgroup == tg.ID &&
+				(h.System == "" || sameSystem(h.System, tg.System)) {
 				return p, Emit(state.WriteRequest{
-					Label: fmt.Sprintf("release hold on TG %d", tg.ID),
+					Label: fmt.Sprintf("release hold on %s", tgLabel(tg)),
 					Kind:  state.WriteKindTalkgroupReleaseHold,
 				})
 			}
+			// The hold names the row's system, so it follows this system's
+			// talkgroup, not every talkgroup with the number (issue #1510).
 			return p, Emit(state.WriteRequest{
-				Label:         fmt.Sprintf("hold TG %d", tg.ID),
+				Label:         fmt.Sprintf("hold %s", tgLabel(tg)),
 				Kind:          state.WriteKindTalkgroupHold,
-				TalkgroupHold: &state.TalkgroupHoldReq{ID: tg.ID},
+				TalkgroupHold: &state.TalkgroupHoldReq{ID: tg.ID, System: tg.System},
 			})
 		case key.Matches(m, tgAvoidKey):
-			tg, ok := p.selectedTalkgroup(s.Talkgroups)
+			tg, ok := p.selectedTalkgroup()
 			if !ok {
 				return p, nil
 			}
-			if talkgroupAvoided(s.Scanner.Avoids, tg.ID) {
+			if sys, ok := talkgroupAvoid(s.Scanner.Avoids, tg.System, tg.ID); ok {
+				// Clear the avoid that covers the row, under the system it
+				// was set for (none = every system).
 				return p, Emit(state.WriteRequest{
-					Label:          fmt.Sprintf("clear avoid on TG %d", tg.ID),
+					Label:          fmt.Sprintf("clear avoid on %s", tgLabel(tg)),
 					Kind:           state.WriteKindTalkgroupUnavoid,
-					TalkgroupAvoid: &state.TalkgroupAvoidReq{ID: tg.ID},
+					TalkgroupAvoid: &state.TalkgroupAvoidReq{ID: tg.ID, System: sys},
 				})
 			}
 			return p, Emit(state.WriteRequest{
-				Label:          fmt.Sprintf("avoid TG %d for %d min", tg.ID, tgAvoidMinutes),
+				Label:          fmt.Sprintf("avoid %s for %d min", tgLabel(tg), tgAvoidMinutes),
 				Kind:           state.WriteKindTalkgroupAvoid,
-				TalkgroupAvoid: &state.TalkgroupAvoidReq{ID: tg.ID, Minutes: tgAvoidMinutes},
+				TalkgroupAvoid: &state.TalkgroupAvoidReq{ID: tg.ID, System: tg.System, Minutes: tgAvoidMinutes},
 			})
 		case key.Matches(m, tgPriUpKey), key.Matches(m, tgPriDownKey):
-			tg, ok := p.selectedTalkgroup(s.Talkgroups)
+			tg, ok := p.selectedTalkgroup()
 			if !ok {
 				return p, nil
 			}
@@ -245,10 +261,11 @@ func (p *TalkgroupsPanel) Update(msg tea.Msg, s *state.SharedState) (Panel, tea.
 				next = 99
 			}
 			req := state.WriteRequest{
-				Label: fmt.Sprintf("set priority=%d on TG %d", next, tg.ID),
+				Label: fmt.Sprintf("set priority=%d on %s", next, tgLabel(tg)),
 				Kind:  state.WriteKindUpdateTalkgroup,
 				UpdateTalkgroup: &state.UpdateTalkgroupReq{
 					ID:       tg.ID,
+					System:   tg.System,
 					Priority: &next,
 				},
 			}
@@ -267,14 +284,19 @@ func (p *TalkgroupsPanel) refresh(tgs []client.TalkgroupDTO) {
 	q := p.filter.Value()
 	filtered := make([]client.TalkgroupDTO, 0, len(tgs))
 	for _, tg := range tgs {
-		if q != "" && !(containsFold(tg.AlphaTag, q) || containsFold(tg.Description, q) || containsFold(tg.Tag, q) || containsFold(tg.Group, q)) {
+		if q != "" && !(containsFold(tg.AlphaTag, q) || containsFold(tg.Description, q) || containsFold(tg.Tag, q) || containsFold(tg.Group, q) || containsFold(tg.System, q)) {
 			continue
 		}
 		filtered = append(filtered, tg)
 	}
 	switch p.sortBy {
 	case tgSortID:
-		sort.Slice(filtered, func(i, j int) bool { return filtered[i].ID < filtered[j].ID })
+		sort.SliceStable(filtered, func(i, j int) bool {
+			if filtered[i].ID != filtered[j].ID {
+				return filtered[i].ID < filtered[j].ID
+			}
+			return filtered[i].System < filtered[j].System
+		})
 	case tgSortAlpha:
 		sort.Slice(filtered, func(i, j int) bool { return filtered[i].AlphaTag < filtered[j].AlphaTag })
 	case tgSortPriority:
@@ -290,8 +312,13 @@ func (p *TalkgroupsPanel) refresh(tgs []client.TalkgroupDTO) {
 		if !tg.Scan {
 			scan = ""
 		}
+		system := tg.System
+		if system == "" {
+			system = "(all)"
+		}
 		rows = append(rows, table.Row{
 			fmt.Sprintf("%d", tg.ID),
+			system,
 			tg.AlphaTag,
 			tg.Tag,
 			tg.Group,
@@ -302,6 +329,7 @@ func (p *TalkgroupsPanel) refresh(tgs []client.TalkgroupDTO) {
 		})
 	}
 	p.tbl.SetRows(rows)
+	p.view = filtered
 	p.lastCount = len(tgs)
 	p.lastSort = p.sortBy
 	p.lastQuery = q
@@ -335,14 +363,16 @@ func talkgroupScanStatus(s *state.SharedState) string {
 	return out
 }
 
-// talkgroupAvoided reports whether tg has a live timed lockout.
-func talkgroupAvoided(avoids []client.TalkgroupAvoidDTO, tg uint32) bool {
+// talkgroupAvoid finds the live timed lockout that covers system's
+// talkgroup tg: one set for that system, or one with no system (every
+// system). It returns the avoid's own system, which is what clears it.
+func talkgroupAvoid(avoids []client.TalkgroupAvoidDTO, system string, tg uint32) (string, bool) {
 	for _, a := range avoids {
-		if a.Talkgroup == tg {
-			return true
+		if a.Talkgroup == tg && (a.System == "" || sameSystem(a.System, system)) {
+			return a.System, true
 		}
 	}
-	return false
+	return "", false
 }
 
 func talkgroupsColumns(w int) []table.Column {
@@ -350,19 +380,21 @@ func talkgroupsColumns(w int) []table.Column {
 		w = 60
 	}
 	idW := 8
-	alphaW := w * 22 / 100
-	tagW := w * 14 / 100
-	groupW := w * 16 / 100
+	sysW := w * 14 / 100
+	alphaW := w * 20 / 100
+	tagW := w * 10 / 100
+	groupW := w * 12 / 100
 	modeW := 8
 	priW := 5
 	lockW := 5
 	scanW := 5
-	used := idW + alphaW + tagW + groupW + modeW + priW + lockW + scanW + 16
+	used := idW + sysW + alphaW + tagW + groupW + modeW + priW + lockW + scanW + 18
 	if used >= w {
 		alphaW -= used - w + 1
 	}
 	return []table.Column{
 		{Title: "ID", Width: idW},
+		{Title: "System", Width: sysW},
 		{Title: "Alpha", Width: alphaW},
 		{Title: "Tag", Width: tagW},
 		{Title: "Group", Width: groupW},

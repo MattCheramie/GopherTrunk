@@ -29,7 +29,7 @@ func TestDiscoveredTalkgroupModeFollowsProtocol(t *testing.T) {
 			defer bus.Close()
 
 			e.HandleGrant(tc.grant)
-			tg := e.talkgroups.Lookup(tc.grant.GroupID)
+			tg := e.talkgroups.Lookup("", tc.grant.GroupID)
 			if tg == nil {
 				t.Fatalf("talkgroup %d was not discovered", tc.grant.GroupID)
 			}

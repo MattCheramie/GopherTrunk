@@ -19,6 +19,17 @@ import {
 
 const POLL_INTERVAL_MS = 15_000;
 
+// A talkgroup is a system's talkgroup: two systems can use one number for
+// two different talkgroups, so a row is named by its system AND its id
+// (issue #1510). A row without a system applies to every system.
+function sameTalkgroup(a: TalkgroupDTO, b: TalkgroupDTO): boolean {
+  return a.id === b.id && (a.system ?? "") === (b.system ?? "");
+}
+
+function talkgroupLabel(r: TalkgroupDTO): string {
+  return r.system ? `${r.system} TG ${r.id}` : `TG ${r.id}`;
+}
+
 // Mutations (PATCH /api/v1/talkgroups/{id}) are gated on the daemon's
 // write capability: naming fields persist to the labels table, while
 // priority / lockout / scan stay in the daemon's memory until restart.
@@ -41,7 +52,7 @@ export function Talkgroups() {
   });
 
   async function patch(
-    id: number,
+    row: TalkgroupDTO,
     body: {
       alpha_tag?: string;
       description?: string;
@@ -52,14 +63,18 @@ export function Talkgroups() {
   ) {
     setBusy(true);
     try {
-      const updated = await writes.updateTalkgroup(cfg, id, body);
+      // The row's system goes with the edit, so a number two systems use
+      // changes only this system's talkgroup (the daemon refuses a bare id
+      // that more than one system has). A row with no system is the record
+      // every system shares, named by an empty ?system=.
+      const updated = await writes.updateTalkgroup(cfg, row.id, body, row.system ?? "");
       // Optimistically merge the response into the local list and
       // selected detail so the UI updates without waiting for the poll.
       setTalkgroups(
-        talkgroups.map((t) => (t.id === id ? { ...t, ...updated } : t)),
+        talkgroups.map((t) => (sameTalkgroup(t, row) ? { ...t, ...updated } : t)),
       );
-      setSelected((s) => (s && s.id === id ? { ...s, ...updated } : s));
-      notify("success", `Updated talkgroup ${id}`);
+      setSelected((s) => (s && sameTalkgroup(s, row) ? { ...s, ...updated } : s));
+      notify("success", `Updated ${talkgroupLabel(row)}`);
     } catch (e: unknown) {
       setError(
         e instanceof Error ? e.message : "talkgroup update failed",
@@ -88,6 +103,19 @@ export function Talkgroups() {
         header: "ID",
         render: (r) => <span className="font-mono">{r.id}</span>,
         sort: (a, b) => a.id - b.id,
+      },
+      {
+        key: "system",
+        header: "System",
+        render: (r) =>
+          r.system ? (
+            <span className="text-xs">{r.system}</span>
+          ) : (
+            <em className="text-xs text-muted">every system</em>
+          ),
+        sort: (a, b) => (a.system ?? "").localeCompare(b.system ?? ""),
+        className: "hidden md:table-cell",
+        headerClassName: "hidden md:table-cell",
       },
       {
         key: "alpha",
@@ -178,16 +206,16 @@ export function Talkgroups() {
       <DataTable
         rows={visibleTalkgroups}
         columns={columns}
-        rowKey={(r) => String(r.id)}
+        rowKey={(r) => `${r.system ?? ""}:${r.id}`}
         defaultSortKey="id"
         tableId="talkgroups"
         searchable
         searchAccessor={(r) =>
-          [r.id, r.alpha_tag, r.description, r.tag, r.group]
+          [r.id, r.system, r.alpha_tag, r.description, r.tag, r.group]
             .filter(Boolean)
             .join(" ")
         }
-        searchPlaceholder="Search by id, alpha tag, group, tag…"
+        searchPlaceholder="Search by id, system, alpha tag, group, tag…"
         rowActions={
           canMutate
             ? (r) => (
@@ -196,7 +224,7 @@ export function Talkgroups() {
                     className={r.scan ? "pill-ok" : "pill"}
                     disabled={busy}
                     title="Toggle scan"
-                    onClick={() => patch(r.id, { scan: !r.scan })}
+                    onClick={() => patch(r, { scan: !r.scan })}
                   >
                     scan
                   </button>
@@ -204,7 +232,7 @@ export function Talkgroups() {
                     className={r.lockout ? "pill-err" : "pill"}
                     disabled={busy}
                     title="Toggle lockout"
-                    onClick={() => patch(r.id, { lockout: !r.lockout })}
+                    onClick={() => patch(r, { lockout: !r.lockout })}
                   >
                     lock
                   </button>
@@ -212,7 +240,11 @@ export function Talkgroups() {
                     className="pill"
                     disabled={busy}
                     title="Hold: follow only this talkgroup until released (Scanner panel)"
-                    onClick={() => scanAction(`hold TG ${r.id}`, () => writes.holdTalkgroup(cfg, r.id))}
+                    onClick={() =>
+                      scanAction(`hold ${talkgroupLabel(r)}`, () =>
+                        writes.holdTalkgroup(cfg, r.id, r.system),
+                      )
+                    }
                   >
                     hold
                   </button>
@@ -220,7 +252,11 @@ export function Talkgroups() {
                     className="pill"
                     disabled={busy}
                     title="Avoid for 30 minutes, then resume automatically"
-                    onClick={() => scanAction(`avoid TG ${r.id} for 30 min`, () => writes.avoidTalkgroup(cfg, r.id, "30m"))}
+                    onClick={() =>
+                      scanAction(`avoid ${talkgroupLabel(r)} for 30 min`, () =>
+                        writes.avoidTalkgroup(cfg, r.id, "30m", r.system),
+                      )
+                    }
                   >
                     avoid 30m
                   </button>
@@ -239,7 +275,11 @@ export function Talkgroups() {
       {selected && (
         <DetailModal
           title={selected.alpha_tag ?? `Talkgroup ${selected.id}`}
-          subtitle={`TGID ${selected.id}`}
+          subtitle={
+            selected.system
+              ? `TGID ${selected.id} · ${selected.system}`
+              : `TGID ${selected.id}`
+          }
           onClose={() => setSelected(null)}
         >
           <DetailField label="Description" value={selected.description} />
@@ -264,7 +304,11 @@ export function Talkgroups() {
             />
           </div>
           <Link
-            to={`/history?group_id=${selected.id}`}
+            to={
+              selected.system
+                ? `/history?group_id=${selected.id}&system=${encodeURIComponent(selected.system)}`
+                : `/history?group_id=${selected.id}`
+            }
             className="inline-block text-sm text-accent hover:underline"
           >
             View calls on this talkgroup →
@@ -284,13 +328,13 @@ export function Talkgroups() {
                 value={selected.alpha_tag ?? ""}
                 disabled={busy}
                 placeholder="e.g. TAC-1"
-                onCommit={(v) => patch(selected.id, { alpha_tag: v })}
+                onCommit={(v) => patch(selected, { alpha_tag: v })}
               />
               <NameField
                 label="Description"
                 value={selected.description ?? ""}
                 disabled={busy}
-                onCommit={(v) => patch(selected.id, { description: v })}
+                onCommit={(v) => patch(selected, { description: v })}
               />
               <label className="flex items-center gap-3 text-sm">
                 <input
@@ -298,7 +342,7 @@ export function Talkgroups() {
                   className="h-5 w-5"
                   checked={!!selected.scan}
                   disabled={busy}
-                  onChange={(e) => patch(selected.id, { scan: e.target.checked })}
+                  onChange={(e) => patch(selected, { scan: e.target.checked })}
                 />
                 <span>Scan</span>
               </label>
@@ -309,7 +353,7 @@ export function Talkgroups() {
                   checked={!!selected.lockout}
                   disabled={busy}
                   onChange={(e) =>
-                    patch(selected.id, { lockout: e.target.checked })
+                    patch(selected, { lockout: e.target.checked })
                   }
                 />
                 <span>Lockout</span>
@@ -325,7 +369,7 @@ export function Talkgroups() {
                   disabled={busy}
                   onChange={(e) => {
                     const v = parseInt(e.target.value, 10);
-                    if (Number.isFinite(v)) patch(selected.id, { priority: v });
+                    if (Number.isFinite(v)) patch(selected, { priority: v });
                   }}
                 />
               </label>

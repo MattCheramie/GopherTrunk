@@ -70,7 +70,7 @@ func TestUpdateTalkgroup_OmitsNilFields(t *testing.T) {
 	defer srv.Close()
 	c := New(srv.URL, time.Second, false)
 	pri := 3
-	out, err := c.UpdateTalkgroup(context.Background(), 42, &pri, nil, nil)
+	out, err := c.UpdateTalkgroup(context.Background(), "", 42, &pri, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func TestUpdateTalkgroup_PassesScanFlag(t *testing.T) {
 	defer srv.Close()
 	c := New(srv.URL, time.Second, false)
 	scan := false
-	out, err := c.UpdateTalkgroup(context.Background(), 7, nil, nil, &scan)
+	out, err := c.UpdateTalkgroup(context.Background(), "", 7, nil, nil, &scan)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,9 +110,35 @@ func TestUpdateTalkgroup_PassesScanFlag(t *testing.T) {
 	}
 }
 
+// Issue #1510: a row is one system's talkgroup, so the edit names it; an
+// empty system names the record every system shares.
+func TestUpdateTalkgroup_NamesTheSystem(t *testing.T) {
+	var queries []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		queries = append(queries, r.URL.RawQuery)
+		_, _ = w.Write([]byte(`{"id":100}`))
+	}))
+	defer srv.Close()
+	c := New(srv.URL, time.Second, false)
+	lock := true
+	if _, err := c.UpdateTalkgroup(context.Background(), "Virginia STARS", 100, nil, &lock, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.UpdateTalkgroup(context.Background(), "", 100, nil, &lock, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Talkgroup(context.Background(), "Virginia STARS", 100); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"system=Virginia+STARS", "system=", "system=Virginia+STARS"}
+	if strings.Join(queries, "|") != strings.Join(want, "|") {
+		t.Errorf("queries = %q, want %q", queries, want)
+	}
+}
+
 func TestUpdateTalkgroup_RequiresAtLeastOneField(t *testing.T) {
 	c := New("http://example.invalid", time.Second, false)
-	_, err := c.UpdateTalkgroup(context.Background(), 42, nil, nil, nil)
+	_, err := c.UpdateTalkgroup(context.Background(), "", 42, nil, nil, nil)
 	if err == nil {
 		t.Fatal("want error when all fields are nil")
 	}

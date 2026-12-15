@@ -290,6 +290,7 @@ type EndCallReq struct {
 // talkgroup. Pointer fields allow "leave unchanged" semantics.
 type UpdateTalkgroupReq struct {
 	ID       uint32
+	System   string // "" = the record every system shares (issue #1510)
 	Priority *int
 	Lockout  *bool
 	Scan     *bool

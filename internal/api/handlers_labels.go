@@ -169,8 +169,9 @@ func (s *Server) handleExportLabels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The set of ids to emit. Empty when exporting everything.
-	var only map[uint32]bool
+	// The labelled ids to emit, with the systems they were saved for ("" =
+	// every system). Nil when exporting everything.
+	var only map[uint32]map[string]bool
 	if scope == "labels" {
 		rows, err := s.labels.ListLabels(kind, system)
 		if err != nil {
@@ -178,10 +179,19 @@ func (s *Server) handleExportLabels(w http.ResponseWriter, r *http.Request) {
 			s.writeError(w, http.StatusInternalServerError, "label query failed")
 			return
 		}
-		only = make(map[uint32]bool, len(rows))
+		only = make(map[uint32]map[string]bool, len(rows))
 		for _, l := range rows {
-			only[l.TargetID] = true
+			if only[l.TargetID] == nil {
+				only[l.TargetID] = map[string]bool{}
+			}
+			only[l.TargetID][l.System] = true
 		}
+	}
+	labelled := func(id uint32, sys string) bool {
+		if only == nil {
+			return true
+		}
+		return only[id][sys] || only[id][""]
 	}
 
 	filename := fmt.Sprintf("gophertrunk-%s-%s.csv", kindStr, exportScopeName(system))
@@ -194,9 +204,27 @@ func (s *Server) handleExportLabels(w http.ResponseWriter, r *http.Request) {
 			s.writeError(w, http.StatusServiceUnavailable, "talkgroup catalogue not wired")
 			return
 		}
+		// One system's export is a file for its talkgroup_file: one row per
+		// id, the record that system's calls use (its own, else one that
+		// applies to every system). The all-systems export keeps each
+		// system's record, and gains a System column when it holds more than
+		// one system (issue #1510).
 		var out []*trunking.TalkGroup
+		seen := map[uint32]bool{}
 		for _, tg := range s.talkgroups.All() {
-			if only == nil || only[tg.ID] {
+			if system != "" {
+				if (tg.System != system && tg.System != "") || seen[tg.ID] {
+					continue
+				}
+				rec := s.talkgroups.Lookup(system, tg.ID)
+				if rec == nil || !labelled(rec.ID, system) {
+					continue
+				}
+				seen[tg.ID] = true
+				out = append(out, rec)
+				continue
+			}
+			if labelled(tg.ID, tg.System) {
 				out = append(out, tg)
 			}
 		}
@@ -208,7 +236,7 @@ func (s *Server) handleExportLabels(w http.ResponseWriter, r *http.Request) {
 		}
 		var out []*trunking.RID
 		for _, rec := range s.rids.All() {
-			if only == nil || only[rec.ID] {
+			if only == nil || len(only[rec.ID]) > 0 {
 				out = append(out, rec)
 			}
 		}
