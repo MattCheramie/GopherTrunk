@@ -36,12 +36,8 @@ for tagged releases.
   version and device type (`"link_only": true` in `-json`). Found on the
   reporter's 15 Dec run: two CRC-valid frames from ista 61086486 and
   61086473.
-
-## [v1.5.1] — 2026-12-15
-
-### Fixed
 - **P25 Phase 1 voice: "voice IQ has holes" no longer fires on terminators
-  and data PDUs.** After an over a site sends a train of TDULCs 216 dibits
+  and data PDUs (#1522).** After an over a site sends a train of TDULCs 216 dibits
   apart, and often a data PDU ahead of it. The LDU assembler took a PDU, or a
   TDULC whose NID did not decode, for an 864-dibit LDU: it handed that window
   to the voice path and counted the next terminator's sync as IQ lost
@@ -49,6 +45,10 @@ for tagged releases.
   with an undecodable NID as a terminator when the next frame sync arrives
   in the first half of an LDU's length. On 360 calls captured off the air
   the warning went from 18 calls to 1 with the same voice frames decoded.
+
+## [v1.5.1] — 2026-12-15
+
+### Fixed
 - **`wmbus -s1` no longer reports chance matches as S1 telegrams (#1256).**
   S1's access code is 24 chips with one allowed wrong, which noise matches
   about once in 10 s. On the reporter's 14 Dec walk all 78 S1 "telegrams"
