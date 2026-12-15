@@ -33,10 +33,26 @@ on-air stream is scrambled, a healthy channel spreads the symbols
 - **Balance** — the largest deviation of any bin from the 25% ideal.
   Low is good; a high value means the distribution is skewed (collapsed
   eye, biased slicer).
-- **SNR (MER)** — for **C4FM** only, an estimate from the soft samples:
-  the separation between the four level means versus the spread *within*
-  each level (a modulation-error-ratio-style figure). Higher dB is
-  cleaner. CQPSK has no real soft track here, so this reads "—".
+- **SNR** — an estimate of the symbols' signal-to-noise ratio. Higher dB
+  is cleaner. How it is measured depends on the receiver:
+  - **C4FM**: from the soft samples, the separation between the four
+    level means against the spread *within* each level (a
+    modulation-error-ratio-style figure).
+  - **P25 CQPSK**: from the equalized symbol points, which sit on one
+    circle. The estimate compares the points' second and fourth moments
+    (M2M4) and needs no decisions. Through the daemon's own receiver it
+    reads about 2 dB under the channel's Es/N0 from 10 to 20 dB, and
+    levels off near 27 dB on a clean signal.
+  - **TETRA and P25 Phase 2**: no SNR, the meter reads "—". Their points
+    are products of two consecutive symbols, and the estimate above reads
+    low on those and fails on a weak signal.
+
+  When the symbols look like noise the meter reads **no signal**, not a
+  number: there is nothing to measure a ratio on. The same reading, with
+  the same wording, is on the symbol chip beside each system on the
+  Dashboard and Scanner pages: **clean** from 18 dB, **marginal** from
+  10 dB, **poor** below that or with no signal. Those limits are a guide,
+  not a decode threshold.
 - **Symbols** — the number of symbols in the current window.
 
 ## Controls
@@ -53,12 +69,14 @@ DC-spike explanation.
   per-channel receiver the other scopes use.
 - The histogram and quality figures are computed **client-side** over a
   rolling window of the streamed `dibits` (and, for C4FM, the aligned
-  `soft` samples) — no extra backend work; it's a different view of the
-  symbol stream the Symbol scope and Constellation already consume.
+  `soft` samples; for P25 CQPSK, the `sym_i` / `sym_q` points) — no extra
+  backend work; it's a different view of the symbol stream the Symbol
+  scope and Constellation already consume.
 
 ## Implementation
 
 | Path | Role |
 | --- | --- |
 | `internal/scanner/symbolscope/scope.go` | Streams the `dibits` / `soft` the histogram is computed from |
-| `web/src/panels/Histogram.tsx` | Bar chart (Chart.js) + balance / MER computation |
+| `web/src/panels/Histogram.tsx` | Bar chart (Chart.js) + the quality meters |
+| `web/src/lib/signalQuality.ts` | Balance, C4FM MER and the CQPSK constellation SNR |

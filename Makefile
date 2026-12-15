@@ -1,4 +1,10 @@
-VERSION ?= $(shell git describe --tags --dirty --always 2>/dev/null || echo dev)
+# v0.0.0 is excluded by name: release run #140 published the dispatch form's
+# old placeholder and left that tag on the v1.4.2 commit. Two tags on one
+# commit tie, git describe takes the first by name, and every source build
+# from there on called itself v0.0.0-N-g<sha>. A tag that went public stays
+# in the clones that fetched it, so deleting it upstream would not undo that.
+# (--exclude needs git 2.13; an older git falls back to the plain describe.)
+VERSION ?= $(shell git describe --tags --exclude v0.0.0 --dirty --always 2>/dev/null || git describe --tags --dirty --always 2>/dev/null || echo dev)
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "")
 BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 # RR_APP_KEY is the built-in RadioReference app key, injected at link time so it
@@ -16,7 +22,7 @@ TAGS    ?=
 GO      ?= go
 PKGS    := ./...
 
-.PHONY: all build dist test version-refs-check release-prep test-dvsi test-cryptolab test-airspy-real test-airspy-real-bias test-airspy-real-diag test-airspyhf-real test-airspyhf-real-bias test-airspyhf-real-diag test-hackrf-real test-hackrf-real-bias test-hackrf-real-diag test-integration integration integration-cc integration-cc-grant integration-cc-nxdn integration-cc-dmr integration-cc-dpmr integration-cc-edacs integration-cc-motorola integration-cc-tetra integration-cc-tetra-dmo integration-cc-p25p2 integration-cc-mpt1327 integration-cc-ltr integration-cc-ysf lint tidy vet vulncheck licenses clean run proto cross-build termux-build release-archives release-dry-run web-build web-dev web-clean web-test siglab-web-build siglab-web-dev siglab-web-clean siglab-web-test rfscope-web-build rfscope-web-dev rfscope-web-clean rfscope-web-test cryptolab-web-build cryptolab-web-dev cryptolab-web-clean cryptolab-web-test
+.PHONY: all build dist test version-refs-check release-refs-test release-prep test-dvsi test-cryptolab test-airspy-real test-airspy-real-bias test-airspy-real-diag test-airspyhf-real test-airspyhf-real-bias test-airspyhf-real-diag test-hackrf-real test-hackrf-real-bias test-hackrf-real-diag test-integration integration integration-cc integration-cc-grant integration-cc-nxdn integration-cc-dmr integration-cc-dpmr integration-cc-edacs integration-cc-motorola integration-cc-tetra integration-cc-tetra-dmo integration-cc-p25p2 integration-cc-mpt1327 integration-cc-ltr integration-cc-ysf lint tidy vet vulncheck licenses clean run proto cross-build windows-resource termux-build release-archives release-dry-run web-build web-dev web-clean web-test siglab-web-build siglab-web-dev siglab-web-clean siglab-web-test rfscope-web-build rfscope-web-dev rfscope-web-clean rfscope-web-test cryptolab-web-build cryptolab-web-dev cryptolab-web-clean cryptolab-web-test
 
 all: build
 
@@ -38,6 +44,15 @@ dist: web-build siglab-web-build rfscope-web-build configbuilder-web-build build
 
 test:
 	$(GO) test -tags "$(TAGS)" -race -count=1 -timeout 25m $(PKGS)
+
+# test-32bit runs the unit tests as a 32-bit build (GOARCH=386). The
+# termux-armv7 release build is 32-bit ARM, where int is 32 bits and a 64-bit
+# atomic on a struct field that is not 8-byte aligned panics (#1504); 386
+# shares both rules and runs on any x86-64 Linux host. nolibasound links the
+# test binaries statically, so the host needs no 32-bit C library. No -race:
+# the race detector does not support 386.
+test-32bit:
+	GOARCH=386 $(GO) test -tags "nolibasound $(TAGS)" -count=1 -timeout 25m $(PKGS)
 
 # test-dvsi runs the DVSI hardware-backend tests under the -tags dvsi
 # build. The Vocoder + Transport + USB-enumeration codepath is gated
@@ -308,6 +323,15 @@ cross-build: web-build
 	done
 	@ls -lh dist/
 
+# windows-resource generates the version resource + manifest the Windows
+# binaries are linked with (issue #1460): cmd/gophertrunk/rsrc_windows_*.syso,
+# picked up by any later GOOS=windows build of ./cmd/gophertrunk. The release
+# and PR-installer workflows run the script themselves; this target is for a
+# local Windows cross-build. The objects carry $(VERSION), so remake them (or
+# `make clean`) before building another version.
+windows-resource:
+	scripts/windows-resource.sh "$(VERSION)"
+
 # termux-build cross-compiles the Android / Termux binaries (#1230): arm64 for
 # 64-bit Android, armv7 for 32-bit Android (most phones from before ~2017 run a
 # 32-bit userland even on a 64-bit CPU). They are GOOS=android, built with cgo
@@ -344,6 +368,14 @@ termux-build:
 version-refs-check:
 	python3 scripts/release-refs.py check
 
+# The release-version guard's own tests (scripts/release-refs.py preflight,
+# release.yml calling it before any build, and VERSION above), and the
+# Windows portable ZIP's no-scripts check (#1460). CI runs this in the
+# `version-refs` job.
+release-refs-test:
+	python3 scripts/release_refs_test.py
+	python3 scripts/check_windows_zip_test.py
+
 release-prep:
 	@case "$(VERSION)" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "usage: make release-prep VERSION=vX.Y.Z" >&2; exit 2 ;; esac
 	python3 scripts/release-refs.py bump $(VERSION)
@@ -377,6 +409,7 @@ release-archives:
 
 clean:
 	rm -rf bin/ dist/
+	rm -f cmd/gophertrunk/rsrc_windows_*.syso
 
 run: dist
 	./bin/gophertrunk

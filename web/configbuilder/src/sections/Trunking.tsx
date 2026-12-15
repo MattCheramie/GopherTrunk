@@ -17,6 +17,7 @@ import { useStore } from "../store/shared";
 import { api, HTTPError } from "../api/client";
 import type {
   DMRBandPlanTableEntry,
+  DataCallsConfig,
   EncryptedCallsConfig,
   EncryptionKey,
   EncryptionKeyFile,
@@ -34,6 +35,14 @@ import type {
 const PROTOCOLS = [
   "p25", "p25-phase2", "dmr", "dmr-tier2", "dmr-tier1", "nxdn", "dpmr",
   "edacs", "motorola", "ltr", "mpt1327", "tetra", "ysf", "dstar",
+];
+
+// A system's own scan mode (trunking.systems[].scan_mode, issue #1476).
+// The empty value leaves the key out, so the system uses scanner.scan_mode.
+const SYSTEM_SCAN_MODE_OPTIONS = [
+  { value: "", label: "(use the Scanner section's scan mode)" },
+  { value: "all", label: "all (follow every grant on this system)" },
+  { value: "list", label: "list (only talkgroups flagged Scan)" },
 ];
 
 // Long-tail protocol decoder knobs surfaced via AdvancedJSON. None are
@@ -137,9 +146,32 @@ export function TrunkingSection() {
   );
 }
 
+// DataCallsField edits a system's data_calls policy (issue #1429): whether
+// data (non-voice) grants take a voice SDR.
+function DataCallsField(props: {
+  value: DataCallsConfig | undefined;
+  onChange: (next: DataCallsConfig) => void;
+}) {
+  const data: DataCallsConfig = props.value ?? { Mode: "" };
+  return (
+    <SelectField
+      label="Data call handling"
+      value={data.Mode || "follow"}
+      onChange={(x) => props.onChange({ ...data, Mode: x })}
+      options={[
+        { value: "follow", label: "follow — take a voice SDR for the data call" },
+        { value: "metadata", label: "metadata — never take one; log each data grant once" },
+        { value: "ignore", label: "ignore — never take one; log at debug only" },
+      ]}
+      help="Data calls (P25 SNDCP) carry no audio. The grant still shows on the events stream and grant webhook. Emergency grants are always followed."
+    />
+  );
+}
+
 // EncryptedCallsField edits a system's encrypted_calls policy (issue
 // #711): how scarce voice SDRs are allocated to encrypted calls on this
-// system. The metadata-follow window is only relevant in "metadata" mode.
+// system. The metadata-follow window is only relevant in "metadata" mode;
+// the recheck time applies to "metadata" and "ignore" (issue #1475).
 function EncryptedCallsField(props: {
   value: EncryptedCallsConfig | undefined;
   onChange: (next: EncryptedCallsConfig) => void;
@@ -167,6 +199,15 @@ function EncryptedCallsField(props: {
           onChange={(x) => set({ MetadataFollowMs: x })}
           placeholder="1500"
           help="How long to follow an encrypted call (capturing talker alias / RID) before releasing the voice SDR — or until the talker alias completes, whichever comes first. 0 = default (1500 ms)."
+        />
+      ) : null}
+      {mode === "metadata" || mode === "ignore" ? (
+        <NumberField
+          label="Recheck (ms)"
+          value={enc.RecheckMs ?? 0}
+          onChange={(x) => set({ RecheckMs: x })}
+          placeholder="4000"
+          help="P25: how long a transmission found encrypted is remembered, so the control channel's repeats of its grant are not followed again. When the time is up the next grant is followed, which picks up a clear reply nothing announced. 0 = default (4000 ms); -1 = off (every repeat is followed again)."
         />
       ) : null}
     </div>
@@ -211,6 +252,13 @@ function SystemEditor(props: { sys: SystemConfig; onChange: (next: SystemConfig)
           onChange={(x) => onChange({ ...sys, RIDAliasFile: x })}
           placeholder="(optional) rids.csv"
           help="CSV/JSON of radio-ID aliases, relative to the config file."
+        />
+        <SelectField
+          label="Scan mode"
+          value={sys.ScanMode ?? ""}
+          onChange={(x) => onChange({ ...sys, ScanMode: x })}
+          options={SYSTEM_SCAN_MODE_OPTIONS}
+          help="This system's own scan mode. Leave it on the first option to use the Scanner section's. A value here is not changed by the console's scan-mode toggle."
         />
       </div>
 
@@ -439,6 +487,13 @@ function SystemEditor(props: { sys: SystemConfig; onChange: (next: SystemConfig)
         <EncryptedCallsField
           value={sys.EncryptedCalls}
           onChange={(x) => onChange({ ...sys, EncryptedCalls: x })}
+        />
+      </Fieldset>
+
+      <Fieldset legend="Data call handling">
+        <DataCallsField
+          value={sys.DataCalls}
+          onChange={(x) => onChange({ ...sys, DataCalls: x })}
         />
       </Fieldset>
 
@@ -680,6 +735,8 @@ function RRBrowseModal(props: {
     try {
       const r = await api.rrSystem(sid, creds);
       props.onAdd(r.config, r.talkgroups ?? []);
+      // The system imported, but something about it needs a look (#1403).
+      for (const note of r.system.notes ?? []) setError(`RadioReference: ${r.config.Name}: ${note}`);
       props.onClose();
     } catch (e) {
       handleRRError(e);
@@ -868,7 +925,8 @@ function ImportModal(props: {
       <p className="help">
         Upload one or more RadioReference PDF exports or CSV bundles. They are
         parsed on the server and added to your draft (nothing is written to disk
-        until you save).
+        until you save). Select a system's RadioReference talkgroup CSV and
+        sites CSV together and they come in as one system.
       </p>
       <input
         type="file"

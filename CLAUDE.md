@@ -160,6 +160,111 @@ confirmation before any close-as-completed.
   to ~50 % after ~16k symbols (~3 s at 8 sps). Its old tests used a triangle pulse + quadrant check that
   survive a half-symbol error — test a timing loop's convergence POINT on RRC data, not its symbol
   count. Synthetic + reference-pinned only; a Phase 2 capture is the on-air gate (#764/#771).
+- **A real P25 Phase 2 carrier has been in `samples/mmr` all along (#1364): the idle MMR voice
+  channel at 420.650 MHz, +637.5 kHz in every `mmr-s9-*.cfile` (centre 420.0125 MHz; the Phase 1 CC
+  at +37.5 kHz is WACN BEE00 / sys 164 / NAC 164).** It is the first real-air pin of the #1290
+  rebuild: SACCH-S decodes CRC-valid only with `PN44SeedFromIdentity(0xBEE00,0x164,0x164)`
+  (0x165 decodes nothing) and carries the Motorola supergroup 3202/tg 201 patch the CC announces
+  (`realair_mmr_test.go`). It found two receive-side defects, both fixed: (1) the Gardner loop took
+  0.15–1 s (or never) from ~1 start phase in 4, the #836 hang-up, now seeded feed-forward
+  (`Receiver.ArmTimingAcquisition` → `sync.EstimateSymbolPhaseCM`, a constant-modulus eye search:
+  E|y|⁴/E|y|²² ≈ 1.01 at the instant, ≥ 1.67 on noise), armed in the voice chain and sigfollow
+  (and, since 21 Nov, the CC pipelines); (2) the `AirFramer` flywheeled 720 ms on a stale grid after an
+  IQ hole — it now re-anchors on an off-grid S-ISCH after ONE missed ISCH, searching from inside
+  the missed packet (the new grid's S-ISCH sat there on the real hole). The nine files are separate
+  `rtl_sdr` grabs, not one recording, and five contain a hole (grid shifts fit whole dropped 16 KiB
+  buffers): never concatenate them, and check S-ISCH spacing before blaming the receiver. What is
+  still NOT confirmed: a source RID / talker alias from a live call (no call in these captures).
+- **P25 Phase 2 voice IS ON-AIR VERIFIED at the frame level (18 Nov Discord report), and "garbled noise,
+  as if it is encrypted" was the VOCODER TABLE SET, not the air path.** The reporter's wideband RTL rig
+  (867 MHz site, P1 CC + P2 voice, clear in DSD+) logged a clean call (`air_bursts=579 voice_bursts=115
+  corrected_bit_errs=10 mac_bursts=175 mac_pdus=175`) whose WAV was noise. `DefaultVocoderForProtocol` sent
+  `p25-phase2` to `ambe2`, the AMBE 3600x2400 tables only D-STAR uses; Phase 2 is AMBE+2 3600x2450 (TIA
+  half-rate), the `ambe2-dmr` decoder DMR / NXDN / dPMR / YSF use. The two layouts share the top four pitch
+  bits and nothing else, hence speech-shaped noise. Nothing caught it: every Phase 2 test used synthetic
+  frames and never judged the audio, and before v1.3.1 no real frame reached the vocoder. Proof on his
+  `.raw`: the 2450 b0 track (payload bits 0-3 + 37-39) glides and reads 124 on silence frames; mbelib
+  3600x2450 on the same bytes matches `unpackParams2450` on all 118 frames (w0 / L / voicing / gamma); his WAV
+  follows the 2400 decode (level-track r 0.86), not the 2450 one. Pinned by
+  `ambe2/p25p2_realair_test.go` on the committed call (r vs mbelib 0.22 old, 0.92 fixed). Triage rule: FEC
+  counters clean + audio noise ⇒ read b0 from the `.raw` before any DSP theory. `decode -h` and the docs
+  told operators to decode DMR with `-vocoder ambe2` (same trap, fixed), and `runtime.go`'s hand-kept
+  `vocoderProtocolMap` had drifted (`TestRuntimeVocoderMapMatchesRecorderDefaults`). Open from that log:
+  a second call (LCH 0, +787 kHz) had `corrected_bit_errs=356` over 48 voice bursts beside MAC 70/72
+  (~2 Golay corrections per voice frame, unexplained; needs `voice_iq_debug`); one tap got `air_bursts=0`
+  for a ts1 grant while another tap framed the same carrier (both now have census counters, see the MAC
+  message note below). The voice bursts' ESS was not decoded and MAC opcodes 0x42 / 0x7C printed unnamed;
+  both done in #1364. The daemon path with the fix is not yet confirmed by the reporter (#764/#771).
+- **The Phase 2 MAC MESSAGE table (what each decoded message is) was still the invented model's after
+  #1290 rebuilt the framing under it; corrected against SDRTrunk `MacOpcode` + OP25 `decode_mac_msg`
+  (#1364, 21 Nov).** Real opcodes: 0x01/0x21 group user, 0x02/0x22 unit-to-unit user, 0x05/0x25/0x42/0xC3
+  grant updates, 0x40/0xC0 group grant, 0x44/0x46 unit-to-unit grant, 0x68 affiliation, 0x6C registration,
+  0x70 Synchronization Broadcast (a CLOCK), 0x7A/0xFA RFSS, 0x7B/0xFB NSB, 0x7C/0xFC adjacent, 0x73/0xF3/
+  0x7D identifier updates. GT had MAC_END/IDLE/HANGTIME/ACTIVE as "opcodes" 0x02/0x03/0x05/0x06 (they
+  are PDU types, `AirMACType`), the group grant at 0x44, affiliation/registration at 0x4C/0x4D, and 0x70
+  parsed as an "encryption sync" (a clock with a registered ALGID in its first octet stamped that
+  algorithm + a random key on the call: the #924 "smear" gate was papering over this). There is NO
+  standalone encryption-sync MAC message: the ES rides MAC_PTT and the voice bursts' ESS. Real-air proof
+  that was in the repo all along: the MMR SACCH `81 90 0b 0c82 00c9 00c9 00c9` is Motorola group regroup
+  add, octet 2 a LENGTH, supergroup 3202 / tg 201; GT read the supergroup from the length octet (2828,
+  members 33280 / 51456) while `realair_mmr_test.go` only searched for the bytes. Motorola 0x83 is a
+  regroup voice channel update (a call in progress), not "patch delete" (0x89). Removed: a "Harris
+  regroup" (0x81/A4) and a plain-text alias (0x82) no reference has. `Opcode.String()` names standard
+  opcodes only; a vendor opcode needs its MFID (`MACPDU.Name()`), the P1 naming rule again. Test
+  pattern: `macMessage` builds a message from SDRTrunk's BIT INDEXES (mac_reference_test.go), nothing
+  shared with the parsers. Not settled: octet 2 of Motorola 0x80 is service options to SDRTrunk and a
+  length to OP25's walk (GT keeps OP25's walk and ignores the octet). Also in that pass:
+  **`p25p2.ESSTracker`** reads the ES from the voice bursts (ESS-B: 4 hexbits at body dibits 74..85 of
+  each VOICE-4; ESS-A: 28 parity hexbits at 74..121 + 123..158 of the VOICE-2; RS(63,35) shortened to
+  (44,16), ESS-B at RS index 19..34; the run of 4×4V + 2V starts at ANY of the channel's five voice
+  timeslots, so parts are placed relative to the VOICE-2; pinned to words from OP25's own ezpwd code).
+  It names the NEXT superframe's MI. MAC_END_PTT now rolls the recording (`onTransmissionEnd`), and the
+  chain dispatches signalling bursts in stream order, not after the chunk's voice. The CC pipelines
+  (ccdecoder + widebandt2) now `ArmTimingAcquisition` at start and after each resync: on the real MMR
+  carrier one of eight start phases decoded 0 MAC messages in 1.09 s, now 10-14 at all eight. FIXED
+  23 Nov: both CC factories built the descramble seed from `System.Site` (8 bits, and the config never
+  sets WACN / System ID / Site at all) and Phase 1 hybrid grants built it from zeros + NAC before the
+  first NSB, so a call granted in that window got a WRONG NON-ZERO seed (the chain's "no seed" WARN
+  never fired) and decoded nothing. Now no seed until the NSB; `SiteUpdate.NAC` + `p25p2.SiteSeeds`
+  let the voice chain (holds ≤ 10 s of bursts, replays in order) and sigfollow adopt it late. And
+  every Phase 2 receiver now runs the soft path (hard dibits verified identical on the MMR carrier) so
+  `DecodeAirMAC` retries a failed burst erasing its least reliable hexbits (`AirBurst.Rel`,
+  `decodeAirMACErasing`): MMR + noise at -1 dB wideband 50 → 76 bursts, 0 dB 125 → 137, every extra
+  decode equal to the clean capture's bytes, 0/200 000 random bursts accepted. Hexbit reliability = MIN
+  of its dibits' min(|Re|,|Im|) (sum lost 8 at -1 dB); erasure margin/step barely matter. Census
+  instruments for the two open
+  on-air questions: `voice_errs_by_frame` / `voice_errs_by_timeslot` (the call with ~2 corrections per
+  voice frame beside clean MAC) and `iq_seconds` / `dibits` / `first_burst_ms` (the tap with
+  `air_bursts=0`). All of this is reference-pinned; a live Phase 2 call is still the gate (#764/#771).
+- **A voice chain starts at the GRANT, before the transmitter keys up, so a one-shot acquisition on its first
+  samples measures noise (#1438).** The P25 Phase 2 receiver's coarse carrier seed (first 4096 samples, 85 ms)
+  and its timing acquisition (4 windows, 64 ms) both did: on an Airspy Mini +4.4 ppm off (+3.4 kHz at 770 MHz,
+  calibration block never written) the CC locked and 0/10 Phase 2 calls decoded, 5/5 after `airspy_calibrate`.
+  The seed now re-measures until a window passes the modulus-CV gate (up to 3 s, then 0 Hz; `CarrierSeed()`
+  says which), and windows with no eye no longer spend the timing budget. Pinned on the MMR fixture with 200 ms
+  of noise ahead (`carrier_seed_test.go`: 0-1 of 17 S-ISCH before, 16 after). Same pass: `CarrierOffsetHz` read
+  SymbolRate/16 = 375 Hz HIGH ON REAL AIR (MMR fixture: +43.9 Hz, read +419). The Costas lockPhase is
+  4·Rotation, so the loop runs π/8 per symbol past the carrier and `Decode` takes it back out: decoding was
+  never affected, every Phase 2 offset report was. The x⁴ line tells the two models apart (4f + f_sym/2 for
+  ±π/4, ±3π/4 steps, 4f + f_sym/4 for a π/8-rotating carrier); the x⁸ line alone cannot. The P25 P1/P2, NXDN
+  and dPMR voice chains publish their measured offset (`bt.noteCarrierOffset`) into the record's `sdr` group
+  (physical serial, `sdr.ppm`, Hz and ppm) and the no-voice line. `sdr.ppm` is a no-op on Airspy, AirspyHF,
+  HackRF, ka9q-radio and sidecar (iio warns): don't tell an operator to set it there.
+- **A Phase 2 traffic channel repeats GROUP_VOICE_CHANNEL_USER on every FACCH / SACCH burst (~60 ms), and
+  the chain published each one** (same report: 79 `call source update` INFO lines in 4 s over three calls,
+  one `call.source` bus event each). Invisible until MAC decoded on air (v1.3.1). `callSourceFilter`
+  (`composer/p25p2_voice.go`) passes an update only when talker or flags change; a hang-time update names
+  no radio (source 0) and counts as the last talker. The DMR chain had the same dedupe already
+  (`lastSrcUpd`); a new chain that publishes source updates needs one too.
+- **`config.Load` is a LENIENT decode: a key under the wrong section is dropped silently.** In the same
+  report the reporter pasted the `log:` / `recordings:` / `baseband:` blocks we asked for under the
+  trunking system, so no debug log and no `voice_iq_debug` file appeared and he copied the terminal instead.
+  `config.UnknownKeys` (a strict yaml.v3 decode; every setting is a plain struct field, so it has no
+  false-positive class, and `TestUnknownKeysQuietOnShippedConfigs` holds the shipped configs clean) now
+  feeds a start-up / reload WARN naming line, key and section. When a reporter says a setting "did
+  nothing", ask for the `config line N:` warnings first. When telling someone to add a section, say it goes
+  at the left margin and must be merged into an existing block of the same name (a second top-level
+  `recordings:` is a YAML duplicate-key error).
 - **"Recording far shorter than the call" (#1242 follow-up) is usually the HOLD, not lost audio —
   read `audio_pct` before chasing decode.** A call's duration is its wall-clock span (overs + gaps +
   hangtime); the WAV holds only decoded frames. Two defects made that look like loss: the sidecar's
@@ -331,6 +436,16 @@ confirmation before any close-as-completed.
   payload bit-error, no-harm on clean). Production composer still runs CMA only; flip
   LMS on there once the capture A/B validates it. A/B on captures with `GT_TETRA_LMS=1`
   in `TestTETRAMultiSlotReplay` (compare `traffic_marked_crc_soft`).
+- **#1001's "garbles only when 2+ slots are active" had a ROUTING half the July "decode-limited"
+  analysis missed.** The shared demux sends a burst whose AACH marker didn't decode to the
+  call through the CRC gate only while ONE call is up; under concurrency it dropped it (the
+  29 Aug log: `undecoded_drops=24784` vs `tch_frames=7052`). Now each owner learns its
+  TDMA-frame phase (burst lead mod 1020 from the receiver's continuous dibit count,
+  `TrafficExtractor.BurstLead`, NOT the SB `slotOf` index that scattered one call across all
+  four slots) from its marker-routed bursts, and marker-less / stray-marker bursts route to
+  the one owner whose confirmed phase matches (`tetra_slot_phase.go`, `phase_routed`). An
+  untracked slot still matches nobody. Synthetic-pinned only (old: 20/60 bursts per call);
+  on-air-gated (#764/#771).
 - **The same training-sequence LMS lever is wired into the DMO (Direct Mode) path**
   (#1003 follow-up). `ExtractDMBurstsEqualized` (`dmo.go` → `dmo_equalizer.go`) re-derives
   each **rotation-0** DNB's `SoftBKN1/SoftBKN2` from equalized raw symbols, so the
@@ -872,6 +987,39 @@ confirmation before any close-as-completed.
   - **Hold / avoid** (`trunking/holdavoid.go`) sit in `HandleGrant` after Lockout and
     before the scan-list gate; emergency bypasses both; a held TG bypasses list mode;
     neither persists (a restart clears them like a scanner power cycle — deliberate).
+  - **A P25 transmission the encrypted-call policy turned away is remembered for a few seconds
+    (#1475, `trunking/encrypted_memory.go`).** A P25 control channel repeats a call's grant while
+    the call is up, mostly in the update form (P1 0x02, P2 0x42), which carries NO service options:
+    `Encrypted == false` there means "not said". The engine kept no record of a call it had ended as
+    encrypted, so each repeat started it again (engine test: a 10 s transmission with a grant each
+    second = 10 calls under `ignore`; under `metadata` the SDR was held 11.2 of 12 s). The memory is
+    keyed (system, talkgroup, timeslot) + frequency, lasts `encrypted_calls.recheck_ms` (4 s, the
+    value of OP25's `TGID_SKIP_TIME`; -1 = off), and is NOT extended by the repeats it skips: the
+    next grant after it is followed whatever it says, which is the backstop for a clear reply nothing
+    announced. Followed at once inside the window: a grant naming ANOTHER radio, a grant that says
+    "clear" with `Grant.ServiceOptionsKnown` (unless the call that was ended had itself been started
+    from such a grant, `ActiveCall.GrantSaidClear`: the control channel was wrong once), an emergency
+    grant, another frequency or timeslot. Recorded in `endCall(EndReasonEncrypted)` and at
+    `HandleGrant`'s flagged-grant drop; cleared in `startCall`. P25 ONLY (`encryptedMemoryProtocol`):
+    a protocol that grants once per over (DMR Tier II) would lose the same radio's next over. On a
+    system with `encryption_keys`, a call ended with no algorithm named is not remembered. A new
+    P25 grant form must set `serviceOptionsKnown` (P1 `voiceGrant`) / be listed in
+    `grantCarriesServiceOptions` (P2) if it carries service options. Engine-tested only; whether a
+    system sends a full grant for each new talker inside a held conversation is NOT known, and it
+    decides how often the backstop is what picks up a clear reply (#764/#771). Found on the way and
+    NOT fixed: under `ignore`, a grant flagged encrypted on a system WITH keys is started and ended
+    in the same instant (`startCall` → `applyEncryptedPolicy` with key id 0), although
+    `HandleGrant` lets it through so that the in-call handlers can decide.
+  - **Scan mode is resolved per grant (#1476):** `trunking.systems[].scan_mode` (`all` / `list`,
+    unset = `scanner.scan_mode`) → `Engine.scanModeFor(g.System)`, used by the scan-list gate AND
+    `discoverTalkgroup`. The runtime toggle (`SetScanMode`: TUI `m`, web, PATCH) changes the GLOBAL
+    mode only, or it would undo the key; a system's own mode changes with the file, and a reload
+    applies it (`SetSystemScanModes`) while the system list is unchanged. `GET /api/v1/scanner`
+    names those systems in `system_scan_modes`, so "toggle says all, this system still drops" has
+    an answer on screen. The talkgroup catalogue is ONE table keyed by ID across systems: two
+    systems sharing an ID share its `Scan` flag. Trap: `TestConfigSchemaCoveredByWebBuilder`
+    matches a field NAME anywhere in `types.ts`, so `SystemConfig.ScanMode` passed before the web
+    builder declared it (`ScannerConfig.ScanMode` exists); grep the right interface by hand.
   - **P25 unit signalling** (`phase1/opcodes_unit.go`): parsers are pinned by LITERAL
     vectors built from SDRTrunk's bit indexes with an encoder independent of the
     `Assemble*` inverses (`tsbkBits` in the test) — keep new TSBK parsers to that pattern.
@@ -1042,6 +1190,55 @@ confirmation before any close-as-completed.
   the FULL input rate plus a receiver (`internal/scanner/symbolscope/scope.go`), nothing is
   pooled, and Dashboard + Scanner + Plots each mount `useSignalQuality` while Histogram opens a
   fourth. Several open tabs = several full DSP chains. Pooling them is still open work.
+- **The web symbol SNR for P25 CQPSK is M2M4 on the stream's `sym_i` / `sym_q` points, for
+  `p25-cqpsk` ONLY, and "the symbols look like noise" is its own reading (#1496).** Measured through
+  the production symbol scope before anything was built (Es/N0 → reading, dibit errors): 25 → 22.2;
+  20 → 18.1; 15 → 13.4 (0.04 %); 12 → 10.3 (1.2 %); 10 → 8.2 (4.9 %); 8 → 5.9 (13.5 %); 27.6 on a
+  noiseless input. Two things the measurements decided. (1) M2M4 has no answer when
+  2·M2² − M4 ≤ 0, which is what noise gives, and the usual convention is to return the maximum
+  there (Go's `metrics.SNRM2M4Constellation` returns 99, the reporter's patch 60): an empty channel
+  would read as a perfect one. `constellationSnr` (`web/src/lib/signalQuality.ts`) returns
+  `noSignal` instead, the chip reads poor and the text "no signal". (2) TETRA and P25 Phase 2
+  points are differential products (s·conj(prev)), not points on a circle: M2M4 reads ~3.5 dB low
+  on them and falls into the no-answer region from ~5 dB Es/N0 down, so they keep the balance
+  reading (`constantModulusSymbols`). A decision-directed cluster MER tracks them well (measured)
+  and is NOT built. Tests: `symbolscope/cqpsk_points_test.go` holds the reading to the receiver's
+  output at four levels and on noise, and writes `web/src/lib/testdata/p25_cqpsk_symbol_points.json`
+  (`GT_WRITE_SYMBOL_FIXTURE=1`), so the web estimator is tested on real receiver points, not on a
+  model of them. Trap in a web test: a help text that mentions "dB" breaks a `getByText(/dB/)`
+  matcher elsewhere in the panel's tests; match the whole value. Found, NOT fixed: the per-call
+  SNR in History uses the Go estimator, so a CQPSK call measured on an empty channel can record
+  the maximum. Synthetic only (#764/#771).
+- **`GET /api/v1/scanner` `systems` came ONLY from the cchunt supervisor, so a wideband-only rig
+  (no `role: control` SDR ⇒ no hunter) listed `systems: []` and every decode chip read
+  `decode: —` beside a cleanly decoding CC (PR #1384's notes).** `widebandt2.Engine.ChannelHealth`
+  now reports each wideband CC (decoding = a frame within `lowPowerDecodeGrace`, frame-error
+  bucket over a ROLLING 30 s span — not lifetime, an engine runs for days — on P25 P1 TSBKs /
+  TETRA BSCH only, ccdecoder's 1 % / 5 % / 20-attempt limits) and `mergeWidebandSystems` adds one
+  row per system (`wideband_serial`, state `locked` / `listening` / `camped`; hunt controls hidden).
+  The spectrum devices' `control_channel_hz` (where the symbol panels rest, #1384) reads the same
+  live set via `scannerCockpit.LiveControlChannels` — never the `SiteTracker`, whose entries
+  NEVER expire: as a "locked" source it kept the panels on a CC that decoded once and went quiet.
+- **A spectrum device row's channel, `p25_modulation` and `symbol_proto` are ONE answer about ONE
+  system, worked out per SDR (#1495).** They used to be three lookups: the channel from the live
+  set of the WHOLE daemon (nearest to this SDR's centre, whoever decodes it), the two labels from
+  the first configured system with a control channel in the passband. With two P25 systems in one
+  passband (the report: a C4FM site 2.9 MHz and a CQPSK site 1.7 MHz from a 10 MS/s Airspy's
+  centre, the CQPSK system on that SDR, the C4FM one on another) the row named the other SDR's
+  channel and called it C4FM, and the panels opened a C4FM receiver on the CQPSK system. Now
+  `resolveDeviceControl` (`cmd/gophertrunk/spectrum_provider.go`) takes, in order, nearest centre
+  and in band at each step: a channel THIS SDR decodes; one this SDR is tapped on, not decoding;
+  one another SDR decodes; a configured CC of a system that has a symbol receiver; else no channel
+  and the sole-system labels. `liveControlChannel` carries `Serial` and `System` for that (hunter
+  lock = `d.controlSerial`). A device row is still one row, so the same answer is also on the
+  SYSTEM: `SystemHuntStatusDTO.symbol_proto` (always present; "" = no symbol receiver), and the
+  web's `symbolTargetForSystem` prefers it, and the SDR in `wideband_serial`, over the device row.
+  Behaviour change: `control_channel_hz` now also falls back to a configured CC of a TETRA / DMR /
+  NXDN system nothing is decoding (it was P25 only). Test trap: the SDR driver registry is global
+  to the test binary, so `pool.Open(rate, nil)` in a `cmd/gophertrunk` unit test also opens the
+  devices of drivers earlier tests registered; it passed alone and failed in `make test`. Open
+  with `PoolOpenOptions{Strict: true, Hints: …}` by serial. Engine- and web-tested on the report's
+  frequencies; not run on that rig (#764/#771).
 - **"Spectrum waterfall works on the example config, blank after saving my own" (Discord,
   Oct 2026) = no decoder was streaming the SDR, NOT the API mutation/auth settings.** An iqtap
   broker only fans IQ to subscribers while a PRIMARY `StreamIQ` session runs; the example
@@ -1056,16 +1253,106 @@ confirmation before any close-as-completed.
   `Streaming` is now a session COUNT, not a flag (an old session ending no longer reports a
   new one stopped). The Spectrum panel gained a typed MHz tune entry (an untuned SDR sits at
   0 Hz, out of click-to-tune reach) and a hint when an open stream delivers nothing.
+- **"Paging decodes only while the Spectrum view is open" (Discord, Nov 2026) = an always-on
+  consumer that only `Subscribe()`d.** A paging-only rig (one `role: dedicated` RTL-SDR, one
+  `paging.wideband` group of 929 MHz FLEX channels, no trunking system): the group tuned the SDR
+  and waited on a broker subscription nothing fed, so its only IQ was the viewer pump above. The
+  log pair `sdr: no decoder is streaming this SDR — streaming it for the live view` / `sdr: last
+  live view closed — stopping its IQ stream` on a dongle that HAS a decoder is the signature.
+  The group now runs through `runSingleChannelDecoder` (`paging_wideband.go`). Two more
+  defects on the same path, both failing-first: (1) the primary claim (`iqPrimary`) was never
+  released, so after a stream death the "decoder stopped — restarting" pass only Subscribed and
+  every single-channel decoder stayed deaf (decode passes 2, StreamIQ sessions 1), with the
+  viewer pump locked out too; the primary's cleanup releases it and each pass's stream has its
+  own context; (2) the group's DDC bank was built for `sdr.sample_rate`, not the dongle's own
+  `sample_rate` (#1316), now `decoderSDRRate`. Out-of-band channels are dropped at build with a
+  startup warning (they were a run-time log line), so a restart never runs an empty bank. The test
+  SDR (`pagingAirFake`) delivers IQ only while streamed, refuses a second session, and places
+  its FLEX transmitter relative to the PROGRAMMED centre: a fake that streams unasked cannot
+  see this class. Any new always-on broker consumer must go through `openSingleChannelIQ`.
+  Not built: the single-channel decoders still do not `pool.Reacquire` after an unplug (the CC
+  decoder and wideband engines do), and a wideband paging group puts a channel on the tuner's
+  DC spike when it sits at the group centre (an odd count of evenly spaced channels
+  auto-centres on the middle one). Not run on a real dongle (#764/#771).
+- **Listen (#1483) is one more reader of an SDR's IQ broker; it never retunes, and where its
+  frequency sits in the stream is worked out again for every chunk.** `GET /api/v1/spectrum/listen`
+  (`internal/api/spectrum_listen.go`, an open-ended WAV like `/audio/stream`, not behind the write
+  guard) → `spectrumProvider.OpenListen` (`cmd/gophertrunk/spectrum_listen.go`) →
+  `internal/listen.Receiver` (mix → whole-number decimation → channel filter → nfm / wfm / am / usb /
+  lsb → resample to 16 kHz, 32 kHz for wfm). Rules that keep it harmless: the offset is
+  `freq - br.CenterHz()` per chunk, so a retune under the session is followed, and past 0.47 x the
+  sample rate the receiver emits silence with the same sample count (the stream's clock must not
+  stop); the session goes through `viewerIQ.acquire` like the Spectrum view, so an idle SDR streams
+  for it, and a `role: voice` SDR that is not streaming is refused (its IQ never passes the broker);
+  the demodulator goroutine NEVER waits for the HTTP writer (a 1 s queue that drops audio), or it
+  would stop reading IQ; four sessions daemon-wide (`maxListenSessions`), and the handler leaves on
+  `s.closing()` (the graceful-shutdown lesson above). When the SDR rate cannot reach the audio rate
+  exactly the WAV header carries the rate the audio really has. Web: the URL goes through `joinURL`
+  (the #1472 rule), and `streamPlayer` now reads a refused request's `{"error": …}` body, which
+  changed the main AudioPlayer's error text too; it does not retry a refusal. A LoRa / Meshcore
+  burst (the reporter's example) through these detectors is at best clicks or short chirps, not a decode. No
+  `rtl_fm`-style command was built. **The one defect was found by a real browser, not by a test:
+  pressing Stop started the listen again.** Stop (`type="button"`) and Listen (`type="submit"`) sat
+  in one ternary, so React rewrote one `<button>` in place; a browser applies a click's default
+  action after the handlers and React's re-render, to the element as it is by then, so the click
+  that stopped the listen submitted the form. jsdom cannot show it (`fireEvent` runs inside
+  `act()`, which holds the re-render back until the click is over), so the test pins the cause:
+  the clicked button is removed and never becomes a submit button. The fix is a `key` on each. Any
+  form whose submit button swaps with a plain button needs the same. Checked in headless Chromium
+  against the daemon replaying a synthetic IQ recording (every mode plays its tone at the right
+  pitch; an empty frequency plays noise at about a signal's level in EVERY mode, not only FM).
+  Not run on an SDR, and not heard by a person (#764/#771).
+- **`gophertrunk listen` (#1483, the rtl_fm-style console command) is `internal/listen` on an
+  SDR the command OWNS, so unlike the web control it tunes, and it tunes BESIDE the channel.**
+  `cmd/gophertrunk/listen.go`: `prepareListenCmd` sets the rate, builds the receiver for the rate
+  the hardware delivers, puts the tuner `listenCmdAutoOffsetHz` below the wanted frequency (the
+  scanner's `pickClipSafeLOOffsetHz`, #1184: 518 kHz at 2.4 MS/s; 0 = on the channel under about
+  430 kS/s, or 950 kS/s for wbfm) and hands the receiver that offset; `listenCmdStream` is the
+  loop. Rules kept from the web path: the demodulator never waits for the output (1 s queue,
+  blocks dropped and counted), which is what lets a player paced by a sound card, or a stuck pipe,
+  not stall the SDR read. `-e` counts IQ delivered, not wall time, so tests are exact and unpaced;
+  5 s without IQ is an error. With stdout as the output SIGPIPE is ignored so a closed player ends
+  the run through a failed write (`errListenCmdReaderGone`, exit 0) with the SDR closed. No `-out`
+  plays through `internal/voice/player`; a player with no backend (`Stats().Enabled` false) is
+  refused with the `-out` remedy instead of playing into nothing. Fixture trap that cost a round:
+  **an FM discriminator demodulates a 90 dB-down alias perfectly when the fake SDR has no noise**:
+  the counterfactual "receiver told the wrong offset" still read the tone at 0.2 of full scale
+  until `listenTestSDR` got a noise floor 40 dB under its carrier. Checked with the built binary
+  against a stand-in rtl_tcp server (WAV file, pipe at `-r 48000`, closed pipe, no audio device);
+  NOT run on an SDR or a real audio device (#764/#771). Not built: squelch, scanning, `-M raw`.
 - **A recording made across an IQ hole is announced PARTIAL (#1288), not complete.** Voice sources
   implement `StreamIQWithLoss` (wideband channel fan-out, `wbvoice` taps, the sequential scanner's broker
   subscription): their own subscriber drops + the PHYSICAL serial's driver drops (`sdr.IQDropCount`,
   counted inside `NotifyIQDrop`) since the call began; a plain source falls back to its own serial's
-  driver count. The composer reads it after the chain drains and calls `NotifyIQLoss` BEFORE the drain
-  signal (the recorder finalizes on the drain), so it lands on `CallComplete.IQLostChunks`, the sidecar's
-  `iq_lost_chunks`, `call_recordings.iq_lost_chunks` → `GET /api/v1/recordings` `partial`, and
-  `recordings_partial_total`. `fanoutSink` MUST forward `NotifyIQLoss` (`TestFanoutSinkForwardsIQLoss`).
-  Gaps: same-carrier demuxes (TETRA, ccdecoder) report nothing, and the count rides the call's FINAL
-  file only, so an earlier per-over segment of a multi-over call is not marked.
+  driver count. The composer hands the recorder that live reader at call start (`TrackIQLoss`, keyed
+  serial + call id) and the recorder takes the delta at EVERY file boundary — each per-over segment roll
+  and the call's end — so each file carries its own loss (`CallComplete.IQLostChunks`, the sidecar's
+  `iq_lost_chunks`, `call_recordings.iq_lost_chunks` → `GET /api/v1/recordings` `partial`,
+  `recordings_partial_total`). The first version reported one total at call end; with `transmission`
+  grouping that left every earlier over marked complete and overcharged the last
+  (`TestRecorderMarksEachSegmentWithItsOwnIQLoss`: old [0 0 5], fixed [2 0 3]). A sink without
+  `TrackIQLoss` still gets the end-of-call `NotifyIQLoss` total; one WITH it never does (double count).
+  `fanoutSink` MUST forward both (`TestFanoutSinkForwardsIQLoss*`). Same-carrier calls share one stream, so loss
+  there is a time event (#1363): `ccdecoder.CCVoiceSource.StreamIQWithLoss` = fan-out drops + the control
+  SDR's driver drops (`SetPhysicalSerial`; the tap's own pseudo-serial never counts anything) + chunks the
+  decoder shed at its decode queue (`decodeDrops`), and the TETRA demux opens through `streamWithLoss`;
+  each call's reader is the demux's count minus its value at the call's start (`followTETRASameCarrier`).
+- **A recording file's talker is the session grant's source AT FINALIZE, never the session's
+  first `srcs` entry (#1379).** `call_log.source_id` is the call's LAST talker (the engine's
+  grant follows each radio that keys, and the row takes it at call END, not from the source
+  updates between: a test that reads it must wait for the end, not for the last recording), so every per-over file of a multi-radio call was attributed to it;
+  `call_recordings.source_id` now stores `CallComplete.Grant.SourceID`. That is the over's
+  radio because the roll precedes the next talker's update (P25 Phase 1: terminator →
+  `onTransmissionEnd`; TETRA: the engine emits `KindCallSegment` before the source update).
+  `srcs[0]` would be wrong: a rolled file opens on its first audio still carrying the previous
+  over's radio and is corrected while it is written (measured: file 2 opens `srcs=[A]`, ends
+  `[A, B]`; `TestRecorderSegmentCompleteCarriesItsOwnTalker`). Limits: an over whose own ID
+  never decodes keeps the previous radio, and a missed terminator leaves two radios in one
+  file stamped with the later one. `CallRow.Talkers` (distinct, in order, only when > 1) and
+  the `source_id` history filter read the files' talkers; `RIDSummaries` still counts last
+  talkers only. `idx_call_recordings_source` is created AFTER `ensureColumns`, not in the
+  schema block: on a legacy database that block runs first, and an index on a missing column
+  fails the open.
 - **`soapyremote: SDR overruns … host_drops` is a DOWNSTREAM signal, not a driver bug.**
   `sendOrDrop` (`internal/sdr/soapyremote/driver.go`) only sheds when the consumer stops draining
   a ~400 ms / ~1084-chunk channel, and it drops the OLDEST queued chunk, so each event is an IQ
@@ -1073,6 +1360,17 @@ confirmation before any close-as-completed.
   import, so when this fires, look at what got slower on the decode side (the DMO colour brute
   force above was one such cause) — and check for the companion
   `ccdecoder: decode can't keep up with real time` WARN, which confirms CPU rather than network.
+- **`sdr.groups` (SDR ganging, Nov 2026) is a PLANNING layer, not a combiner.** Members are
+  `role: wideband` devices naming the group; `config.ExpandSDRGroups` turns each into a plain
+  wideband device (planned centre + its share of the channels) and `NewDaemonWithPath` builds from
+  that expanded copy, so engines, voice taps, same-carrier taps and reacquire run unchanged. `d.cfg`
+  keeps the operator's config as written (the API serves and writes it back) — never write the
+  expansion back. A channel-less member still needs an engine (`AllowNoChannels`) or nothing streams
+  its broker and its voice taps go deaf. Groups are OFF the default `/spectrum/devices` list
+  (`?groups=1`): eight panels open one receiver per device and would hit `group:<name>`. Member IQ is
+  never combined (independent RTL clocks); coherent stitching is design-only
+  (`docs/design/coherent-sdr-stitching.md`), gated on `TestSDRGroupSeamReplay` reporting a locked
+  seam on real shared-clock hardware. Not yet run on a real multi-stick rig (#764/#771).
 - **`sdr.input_sample_rate` is a systemwide pre-decimation stage at the Device boundary.** When
   set (and an exact integer multiple of `sdr.sample_rate`), the hardware runs at the higher NATIVE
   rate and `internal/sdr/decimate.Device` integer-decimates (polyphase anti-alias FIR,
@@ -1154,6 +1452,33 @@ confirmation before any close-as-completed.
   from ~200 Hz. Both now run `EnableAFC` (CoarseAFC on the discriminator, ahead of the timing loop) + `EnableChannelFilter`
   (±4 kHz / ±6.25 kHz) via `newDStarVoiceReceiver` / `newYSFVoiceReceiver`; either fix alone still decodes 0 of a
   400 Hz-off transmission with a same-power neighbour (`dstar_ysf_offset_test.go`). The CC paths are unchanged.
+- **The FLEX pager framing was FABRICATED too, and is rebuilt on multimon-ng's with all four
+  modes (Discord request for 3200 / 6400 bps).** The old decoder looked for the mode code AFTER
+  the 0xA6C6AAAA marker (on air it is code : marker : ^code, 64 bits, then 16 more sync bits),
+  read the FIW with no BCH, used an invented page-type table, and `FLEXBCHEncode21` left the 21
+  information bits REVERSED; its encoder shared all of it, so it had never decoded a real frame at
+  any rate. Facts (multimon-ng `demod_flex.c` / `demod_flex_next.c`, GPL, read only): every frame
+  opens at 1600 sym/s 2-level; the code names the rest (0x870C 1600/2 → phase A; 0x7B18 3200/2 →
+  A,C; 0xB068 1600/4 → A,B; 0xDEA0 and 0x4C7C 3200/4 → A,B,C,D); sync bits are MSB first with
+  1 = LOW deviation, FIW/data bits LSB first with 1 = HIGH; 4-level symbols are Gray (first bit =
+  sign, second = inner levels); at 3200 sym/s symbols alternate A/B and C/D; the FIW, BIW and
+  vector words carry a nibble checksum (sum = 0xF). The 1600 bps path is REAL-AIR pinned:
+  `flex/testdata/p2000_1600x2_frames.hex` is five frames sliced from the P2000 recording in
+  multimon-ng's test suite, decoding to the pages that suite expects (fragment reassembly
+  included); the recording itself is GPL repo content and is not committed.
+  `GT_FLEX_AUDIO=<wav|flac> go test ./internal/radio/pager/flex/receiver -run TestFLEXAudioReplay -v`
+  replays discriminator audio through the production demodulator. The 3200 / 6400 bps paths are
+  reference-derived and synthetic-verified ONLY (the phase demux is the one part no capture has
+  touched, and multimon-ng's generator is 1600/2 only, so there is no independent encoder
+  either): a capture of a 929–932 MHz multi-rate channel is the on-air gate (#764/#771). Receiver
+  lessons: hunt the sync at all 16 sample phases and take the middle of the matching run (no
+  loop to pull in; a 1600 sym/s loop is dragged off by a missed frame's 3200 sym/s body);
+  measure centre + deviation from the 64 sync symbols; and time the frame on EVERY level
+  transition (crossing of the two levels' midpoint) — using only centre crossings, a frame's idle
+  tail (0,0,2,2… with all phases idle) has none for thousands of symbols and a 60 ppm clock walks
+  the slicer a third of a symbol off, after which mis-sliced pairs feed the loop and it runs
+  away. The old BCH decode was a 2^21-codeword search (ms per word; 352 words per 6400 bps
+  frame); it is a syndrome table now (~45 ns).
 - **The LoRa bit layer was FABRICATED (#586) and is now the Semtech air format.** Whitening,
   CRC, header, Hamming layout, interleaver and the chip mapping were all invented, and the
   modulator shared them, so every round trip passed while a real frame's header checksum failed
@@ -1240,8 +1565,41 @@ confirmation before any close-as-completed.
   `sdr.input_sample_rate` (the systemwide pre-decimator) was missing from config.example.yaml (the 4 Sep
   rule) — added. Pi 4 confirmed (28 Oct): 2 cells 513 → 7 drops/10 min. The 4-cell residual (~9/min, cores mostly idle) was the depth-8
   class AGAIN, in the Airspy driver: `out` held 8 URBs of 16 KiB = ~11 ms at 3 MS/s; both stream channels are now
-  time-sized (400 ms, `streamDepthFor`, pinned by `stream_depth_test.go`). HackRF and AirspyHF still have a fixed
-  8-deep `out` AND a BLOCKING send in onPacket (the shape the Airspy reaper-freeze fix removed, `airspy_overrun_test.go`) — not changed, separate fix.
+  time-sized (400 ms, `streamDepthFor`, pinned by `stream_depth_test.go`). HackRF and AirspyHF had a fixed 8-deep `out`
+  AND a BLOCKING send in onPacket (the shape the Airspy reaper-freeze fix removed); fixed the same way in #1375
+  (`stream_overrun_test.go` in each driver). Every USB SDR driver now sizes its stream by time and sheds + counts.
+  The reporter's 1 Nov "still dropping on v1.3.6" (40–97/10 min, spread evenly, 0 cells locked, 57 % idle) tested a
+  build WITHOUT that fix: v1.3.6 was cut 29 Oct, #1335 merged 31 Oct. Before reading a field result as "the fix didn't
+  work", run `git merge-base --is-ancestor <fix> <tag>` on the build they ran. `TestEngineTETRAPumpStalls`
+  (`GT_WB_STALL_SECONDS`) is the instrument: it times `bank.Process` per Airspy URB and queues the timings at USB cadence.
+  On a 2.8 GHz Xeon with 4 hunting cells at 3 MS/s, p50 is 0.34 ms and p99 is 4 ms per 1.37 ms chunk. The backlog passes
+  8 chunks even at 1x, so a pump that averages 0.3x real time still sheds on an 11 ms buffer. 400 ms holds up to 2.5x
+  slowdown, and at 3x the pump is at real time, which no buffer fixes. Injecting the TETRA CC capture
+  (`GT_WB_STALL_SIGNAL=1`) shows no stall at lock. Coalescing chunks (4096 → 32768) barely moves throughput (0.30 → 0.27x),
+  so the p99 is receiver block work, not worker hand-off. Its `atoiOr` read an unset env var as 0, which broke the bench
+  rate default; fixed.
+  #1335 then CONFIRMED on the reporter's Pi 4 (3 Nov, 4 cells: 46 → 0 drops/10 min), but their Pi 4 runs the stall
+  bench at 0.51x real time, so the margin is thin. The next round (4 Nov) took the 5-cell pump 0.51x → 0.43x and halved
+  p99/p99.9 per chunk (6.9 → 3.1 ms, 10.1 → 4.9 ms): `tetra.SyncDetector` packs its window 2 bits/dibit and counts
+  mismatches with XOR+popcount (it compared bytes through a `%` per dibit — 12 % of the pump, ~10x faster now, exact
+  same matches vs a verbatim copy of the old loop, `sync_packed_test.go`); `carrierAFC.derotate` / `estimateOmega` lost
+  their per-sample cos/sin and per-symbol atan2 (phasor recurrence re-anchored every 64 samples; `(d/|d|)^4`); and the
+  receiver's channel + matched filters run `filter.FIR.EnableFolded` (symmetric taps, opt-in so the shared FIR stays
+  bit-exact). Folding is worth only ~1.2x in scalar Go: a float32 multiply costs what an add does, so a tap PAIR is 10
+  ops vs 12 — don't expect 2x from it. What remains: the folded channel FIR (~33 %) and the DDC resamplers (~37 %).
+- **A TETRA lock's location area comes from D-MLE-SYSINFO, never from the sync burst (#1321).** On
+  real air the BSCH names MCC/MNC only and the sync burst's BNCH does not parse as the byte-aligned
+  broadcast the fixtures use, so `LockState.LocationArea` (the lock line, cc.locked / cc.lost, `Topology()`,
+  the Systems panel) read 0 on every real cell while `SYSINFO cell parameters` printed the true LA.
+  `confirmSysInfoLALocked` folds it in after two agreeing SYSINFOs and `maybeLock` completes an LA-less
+  BSCH candidate with it (or the steady BSCH stream would vote the LA away again). Pinned on real air by
+  `ccdecoder.TestTETRACCRealAirLockCarriesLocationArea` (la=1052; old code logs la=0). Same report: the
+  stale watchdog (`CheckStale`) dropped a lock with NO log line, so a weak cell showed `tetra cc locked`
+  repeating with nothing between; every loss now writes `tetra cc lost reason= silent_for=`. That the
+  reporter's 19 repeats were stale losses is inferred from the code (it is the one silent loss path), not
+  seen in their log: if a new log shows repeats with no `tetra cc lost` between, look for an alternating
+  identity instead. The wideband `channel iq power very low` hint no longer says "mistuned" for a channel
+  that has decoded (`last_decode_ago`). The supervisor's cached NAC stays 0 until the next lock edge.
 - **The NXDN "scrambler" (SACCH VCALL cipher type 1, 15-bit key) IS DECODED and capture-pinned
   (#1261, 26 Oct): the reporter's two known-key captures (Kenwood, keys 32767 / 12345 on 447.100 MHz
   NXDN96, `nxdn/testdata/scrambler_key*_frames.json`) descramble to speech (AMBE b0 pitch continuity
@@ -1266,6 +1624,13 @@ confirmation before any close-as-completed.
   a 0.36 continuity "partial decrypt" is a wrong schedule, not a near miss. STILL ON-AIR-GATED
   (#764/#771): the reporter's live run with the key on the scan-list channel; harness
   `TestNXDNScramblerReplay` (`GT_NXDN_SCR_IQ/_KEY/_BRUTE`).
+  Follow-up (27 Oct log, fixed 2 Nov): the reporter's "clear call after a failed descramble also fails" was
+  a CLEAR call (its 104 voice frames all counted clear, by elimination: the counters must add up to
+  `voice_frames`) whose one late VCALL misread as scrambler/key 0. The SACCH CRC is 6 bits and that call failed
+  12 of 52 blocks. The flip published call.encryption, and `skip_encrypted` deleted the recording. A VCALL
+  change now needs two agreeing superframes (`takeVCALL`, `VCALLUnconfirmed`). The first VCALL is still
+  trusted at once. Note that key id 0 is a real key slot on the reporter's trunked system, so don't treat
+  key 0 itself as invalid.
 - **Two PCM rates reach the live paths, and nothing used to convert between them (#1242, 21 Oct).**
   Decoded digital voice is ALWAYS 8 kHz (vocoder contract; the recorder already forces digital files to
   8 kHz, #356), analog FM is at `recordings.sample_rate`. The web stream's WAV header reads the player rate
@@ -1287,6 +1652,41 @@ confirmation before any close-as-completed.
   from config.example.yaml. One call ended at the tracker's ±3 kHz bound after decoding cleanly (406 frames):
   an unmodulated carrier passes the variance gate and pulls it there (shown synthetically, unconfirmed
   on air); `carrier_offset_at_voice_hz` / `iq_samples` in the chain-ended line are the instrument.
+- **wM-Bus (#1256, 23 Nov car run, v1.4.3): 0 dropped chunks once the phone's PERFORMANCE PROFILE was
+  raised (LineageOS "balanced" → "more performance"; the screen still switched off), and a collision
+  class found in the failures.** 721 snippets replay 620 cold / 629 live (phone 632). The 89 failures
+  split: ~40 weak (7.7–12 dB SNR, the EIE smoke detectors at the third site), ~25 at the central site
+  with other transmissions all round the telegram (8070 bursts for 155 frames in 9 min), and a handful
+  where the channel power STEPS UP 6–15 dB mid-frame and stays up: a stronger meter keyed up inside the
+  weaker telegram. The `Framer` did not hunt while busy, so that stronger telegram was never framed.
+  `framerBank` (`framerbank.go`) keeps one framer hunting at all times (≤3 frames in flight per
+  polarity); a frame synced while another was in flight is delivered only if its HEADER block passes
+  CRC (a chance 16-chip access-code match inside data is 1/65536 per chip). Measured: 2 snippets now
+  yield a hidden CRC-valid telegram, 2 more a valid header cut off by the snippet end, all four meters
+  heard elsewhere in the run; sequence CRC-valid 630 → 639, bad-header frames unchanged at 31, CPU
+  unchanged. Pinned failing-first by `TestReceiverRealAirTelegramInsideAnother` (two committed
+  snippets). Snippets end ~5 ms after the logged frame, so they UNDER-count this class: a live run
+  completes the stronger telegram. EIE smoke-detector payloads are AES-CBC, so diffing a failed EIE
+  telegram against a valid one of the same meter shows the ciphertext, not bit errors; diff QDS only.
+- **wM-Bus (#1256, 24 Nov): decryption, Qundis walk-by and mode S1 landed; the 23 Nov walk's
+  remaining failures are NOISE, measured.** Adding white noise to CRC-valid real telegrams puts the
+  decode cliff at ~9-10 dB measured SNR; the failed weak telegrams sit below it, and 8 samples per chip
+  did not move the cliff (rejected). Don't chase the receiver for them. `ParseTelegramKeys` + `-key` /
+  `-keys` decrypt TPL mode 5 (IV = M + A + 8 x ACC, the LONG header's M/A when present), mode 7 (Kenc =
+  AES-CMAC(K, 00 | AFL MCR | ID | 07x7), IV 0; the config word is followed by ONE extension byte, KDF =
+  bits 4-5, which the parser used to leave in the payload), ELL CI 8D AES-CTR (counter = M A CC&^0x12 SN
+  00 00 00; payload CRC first), and Qundis's encrypted walk-by block; each has its own wrong-key check.
+  Vectors: real wmbusmeters telegrams with published keys (elf2, aventieswm long header, ebeco500,
+  kamwater ELL) and a mode 7 telegram from Python `cryptography` (no keyed real one is public). The
+  Qundis 0D FF 5F block (layout from wmbusmeters' qcaloric grammar) is re-expressed as standard records
+  and parsed by `ParseRecords`; meter 67837559 on the walk sent the block AND a CI 0x72 telegram minutes
+  apart with identical readings (`TestQundisWalkByMatchesSameMetersStandardTelegram`). A wrong walk-by
+  IV address corrupts the CURRENT reading only (first CBC block), so test values, not just the header.
+  S1 (`s1.go`, `-s1`): own chain beside T/C on the same IQ (live tuner at 868.625 MHz), sync 0x547696,
+  Manchester 01 = 1 decided soft from the chip pair; the burst gate now runs behind a `gatedDemod`
+  interface. S1 is synthetic-only (rtl-wmbus's 868.625 sample holds a T1 telegram, not S1).
+  Integer-constant trap that cost a round: `s1CutoffHz/procRateHz` is untyped-int division = 0, a filter
+  of zeros; write `float64(x)/y`.
 - **The single-channel decoders (APRS/AIS/DSC/POCSAG/FLEX/M17/MDC1200/FleetSync) ran their FM
   discriminator on the SDR's FULL-RATE IQ with no channel filter (#1316) — every APRS frame on
   the reporter's 144.39 MHz dongle was garbage with `fcs_ok=false`.** An FM discriminator's
@@ -1332,6 +1732,113 @@ confirmation before any close-as-completed.
   mid-chunk otherwise doubles the next frame's estimate (`TestReceiverReportsCarrierOffset`). Don't
   trust a spectral centroid for an FSK carrier (read −62 kHz here; the decode optimum is flat at
   −50..−60). Their gain0 capture uses ~3 bits of the u8 ADC; the gain20 one clips (0.1 % at the rails).
+- **wM-Bus walk "GopherTrunk stopped recording" (#1256, 1 Nov) was two things, neither the
+  decoder: the RTL-SDR dropped off the phone's USB bus (`usb: device disconnected`, 2 of 4 runs
+  ended; `wmbus` now reopens it, `-reconnect`), and stretches where the decoder got ~12–14 % of
+  real time. Check it with arithmetic: drops × 8192 samples (5.12 ms at 1.6 MS/s) equalled the
+  run's wall time minus its stream time, so USB delivered everything and the process was starved
+  (screen off / Termux backgrounded; the banner showed `cpus=2` on a 4-core S5). Progress lines
+  now carry the time of day and the drop WARN states the real-time share. Replay check: the 319
+  snippet WAVs give exactly the live log's 126 CRC-valid on v1.3.6, 142 on main (#1333). Also: a
+  `diag.Reporter` prompt must never read a stdin the `q` stop watcher owns (`PromptAllowed`).
+  Their "undecoded water meters" in wm.3.log are mostly HOLES, not RF: that run dropped 122 298 chunks
+  (626 s of IQ in 21.6 min), and a −27.7 dBFS failed meter's snippet holds 3.3 ms of a 6.7 ms telegram
+  then noise. A live run now marks a CRC-failed telegram that a run of dropped chunks overlapped
+  (`wmbusGapLog`, `cut by dropped IQ`, `iq_gap`). The RTL/Airspy drivers drop the NEWEST chunk into a full
+  queue, so a drop seen on a read lies after the chunks still queued (±1 chunk). A burst-length check on
+  weak snippets is unreliable (it read 0 ms on CRC-valid frames), so don't classify old snippets that way.
+- **wM-Bus 8 Nov walk (#1256, 417 snippets + three logs): the "stopped recording" was the dongle
+  leaving the USB bus for good, and the "undecoded water meters" were the chip clock on long NRZ
+  runs.** (1) Reconnect (#1337) WORKED once (back after 8 s), then 11 s later the dongle vanished
+  again and `capture: no SDRs found` polled for 19 minutes until a physical replug — nothing to
+  recover in software (an OTG host that cut the port stays off until the plug is pulled); the
+  wait line now says so after a minute and rings the bell (Termux vibrates). Next instrument for
+  WHY it drops: `dmesg` (root) around the disconnect time — over-current / VBUS lines name the
+  phone's OTG supply, a descriptor-read error names the dongle. (2) The CRC failures that are NOT
+  marked `cut by dropped IQ` (wm.3: 9 strong QDS telegrams, −16.8 to −37 dBFS, failing blocks
+  4-5 of 5) all came BEFORE the first drop, with clean flat bursts the same length as the valid
+  ones (no collision). Diffing them against CRC-valid telegrams of the SAME meter minutes apart
+  showed errors in the last bytes after ~20 zero bytes (107- and 74-chip runs; Mode C is NRZ, not
+  DC-balanced). The chip clock free-runs through a run on its period estimate, which needs ~0.5 %
+  accuracy over 100 chips; ±0.3-sample crossing jitter does not give that, and the telegram
+  decoded COLD but not LIVE because the loop state the run met differed (the AFC at −57 kHz from
+  a stronger meter, 3.4 kHz off this one, reproduces it: `rx.afc(-57000)` in
+  `clock_longrun_test.go`). What landed: a crossing within half a chip of the previous one (a
+  noise spike through the threshold) is ignored by the loop — it fixes that telegram, walk 239→240
+  live. What was measured and REJECTED (don't retry blind): phase pull-in scaled by run length
+  (171/239 → 149/226 cold/live), and a long-baseline period (chips counted since frame start ÷
+  elapsed samples, from 64 chips: 164/239). **14 Nov, all five walks (2005 telegrams, scoring
+  harness = `TestWMBusRealAirSnippets` per walk): the clock is NOT the yield limit.** The loop
+  gains swept 0.08-0.25 × 0.001-0.01 move yield ±2 % with today's values on top; a rate term
+  ÷ run length was neutral; a least-squares period over every transition of the frame lost cold
+  telegrams (911 → 883). Ground truth (failed Qundis blocks diffed against the same meter's
+  valid telegrams — beware recurring content diffs at bits 176-183 and 629-631, a date and a
+  counter) showed the misses are STRONG (−25..−30 dBFS) telegrams with 3-5 errors per block,
+  nearly all among the block's ~10 least reliable bits. The repair now also tries triples of
+  the 8 weakest bits (cold +36, live +11; garbage-block false accept 1/487 → 1/410, measured by
+  randomising real blocks while keeping their reliabilities). Wider searches decoded a few more
+  at 2-4× the false accepts. Untried levers, measured only: 8 samples per chip is live +51 but
+  cold −37 at twice the CPU the S5 already lacks. Why a strong on-carrier telegram carries a
+  ~3 % bit error rate is the open question. (The 8 Nov long-run telegram was found with a
+  `debugDecide`/`debugClock` hook in `receiver.go` + a live-vs-cold chip diff, scratch.)
+  (3) Drops: both walks lose CPU ~90 s into each run (screen timeout shape); the S5 banner says
+  `cpus=2` of 4 (cores offlined) — ask whether termux-wake-lock ran.
+- **wM-Bus (#1256, 16 Nov): "why does a strong on-carrier telegram carry ~3 % bit errors" is
+  ANSWERED — it was not strong against the noise, and the FM discriminator was the limit.**
+  Measure SNR, not dBFS: the reporter's RTL-SDR floor is about −44 dBFS in the 200 kHz channel
+  (`-gain 100` = 10 dB), so a −28 dBFS telegram has 13 dB; failing telegrams clustered at
+  8-16 dB. The receiver now decides chips with two tone correlators (`toneStat`: 5 samples at
+  carrier ±45 kHz, sampled at the chip centre) aimed at the carrier estimate; the discriminator
+  survives only to measure the carrier (the threshold-window mean), and its click clip is GONE
+  because a clip around the estimate drags a cold first estimate toward 0 (a 50 kHz offset read
+  as 26 kHz), which the correlators cannot tolerate. All five walks (2005 telegrams), cold / live:
+  947 / 1190 → 1392 / 1418, 296 → 350 distinct meters; 8 Nov walk by SNR, cold: 8-12 dB 2 → 42 of
+  107, 12-16 dB 32 → 60 of 81, 16-20 dB 35 → 64 of 77. Swept and flat within 3 %: correlator 4-6
+  samples, tones 40-50 kHz, clock gain 0.10-0.22. Synthetic white noise shows only ~2 dB (old 0/40
+  at 7 dB and 33/40 at 8 dB; new 37/40 at 7 dB), so the real-air gain is more than AWGN sensitivity
+  and a synthetic test alone would have undersold it. Still failing at 20+ dB SNR: mostly telegram
+  pairs tens of ms apart (collisions). Scratch instruments, not committed: per-snippet SNR (FFT
+  brick-wall ±100 kHz, top 10 % vs bottom 20 % of 100 µs blocks) and a five-walk config sweep.
+  On-air-gated: a live walk on a build with it.
+- **wM-Bus (#1256, 17 Nov): the 16 Nov walk (770 snippets, v1.4.0 on the phone) and the burst gate.**
+  Replay: v1.4.0 live 506 (the phone logged 505), main with the tone correlators 606 live / 602 cold;
+  cold through the real `wmbus -in`, 405 telegrams / 229 meters → 605 / 292, none lost. The walk's
+  drops are NOT a decoder a little too slow: the counter stands still for 4-10 minutes at a time
+  (while 30 frames a minute decode) and then the decoder gets 26-51 % of real time for 1-4 minutes,
+  wake lock on. Nothing in the logs says why (screen off is the guess). `gate.go` now keeps the
+  demodulator off the IQ between bursts: boxcar to ~400 kS/s, DC removed, mean power of 64-sample
+  blocks (0.16 ms), open on 2 consecutive blocks 1.5 dB over a tracked floor, 8 blocks of lookback
+  replayed first, held while a framer is Busy. Measured: 0.06 → 0.004 of a core on noise (15x; 33x as
+  GOARCH=386), cold 602 = 602 with none lost, live 605 vs 606 (the one is a 3-bit-repair telegram
+  whose bit errors depend on the clock state at the preamble). The weakest decoded telegram is 4.6 dB
+  over the detector floor, the weakest framed one 3.2 dB. Traps: (1) `skip()` must zero the threshold
+  ring, not only its counters: `rSum` subtracts the value each new sample replaces, so stale contents
+  biased the threshold for good and lost half of a synthetic 7 dB stream (37 → 20 of 40) while
+  demodulating every sample. (2) The floor must rise SLOWLY while blocks are hot (×2 in 1.8 s): at
+  ×2 in 0.11 s a transmitter elsewhere in the span became the floor within its own transmission and
+  hid a 9 dB telegram (`TestBurstGateStaysOpenThroughAnotherTransmission`). (3) A fast-drop rule
+  (floor = p when p < 0.6·floor) fires on noise about twice a second and then holds the gate open:
+  removed, the EMA follows a drop in 10 ms. (4) A single hot block opens on noise 0.15 % of the
+  time, and each false sync then holds the gate through a phantom frame: two blocks are required.
+  Known limit: a transmitter that stays on for many seconds elsewhere in the 1.6 MHz span (the boxcar
+  is only -12 dB there) does become the floor; `-no-gate` is the A/B. `wm.2.log` in the archive DOES
+  end with its "stopped after" line: the reporter's "no final message" was a copy taken earlier, not
+  a bug. Not run on a phone (#764/#771).
+- **wM-Bus (#1256, 13 Dec): the 11 Dec walk's low yield (87 of 171 live) was BURST NOISE, not weak
+  meters, and the CRC repair now ranks bits by x²/e, not |x|.** Same meter models decoded far worse at
+  the same SNR than on the 1 Dec walk (Qundis at 16-20 dB: 2 of 8 vs 15 of 15); the noise between
+  telegrams had a fourth-moment ratio E|y|⁴/E|y|²² of 4.5 (2 = Gaussian; earlier walks 2.5-2.7) and
+  came in ~5 µs bursts mostly 175 µs apart, as strong outside the channel as in it, about 3600 a
+  second against 1000-1500 on every earlier walk (the phone's screen was kept on for that walk; the
+  source is NOT measured). Known bit errors (failed Qundis telegrams vs the same meter's valid ones)
+  sat on a burst 48 % of the time vs 15 % by chance. `chipReliability` = x²/e (x = tone-energy
+  difference, e = sum): a two-tone chip ranks lower at the same margin. Five walks (2,306 telegrams):
+  1758 / 1782 → 1800 / 1835 cold / live, every walk up, two lost on 8 Nov; 49 of the 55 new live
+  decodes carry IDs decoded elsewhere, and they match the phone's live repairs byte for byte where it had one. Measured and NOT taken: |x|³/e² (same within
+  noise); leaving detected bursts out of the tone correlators (a second-difference detector fires on
+  the telegram's own chip transitions too, and dropping those samples lost most telegrams); zeroing
+  bursts in the IQ (2 of 171). Pinned by `TestReceiverRealAirBurstNoise`. Instruments: per-snippet
+  noise kurtosis and burst rate (scratch scripts; worth a progress-line field if it recurs).
 - **SoapyRemote RPC opcodes are an upstream enum, and a fake server cannot check them.**
   `callSetAntenna` was **600**, which is `HAS_DC_OFFSET_MODE`; `SET_ANTENNA` is **501**
   (`pothosware/SoapyRemote common/SoapyRemoteDefs.hpp`). The wire carries no schema, so the
@@ -1350,6 +1857,51 @@ confirmation before any close-as-completed.
   drift. `applyAntennas` now validates against `LIST_ANTENNAS` (500) and reads back with
   `GET_ANTENNA` (502) — port names are device-specific (B210: `TX/RX`, `RX2`; TwinRX: `RX1`,
   `RX2`) so a config moved between rigs must fail loudly.
+- **Pluto / PlutoSky now has a native driver: `sdr.iio` → `internal/sdr/iio` speaks iiod's ASCII
+  protocol (TCP 30431) to the board itself, no SoapySDR/libiio on the host (#1329, the reporter
+  could not build SoapyPlutoSDR against their libiio).** Facts pinned to libiio v0.25 source: the
+  READBUF mask rides the first chunk of EVERY READBUF (server `rw_buffer` sets `new_client` per
+  call); a written value goes out with its NUL (`strlen+1`); the mask bit is libiio's channel
+  NUMBER after `reorder_channels`, not the raw scan index. AD9361 attributes and the ×8 decimation
+  below 25 MHz/12 follow SoapyPlutoSDR. The fixture is now the reporter's REAL board listing
+  (`testdata/plutosky_rev_c_context.xml`, 6 Nov; the reconstructed one it replaced numbered the
+  devices phy 1 / rx 4 where the board has 0 / 3 — the driver binds by name, the fake iiod's
+  attribute keys did not) and `realboard_test.go` pins every attribute the driver addresses
+  against it. `gophertrunk iio probe` is CONFIRMED on the PlutoSky (Mint, Debian without libiio,
+  Termux over WLAN; USB link and LAN; 65536-sample read at −34 dBFS, 0 % at the rail). The
+  one-shot tools read NO config file, so `sdr.iio` in config.yaml does nothing for `power` /
+  `capture` — the #1230 reporter's "no SDRs found" — they take `-iio <addr>` now (same shape as
+  `-rtltcp`; `TestPowerSweepOverIIO` against a fake board serving the real listing). Still
+  on-air-gated: the daemon path (tune, stream, lock a CC) on the PlutoSky.
+- **An iiod `OPEN` that times out on a board that answers ping is a HELD LOCK on the board, and
+  the driver used to set that up itself (#1230, 9 Dec).** Read from libiio v0.25 `iiod/ops.c` (the
+  reporter's board reported iiod 0.25 in the 6 Nov listing in testdata and `iiod_version=0.26.v0.26` under
+  tezuka-v0.3.24 firmware in its 5 Dec log on #1329; the file is byte-identical in the two tags, so the
+  reading holds for both; take a board's version from its LATEST log, not from a fixture; cloneable here): `rw_thd` sends a READBUF's samples to each client
+  with the device's `thdlist_lock` held, and `writefd_io` polls for POLLOUT with NO timeout;
+  `open_dev_helper` takes that lock for an already-open device, with the global `devlist_lock`
+  held. So one client that stops taking its samples (a paused program, or a connection that died
+  without the board hearing it) stops every `OPEN` until the board gets a reset or its TCP gives up
+  (up to ~15 min). A second client that reads normally does NOT block: the lock is free between
+  buffers and it joins (EBUSY only against a cyclic buffer). The driver ended EVERY stream by
+  closing the socket under the READBUF in flight and never sent `CLOSE`: one reset packet, sent
+  once. Now a stop sets a deadline instead, emit discards to the end of
+  the transfer, `endStream` sends `CLOSE` and reads its reply, then closes; `device.Close` waits
+  for the stream goroutines (`power` / `capture` already call it through `closeSDRBounded`). The
+  consumer's channel still closes at once, under a mutex shared with the non-blocking send. The
+  deadline FOLLOWS THE DATA: `client.onData` moves it `streamStopGrace` (300 ms) ahead on every read
+  that returned bytes, never past `streamStopMax` (2 s) after the stop. The first version was a
+  fixed 300 ms, and PR #1485's CI failed on it: the test's fake sent a 256 KiB buffer 7 bytes at a
+  time (`writeChunk`, 37 000 writes), which a loaded `-race` runner did not finish in 300 ms. The
+  same holds for a real buffer over a slow link, so the fix went into the driver and not only the
+  test; tests of what a stop SENDS set `device.stopGrace` / `stopMax` long (`patientStop`) so they
+  do not measure the machine. A READBUF that does not finish cannot be followed by a `CLOSE` (its
+  reply is still owed on that connection), so that case drops the connection as before. `explainOpenError` words
+  the timeout and EBUSY (errno 16 as the BOARD's Linux numbers it: `syscall.EBUSY` differs on
+  Windows). The reporter's event (failure after forcing the link to 1000 Mb/s, cleared by a
+  reboot) fits this but was NOT reproduced: no iiod runs here, and a stop with the link down
+  still cannot reach the board. Their same comment is the first on-board run of the `-gain auto`
+  hold and `-dc-check` (v1.4.9, 4.8 MS/s over gigabit): five hops clean, 89.8 MHz found on the air.
 - **SoapyRemote CS16 is NOT always 16-bit full scale (#1329).** `GET_NATIVE_STREAM_FORMAT`
   replies with the format AND a double full scale, and the reference client divides by it whenever
   the wire format is the native one (`client/Streaming.cpp` setupStream, `ClientStreamData.cpp`). A
@@ -1612,6 +2164,54 @@ confirmation before any close-as-completed.
   workflow). Note `tsconfig.json` sets `noUnusedLocals`/`noUnusedParameters`, so an unused
   parameter needs a leading underscore (`_fn`), and test files are inside `include: ["src"]`
   and are typechecked like production code.
+- **The web consoles work under a reverse-proxy path prefix because nothing in them names the host
+  root (#1472); keep it that way.** A console's mount is the directory the browser resolved its own
+  relative assets against, `new URL("./", document.baseURI)`: a last segment with no trailing slash
+  is a PAGE (`/scanner` on a root daemon is mount `/`), never a directory. Main console:
+  `web/src/api/baseURL.ts` (`mountRoot`, `underMount`); `joinURL("", path)` falls back to the mount;
+  every WebSocket goes through `webSocketURL`, which joins BEFORE it parses, because
+  `new URL("/api/…", base)` drops the base's path (that sent every stream to the host root). The
+  server address and token are stored PER MOUNT (`gt.server.url:<encoded mount>`; plain keys at `/`):
+  storage is per origin, so three mounts on one host shared one daemon. The four sibling consoles
+  carry one `src/mount.ts` each, held identical by `web/consoles_sync_test.go`. Daemon side:
+  `http.Redirect` ALWAYS sends a path-absolute `Location`, which a prefix-stripping proxy does not
+  rewrite, so the `/config` → `config/` redirects set a relative `Location` by hand
+  (`redirectToConsoleDir`). Service worker: a `navigateFallbackDenylist` pattern must not be anchored
+  at the host root and must match a console directory with AND without its trailing slash (found in
+  a Chromium run, not by a unit test). The static bundle calls the Config Builder `configbuilder/`,
+  the daemon `config/`. Test trap: a `vi.mock("../api/client")` factory breaks when a component
+  starts importing another export from that module. Checked in Chromium behind a test proxy; NOT run
+  behind nginx, Caddy or Apache, nor with live streams (#764/#771).
+- **Release run #140 published a `v0.0.0` pre-release on the v1.4.2 commit (20 Nov, reported on
+  #1321): the dispatch form pre-filled a placeholder version and nothing checked it.** Every
+  recent release is cut by `workflow_dispatch`, not a tag push, so the box is typed by hand each
+  time. Two tags on one commit tie and `git describe` takes the first by name, so every source
+  build of main read `v0.0.0-N-g<sha>` (the Makefile now passes `--exclude v0.0.0`; a `v0.0.0-…`
+  version in a report means a build older than that fix, not an old release). `release.yml`'s
+  first job is now `scripts/release-refs.py preflight`: well-formed `vX.Y.Z`, no tag of that name
+  on another commit, newer than every release tag in the RELEASED COMMIT'S history (not the whole
+  repository, or a patch release from an older branch could never ship). It fails closed on a
+  shallow checkout or one with no tags, which is why the job sets `fetch-depth: 0`. Its tests are
+  Python (`make release-refs-test`, run in CI's `version-refs` job, NOT by `make test`) and
+  include a text check that every build job `needs: preflight`. Not exercised on GitHub until
+  the next release run: the preflight job itself, and `target_commitish: ${{ github.sha }}` on
+  the publish step (without it a dispatched run tags the default branch's head at publish time).
+  docs/release.md says never to delete a tag or release that went public; nothing here did.
+- **A red `version-refs` on a PR right after a release is the tag, not the PR (v1.4.8, v1.4.9).**
+  A release tagged without the bump leaves CHANGELOG / README / the docs fallback one version
+  behind, and `make version-refs-check` (not part of `make vet test`: run it before opening a PR)
+  fails on every PR. The release workflow pushes the bump to `release/refs-vX.Y.Z`, often with no
+  PR. Merge that branch into the PR branch, then check the CHANGELOG by hand: git puts the PR's own
+  entries UNDER the new version heading without a conflict, and they belong under `[Unreleased]`.
+- **A red `vulncheck` on a PR that touches no dependency is the advisory database, not the PR
+  (10 Dec: five stdlib advisories against Go 1.26.11, published two days before).** Main's own run
+  had passed that morning. The remedy is the toolchain pin (`go.mod` `toolchain`, every
+  `go-version` in `.github/workflows`, `docs/downloads.md`), and then ANOTHER scan: the gate prints
+  one module per advisory (`vulngate` keeps one finding per ID), which was the standard library, so
+  GO-2026-7052 came back under `golang.org/x/net` only after the Go pin had moved
+  (`go get golang.org/x/net@<fixed>`, then `go mod tidy`). Run `./scripts/vulncheck.sh` (needs `govulncheck` on PATH) until it is clean
+  before pushing. `vulncheck` is not a required check; `build-test`, `usb-windows` and `usb-macos`
+  are.
 - **A graceful-shutdown window is a lie unless something tells the handlers to leave.**
   Ctrl-C took a fixed 30 s. `Daemon.Close` stops the HTTP server FIRST, and
   `http.Server.Shutdown` waits for active non-hijacked requests without cancelling their
@@ -1637,6 +2237,16 @@ confirmation before any close-as-completed.
   no driver at all and the daemon started quietly with no radio. Adding a new source type means
   adding it to that condition; `TestRemoteOnlySDRConfigsRegisterTheirDriver` pins it, asserting on
   REGISTRATION rather than on `d.pool` because the pool is set to nil whenever it fails to open.
+- **A nullable UI state must not render as one of its real values (#1351).** The web
+  AudioPlayer read the daemon's audio state from the shared store, but nothing ever loaded
+  it, so `recording` stayed `null` for the life of the tab; `null` rendered as "Recording
+  off" and the first click sent `recording_enabled: false` — switching recordings OFF while
+  looking like it turned them on. Same silent-mismatch family as the `r.rows` lesson below:
+  a store slot nothing writes is indistinguishable from "off". The player now polls
+  `GET /api/v1/audio`, keeps the store current from PATCH replies + `audio.state` events,
+  disables REC until the state is known, and `stream_samples_total` (decoded PCM the live
+  path received, counted with no subscriber) lets it say "no decoded audio yet" — read that
+  before chasing playback on a "no audio and no recordings" report: it means no call was decoded.
 - **The SPA client's response-envelope keys are unchecked and fail silently.** The call-history
   client read `r.rows` where the daemon sends `{"calls":[…]}`, with a `?? []` fallback — so the
   History panel rendered "No calls in the daemon's call log for this filter" for every query
@@ -2314,6 +2924,117 @@ confirmation before any close-as-completed.
   difference. Gate (#764/#771): the reporter's own file through
   `GT_ACARS_AUDIO=<wav> go test ./cmd/gophertrunk -run TestACARSReplay -v`, then a live
   scanner run. Known limit: an ACARS burst also opens an ordinary AM "call".
+- **The first on-air YSF capture (#1261, 11 Nov) was NOT System Fusion: an analog FM carrier with
+  a 1 kHz test tone, 1.4 kHz off, 57 % of IQ samples at the ADC rail (the constellation is the clipping
+  square) — and a `ysf`
+  scan-list channel opened a "ysf" call on it because YSF (like NXDN / D-STAR) squelched on in-channel
+  POWER alone.** Read the capture before any DSP theory: `TestYSFReplay` (`GT_YSF_IQ`, the harness)
+  prints the rail share (57 % here), the discriminator spectrum (one 1000 Hz line, 40 dB over the
+  median bin) and the 4-level eye (12 discrete levels = a sine sampled at 4.8 samples per cycle, not
+  four), and says so in its VERDICT line. The voice chain decoded nothing, correctly, but logged
+  nothing that said why — the operator read it as "YSF detects no sound". Fixed in two places:
+  `conventional.YSFCallDetector` (`ysf_gate.go`, the DMR-gate shape, via the new `callGate` interface
+  the scanner now type-asserts instead of `*DMRCallDetector`) opens a `ysf` channel only on a YSF FSW
+  (failing-first: `TestScannerYSFAnalogCarrierOpensNoCall`, plus the committed 1 s real-air slice
+  `testdata/ysf_issue1261_analog_tone_448900k_48k.cs16`), and the chain's ended line carries
+  `sync_hits` / `adc_rail_pct` with a WARN when a call had no sync at all. The gate exposed the
+  #836 timing lesson on YSF: the receiver's MM loop found the first FSW at 0.6–1.2 s from three of
+  ten start phases (past the 500 ms scan window), so `ysfrx.Receiver.ArmTimingAcquisition` (the DMR
+  feed-forward estimator, two agreeing windows, opt-in, unarmed = byte-identical) seeds it: 0.11 s
+  at every phase; the voice chain arms it too. Still open: a real DN-mode capture — ask for the radio's
+  mode and a lower gain (the handheld was in the room).
+- **NXDN scan-list channels are call-gated too (#1261, 15 Nov), pinned on REAL air.**
+  `conventional.NXDNCallDetector` (`nxdn_gate.go`) runs the voice chain's NXDN receiver config and is
+  present only within 500 ms of a CONFIRMED traffic frame: a frame sync (cold tolerance 1) followed by
+  another exactly 192 dibits later (tolerance 3), whose descrambled LICH has good parity and RFCT
+  RTCH/RDCH/composite. The pair is load-bearing: a lone sync at tolerance 1 is ~3e-5 per dibit, one
+  false sync every ~7 s at NXDN96. Measured on the reporter's three slices at 48 kHz AND 2.4 MS/s from
+  ten offsets: NXDN96 voice opens in 60-100 ms, NXDN48 in 440-770 ms (hence a per-mode scan window,
+  500 ms / 1 s), the RCCH control channel and the analog-tone YSF capture never; 30 s of noise never. A
+  wrong-width channel (NXDN96 audio on an `nxdn48` channel or vice versa) now never opens instead of
+  recording silence. Failing-first: `TestScannerNXDNAnalogCarrierOpensNoCall` /
+  `ControlChannelOpensNoCall` open a call with the gate unwired. The gate rebuilds its receiver on
+  Reset because `nxdnrx.Receiver.Reset` keeps the timing loop and filter histories.
+- **D-STAR was FABRICATED end to end and is now rebuilt to the MMDVM firmware's air format
+  (#1261, 15 Nov); still unverified on a real capture.** Wrong before: the sync words
+  (`0xEAA060` matched nothing; `0x552D16` was MMDVMHost's slow-data sync BYTES, which go on air
+  LSB first), the header FEC (an invented K=5 punctured code / PN15 / 22×30 interleave), the CRC
+  (unreflected 0x1021, stored high byte first), the voice bit schedule (a sequential placeholder),
+  AND the voice Golay: `framing.GolayDecode23_12` is a DIFFERENT (23,12) Golay code from mbelib's,
+  so it corrupted even a clean frame — D-STAR now uses DMR's mbelib Golay
+  (`dmrvoice.GolayDecode2312`). dPMR's `voice_ambe.go` had the same defect; fixed in #1376 (#1374),
+  pinned by MMDVMHost's DMR_SILENCE sub-vectors; its interleave and framing were rebuilt after that (the dPMR note below). Real format: sync patterns are MMDVM's RX words in time order
+  (frame `0x557650` = preamble tail + `111011001010000` + the four zero bits before the FEC
+  section; slow-data `0xAAB468`; end `0xAAAAAAAA135E`); header = 41 bytes LSB first + 2 tail bits
+  → K=3 (g1 = d⊕d₋₁⊕d₋₂ first, g0 = d⊕d₋₂) → rows of 24 read column by column (first 12 columns
+  28 deep) → XOR x⁷+x⁴+1 from all-ones (`framing.DStarPN`; its first 24 bits are the slow-data
+  scrambler 0x70 0x4F 0x93); CRC-16/X-25 low byte first; voice = DSD `dW`/`dX` (ISC). Generators,
+  not copied tables, verified against MMDVM's tables. Pinned by `framing/testdata/
+  dstar_header_mmdvm.txt` (MMDVM's own `txHeader` + MMDVMHost `addCCITT161`, compiled outside the
+  repo; old chain fails all 8 checks) and by MMDVM's null AMBE frame decoding with zero Golay
+  corrections and re-encoding bit-exact (old schedule/Golay: 3 corrections). MMDVM reads a
+  negative sample as 1 and GT's receiver slices the other way, so every detector looks for both
+  polarities. `dstar_fec_mode` defaults to `on`. The scan-list gate
+  (`conventional.DStarCallDetector`) opens on a CRC-valid header or slow-data syncs 1-2 cycles
+  (2016 bits ±2) apart, closes on the end pattern, and runs TWO receivers half a symbol apart: from
+  the phase half a symbol off its stable point the Mueller-Müller loop hung for 1-2 sync cycles
+  (one start phase in ten, 1.15-1.57 s to open). The voice chain had the same hang (measured:
+  1.0-1.7 s of a joined call lost from that phase, 0.04 s from the others) and now runs the same pair
+  (`dstarVoiceLanes`: frames settled per 10 ms block, first lane to decode owns the output, hand-over
+  after 5 owner-less frames). `dstar.VoiceChannel` also decodes the frames BEFORE its first slow-data
+  sync from history (late entry, up to 0.42 s per join), gated on re-encode distance ≤ 2: do NOT
+  gate on `DecodeDVVoiceBits`' error count, which is mbelib's corrected-DATA-bit count and passes a
+  third of random frames. A real D-STAR capture is the gate (#764/#771).
+- **The dPMR voice path was a model that matched nothing on the air, and is rebuilt to ETSI
+  TS 102 658 (#1374, 21 Nov); it has still never decoded a real transmission, and nothing on the
+  air can start a dPMR call.** Three separate defects, each fatal alone. (1) The 72-bit vocoder
+  frame was split C0|C1|C2|C3 in order, an admitted placeholder; it is DMR's rW..rZ schedule bit
+  for bit (dsdcc `dpmr.cpp` and DSD-FME `dpmr_const.h` both carry it for dPMR, element for
+  element GT's `dmrvoice` tables), so `DecodeTCHFrame` now calls `dmrvoice.DecodeAMBEFrame`. The
+  AMBE silence frame `B9E881526173002A6B`, which a dPMR radio sends from PTT release to the end
+  of the superframe (clause 11), decodes with 0 corrections to b0 = 124; on the old code it
+  decoded to another payload. (2) The framing was invented: 48-bit "FS1/FS2" and a 48-bit CCH.
+  Real (clause 6.1, 4.2.2, 7; `airframe.go`): FS1 57FF5F75D577 (header), FS2 5FF77D (payload
+  frames 1 and 3), FS3 7DDFF5 (END frame, not a signalling burst), FS4 = FS1 complemented; a
+  payload frame is FS2-or-channel-code (12 dibits) | CCH (36) | 4 x TCH (36); the CCH is 41 bits
+  + CRC7 (x^7+x^3+1) -> six Hamming (12,8) blocks (x^4+x+1) -> 12x6 interleave -> scrambler
+  x^9+x^5+1 preset all ones; the voice TCH is not scrambled. Nine CCH vectors from GT's encoder
+  were decoded by DSD-FME's own routines compiled outside the repo (`airCCHVectors`). (3) The
+  dPMR receiver has no carrier correction, and the inner symbols are 350 Hz from the carrier
+  (clause 14.2.2: +-350 / +-1050 Hz, not the 900 Hz the code assumed): 0 of 128 frames at
+  +-400 Hz. dPMR and NXDN48 are one physical layer, so the voice chain uses `nxdnrx` at 2400
+  sym/s with carrier tracking (128/128 from -1500 to +1200 Hz with a same-power neighbour); its
+  mean-following tracker survives 8 s of unscrambled silence frames (bias under 80 Hz).
+  Framer rules worth keeping: FS2 is 12 symbols and matches noise 9 times in 15 minutes at
+  tolerance 1, so a lock needs a CRC-valid CCH with the right frame-number parity and <= 2
+  Hamming corrections (a noise CCH passes CRC7 0.22 % of the time), or a clean channel code plus
+  the next sync word; after a small slip most of the channel-code field still overlaps the real
+  one, so "outer symbols" is not enough and the field must carry the lock's known code; lost
+  dibits bring the next sync word EARLY, so a re-hunt looks 48 dibits back. **The Mode 3 control channel is rebuilt on the beacon
+  format (#1374, 23 Nov)**: the old `sync.go` / `csbk.go` / `process.go` / `opcodes.go` /
+  `bandplan.go` (48-bit invented syncs, an 80-bit "CSBK", a channel-number band plan) are deleted.
+  A beacon is continuous framesets of 264 dibits (110 ms): FS1 | MI0 | CC | MI1 | SYC1 | SYC2 | SYC3,
+  the next FS1 closing the SYScast slot (an appended-data frame may take that slot, with no FS1).
+  MI = 72 bits + CRC8 (x^8+x^2+x+1, preset 0) -> 10 Hamming (12,8) -> 12 x 10 interleave (on-air
+  bit k = bit k/10 of block k%10) -> scrambler, MI1 a copy of MI0; SYScast = 3 x (17 bits + CRC7 ->
+  3 Hamming blocks sent twice -> 12 x 6), the 216 bits scrambled as ONE run (`beacon_air.go`, pinned
+  by `testdata/beacon_dsdcc_vectors.txt`, decoded by dsdcc's own Hamming/CRC/interleave/LFSR
+  compiled outside the repo). CRC8 preset: dsdcc 0, DSD-FME's `CRC8BitdPMR` 0xFF but DSD-FME never
+  calls it; follow dsdcc. Messages (`beacon_msg.go`): MT 4 bits; Broadcast (1011) MI_TYPE at bits
+  61..63 in EVERY broadcast (Aloha's RSVD is 9 bits, not the 10 its length column prints: the table
+  only sums to 72 that way); Goto Channel = the grant (called 24 | FT 15 | FR1 9 | M 3 | FR2 6 |
+  MI_TYPE 3 | SEP | BAND 4 | EF | BRCST | RSVD), f = BAND lower edge + (3.125 or 5 kHz) x field,
+  follow FR (MS receive = downlink); calling party = SYScast2 (type 011, 10 MSBs) + SYScast3
+  (type 100, 14 LSBs) of the SAME frameset. Addresses: B2 (annex A), `*` in K4..K7 = talkgroup;
+  table A.2 examples pinned. `ControlChannel` locks on an Aloha or the same SYScast1 code twice
+  (one SYScast1 is not enough: the framer can frame a traffic header, which also opens with FS1),
+  suppresses the beacon's repeats of a Goto (2 s), skips data-mode and custom-band Gotos. The CC
+  pipeline runs `nxdnrx` at 2400 sym/s / 1050 Hz with carrier tracking + timing acquisition
+  (re-armed while unlocked): measured lock 120 ms at all 20 start phases, 0.56-3.2 s or never
+  without the seed. siglab's dPMR detail correlates FS1/FS4 only: the 12-symbol FS2/FS3 at its
+  tolerance 4 scored a DMR leakage carrier as dPMR on the wideband survey. No reference decoder
+  decodes a Mode 3 beacon, so message semantics rest on the standard alone, pinned by tests that
+  lay fields out from the table rows. Synthetic-verified only (#764/#771).
 - **A DMR scan-list channel's squelch is now a CALL gate, not a power gate (#1261 follow-up).** A
   keyed-but-idle repeater (Idle bursts / CSBK beacons) held the conventional scanner on its channel.
   `conventional.DMRCallDetector` (`dmr_gate.go`, the NAC-gate shape) runs the production DMR receiver on
@@ -2354,9 +3075,179 @@ confirmation before any close-as-completed.
   the CTCSS/DCS detector alone ("Tone only, not CSQ AND Tone"). FM channels now squelch on
   `channelPowerMeter` (the tone front end's decimate + ±8 kHz filter, then RMS), which reads
   the same level as before for an on-channel signal. It is still absolute dBFS, so a big gain
-  change still moves it; the gain-independent answer is a noise-quieting squelch (the
-  `dmrrx.carrierGate` discriminator-variance idea), not built. Per-channel `gain` landed in the
-  same PR for mixed-band scan lists.
+  change still moves it; the gain-independent answer, a noise squelch, is the #1329 note below.
+  Per-channel `gain` landed in the same PR for mixed-band scan lists.
+- **FM scan-list channels have a NOISE squelch ANDed with `squelch_dbfs` (#1329,
+  `conventional/fm_noise_squelch.go`), because an absolute level screens nothing under an AGC.**
+  The reporter's PlutoSky scan list (PMR446, `squelch_dbfs: -60`) opened a call 100 ms after
+  start-up and recorded noise for 33 and 41 minutes. Their 17 Nov log had the AGC holding
+  -12 dBFS across 4.8 MHz, which is about -37 dBFS in a ±8 kHz channel; whether the 18 Nov run
+  still had `gain: auto` is NOT known (the gain line was not in the paste). The meter
+  discriminates the channel's decimated, filtered IQ (the `channelPowerMeter` stream), high-passes
+  above 5 kHz, and divides by what the same chain gives on white noise (calibrated per rate, as
+  the dmrrx carrier gate is). Measured: 0.98-1.04 on noise at ANY level and rate (real RTL noise
+  at six offsets of `samples/mmr`, the #1219 air-band noise, white noise -99..-11 dBFS, 16 kHz to
+  4.8 MS/s); 0.51 / 0.2 / 0.03 at 0 / 4 / 10 dB carrier-to-noise for every modulation tried; under
+  0.001 on the real FM handhelds, 0.02 on the 57 %-clipped tone, 0.12 on the Phase 2 H-DQPSK
+  carrier. Open at 0.5, hold to 0.6, 20 ms window; two hours of noise never read below 0.66. The
+  two tests cover each other: digital silence or a sub-LSB gain reads perfectly quiet and fails
+  the level; noise over the level fails here. Costs and traps: a channel opens ~25 ms after its
+  carrier (one existing test fed ONE chunk and expected an open); data decoders and the tone
+  detector still run from the level alone so a burst's first bits are not lost; the
+  `OnsetIQSource` mark is back-dated by the latency; a window that ends before the first reading
+  gets one 60 ms extension. `loudChunk` (a DC carrier) passes the gate, noise used as a "signal"
+  would not. `noise_squelch: false` is the A/B. A broadcast FM station (±75 kHz) reads 1.0, like
+  noise, in the ±8 kHz channel and never opens (steadily; ±12 kHz still opens every window): the
+  scan list has no wide-FM mode. NOT covered: a `p25` channel without `nac` still opens on the
+  level alone (`nac: F7E` is its remedy). Not run on a PlutoSky (#764/#771).
+  **The wait for the meter's first reading counts SIGNAL, not time (10 Dec).** The reading takes
+  25 ms of signal and `scanWindow`'s timer is wall-clock; one 60 ms extension ended with the meter
+  still short of samples on a CPU slower than real time, and the carrier was passed over. That is
+  how PR #1488's `build-test` failed on `TestDataDecoderSeesSquelchBreakingChunk` ("squelch did not
+  break on a carrier") with no Go change in the PR; reproduced with `-race`, GOMAXPROCS=1 and 12
+  busy loops: 6 of 60 runs before, 0 of 60 after. The window is now extended again while samples
+  keep arriving, until the meter has been fed `fmNoiseSettle` of signal (`noise_window_test.go`
+  paces a carrier at a sixth of real time: the old window closed after 15 ms of signal). Any wait
+  in `scanWindow` for something that takes signal has to count samples, as the call gate's does.
+  A red `build-test` on a PR that touches no Go: read the failing test's name before the PR.
+- **Trunked analog voice (Motorola Type II / LTR / MPT 1327 / analog EDACS) had NO squelch
+  (#1408): every recording ended with ~3 s of the open channel at full scale.** The control
+  channel starts the call and nothing says when the transmitter unkeys; `SquelchState` is the
+  scan list's feed and reads `ok=false` for a trunked call, so `runFMChain` demodulated noise
+  until the engine's 3 s grant-liveness rule ended the call. The chain now runs
+  `conventional.CarrierSquelch` (the #1329 noise meter on its own IQ) and `gatedPCM`
+  (`composer/fm_trunk_squelch.go`): audio is held back 60 ms so a close mutes before any
+  open-channel noise is written, closed audio is not written at all, only an open carrier
+  counts as voice (`bt.onVoice`), so the call ends `voice_hangtime_ms` after the carrier
+  drops. An open is NOT applied backwards (a strong carrier is reported in ~10 ms, so audio
+  from before the report can be the empty channel). The finding that cost a round: **a voice
+  SDR is tuned ONTO its channel, so the tuner's DC line is in it** (−58.5 dBFS beside
+  −56.8 dBFS of noise on the reporter's captures) and the scan-list meter read 0.67–0.75 on
+  the empty channel, not 1; a line stronger than the noise reads "carrier" for good. A 20 Hz one-pole
+  DC tracker ahead of the channel filter fixes it (1.00–1.01). The scan list tunes BESIDE its
+  channel and has no such stage. Measured on the ten captured call endings (2.4 MS/s): ratio
+  0.0001 on the carrier, opens 23–24 ms after it, closes 20–37 ms after the unkey; recordings
+  4.8–5.1 s with 0.8–1.0 s over half scale before, 2.2–3.0 s and none after. Harness:
+  `GT_FM_TRUNK_IQ=<file|dir> go test ./internal/voice/composer -run TestTrunkSquelchReplay -v`
+  (`GT_FM_TRUNK_RATE`). `recordings.fm_trunk_squelch: false` is the A/B; the end-of-call line
+  carries `peak_quieting_db`. Same issue: `voice_iq_debug format: flac` at 2.4 MS/s wrote
+  0-byte files (FLAC's 1 048 575 Hz ceiling); such a tap now falls back to cs16 with one WARN.
+  Capture-verified on Motorola only; LTR / MPT 1327 / EDACS get the squelch with no capture
+  behind them, and no live run yet (#764/#771).
+- **`log.voice_diagnostics` (#1438) is one record per voice call; read it before any decode theory
+  on a "granted, recorded nothing" report.** `composer/voice_diag.go`: the record (grant / tap /
+  decode / outcome) lives in `c.diags[serial]` from `handleStart` to `handleEnd` (after the chain
+  drains), the IQ meter runs in `boundaryTracker.observe` (NOT a relay goroutine: one would strand
+  IQ in TETRA's teardown drain), the chain's own end-of-call attrs reach it through
+  `bt.recordDecode` (a new chain must call it), and `bt.end(reason, cause)` attributes the end
+  (withdrawn when `EndCall` returns false). Off ⇒ `startCallDiag` returns nil and every hook is a
+  nil check. Last 256 in memory → `GET /api/v1/diag/voice[/{call_id}]`; call_id is the voice
+  pool's, 0 for scan-list calls (synthetic, no pool), so 0 is not addressable. DDC geometry comes
+  from the optional `tapGeometrySource` (only `wbvoice.VirtualTuner` implements it).
+- **The SDR clock warning (#1438, 5 Dec) is `composer/clock_error.go`, fed at `handleEnd` from the
+  chain's last carrier reading** (`chain.reading`, which `bt.noteCarrierOffset` writes; it works with
+  `log.voice_diagnostics` off). One WARN per SDR when at least 3 of its last 5 measured calls agree
+  within 1 ppm (or 300 Hz, on VHF) on a median of 1 kHz or more, and the calls are trunked or span
+  two frequencies (one scan-list channel may be one handheld). The remedy text follows the driver
+  (`Options.SDRDriver`): never tell an Airspy / HackRF / ka9q owner to set `sdr.ppm`. A new chain
+  that measures a carrier only has to call `noteCarrierOffset`, and must stop calling it when the
+  carrier is gone: a chain outlives its transmission by the hangtime, and the P25 Phase 2 Costas
+  loop walks on noise (MMR fixture + noise: up to 430 Hz in 4 s; the call's LAST reading is what
+  the record and the verdict take). That chain now publishes only while `AirFramer.OnGrid()` (the
+  last packet cut had a recognised ISCH; 0 of 72 noise packets do). `Locked()` is not that signal:
+  it flywheels two superframes (0.72 s) of noise packets. Same PR: `finishCallDiag` writes its log line BEFORE it
+  publishes the record, because a test (or an API reader) that waits for the record then reads the
+  log lost the race under load (`TestVoiceDiagnosticsReportCarrierOffset`, one failure in a full
+  `make test` run beside another suite). The reporter's before/after 25 kHz captures are a GitHub
+  attachment the proxy refuses, so they have NOT been replayed: `TestP25Phase2SliceReplay`
+  (`GT_P25P2_IQ` / `_RATE` / `_FREQ_HZ` / `_WACN` / `_SYSID` / `_NAC`, in
+  `phase2/receiver/slice_replay_test.go`) is the instrument, pinned on the MMR fixture cut to a
+  25 kHz slice with 1.5 s of noise ahead and the carrier 3.4 kHz off either way.
+- **Symbol timing is the second witness to an SDR clock error (#1438, 6 Dec), and a timing loop has to
+  SETTLE before its rate can be read.** An SDR's one reference sets its tuning and its sample rate, so a
+  clock error shows the same ppm, same sign, in the carrier and in the received symbol rate (reference
+  slow: tunes low so the carrier reads high, samples slow so symbols arrive fast); a wrong band plan, a
+  channel typed off its raster or an off-frequency transmitter moves the carrier alone.
+  `dsync.ClockRate` fits a line through (symbols emitted, samples processed + `Mu()`); the slope is the
+  received symbol period. The trap: a first-order loop follows a rate offset with a standing phase lag
+  that takes ~0.5 s to build (P25 Phase 2 Gardner at gain 0.005), and a fit over that stretch reads
+  LOW: a true 30 ppm read 20.6 from 0.2-1.2 s after lock, 29.6 from 1-4 s. That is why the 1.09 s MMR
+  fixture cannot give a reading. `ClockRateTracker` leaves out the first 1.5 s, holds back the last
+  0.75 s (whatever reports carrier loss reports it late), needs a 3 s span, and treats observations
+  more than 0.4 s apart as separate stretches; residual bias is about 2 % of the offset. Voice chains
+  keep the stretch with the smallest error estimate, control channels the latest 30 s window. Facts that cost a round each:
+  (1) the P25 Phase 1 CQPSK path CANNOT report a symbol clock (its Gardner loop feeds a fractionally
+  spaced equalizer that absorbs the drift: a stream 30 ppm off read 0), so `SymbolClock()` is ok=false
+  there; (2) a loop's time constant scales with gain x amplitude squared at the detector, so a
+  unit-amplitude fixture needs gain 0.002 to settle like the real receiver (at 0.005 the settling does
+  not show and the counterfactual passes); (3) the DMR post-clock AFC follows the data mean (about
+  120 Hz, one sigma, per reading), so the record takes a running mean (`trackSmoother`); (4) the TETRA
+  AFC estimate is ambiguous by f_sym/4, so a TETRA voice chain publishes its offset only while its
+  speech-frame count advances; (5) the RTL driver's `SetPPM` corrects the sample rate AND the tuner
+  LO, so the two residuals compare directly there, while a driver that corrects tuning only leaves a
+  configured ppm visible in the symbol timing. `judgeClockCause`: tol = max(1.5 ppm, 35 % of the
+  carrier's ppm); a carrier within 2 x tol of zero settles nothing; symbol rate within tol of the
+  carrier = the SDR, within tol of zero = the frequencies (that warning carries NO ppm remedy).
+  `Composer.NoteControlCarrier` lets a control channel raise the verdict alone (needs symbol timing
+  over 10 s, so P25 Phase 1 C4FM and Phase 2 only); the daemon's `control-carrier` watcher
+  (`cmd/gophertrunk/cc_clock.go`) polls `ccdecoder.Decoder.ControlCarrier()` and the wideband
+  `ChannelHealth` every 5 s and logs `control channel carrier` (a moved offset needs two agreeing
+  polls: one poll can catch an estimator blip). `demod.OffRate` is the shared resampling fixture. All
+  synthetic: no reading has been seen on a real SDR, and the reporter's captures are still a GitHub
+  attachment the proxy refuses (#764/#771).
+- **A line through a timing loop always gives a number: a symbol-rate reading needs its own error
+  estimate, and every known discontinuity has to end the fit (#1438, 6 Dec, found in self-review,
+  not by a test).** Two things bend the line without making the reading look wrong. (1) IQ LOST
+  UPSTREAM shortens the stream by no whole number of symbols, the loop comes back a fraction of a
+  symbol away, and the slope is off by 1.5 x step / length: one hole of 16387 samples in a 9.5 s
+  stretch read a true 0 ppm as -9.97 (362 samples: +6.59; 4103: +9.85). (2) THE C4FM MUELLER-MULLER
+  LOOP WANDERS on a weak signal: 5 s readings of a true 0 ppm were 0.34 ppm rms at 37 dB C/N (12.5 kHz),
+  0.6 at 29 dB, 1.4 at 23 dB, 3.6 (worst 6.1) at 17 dB, 8-10 at 13-15 dB; 30 s windows are 0.17 rms down
+  to 17 dB. The Phase 2 Gardner loop on linear H-DQPSK does not (0.03-0.2 rms, worst 0.5, at every
+  level). So `ClockRateTracker.Reading()` returns `ClockReading{PPM, SpanSeconds, ErrPPM}`: the
+  stretch's points cut into 8 and into 4 consecutive segments, a line through the segments' mean
+  drift, the slope's standard error from their scatter (larger of the two), times 5, floor 0.2 ppm.
+  Measured: a reading's error is 1-2.5 SE where the loop holds and a mid-stretch step biases the slope
+  by 4.2 SE; at 4 sigmas an unreported-hole case sat at 0.99 of its estimate, hence 5. REJECTED
+  first: a fixed-threshold second-difference step detector over three windows (D2 = A - 2B + C). Loop
+  jitter is red, not white, so it false-alarmed constantly at moderate noise and gave no readings.
+  Explicit `Break()` signals, because the estimate only covers what nothing reported: the voice
+  stream's IQ-loss reader (`bt.iqLost`), the P25 P1 `rx.FrameSlips()` short-LDU count, the P25 P2
+  `AirFramer.GridChanges()` (`OnGrid()` cannot show a re-anchor: it happens inside one Process call),
+  timing seeds, ccdecoder `decodeDrops` + `Options.UpstreamIQLoss`, wideband
+  `sdr.IQDropCount(serial)`. A counted hole is at most a queue (0.4 s) from the block that sees the
+  count move; the next stretch's 1.5 s settling covers it. A P1 control channel has no framer check:
+  a 0.2-0.6 symbol step stops TSBKs for over 0.4 s (which ends the stretch anyway), a 0.3-symbol-EARLY
+  one does not (`TestControlCarrierSymbolTimingSurvivesLostIQ` uses 4107 samples for that reason).
+  The clock verdict uses a reading only when `ErrPPM <= clockSymTol(carrier)`
+  (`clockReading.symUsable`), so a short or weak Phase 1 call seldom names a cause, and
+  `sdrClock.alreadyWarned` re-warns once when an unknown-cause warning gains a named cause but never
+  lets two named causes alternate. Test trap: deterministic alternating jitter on a fake clock
+  aliases against the tracker's 50 ms point spacing and reads as 0.7 ppm of slope; use seeded random
+  jitter. Weak-signal figures are white noise on synthetic signals (#764/#771).
+- **FIXED 8 Dec (#1474: the receiver resamples; see "The P25 Phase 2 receiver resamples a stream"
+  below). As found on 6 Dec while sanity-checking the symbol timing at other rates: the
+  P25 Phase 2 receiver could not follow a channel rate that is not a multiple of 6 kHz, and the Phase 2
+  voice chain hands it one on most dedicated voice SDR rates.** `phase2/receiver.New` built the
+  matched filter, the timing acquisition and `sync.NewGardner(float64(r.sps), gain)` for
+  `int(sps+0.5)`, and the Gardner loop at gain 0.005 holds only about 100 ppm of rate error. The voice
+  front end (`newVoiceFrontEnd` → `decimatingFIR`) divides the SDR rate by a WHOLE number
+  (`int(round(iqHz))/48000`), so 3 MS/s gives 48387.1 Hz (8.0645 samples per symbol), 2.048 MS/s
+  48761.9, 2.5 and 10 MS/s 48076.9, 1 MS/s 50000. Measured through the production chain on a synthetic
+  12-superframe call (channel rate, voice bursts of 71): 48000 → 71, 48077 → 16, 48387 → 0, 48762 → 0
+  (`no_voice_window`, `air_bursts=0`); on the real MMR carrier resampled, bursts framed: 48000 → 33
+  (one grid), 48010 → 30 (2 grids), 48050 → 19 (7), 48077 → 9 (9), 48387 and 48762 → 0. Only rates
+  48 kHz divides work (2.4, 1.92, 2.88, 6 MS/s). NOT affected: Phase 1 (its Mueller-Muller loop takes
+  the fractional period: a 10.1587-samples-per-symbol stream read its clock error correctly), and the
+  wideband voice taps and ccdecoder control pipeline WHERE their L/M resample to 48 kHz is exact (the
+  #1438 reporter's 6 MS/s taps are 1/125). A ratio the DDC had to approximate (#550: 7/57 on 6.25 MS/s
+  polyphase bins, 0.06 % off) is in the 48050 Hz class above, not exempt. Every Phase 2 test ran at 8 samples per symbol exactly, so nothing caught it. A
+  fractional Gardner period alone would not have fixed it: the timing acquisition is
+  built on the whole-number period too. Tell-tale in a record from a build without the fix: a symbol
+  timing reading equal to (rounded / exact period - 1), e.g. +15873 ppm at 8.127. With the fix the
+  symbol clock counts the DEMODULATED stream's samples, so `SamplesPerSymbol()` is
+  `DemodRateHz()/6000` (`TestSymbolClockOnAResampledStream`; the input period there reads thousands
+  of ppm).
 - **A static GOOS=linux binary is NOT an Android binary — the Termux builds are GOOS=android
   (#1230).** v1.2.3 shipped static `GOOS=linux` Termux tarballs (`-tags nolibasound` to drop
   purego's libdl, which a Linux build links even with cgo off) and they died before `main` with
@@ -2389,6 +3280,71 @@ confirmation before any close-as-completed.
   NOT the algorithm: **Go evaluates a `complex64` product in float64** (widen/narrow around every
   multiply), so the butterfly is spelled out in float32 — the plain radix-2 with complex64 `*` was only
   1.5× on 386. Keep that in mind for any hot complex64 loop. Not verified on an ARM phone yet.
+- **`power` (#1230, 17 Nov): the three-bin spike at every hop's centre is the tuner's DC line, and
+  it is removed by what it IS, not by overwriting bins.** The reporter's PlutoSky CSV (4.8 MS/s,
+  512-point FFT) had it in every row, centre +11 dB with the neighbours 6 dB under it: exactly a
+  constant offset through the Hann window (W(±1) = −½). A DC offset is the same complex value in
+  every FFT frame; anything off the air turns. So for FFT bins −1, 0, +1 the accumulator keeps the
+  frames' complex sum beside the power sum, in blocks of `dcBlock` = 16 frames, and reports
+  `(Σ|X|² − |ΣX|²/m)·m/(m−1)`: noise stays unbiased (no notch dip; a per-frame mean subtraction
+  would dip the centre bin 4.8 dB), and blocks follow an AGC gain step (whole-hop: 4.6 dB left,
+  blockwise 0.4). On real RTL-SDR IQ (the 16 Nov wM-Bus snippets' leading noise, 4096-point): centre
+  −58.8 → −67.4 against a −67.8 floor. Blind spots, stated in the docs: an unmodulated carrier within
+  ~bin/16 of the hop centre, AND of centre ± one bin (a tone on an exact bin frequency has the same
+  phase every frame too: this is what failed `TestAccumulatorMatchesFloat64Reference` at n=8, whose
+  tone sits 0.013 bin off bin 1; that test now keeps the DC line). `-keep-dc` is the A/B; one-frame
+  hops fall back to rtl_power's fill-in. Same report: the AD9361 kernel driver reads a rate back with
+  its fraction cut off (4800000 → 4799999; the clock chain is within a fraction of a hertz), and
+  `iio.ActualSampleRate` now takes ±1 Hz of the written rate as the written rate, or every `power`
+  hop edge crept a hertz. NOT checked on a PlutoSky (#764/#771). The "FFT speed not verified on an
+  ARM phone" line in the Android note below is out of date: docs/power-sweep.md records the S5
+  keeping up at 2.4 MS/s.
+- **`power` (#1230, 18 Nov retest on v1.4.1): the DC line survived in the busy hops, and the
+  fix for that is NOT an automatic fill.** Per hop of the reporter's CSV: clean where one
+  station dominates (−17 / −19 dBFS, the next 7 dB or more down), the whole line left (7.3 dB over the bins
+  beside it, shape 0.27 where an offset through the Hann window gives 0.25, its old level) where two are nearly equal (−24 / −25 dBFS). So
+  the offset moved inside the 16-frame blocks there. An AGC hunting under a beating envelope
+  fits; that cause is INFERRED from the CSV, not seen on the board. The frame is the finest time
+  step a bin has, so a moving line cannot be subtracted, only recognised: over a flat floor, in
+  the offset's shape (bins ±1 at a quarter of the centre's excess), and not turning (lag-one
+  product of the centre bin's block residuals; a carrier f Hz off turns 2π·f·n/rate a frame).
+  Read the capture before trusting that: `samples/mmr` is centred on a C4FM channel (the CC's
+  spectrum, 19 dB weaker) that is all three at 2.3 kHz bins, and a fill erased it
+  (`TestRealAirChannelOnTheCentreIsWhyFillIsNotTheDefault`). A narrowband signal on a hop's
+  centre IS a moving offset as far as three bins can tell. So the default CSV is unchanged:
+  `Row.DC` reports (`DCLineLeft` / `DCCarrier` / `DCSignal`), `power` notes it once per run,
+  `-fill-dc` fills in on request, `-dc-report` prints each hop's numbers (the no-capture
+  instrument), and a fixed `-gain` is the remedy that costs nothing. Two estimator traps on the
+  way: subtracting an unwindowed per-frame mean would leak strong off-centre stations into the
+  centre through the rectangular window's sidelobes (worked out on paper, so not built), and
+  taking a block's mean out makes unrelated frames look opposed (−|r|²/(m−1) a pair: it read as
+  "turning" on an incoherent line at 44k frames until corrected). A strong
+  jumping line also spreads 1–3.5 % of itself to bins ±2 (`dcSkirtMax`). If `-gain` confirms
+  the AGC, the real fix is holding the gain per hop in the iio driver. Not run on a PlutoSky.
+- **`power` (#1230, 4 Dec): the "a signal on the centre" verdicts the reporter doubted were RIGHT,
+  and `-dc-check` now measures what three bins cannot.** He checked the flagged hop centres by ear on
+  another receiver and heard a station on one of four. His own two sweeps (4.8 and 2.4 MS/s, two
+  minutes apart, different hop centres) settled it without a capture: 96.1 / 101.5 / 103.3 MHz stand
+  7.9 / 4.5 / 1.7 dB over the bins around them as 2.4 MS/s hop centres and 8.0 / 5.0 / 2.1 dB in the
+  4.8 MS/s sweep, where they are ordinary bins, with the same bump shape in both (about ±3 bins, on
+  the 100 kHz raster, like the band's stations): signals at fixed radio frequencies, 1 to 10 dB
+  UNDER the noise of a 200 kHz channel (the station he could hear is 12 dB over), so inaudible on
+  any receiver while a 30 s sweep shows them plainly. That rules out the tuner's line, not
+  a front-end mixing product of strong stations (fixed in frequency too); "on the air" means only
+  the former. The one hop a later sweep called "a line like the tuner's is left" (103.3 MHz) was
+  the same, and the maintainer reply had offered `-fill-dc`, which erases it. (Every 2.4 MS/s hop
+  centre is 0.9 MHz from a 4.8 MS/s one by construction, so do not read symmetry about a hop edge
+  as intermodulation.) So: when a reporter posts two sweeps with
+  different `-rate`, compare them at the doubted frequency BEFORE any theory, and never recommend
+  `-fill-dc` for a hop without that comparison. `Integration.CheckDC` (`-dc-check`) makes it: a hop
+  with anything at its centre (left, or standing still and removed) is measured again with the tuner
+  a quarter of a hop higher (`SameGainTuner` keeps a held AGC gain), levelled to the first look by
+  the median ratio of the bins 3..10 either side that both measured, and judged against the median
+  of those bins, not the pair two bins away (an FM station is wider than that pair: 103.3 MHz is
+  1.0 dB over ±2 and 1.5 dB over the surround). The row's three centre bins become the second
+  look's, except clean + nothing on the air (the first look's longer measurement stays). Pinned by
+  `dcsecond_test.go` (incl. the `samples/mmr` channel on the centre: found again and kept, where
+  fill erases it). Not run on a PlutoSky (#764/#771).
 - **A detector threshold in radians-per-sample is a SAMPLE-RATE trap (#1184 CTCSS).** The
   conventional scanner's CTCSS gate never opened on air: its Goertzel threshold was calibrated
   on 48 kHz unit tests, but the scanner feeds 2.4 MS/s, where the same deviation is 50x smaller
@@ -2408,3 +3364,253 @@ confirmation before any close-as-completed.
   is now OFF like the pipeline's (the prime suspect for the divergent bursts); still
   on-air-gated. `tetra_mcc`/`tetra_mnc` were missing from config.example.yaml (the 4 Sep
   rule) — now in a `tetra-dmo` example.
+- **The RadioReference login import's reply parser was FABRICATED (#1403) and is rebuilt on the
+  service's WSDL; it has still never run against the live service.** `GetFullSystem` looked for
+  `<siteList>` / `<siteFreq>` / `<tgList>`, which the WSDL does not define, and its fixtures used
+  the same names, so the import returned a named, empty system with no error (the two fallback
+  calls dropped theirs). The WSDL is public and needs no account
+  (`http://api.radioreference.com/soap2/?wsdl&v=latest`); read it before touching this package.
+  Shapes: every operation answers one `<return>` part, and an array is that element holding
+  `<item>` children (rpc/encoded PHP, the #1197 lesson). `getTrsDetails` → `Trs`: NO sites or
+  talkgroups, numeric `sType` / `sFlavor` (names through `getTrsType(id)` / `getTrsFlavor(id)`),
+  `sysid` an array of {sysid, ct, wacn, model}. `getTrsSites` → `TrsSite[]`, each with
+  `siteFreqs` → {lcn, freq in MHz, use, colorCode, ch_id}, `lat` / `lon`, `siteCt`.
+  `getTrsTalkgroups(sid, tgCid, tgTag, tgDec, authInfo)` → `Talkgroup[]` with `tgMode`, `enc`
+  (0 / 1 / 2 = none / mixed / full) and `tags` → {tagId, tagDescr}. Read replies through
+  `xmlnode.go`'s direct-children tree, not `firstLeaves`: the same names nest at several depths.
+  Test pattern: `wsdl_contract_test.go` is GENERATED from the WSDL; the fake service refuses a
+  request that does not match its message parts and can only emit elements the WSDL defines;
+  `GT_RR_WSDL=<url|file> go test ./internal/radioreference -run TestWSDLContract` re-checks the
+  tables. The WSDL cannot settle, so these are unverified: the `use` letters (d / a / c are
+  treated as control), the `tgMode` vocabulary, and the real type / flavor descriptions
+  `protocolFromType` matches. Field instrument: `GOPHERTRUNK_RR_DUMP=<dir>` saves every reply,
+  never a request. The service needs a premium account and an app key; the dev environment has
+  neither. Same PR: a system's talkgroup CSV + sites CSV are joined into one system
+  (`pairRRNativeCSVs`: same id in `trs_(tg|sites)_<sid>`, or exactly one of each), and both upload
+  handlers preview a whole upload through `api.BatchImporter`, not file by file.
+- **The P25 Phase 2 receiver resamples a stream that is not a whole number of samples per symbol
+  (#1438, 8 Dec).** Its matched filter, timing acquisition and the seed's modulus gate are built on
+  `int(sps+0.5)`, and it was handed off-rate streams: the voice front end (`newVoiceFrontEnd`) divides
+  the SDR rate by a WHOLE number (3 MS/s → 48387 Hz, 2.048 → 48762, 2.5 / 10 → 48077; only rates 48 kHz
+  divides give 48 kHz), and an approximated wideband tap is ~600 ppm off (#550). Real MMR carrier at
+  those rates, bursts framed of 33: 0 / 0 / 9 / 26 before, 33 after; a call modulated at 3 MS/s through
+  the voice chain 0 of 110 frames before, 108 after. `receiver.New` resamples past 200 ppm (`nearRatio`,
+  exact for a whole-number SDR rate) and gives the Gardner loop the exact period under it;
+  `DemodRateHz()`, census `channel_rate_hz` / `demod_rate_hz`. It is in the receiver, not the front
+  end, because five callers build one (voice chain, both CC pipelines, sigfollow, symbol scope).
+  Fixture rule: resample a fixture with something that shares nothing with the class under test
+  (`atRate` / `sampledAt` are windowed-sinc; `modulateHDQPSKAt` modulates at 500 samples per symbol,
+  3 MS/s, directly), or a rate error cancels between fixture and receiver. `TestP25Phase2SliceReplay`
+  takes `GT_P25P2_CHAIN_RATE` (the rate the receiver is handed, e.g. 48387.1) to replay a capture as a
+  voice SDR's chain hears it. Separate limit found: the
+  Phase 2 timing loop (first order, gain 0.005) holds a clock error to 40 ppm and slips at 60 (clean
+  synthetic 14 s call: 772 of 880 frames); measured on 9 Dec not to be what gives out first (next
+  note, which also covers the other voice chains at off rates). Not run on an SDR (#764/#771).
+- **The TETRA receiver had the same whole-number defect, and TETRA voice off the control carrier
+  decoded NOTHING (#1438, 9 Dec).** `tetrarx.New` built every stage for `int(sps+0.5)`, and its AFC
+  works on blocks decimated at that whole number, so the loop cannot simply be given the exact
+  period. Only the control-channel down-converters hand it 144 kHz: a dedicated voice SDR's front
+  end gives 150 kHz at 2.4 AND 3 MS/s (146286 Hz at 2.048; 144 kHz only at 1.152 / 1.44 / 2.88 MS/s),
+  and a wideband voice tap is 48 kHz (`wbvoice.NarrowbandRateHz`, 2.67 samples per symbol). Old
+  receiver: 0 of 80 speech frames through the voice chain at 2.4 MS/s and at 48 kHz, and on the real
+  CC capture 0 BSCH at 150 kHz / 146286 Hz / 48 kHz (9 at 250 kHz) against 36 at 144 kHz. It now
+  resamples past 200 ppm to 8 samples per symbol (`dsp.NearRatio`, shared with Phase 2; 24/25 for
+  150 kHz, 3/1 for 48 kHz) and takes the exact period under it; `DemodRateHz()`, `demod_rate_hz` in
+  the `tetra voice follow started` line. Same-carrier calls (the CC's own 144 kHz stream) were never
+  affected, and the on-air TETRA voice results in these notes are same-carrier ones. Measured NOT affected, clean
+  and at 14 dB, at 48077 / 48387 / 48762 / 50000 Hz: DMR, NXDN96, NXDN48, dPMR, YSF, D-STAR (their
+  receivers hand Mueller-Müller the exact period; D-STAR at 50 kHz and 14 dB read 0.80 against 0.94
+  at 48 kHz, not looked into). **A single decode of the 2 s marginal TETRA fixture is not a
+  measurement**: with no timing seed the Gardner loop hangs for most of it from about one start in a
+  hundred AT ANY RATE (400 start offsets: 5 under 30 BSCH at 144 kHz, 5 at 150 kHz, one near zero in
+  each), which first read as "the resampled path acquires worse". Compare medians over several start
+  offsets (`medianBSCHYield`); TETRA has no feed-forward timing acquisition, unlike DMR / YSF / Phase 2,
+  and production recovers through the decode-drought resync. A fixture that resamples a capture DOWN
+  must low-pass first (144 → 48 kHz with none folded the noise: 22-25 BSCH of 36 at one start in
+  eight). **The Phase 2 timing loop was left alone, on measurement**: on frequency the voice chain
+  holds a symbol clock 35 ppm off; what gives out is the carrier, clean to 3.4 kHz and gone by
+  4.5 kHz although the seed clamps at 6 kHz, and worse with both (3.4 kHz with 26 ppm loses frames).
+  One reference moves both, so 3.4 kHz is 4.4 ppm at 770 MHz, 7.5 at 450, 22 at 155: the carrier
+  leaves first on every band (`TestComposerP25Phase2HoldsAOneReferenceClockError` carries the grid).
+  A paper version of that argument used the 6 kHz clamp, and its test decoded 0 of 660: measure an
+  envelope, don't derive it. Open PRs by others touch the Phase 2 channel select and sync step
+  (#1466, #1473); read them before changing that path. The replay harness now reads cs16 / float32
+  from the file's contents (`capture -format cs16` writes cs16 to a `.cfile`; read as float32 it
+  reported NaN levels). And a merge of a branch cut before a release puts its CHANGELOG bullets under
+  the RELEASED heading with no conflict (#1458's landed under v1.4.9), and can bring back a "known
+  defect" paragraph main has since fixed (docs/voice-diagnostics.md did): re-read both after such a
+  merge. Not run on an SDR; no real TETRA voice capture has been through the fix (#764/#771).
+- **Wideband voice taps follow the SDR's clock error as its control channel measures it (#1438,
+  9 Dec; `sdr.clock_correction`, on by default).** Measured first, on the RMR real-air fixture
+  (0.25 s looped): the wideband P25 Phase 1 control tap decodes the same (48 TSBKs, 7 at the loop
+  seams) with its carrier at 0, +1..+8 kHz and -3/-5/-7 kHz from the configured frequency, and
+  `ec.carrier()` reads the offset to the fixture's own -96 Hz. The Phase 2 voice chain is clean to
+  3.4 kHz and gone by 4.5 kHz. So the control channel, on the same reference, knows the error long
+  before voice can cope with it. `composer.ClockCorrection` (per physical SDR) is fed by the
+  control-carrier watcher (`cc_clock.go`, wideband `ChannelHealth` readings only, `wideband: true`);
+  it STARTS only on `judgeClockCause == clockCauseSDR` with a usable symbol timing reading (span
+  >= 10 s, error within the tolerance), because a control channel typed off its frequency reads
+  the same carrier and would mistune every tap. That means P25 control channels only, and an error
+  over about 3 ppm (2 x tol). Once on: median of the source's last three readings (one blip moves
+  nothing, a step is followed on the second reading), held while the CC is not decoding, dropped
+  after two readings in a row whose symbol timing contradicts the carrier, another CC on the SDR
+  ignored until the source has been quiet 30 s. Each `wbvoice.VirtualTuner` (voice and Phase 2
+  signalling taps) asks once per `SetCenterFreq` (`Options.ClockErrorPPM`) and mixes by
+  target x ppm more: the error on a channel is its OWN RF frequency times the clock error, whatever
+  its offset in the span (LO error x LO, plus sample-clock error x offset). The control taps are not
+  corrected, so nothing feeds back. A call's reported carrier offset stays "from the grant frequency
+  as the SDR receives it": the tap's share (`TapGeometry.ClockCorrectionHz`, `callCarrier.tapHz`) is
+  added back in `noteCarrierOffset` / `noteCarrierParts`, so the record and the clock warning read
+  the same with the correction on or off (`sdr.carrier_tap_hz`, `tap.ddc.clock_correction_hz`). A
+  new chain that measures a carrier gets this for free through those two functions. Pinned through
+  the production chain on a real `VirtualTuner` over 240 kS/s wideband IQ
+  (`TestComposerP25Phase2FollowsTheSDRsClockOnAWidebandTap`: SDR 6.5 and 12 ppm off, 0 of 176
+  frames with the tap on the nominal frequency, 174 following; the uncorrected arm is asserted too).
+  NOT covered: a `role: voice` SDR (own reference, no control channel of its own), a non-P25 control
+  channel, the first 10 s of a lock. `sdr.autotune` is a different, older mechanism (running mean of
+  P25 Phase 1 residuals, 1.5 kHz bound, off by default). The receiver itself is untouched: open PRs
+  by atmatthewat (#1473, #1466, #1462, #1457) work on its reach. Synthetic only (#764/#771).
+- **`control_hunts:` (#1467) is one retunable P25 control tap PER SYSTEM on one `role: wideband`
+  SDR; the hunts share nothing but the IQ stream.** Each walks its own system's `control_channels`,
+  locks and re-hunts alone (`Engine.hunts`, stepped on the pump goroutine; taps 0..N-1). Exclusive
+  with `control_hunt` / `control_system` / `control_dwell_ms`. A P25 wideband control tap does NOT
+  check NAC or system identity, it parks on whatever P25 CC is on its frequency, so config rejects a
+  frequency two hunted systems share, and a fixed `channels:` tap on a hunt candidate. Real-air pin:
+  `TestControlHuntsAreIndependentOnRealAir` (the RMR fixture with one site filtered out mid-stream:
+  that hunt loses and re-locks, the other never retunes). The reporter ran his own patch on air
+  (two systems, 6 MS/s Airspy Mini); THIS build has not been run on a radio (#764/#771).
+  Same PR, found on main: **the config TUI panicked opening ANY `sdr.devices` entry**. `kindOf` gave
+  every `Hz: true` field the MHz widget, which reads `Value.Uint()`, and `DCAvoidOffsetHz` is an
+  `int` (four `EnhanceConfig` float64 fields and LoRa's int32 `OffsetHz` too). The widget is now for
+  unsigned fields only; `TestEveryRowRendersAndCommits` renders and commits every row of every
+  config struct, which `TestEveryLeafEditable` (kinds only) never did.
+- **A 64-bit atomic on a plain `int64` / `uint64` struct field panics on 32-bit platforms, and the
+  `termux-armv7` release build is one (#1504).** Go aligns such a field to 4 bytes on 386 and 32-bit ARM,
+  and only the FIRST word of an allocated struct (or an `atomic.Int64` / `atomic.Uint64` anywhere) is
+  8-byte aligned; `atomic.AddInt64(&c.stats.X, 1)` on anything else stops the program with `panic:
+  unaligned 64-bit atomic operation`. The P25 Phase 1 control channel's `CCStats` counters did, on its
+  first frame, from v1.0.0 on (offsets 388 / 468 / 1172 as fields were added before them; v0.2.5 was
+  aligned by luck). Fix by contributor PR #1505 (counters are `atomic.Int64`, layout pinned under 386 and
+  arm sizes by `TestControlChannelCountersAreAlignedOn32Bit`). Two guards now: `internal/tools/atomiccheck`
+  refuses every function-style 64-bit atomic outside tests (use the types), and CI's `test-32bit` job
+  (`make test-32bit` = `GOARCH=386`, `-tags nolibasound` so the binaries are static and need no 32-bit
+  libc; no `-race` on 386) runs the whole suite as 32-bit, about 6 min plus `cmd/gophertrunk`'s 4. Its
+  first run found nothing else in the program, only two TESTS that overflowed a 32-bit `int` (a product
+  of sample counts, an untyped constant above 2^31 passed to `%#x`). Write rate arithmetic in int64.
+- **Windows `gophertrunk.exe` is linked with a version resource + manifest from a generated
+  `.syso` (#1460); nothing fails at build time when that step is skipped.** Defender removed the
+  v1.4.8 portable zip and accepted the installer (same exe inside); the detection name was never
+  reported at first, the builds are unsigned, and until this change the exe had no version info or manifest
+  at all (a Go binary has none unless a resource is linked in). `scripts/windows-resource.sh
+  <version>` (pinned `go-winres` through `go run pkg@version`, template
+  `installer/windows/winres.json.in`) writes `cmd/gophertrunk/rsrc_windows_{amd64,arm64}.syso`;
+  the Go toolchain links a `.syso` beside a package by its `_windows_<arch>` name, so the
+  `go build` lines are unchanged. Because a build without them succeeds silently,
+  `scripts/check-windows-resource.py <exe> <version>` (stdlib PE + VS_VERSIONINFO parser) is the
+  gate in release.yml and installer.yml. The objects are gitignored: a committed or stale one is
+  linked into every later Windows build with the old version (`make clean` removes them). The
+  script clears GOOS / GOARCH for the `go run` (the arm64 step exports them, and the tool must
+  run on the build machine) and uses relative paths only (Git Bash + native go.exe). Whether any
+  of this changes Defender's verdict is NOT known: no scanner was run. Signing is the real remedy
+  and needs a certificate the project does not have. Triage for the next report: ask for the
+  detection name and the affected file from Protection history before anything else. **The name came
+  (10 Dec): `Program:Script/Wacapew.A!ml`, on the `.zip`, during the download** — a SCRIPT-content ML
+  verdict, so the exe resource was never the lever. The zip's only scripts were `gophertrunk-web/`'s
+  JavaScript, a duplicate of what the exe embeds (`web/embed.go` + siglab/configbuilder embeds; release
+  builds the SPAs before `go build`). From the release after v1.5.0 both portable zips are built by
+  `scripts/windows-portable-zip.sh` (drops `gophertrunk-web/`, then `scripts/check-windows-zip.py` fails
+  on any `.js`/`.html`/`.ps1`/`.bat`/`.vbs`…; tests in `make release-refs-test`), the PR workflow builds
+  and checks the amd64 zip the same way, and the consoles ship alone as `…-web-consoles.zip`. The
+  installer (which Defender accepted) is unchanged and still lays down `<DataRoot>\web`. Whether the new
+  zip passes Defender is NOT known; no scanner was run.
+- **The P25 Phase 1 CQPSK receiver latched NaN on any level step, and that is where an
+  infinite per-call EVM came from (#1492).** The History endpoint's "200 with an empty body" was
+  only the last link. `equalizer.FSE`'s CMA update is cubic in amplitude; its AGC (τ ≈ 1000 samples)
+  lets a key-up through tens of dB hot for ~20 ms, the taps overflow float32, Inf − Inf makes NaN,
+  and a NaN tap stays NaN. One NaN symbol then put NaN into `QPSKCostas`'s frequency and phase
+  integrators for good. A voice chain starts at the grant and has no receiver reset, so a
+  transmitter that keyed up after it decoded 0 of 108 frames (now 90; 99 with no noise ahead), and
+  on noise alone the equalizer diverged in 0.4 to 6 s. The CC pipeline hid it behind its 2 s
+  decode-drought `rx.Reset()`. Fix: FSE re-seeds to the centre spike when |y|² > 1000·R² or is
+  NaN, and returns the centre-tap input sample so the differential decoder still gets a symbol
+  (`Diverged()`, `Receiver.CQPSKEqualizerReseeds()`, `equalizer_reseeds` in the call's quality
+  line); Costas treats a NaN error as 0. Both are bit-exact on healthy streams
+  (`fse_diverge_test.go` keeps the unguarded FSE as the reference). The C4FM path ran the same
+  scenarios with no non-finite output. Downstream of that: the EVM estimators return +Inf when a
+  point is NaN (the nearest-point search starts at +Inf and a NaN distance never replaces it), so
+  the tracker drops non-finite points and reports "no measurement" for a non-finite result; the
+  engine stamps only finite metrics; the call log binds NULL for a non-finite value and READS a
+  stored ±Inf as nil (SQLite keeps ±Inf and turns NaN into NULL, so such a call's row is
+  `evm_pct = +Inf` beside a NULL `snr_db`: the SNR estimator returns NaN on the same points; the
+  report gave only the +Inf), so existing databases need no repair; and `writeJSON`
+  marshals BEFORE `WriteHeader`, retrying with `scrubNonFinite` on a non-finite float and
+  answering 500 otherwise. Any handler that wrote its own header and then encoded has the old
+  shape. The symbol scope had the same latch with a different face: a scope never resets its
+  receiver, and `api/symbols.go` drops a frame `json.Marshal` refuses (DEBUG only), so the CQPSK
+  symbol panels opened on an empty channel went stale within seconds (845 of 902 frames in 12 s;
+  `symbolscope/cqpsk_empty_channel_test.go`). NOT fixed: the per-call EVM / SNR is measured on the call's FIRST 8192 symbols after a
+  256-symbol skip, so a chain that starts before key-up measures the empty channel into it; and
+  the CQPSK coarse carrier seed is a one-shot on the first samples (the #1438 Phase 2 lesson), so
+  a call that starts on noise gets no seed and only the Costas loop's ±600 Hz. Synthetic only: no
+  CQPSK site has run this (#764/#771).
+- **A reopened SDR is a blank receiver, and only a hunt round fills it in (#1487).** After a USB
+  drop the control retry loop reopens the SDR (`Pool.Reacquire`: sample rate, ppm, gain; NO
+  frequency) and rebuilds the decoder (no pipeline until a `HuntProgress` names a system and
+  frequency). `cchunt.Supervisor.SwapTuner` used to wake only a hunt in flight; parked on a LOCKED
+  system it waited for a `cc.lost` that only the dead pipeline could publish: 17 h with the SDR
+  streaming, the heartbeat healthy and nothing decoded. The swap now ends the lock (publishing
+  `cc.lost` with the lock's own payload: consumers match a loss to its lock by payload, and
+  `metrics.systemLabel` reads "unknown" for most protocols, so a new payload type would leave the
+  gauge at 1), hunts that system FIRST (`rehunt` → `cursor--`), clears a failed system's back-off,
+  and the daemon builds the decoder BEFORE the swap (its bus subscription is made in
+  `ccdecoder.New`, so the round's `HuntProgress` queues for it). `armControlRelock`: a system was
+  locked and nothing locks within `ccRelockDeadline` (2 min) of the reopen → fatal. Wideband:
+  `runWidebandWithRetry` went back into `eng.Run` after a FAILED reacquire; the engine tunes first,
+  on the closed handle that is a plain error, the loop returned it, and `spawn` (non-essential)
+  logged "component exited with error" and ran on with no voice path (~1,450 empty calls). A failed
+  reopen is now retried on the budget, as is any failure of a RESTARTED engine; the first Run's
+  error still ends the loop without a fatal (an SDR absent at start-up). Voice side:
+  `composer/voice_iq_watch.go` WARNs after three calls in a row on one physical SDR whose chains
+  were handed zero IQ SAMPLES (`chain.iq`, added in `bt.observe`, so a new chain gets it for free;
+  a chain with no stream of its own, the same-carrier TETRA owner, has `iq == nil`). Test rig:
+  `dropSDRDevice` / `dropSDRDriver` (`sdr_drop_recovery_test.go`) drop on command, fail like a
+  closed rtlsdr handle afterwards, and can be absent for N enumerations; the old code fails with
+  the reporter's log line verbatim. Both defects reproduced there; NOT run on a dongle that drops
+  (#764/#771). **Found and NOT fixed: on a `role: control` SDR only TETRA ever declares its own
+  lock lost.** Every other protocol's `MarkLost` has no caller in `ccdecoder` (grep it), so a P25 /
+  Motorola / EDACS / LTR / MPT 1327 / NXDN / DMR control channel that leaves the air or rotates
+  while the SDR streams stays "locked" until an operator presses Retune. The wideband control hunt
+  judges loss on decoded frames (#1412, `controlhunt.go`); `ccdecoder` needs the same, per pipeline.
+  **A stand-in decoder must not lock in the instant it is asked (PR #1493's first CI run).**
+  `Hunter.Hunt` publishes `HuntProgress`, tunes, then DISCARDS what is queued for it
+  (`drainSubscription`) before it waits for the lock. A fake that answers `HuntProgress` at once can
+  land in that discard: the supervisor's listener records the lock (state reads `locked`), the hunt
+  round waits out its dwell and fails, `markFailed` overwrites the state, and a test that set out to
+  park the supervisor is testing something else. It passed here and failed on the CI runner; a
+  tuner that takes 5 ms to tune makes it fail every time, and one subtest now uses one. The
+  stand-ins (`fakeDecoder` in `cchunt`, `controlDropRig.answer`) repeat the lock until the round
+  has taken it, which they read from the lock cache (`Options.Cache`: the hunter writes it when its
+  own wait saw the lock), and a test waits for that, not only for `StateLocked`. In the product the
+  same window exists for a pipeline that locks before the tune call returns (not seen; a real lock
+  takes tens of milliseconds, and the loop's `isLocked` check only covers a lock that lands AFTER
+  the round failed). Not changed.
+  **The "only TETRA declares its own loss" gap is closed (#1487, 13 Dec): `ccdecoder/quietloss.go`.**
+  A pipeline that implements `DecodedFrames()` + `MarkLost()` (P25 P1 TSBKs, P25 P2 MAC PDUs, Motorola
+  OSWs, EDACS CCWs idle ones included, MPT 1327 codewords, NXDN CAC, DMR Tier III, dPMR framesets) is
+  declared lost after `defaultQuietLossWindow` (10 s) of INPUT SAMPLES processed while `d.locked` with the
+  count unchanged: the wideband hunt's rule, in signal time. Motorola / EDACS / MPT 1327 had no counter
+  and got one in `Ingest`. Deliberately left out (silence between transmissions is normal): DMR Tier I/II,
+  YSF, D-STAR, TETRA DMO, LTR; TETRA keeps its own watchdogs. `TestQuietLossCoversEveryContinuousControlChannel`
+  holds that list against the factory map, so a new continuous protocol must be added there AND get the
+  two methods. A single-candidate system is hunted again on the same frequency, `handleProgress` keeps the
+  pipeline (idempotent retune), and the state machine locks again when frames return (pinned for Motorola
+  and P25). Synthetic-only; not seen on air (#764/#771).
+  **The wideband engine's restart hang after a stream death is fixed too** (contributor PR #1503, carried
+  with a daemon-level test): `Run` closes its bank's tap worker pool on the way out, the retry loop runs
+  the SAME engine again, and the pool's barrier then waited forever for exited workers (DDC bank >= 2
+  taps, polyphase >= 16, and only with >= 4 CPUs, since `DefaultTapWorkers` = NumCPU - 2). `Close` now
+  drops the pool and the next `Process` builds a new one. `TestRunWidebandWithRetry_RestartedEngineProcessesIQ`
+  drops the SDR and requires IQ on a channel tap AFTER the reopen, then a clean shutdown; the older
+  wideband test passed straight through the hang because it only checked that the reopened SDR was
+  tuned and streamed. A test of "it recovered" has to read data downstream of every stage the restart
+  reuses.

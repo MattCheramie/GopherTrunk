@@ -42,20 +42,28 @@ func runWMBus(args []string) {
 	asJSON := fs.Bool("json", false, "print one JSON object per telegram")
 	all := fs.Bool("all", false, "also print frames whose CRC failed")
 	saveFrames := fs.String("save-frames", "", "write the IQ around each telegram to this directory (an IQ .wav plus a .metadata.json per telegram; a few hundred KB each, small enough to share), live or from -in; CRC-valid telegrams only unless -all is set")
-	status := fs.Duration("status", 30*time.Second, "live: print a progress line (frames, CRC-valid / CRC-failed, access codes, dropped chunks) this often; 0 = only at the end")
+	status := fs.Duration("status", 30*time.Second, "live: print a progress line (frames, CRC-valid / CRC-failed, access codes, bursts, dropped chunks) this often; 0 = only at the end")
 	logPath := fs.String("log", "", "also append every telegram, progress line, warning and the reason a live run stopped to this file, written as it happens (survives Ctrl-C, a closed terminal or a killed `| tee`)")
+	noGate := fs.Bool("no-gate", false, "run the demodulator on all of the IQ, not only around the bursts that rise out of the channel's noise (as the decoder ran up to v1.4.0, at about 15 times the CPU; for comparing the two)")
+	reconnect := fs.Bool("reconnect", true, "live: when the SDR disappears mid-run (a USB disconnect, the rtl_tcp server hanging up), wait for it to come back and keep listening; false = stop with the reason")
+	s1 := fs.Bool("s1", false, "also decode mode S1 meters (868.3 MHz, 650 kHz below T1/C1): live, the tuner moves to 868.625 MHz so one stream carries both (needs at least ~1.2 MS/s; -freq overrides); from a file, S1 is looked for 650 kHz below where 868.95 MHz sits")
+	var keyFlags wmbusKeyFlags
+	fs.Var(&keyFlags, "key", "decrypt one meter's telegrams: ID:KEY, the 8-digit meter ID as printed and its 32-hex-digit AES-128 key (repeatable)")
+	keysFile := fs.String("keys", "", "file of meter keys, one ID:KEY per line (# comments); for OMS security modes 5 and 7 and the encrypted extended link layer")
 	verboseFlag := fs.Bool("verbose-errors", false, "print full error chain + stack on failures")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), `gophertrunk wmbus — Wireless M-Bus (EN 13757-4) meter telegram decoder, modes T1 and C1 at 868.95 MHz.
+		fmt.Fprintln(fs.Output(), `gophertrunk wmbus — Wireless M-Bus (EN 13757-4) meter telegram decoder, modes T1 and C1 at 868.95 MHz,
+and with -s1 mode S1 at 868.3 MHz.
 
 USAGE:
   gophertrunk wmbus -in capture [-format u8|cs16|f32] [-rate S/s] [-offset Hz]
-  gophertrunk wmbus [-serial S | -rtltcp host:port] [-gain G] [-ppm N] [-seconds N]
+  gophertrunk wmbus [-serial S | -rtltcp host:port] [-gain G] [-ppm N] [-seconds N] [-s1]
 
 Prints the sender of every telegram (manufacturer, ID, device type), and the
 readings of unencrypted meters. Most OMS meters encrypt their readings (AES-128,
 security mode 5 or 7, key held by the metering company): those show as
-"encrypted" with their header only.
+"encrypted" with their header only, unless -key / -keys gives the meter's key,
+in which case they decode like an unencrypted meter.
 
 EXAMPLES:
   # Listen live on a local RTL-SDR
@@ -63,6 +71,9 @@ EXAMPLES:
 
   # Through an rtl_tcp server (e.g. a phone running rtl_tcp)
   gophertrunk wmbus -rtltcp 127.0.0.1:1234
+
+  # Decrypt your own meter's readings with its AES key (from the supplier)
+  gophertrunk wmbus -key 12345678:00112233445566778899AABBCCDDEEFF
 
   # Decode a capture recorded with (flac carries at most ~1.05 MS/s):
   #   gophertrunk capture -freq 868950000 -sample-rate 1024000 -seconds 60 -format flac -out m.flac
@@ -86,10 +97,11 @@ EXAMPLES:
   gophertrunk wmbus -gain 0 -all -save-frames meters/ -log wm.log -status 1m
 
 A live run prints a progress line every -status (default 30s): frames heard,
-how many passed / failed their CRC, access codes (sync words; many with no
-frames means noise or overload), and IQ chunks the SDR dropped (any at all
-means the decoder is not keeping up). Meters send every 2 minutes to a few
-hours, so expect long quiet stretches.
+how many passed / failed their CRC, access codes (sync words) and the bursts
+they were found in (every time something rose out of the channel's noise:
+a meter, or any other transmitter there), and IQ chunks the SDR dropped (any
+at all means the decoder is not keeping up). Meters send every 2 minutes to
+a few hours, so expect long quiet stretches.
 
 FLAGS:`)
 		fs.PrintDefaults()
@@ -109,6 +121,11 @@ FLAGS:`)
 		}
 		*rate = *sampleRate
 		explicit["rate"] = true
+	}
+
+	keys, nKeys, err := loadWMBusKeys(keyFlags, *keysFile)
+	if err != nil {
+		rep.Fatal(2, err)
 	}
 
 	var logFile *os.File
@@ -134,6 +151,9 @@ FLAGS:`)
 	// With -json the log gets it as a {"status": …} object, so every line
 	// of the log parses as JSON for a script reading it.
 	statusf := func(line string) { fmt.Fprintln(stderr, line) }
+	if nKeys > 0 {
+		statusf(fmt.Sprintf("wmbus: %d meter key(s) loaded; telegrams from those meters are decrypted", nKeys))
+	}
 	var stdout io.Writer = os.Stdout
 	if logFile != nil {
 		// The log first: io.MultiWriter stops at the first failed write,
@@ -165,20 +185,27 @@ FLAGS:`)
 		}
 		statusf(fmt.Sprintf("wmbus: saved %d telegram snippet(s) to %s", saver.saved, *saveFrames))
 	}
+	// gaps, on a live run, locates the IQ the SDR dropped, so a telegram a
+	// hole cut is told apart from one too weak to decode (#1256).
+	var gaps *wmbusGapLog
 	newRx := func(rateHz float64) *wmbus.Receiver {
 		rx, err := wmbus.NewReceiver(wmbus.ReceiverOptions{
 			SampleRateHz: rateHz,
 			OffsetHz:     *offset,
+			NoBurstGate:  *noGate,
+			S1:           *s1,
+			S1OffsetHz:   *offset + wmbus.S1OffsetFromChannelHz,
 			OnFrame: func(f wmbus.Frame, info wmbus.FrameInfo) {
 				if !f.CRCOK && !*all {
 					return
 				}
-				tg, err := wmbus.ParseTelegram(f)
+				tg, err := wmbus.ParseTelegramKeys(f, keys)
 				ts := stamp(info.Sample)
-				writeWMBusTelegram(out, ts, tg, err, f, info, *asJSON)
+				gap := gaps.cutByGap(f, info, rateHz)
+				writeWMBusTelegram(out, ts, tg, err, f, info, gap, *asJSON)
 				_ = out.Flush()
 				if saver != nil {
-					saver.onFrame(ts, f, tg, info)
+					saver.onFrame(ts, f, tg, info, gap)
 				}
 			},
 		})
@@ -212,6 +239,11 @@ FLAGS:`)
 		return
 	}
 
+	if *s1 && !explicit["freq"] && !explicit["offset"] {
+		// Between the two channels: T1/C1 at +325 kHz, S1 at -325 kHz.
+		*freq = (wmbus.ChannelHz + wmbus.S1ChannelHz) / 2
+		*offset = float64(wmbus.ChannelHz) - float64(*freq)
+	}
 	gainTenthDB, ok := parseGain(*gain)
 	if !ok {
 		rep.Fatalf(2, `-gain: want "auto" or tenths of a dB, got %q`, *gain)
@@ -220,28 +252,44 @@ FLAGS:`)
 	// The SDR drivers report USB recovery and stream trouble through the
 	// default logger; route it through the same writer so it reaches -log.
 	slog.SetDefault(log)
-	dev, name, err := openPowerDevice(*rtlTCP, *serial, log)
+	// setup applies the run's settings to a freshly opened SDR: at start,
+	// and again each time a lost one is reopened (first is the start, which
+	// alone reports a rate the hardware rounded).
+	setup := func(dev sdr.Device, first bool) error {
+		if err := dev.SetSampleRate(uint32(*rate)); err != nil {
+			return fmt.Errorf("set sample rate: %w", err)
+		}
+		if first {
+			if hw, note := captureEffectiveRate(dev, uint32(*rate)); note != "" {
+				fmt.Fprintln(stderr, strings.Replace(note, "capture:", "wmbus:", 1))
+				*rate = uint(hw)
+			}
+		}
+		if *ppm != 0 {
+			if err := dev.SetPPM(*ppm); err != nil {
+				return fmt.Errorf("set ppm: %w", err)
+			}
+		}
+		if err := dev.SetGain(gainTenthDB); err != nil {
+			return fmt.Errorf("set gain: %w", err)
+		}
+		if err := dev.SetCenterFreq(uint32(*freq)); err != nil {
+			return fmt.Errorf("tune %d Hz: %w", *freq, err)
+		}
+		return nil
+	}
+	dev, name, err := openPowerDevice(*rtlTCP, "", *serial, log)
 	if err != nil {
 		rep.Fatal(1, err)
 	}
-	defer closeSDRBounded(dev, sdrCloseTimeout, stderr, "wmbus")
-	if err := dev.SetSampleRate(uint32(*rate)); err != nil {
-		rep.Fatal(1, fmt.Errorf("set sample rate: %w", err))
-	}
-	if hw, note := captureEffectiveRate(dev, uint32(*rate)); note != "" {
-		fmt.Fprintln(stderr, strings.Replace(note, "capture:", "wmbus:", 1))
-		*rate = uint(hw)
-	}
-	if *ppm != 0 {
-		if err := dev.SetPPM(*ppm); err != nil {
-			rep.Fatal(1, fmt.Errorf("set ppm: %w", err))
+	// dev changes when a lost SDR is reopened; close whichever is current.
+	defer func() {
+		if dev != nil {
+			closeSDRBounded(dev, sdrCloseTimeout, stderr, "wmbus")
 		}
-	}
-	if err := dev.SetGain(gainTenthDB); err != nil {
-		rep.Fatal(1, fmt.Errorf("set gain: %w", err))
-	}
-	if err := dev.SetCenterFreq(uint32(*freq)); err != nil {
-		rep.Fatal(1, fmt.Errorf("tune %d Hz: %w", *freq, err))
+	}()
+	if err := setup(dev, true); err != nil {
+		rep.Fatal(1, err)
 	}
 	ctx, stop := sdrStopContext("wmbus", stderr)
 	defer stop()
@@ -256,6 +304,7 @@ FLAGS:`)
 	}
 	stamp = func(int64) string { return time.Now().Format("2006-01-02 15:04:05.000") }
 	newSaver(float64(*rate), uint32(*freq))
+	gaps = &wmbusGapLog{}
 	rx := newRx(float64(*rate))
 	drops := &captureDropCounter{serial: dev.Info().Serial}
 	sdr.SetIQDropObserver(drops.observe)
@@ -264,17 +313,144 @@ FLAGS:`)
 	if saver != nil && !*all {
 		fmt.Fprintln(stderr, "wmbus: -save-frames keeps CRC-valid telegrams only; add -all to keep the CRC-failed ones too")
 	}
-	ended := listenWMBus(ctx, stream, rx, saver, wmbusListenOptions{
+	opts := wmbusListenOptions{
 		RateHz: float64(*rate), Status: *status, Drops: drops.count,
-		Statusf: statusf,
-	})
-	reportSaved()
-	if ended {
-		// Only a cancel or -seconds ends a live listen normally; a stream
-		// that closes on its own is a lost source, which used to exit with
-		// no message at all (#1256).
-		rep.Fatal(1, iqStreamEnded(dev, errors.New("IQ stream ended")))
+		Statusf: statusf, Clock: time.Now, Reconnect: *reconnect, Gaps: gaps,
+		Bell: wmbusBell,
 	}
+	for {
+		if !listenWMBus(ctx, stream, rx, saver, opts) {
+			break
+		}
+		// The stream closed on its own: the SDR is gone (a USB disconnect,
+		// the rtl_tcp server hung up). It used to end the run, which on a
+		// walk meant everything after a loose OTG cable went unheard until
+		// the operator noticed and restarted it (#1256); now the run waits
+		// for the SDR to come back and carries on.
+		cause := iqStreamEnded(dev, errors.New("IQ stream ended"))
+		if !*reconnect {
+			reportSaved()
+			rep.Fatal(1, cause)
+		}
+		closeSDRBounded(dev, sdrCloseTimeout, stderr, "wmbus")
+		dev = nil
+		wmbusBell()
+		statusf(fmt.Sprintf("wmbus: lost the SDR at %s (%v); reopening it as soon as it is back (type q and Enter to stop)",
+			time.Now().Format("15:04:05"), cause))
+		type opened struct {
+			dev    sdr.Device
+			stream <-chan []complex64
+		}
+		back, ok := wmbusReopen(ctx, func() (opened, error) {
+			d, _, err := openPowerDevice(*rtlTCP, "", *serial, log)
+			if err != nil {
+				return opened{}, err
+			}
+			if err := setup(d, false); err != nil {
+				closeSDRBounded(d, sdrCloseTimeout, stderr, "wmbus")
+				return opened{}, err
+			}
+			st, err := d.StreamIQ(ctx)
+			if err != nil {
+				closeSDRBounded(d, sdrCloseTimeout, stderr, "wmbus")
+				return opened{}, fmt.Errorf("start IQ stream: %w", err)
+			}
+			return opened{d, st}, nil
+		}, wmbusReopenOptions{Retry: time.Second, Note: 30 * time.Second, ReplugAfter: wmbusReplugAfter, Statusf: statusf, Bell: wmbusBell})
+		if !ok {
+			// Stopped while waiting: the summary listenWMBus would have
+			// printed at a normal stop.
+			statusf(wmbusStatusLine(float64(rx.Stats().Samples)/float64(*rate), rx.Stats(), drops.count(), true))
+			break
+		}
+		dev, stream = back.dev, back.stream
+	}
+	reportSaved()
+}
+
+// wmbusReopenOptions configures wmbusReopen.
+type wmbusReopenOptions struct {
+	// Retry is the pause between open attempts.
+	Retry time.Duration
+	// Note is how often, while the SDR stays away, a "still waiting" line
+	// names the latest reason; 0 never.
+	Note time.Duration
+	// ReplugAfter is how long the SDR may stay away before the waiting
+	// line says it is probably not coming back on its own and asks for a
+	// replug; 0 never.
+	ReplugAfter time.Duration
+	// Statusf receives the progress lines.
+	Statusf func(string)
+	// Bell, when set, is called with every line so the operator notices
+	// it away from the screen; nil rings nothing.
+	Bell func()
+	// Now is the clock; nil is time.Now.
+	Now func() time.Time
+}
+
+// wmbusReplugAfter is how long a live run waits for a lost SDR before its
+// waiting line asks for a replug. On the #1256 reporter's 8 Nov walk the
+// dongle came back on its own after 8 s once and then dropped off the bus
+// for good 11 s later: the run polled "no SDRs found" for 19 minutes, in a
+// pocket, until the operator noticed in front of the meters they had come
+// for and replugged it. A phone's OTG host that cut the port stays off
+// until the plug is pulled; a minute of absence is past any re-enumeration.
+const wmbusReplugAfter = time.Minute
+
+// wmbusBell rings the terminal bell on the screen (never into -log): Termux
+// vibrates the phone on it by default, which is what a walk needs when the
+// SDR is lost and the phone is in a pocket (#1256).
+func wmbusBell() { fmt.Fprint(os.Stderr, "\a") }
+
+// wmbusReopen calls open every o.Retry until it succeeds (true) or ctx ends
+// (false), so a live wmbus run survives its SDR dropping off the bus: on the
+// #1256 phone the RTL-SDR disconnected twice in one walk ("usbdevfs:
+// SUBMITURB resubmit: usb: device disconnected") and came straight back
+// when the run was restarted by hand.
+func wmbusReopen[T any](ctx context.Context, open func() (T, error), o wmbusReopenOptions) (T, bool) {
+	now := o.Now
+	if now == nil {
+		now = time.Now
+	}
+	start := now()
+	lastNote := start
+	for {
+		// Pause first: a dongle that just dropped off the bus needs a
+		// moment to re-enumerate, and an SDR that opens but dies at once
+		// must not spin this loop.
+		select {
+		case <-ctx.Done():
+			var zero T
+			return zero, false
+		case <-time.After(o.Retry):
+		}
+		v, err := open()
+		if err == nil {
+			o.Statusf(fmt.Sprintf("wmbus: SDR back after %s; listening again", now().Sub(start).Round(time.Second)))
+			return v, true
+		}
+		if o.Note > 0 && now().Sub(lastNote) >= o.Note {
+			lastNote = now()
+			away := now().Sub(start)
+			line := fmt.Sprintf("wmbus: still waiting for the SDR (%s): %v", away.Round(time.Second), err)
+			if o.ReplugAfter > 0 && away >= o.ReplugAfter {
+				line += wmbusReplugHint(err)
+			}
+			if o.Bell != nil {
+				o.Bell()
+			}
+			o.Statusf(line)
+		}
+	}
+}
+
+// wmbusReplugHint is what a waiting line adds once the SDR has stayed away
+// past wmbusReplugAfter: what the error means and what to do.
+func wmbusReplugHint(err error) string {
+	if strings.Contains(err.Error(), "no SDRs found") {
+		return " — the dongle is not on the USB bus at all, so waiting will not bring it back: unplug it and plug it in again (a phone's OTG port stays off after a disconnect until then). The run carries on from there."
+	}
+	return " — it has not come back on its own; unplug the dongle and plug it in again. The run carries on from there."
 }
 
 // wmbusListenOptions configures listenWMBus.
@@ -287,7 +463,34 @@ type wmbusListenOptions struct {
 	Drops func() uint64
 	// Statusf receives each progress line and the final summary.
 	Statusf func(string)
+	// Clock, when set, is the wall clock: progress lines then carry the
+	// time of day, and a drop warning says how much of the real time the
+	// decoder actually kept up with. Nil in tests that drive the loop
+	// faster than real time.
+	Clock func() time.Time
+	// Reconnect: a stream that closes on its own is a lost SDR the caller
+	// will reopen, so no "stopped after" summary is printed for it.
+	Reconnect bool
+	// Gaps, when set, is told where each run of dropped chunks fell, and
+	// the progress lines say how many CRC-failed telegrams one cut.
+	Gaps *wmbusGapLog
+	// Bell, when set, is rung with every drop warning, so an operator
+	// walking with the phone in a pocket notices the decoder is being
+	// starved (Termux vibrates on the terminal bell) and can wake the
+	// screen: on the #1256 walks the warnings scrolled past unseen while
+	// minutes of air went unheard. Nil rings nothing.
+	Bell func()
 }
+
+// wmbusThrottleShare is the fraction of real time below which a drop
+// warning blames the device starving the decoder of CPU rather than a
+// decoder that is simply a little too slow.
+const wmbusThrottleShare = 0.8
+
+// wmbusThrottleMinWall is the shortest wall-clock span the real-time share
+// is judged over: a final summary straight after a progress line spans too
+// little to say anything.
+const wmbusThrottleMinWall = 5 * time.Second
 
 // listenWMBus decodes a live IQ stream until ctx ends (false) or the
 // stream closes on its own (true). Every Status of stream time it reports
@@ -295,20 +498,56 @@ type wmbusListenOptions struct {
 // drops — so an operator waiting minutes for a meter's next telegram can
 // see the decoder is alive and whether anything is arriving (#1256). Stream
 // time, not wall time, paces it: live they agree, and a test can drive it.
+// It may be called again on a reopened stream with the same receiver; the
+// progress lines carry on from where they were.
 func listenWMBus(ctx context.Context, stream <-chan []complex64, rx *wmbus.Receiver, saver *wmbusSnippetSaver, o wmbusListenOptions) (streamEnded bool) {
 	every := int64(o.Status.Seconds() * o.RateHz)
-	next := every
+	var next int64
+	if every > 0 {
+		next = (rx.Stats().Samples/every + 1) * every
+	}
 	var warnedDrops uint64
+	if o.Drops != nil {
+		// On a reopened stream, warn only about drops that are new.
+		warnedDrops = o.Drops()
+	}
+	seenDrops := warnedDrops // the drop count as of the previous chunk
+	// The wall clock and stream position at the previous line: their two
+	// spans tell how much of real time the decoder kept up with.
+	var lastWall time.Time
+	lastSamples := rx.Stats().Samples
+	if o.Clock != nil {
+		lastWall = o.Clock()
+	}
 	line := func(final bool) {
 		st := rx.Stats()
 		var d uint64
 		if o.Drops != nil {
 			d = o.Drops()
 		}
-		o.Statusf(wmbusStatusLine(float64(st.Samples)/o.RateHz, st, d, final))
+		s := wmbusStatusLine(float64(st.Samples)/o.RateHz, st, d, final)
+		var wall, stream time.Duration
+		if o.Clock != nil {
+			now := o.Clock()
+			wall = now.Sub(lastWall)
+			stream = time.Duration(float64(st.Samples-lastSamples) / o.RateHz * float64(time.Second))
+			lastWall, lastSamples = now, st.Samples
+			// The time of day, so a progress line lines up with the
+			// telegram lines (wall clock) in the log: stream time alone
+			// drifts away from it whenever IQ is dropped.
+			s = wmbusStatusClock(s, now)
+		}
+		if o.Gaps != nil && o.Gaps.failed > 0 {
+			s += fmt.Sprintf("; %d of the CRC failures were cut by dropped IQ", o.Gaps.failed)
+		}
+		o.Statusf(s)
 		if d > warnedDrops {
+			newDrops := d - warnedDrops
 			warnedDrops = d
-			o.Statusf(fmt.Sprintf("wmbus: WARNING — the SDR has dropped %d IQ chunk(s): the decoder is not keeping up, and a telegram that spans a gap cannot decode. The decoder costs about the same at any -rate from 1024000 to 1600000, so lowering -rate does not help: close other programs, check the USB link, or record with capture and decode the file afterwards.", d))
+			if o.Bell != nil {
+				o.Bell()
+			}
+			o.Statusf(wmbusDropWarning(d, newDrops, wall, stream))
 		}
 	}
 	for {
@@ -318,8 +557,16 @@ func listenWMBus(ctx context.Context, stream <-chan []complex64, rx *wmbus.Recei
 			return false
 		case iq, ok := <-stream:
 			if !ok {
-				line(true)
+				if !o.Reconnect {
+					line(true)
+				}
 				return true
+			}
+			if o.Gaps != nil && o.Drops != nil {
+				if d := o.Drops(); d > seenDrops {
+					seenDrops = d
+					o.Gaps.mark(wmbusGapPosition(rx.Stats().Samples, len(iq), len(stream)), len(iq))
+				}
 			}
 			if saver != nil {
 				saver.feed(iq)
@@ -338,6 +585,40 @@ func listenWMBus(ctx context.Context, stream <-chan []complex64, rx *wmbus.Recei
 	}
 }
 
+// wmbusStatusClock puts the time of day after a status line's stream time:
+// "wmbus: listening 30s (13:24:01): 14 frames …".
+func wmbusStatusClock(line string, now time.Time) string {
+	const prefix = "wmbus: "
+	if !strings.HasPrefix(line, prefix) {
+		return line
+	}
+	i := strings.Index(line[len(prefix):], ": ")
+	if i < 0 {
+		return line
+	}
+	k := len(prefix) + i
+	return line[:k] + " (" + now.Format("15:04:05") + ")" + line[k:]
+}
+
+// wmbusDropWarning explains new IQ drops. With the wall-clock span (wall)
+// and the stream time the decoder got through in it (stream), it says how
+// much of real time the decoder kept up with: the #1256 phone's walk logs
+// had stretches where it decoded 30 s of IQ in 3–4 minutes (12–14 % of real
+// time) while the USB side delivered every chunk, so ~10 of 21 minutes went
+// unheard — the phone starving the process (screen off, Termux in the
+// background), not a decoder a little too slow for -rate.
+func wmbusDropWarning(total, fresh uint64, wall, stream time.Duration) string {
+	s := fmt.Sprintf("wmbus: WARNING — the SDR has dropped %d IQ chunk(s)", total)
+	if wall >= wmbusThrottleMinWall && float64(stream) < wmbusThrottleShare*float64(wall) {
+		share := float64(stream) / float64(wall)
+		return s + fmt.Sprintf(" (%d since the last line): in the last %s the decoder got through only %s of IQ (%.0f%% of real time), so about %s of air went unheard. "+
+			"Something is starving GopherTrunk of CPU; on a phone that is usually the screen turning off or Termux going to the background. "+
+			"Keep the screen on, run termux-wake-lock before starting, and exempt Termux from battery optimisation.",
+			fresh, wall.Round(time.Second), stream.Round(time.Second), 100*share, (wall-stream).Round(time.Second))
+	}
+	return s + ": the decoder is not keeping up, and a telegram that spans a gap cannot decode. The decoder costs about the same at any -rate from 1024000 to 1600000, so lowering -rate does not help: close other programs, check the USB link, or record with capture and decode the file afterwards."
+}
+
 // wmbusStatusLine is one live progress line (or, final, the summary).
 func wmbusStatusLine(seconds float64, st wmbus.ReceiverStats, drops uint64, final bool) string {
 	what := "listening"
@@ -348,9 +629,16 @@ func wmbusStatusLine(seconds float64, st wmbus.ReceiverStats, drops uint64, fina
 	if st.Framer.Repaired > 0 {
 		repaired = fmt.Sprintf(" of which %d repaired", st.Framer.Repaired)
 	}
-	s := fmt.Sprintf("wmbus: %s %s: %d frames (%d CRC-valid%s, %d CRC-failed), %d access codes, %d dropped chunks",
+	// With the burst gate the demodulator runs only around bursts, so noise
+	// no longer trickles access codes: the burst count is what shows the
+	// receiver is hearing the channel.
+	bursts := ""
+	if st.Gated {
+		bursts = fmt.Sprintf(" in %d bursts", st.Bursts)
+	}
+	s := fmt.Sprintf("wmbus: %s %s: %d frames (%d CRC-valid%s, %d CRC-failed), %d access codes%s, %d dropped chunks",
 		what, time.Duration(seconds*float64(time.Second)).Round(time.Second).String(), st.Framer.Frames, st.Framer.CRCOK,
-		repaired, st.Framer.Frames-st.Framer.CRCOK, st.Framer.Syncs, drops)
+		repaired, st.Framer.Frames-st.Framer.CRCOK, st.Framer.Syncs, bursts, drops)
 	return s + wmbusCarrierNote(st)
 }
 
@@ -574,6 +862,8 @@ type wmbusJSON struct {
 	Status          *int          `json:"status,omitempty"`
 	SecurityMode    *int          `json:"security_mode,omitempty"`
 	Encrypted       bool          `json:"encrypted"`
+	Decrypted       bool          `json:"decrypted,omitempty"`
+	DecryptError    string        `json:"decrypt_error,omitempty"`
 	Records         []wmbusRecord `json:"records,omitempty"`
 	Error           string        `json:"error,omitempty"`
 	Frame           string        `json:"frame"`
@@ -587,6 +877,9 @@ type wmbusJSON struct {
 	// CorrectedBits is how many bits a soft-decision repair flipped to make
 	// the frame's CRC blocks pass (omitted when none).
 	CorrectedBits int `json:"corrected_bits,omitempty"`
+	// IQGap: the SDR dropped IQ while this CRC-failed frame was on air,
+	// so the failure is the receiving device's, not the meter's (#1256).
+	IQGap bool `json:"iq_gap,omitempty"`
 }
 
 type wmbusRecord struct {
@@ -625,15 +918,19 @@ func wmbusCRCDetail(f wmbus.Frame) string {
 
 // writeWMBusTelegram prints one telegram: a summary line plus one indented
 // line per data record, or a JSON object.
-func writeWMBusTelegram(w io.Writer, ts string, tg wmbus.Telegram, perr error, f wmbus.Frame, info wmbus.FrameInfo, asJSON bool) {
+//
+// gap marks a CRC-failed frame that IQ the SDR dropped overlapped (see
+// wmbusGapLog): the failure says nothing about the meter's signal.
+func writeWMBusTelegram(w io.Writer, ts string, tg wmbus.Telegram, perr error, f wmbus.Frame, info wmbus.FrameInfo, gap, asJSON bool) {
 	if asJSON {
 		j := wmbusJSON{
 			Time: ts, Mode: tg.Mode.String(), Format: tg.Format.String(), CRCOK: tg.CRCOK,
 			LevelDBFS: info.LevelDBFS, CarrierOffsetHz: math.Round(info.CarrierOffsetHz), Manufacturer: tg.Manufacturer, ID: tg.ID,
 			Version: int(tg.Version), DeviceType: int(tg.DeviceType), Device: tg.DeviceTypeName(),
-			CI: int(tg.AppCI), Encrypted: tg.Encrypted, Frame: hex.EncodeToString(f.Data),
+			CI: int(tg.AppCI), Encrypted: tg.Encrypted, Decrypted: tg.Decrypted, DecryptError: tg.DecryptErr,
+			Frame:     hex.EncodeToString(f.Data),
 			CRCBlocks: f.Blocks, CRCFailedBlocks: f.FailedBlocks, HeaderCRCOK: f.HeaderCRCOK(),
-			CorrectedBits: f.CorrectedBits,
+			CorrectedBits: f.CorrectedBits, IQGap: gap,
 		}
 		if !f.CRCOK {
 			j.Raw = hex.EncodeToString(f.Raw)
@@ -674,14 +971,24 @@ func writeWMBusTelegram(w io.Writer, ts string, tg wmbus.Telegram, perr error, f
 		fmt.Fprintf(&b, "  error: %v", perr)
 	case !tg.CRCOK:
 		b.WriteString("  CRC FAILED " + wmbusCRCDetail(f))
+		if gap {
+			b.WriteString(" — cut by dropped IQ (the SDR dropped chunks during it), not a weak meter")
+		}
+	case tg.Encrypted && tg.DecryptErr != "":
+		fmt.Fprintf(&b, "  encrypted, key did not decrypt it (%s)", tg.DecryptErr)
 	case tg.Encrypted && tg.HasTPL:
 		fmt.Fprintf(&b, "  encrypted: %s, access %d", wmbus.SecurityModeName(tg.SecurityMode), tg.Access)
 	case tg.Encrypted:
 		b.WriteString("  encrypted (extended link layer)")
+	case tg.Decrypted && len(tg.Records) == 0:
+		fmt.Fprintf(&b, "  decrypted, CI %02X, no data records", tg.AppCI)
 	case tg.AppCI >= 0xA0 && tg.AppCI <= 0xB7:
 		fmt.Fprintf(&b, "  manufacturer-specific data (CI %02X)", tg.AppCI)
 	case len(tg.Records) == 0:
 		fmt.Fprintf(&b, "  CI %02X, no data records", tg.AppCI)
+	}
+	if tg.Decrypted && len(tg.Records) > 0 {
+		b.WriteString("  (decrypted)")
 	}
 	if tg.HasTPL && !tg.Encrypted && tg.Status != 0 {
 		fmt.Fprintf(&b, "  status %02X", tg.Status)

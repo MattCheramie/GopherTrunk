@@ -5,8 +5,6 @@ import (
 	"math/rand"
 	"testing"
 	"time"
-
-	"github.com/MattCheramie/GopherTrunk/internal/dsp/demod"
 )
 
 // DMR, NXDN and D-STAR scan-list channels (issue #1261) open on in-channel
@@ -24,19 +22,22 @@ func TestDigitalModeChannelsGrantTheirProtocol(t *testing.T) {
 		{ModeNXDN48, "nxdn48", false},
 		{ModeDStar, "dstar", false},
 		{ModeYSF, "ysf", false},
+		{ModeDPMR, "dpmr", false},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			const freq = 442_387_500
 			r := rand.New(rand.NewSource(11))
-			dibits := make([]uint8, 720)
-			for i := range dibits {
-				dibits[i] = uint8(r.Intn(4))
+			// Every mode below builds its own signal. These draws used to
+			// feed a default P25 C4FM carrier at 2.4 MS/s that every case
+			// overwrote: ~54 s per subtest under -race, the package's
+			// slowest work, for nothing. The draws stay so each mode's
+			// signal is the same as before.
+			for range 720 {
+				r.Intn(4)
 			}
-			sig := demod.ModulateP25C4FM(dibits, amTestRate, 1800)
-			for i := range sig {
-				sig[i] *= 0.1
-			}
-			if tc.mode == ModeDMR {
+			var sig []complex64
+			switch tc.mode {
+			case ModeDMR:
 				// A DMR channel opens only on a call (issue #1261), so it
 				// needs a real one: Voice LC Headers then voice superframes.
 				c1, c2 := dmrCallBursts(r, 4)
@@ -44,6 +45,32 @@ func TestDigitalModeChannelsGrantTheirProtocol(t *testing.T) {
 				for i := range sig {
 					sig[i] *= 0.2
 				}
+			case ModeYSF:
+				// A ysf channel opens only on a frame sync (issue #1261), so
+				// it needs real frames: header, V/D mode 2, terminator.
+				sig = dmrAt2400k(modulateYSF(r, ysfCallDibits(t, r, 8)))
+				for i := range sig {
+					sig[i] *= 0.2
+				}
+			case ModeNXDN:
+				// An nxdn channel opens only on NXDN traffic frames (issue
+				// #1261): the reporter's real NXDN96 call.
+				sig = dmrAt2400k(readCS16Fixture(t, nxdn96VoiceFixture))
+			case ModeNXDN48:
+				sig = dmrAt2400k(readCS16Fixture(t, nxdn48VoiceFixture))
+			case ModeDPMR:
+				// A dpmr channel opens only once the dPMR framer locks
+				// (issue #1374).
+				sig = dmrAt2400k(dpmrCallIQ(13, 6, 0))
+			case ModeDStar:
+				// A dstar channel opens only on a D-STAR header or
+				// slow-data sync pair (issue #1261).
+				sig = dmrAt2400k(modulateDStar(r, dstarTransmissionBits(r, 60, true), false))
+				for i := range sig {
+					sig[i] *= 0.2
+				}
+			default:
+				t.Fatalf("no test signal for mode %q", tc.mode)
 			}
 			idle := make([]complex64, amTestRate/2)
 			for i := range idle {

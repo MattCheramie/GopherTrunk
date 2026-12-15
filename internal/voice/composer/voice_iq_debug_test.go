@@ -175,6 +175,72 @@ func TestTeeVoiceIQFormats(t *testing.T) {
 	}
 }
 
+// TestTeeVoiceIQFLACAboveItsRateFallsBackToCS16 is the #1408 capture bug: with
+// format flac on a physical voice SDR (2.4 MS/s), every per-call capture was
+// an empty .flac with truncated: true and samples: 0, because FLAC's
+// STREAMINFO cannot carry a rate above 1,048,575 Hz and the container
+// refused to open. The call is now captured as cs16, and the sidecar names
+// the format that was asked for.
+func TestTeeVoiceIQFLACAboveItsRateFallsBackToCS16(t *testing.T) {
+	dir := t.TempDir()
+	c := &Composer{
+		log:          slog.Default(),
+		voiceIQDebug: VoiceIQDebugConfig{Enabled: true, Dir: dir, Format: siglab.FormatFLAC},
+	}
+	cs := trunking.CallStart{
+		Grant:        trunking.Grant{System: "MSP", Protocol: "motorola", GroupID: 38320, FrequencyHz: 856_262_500},
+		DeviceSerial: "V",
+		StartedAt:    time.Unix(1_700_000_000, 0).UTC(),
+	}
+	in := make(chan []complex64, 4)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	out, _ := c.teeVoiceIQ(ctx, in, cs, 2_400_000)
+	block := make([]complex64, 8192)
+	for i := range block {
+		block[i] = complex(float32(math.Cos(float64(i)*0.03))/2, float32(math.Sin(float64(i)*0.03))/2)
+	}
+	in <- block
+	close(in)
+	for range out { //nolint:revive // drain the passthrough
+	}
+
+	var meta *siglab.Metadata
+	var file string
+	deadline := time.Now().Add(2 * time.Second)
+	for meta == nil {
+		if metas, _ := filepath.Glob(filepath.Join(dir, "*_voice.metadata.json")); len(metas) == 1 {
+			if m, err := siglab.LoadMetadata(metas[0]); err == nil && m.System["samples"] != "" {
+				meta, file = m, strings.TrimSuffix(metas[0], ".metadata.json")
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the capture's sidecar was never finalised")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if meta.System["truncated"] == "true" {
+		t.Errorf("capture is marked truncated: %q", meta.System["truncated_reason"])
+	}
+	if got := meta.System["samples"]; got != "8192" {
+		t.Errorf("sidecar samples = %s, want 8192", got)
+	}
+	if meta.Format != "cs16" || meta.System["requested_format"] != "flac" {
+		t.Errorf("sidecar format = %q, requested_format = %q; want cs16 and flac", meta.Format, meta.System["requested_format"])
+	}
+	if flacs, _ := filepath.Glob(filepath.Join(dir, "*.flac")); len(flacs) != 0 {
+		t.Errorf("an (empty) .flac was left behind: %v", flacs)
+	}
+	raw, err := os.ReadFile(file + ".cs16")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) != 8192*4 {
+		t.Errorf("cs16 capture holds %d bytes, want %d", len(raw), 8192*4)
+	}
+}
+
 // TestVoiceIQDebugNoteSource pins the sidecar's radio bookkeeping: a zero
 // grant source is filled by the first decoded radio, every distinct radio
 // is listed once in order, a non-zero grant source is kept, and a radio

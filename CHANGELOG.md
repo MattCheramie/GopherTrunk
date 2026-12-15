@@ -7,7 +7,1746 @@ for tagged releases.
 
 ## [Unreleased]
 
+### Changed
+- **`wmbus` repairs more C mode telegrams hit by bursts of noise (#1256).**
+  When a block fails its CRC, the decoder tries flipping the bits it was
+  least sure of. A bit is now counted as less sure when both FSK tones carry
+  energy at its chip, which is what a short burst of noise does, and not
+  only when the two tones' difference is small. On the reporter's 11 Dec
+  walk the noise between telegrams came in bursts about every 175 µs, three
+  times as many as on earlier walks, and telegrams decoded about 6 dB worse
+  than on the 1 Dec walk at the same signal-to-noise ratio. Replayed, that
+  walk's 171 saved telegrams decode 94 in sequence (86 before); over five
+  walks (2,306 telegrams) 1,835 (1,782). The repair tries the same number of
+  candidates as before, so the chance of passing a damaged block is
+  unchanged. Not yet run on a phone.
+- **The Windows portable ZIPs no longer carry the `gophertrunk-web\`
+  folder** (#1460). Microsoft Defender removed the v1.4.8 portable ZIP
+  while it downloaded, as `Program:Script/Wacapew.A!ml`: a machine-learning
+  verdict on script content. The only scripts in that ZIP were the
+  standalone web consoles' JavaScript, and `gophertrunk.exe` already serves
+  the same consoles from its own built-in copy. The standalone copy is now
+  a separate download, `gophertrunk-<version>-web-consoles.zip`; the
+  installer and the Linux and macOS archives still include it. The release
+  build (and the pull-request build) fails if a script file gets back into
+  a portable ZIP. Whether this is enough for Defender is not known: no one
+  has run Defender on the new archive yet.
+
 ### Fixed
+- **A wideband SDR that drops off USB decodes again once it is reopened**
+  (#1487, fix by PR #1503). After the reopen the daemon runs the same
+  wideband engine again, but the engine had stopped its tuner bank's worker
+  threads on the way out. The restarted engine waited on them forever on
+  its first chunk of IQ: the SDR streamed, no channel received any of it,
+  and the daemon could not stop that part of itself on shutdown. This hit
+  DDC banks with two or more channels and polyphase banks with 16 or more,
+  on hosts with at least four CPUs. A bank now starts its workers again on
+  the next chunk after a stop. Tested with a stand-in SDR that drops off
+  the bus; not yet seen on a real one.
+- **P25 Phase 1 control channels no longer panic on 32-bit ARM** (#1504,
+  fix by PR #1505). The control channel's frame counters were plain `int64`
+  fields updated with `sync/atomic`, at offsets that are not 8-byte aligned
+  on 32-bit platforms, so the `termux-armv7` build stopped with `panic:
+  unaligned 64-bit atomic operation` as soon as a P25 Phase 1 control
+  channel counted a frame. The counters are now `atomic.Int64`, which Go
+  always aligns. CI now also runs the unit tests as a 32-bit build
+  (`make test-32bit`), and a source check refuses the function-style 64-bit
+  atomics anywhere in the program. The 32-bit run found no other crash.
+- **A locked control channel that stops decoding is now declared lost and
+  hunted again** (#1487). On a `role: control` SDR only TETRA ever ended
+  its own lock; a P25, Motorola, EDACS, MPT 1327, NXDN, DMR Tier III or
+  dPMR control channel that left the air, or moved to another of the
+  site's frequencies, while the SDR kept streaming stayed "locked" with
+  nothing decoded until someone pressed Retune. Now, once a locked control
+  channel has gone 10 s of received signal without a frame passing its
+  checks, the decoder logs a WARN and ends the lock, and the hunt runs
+  again. Counted in signal processed, not on the clock, so a busy host
+  never ends a good lock. Channels that are silent between transmissions
+  (conventional DMR, YSF, D-STAR, TETRA DMO, LTR) are not affected.
+  Tested on modulated Motorola and P25 control channels; not yet seen on
+  air.
+
+## [v1.5.0] — 2026-12-12
+
+### Added
+- **VHF/UHF SmartNet / SmartZone band plans.** The Motorola decoder knew
+  only the fixed 800/900 MHz channel→frequency formulas; VHF (136–174 MHz)
+  and UHF (380–512 MHz) SmartNet systems each define their own, so an
+  operator can now supply it: `motorola_band_plan: custom` (aliases `obt`,
+  `400`, `vhf`, `uhf`) plus a `motorola_custom_band_plan` block with
+  `base_hz`, `high_hz`, `spacing_hz` and `offset`. A channel number `ch`
+  resolves to `base_hz + spacing_hz × (ch − offset)`; `high_hz` bounds which
+  command values read as channel numbers, since a SmartNet grant is
+  "group + channel" with no opcode. Verified end to end against a modulated
+  OSW stream. See `docs/reference/smartnet-smartzone.md`.
+- **DMR Hytera Basic Privacy decryption** (known-key). A 40-bit static
+  keystream XORed onto the FEC-decoded AMBE+2 payload — no Message Indicator,
+  re-anchored per superframe. Configured like any other key with
+  `algorithm: hytera-bp` under a DMR system's `encryption_keys`; without a
+  matching key the call still records as ciphertext and its privacy header is
+  surfaced. GopherTrunk performs no key recovery — the operator supplies a key
+  they hold. **Reference-derived from DSD-FME and pinned against its keystream
+  construction, but not yet verified on air** (#764/#771): a known-key Hytera
+  Basic Privacy capture is needed to confirm it, and only the 40-bit key is
+  claimed. The gate fails safe — on any algorithm octet other than the
+  expected one, Basic Privacy does not engage and the call records as
+  ciphertext. See `docs/dmr-encryption.md`.
+- **A live symbol SNR for P25 CQPSK systems, and the SNR on the Scanner
+  page** (#1496, requested with a patch by @mmiller7). The symbol reading
+  beside a system (Dashboard, Scanner, Histogram) had an SNR for C4FM only;
+  a CQPSK system showed a symbol balance and no number. The console now
+  works one out from the equalized symbol points the daemon already
+  streams, with a fourth-moment (M2M4) estimate that needs no decisions.
+  - Measured through the production CQPSK receiver, the reading is about
+    2 dB under the channel's Es/N0 from 10 to 20 dB (20 dB reads 18, 15
+    reads 13, 10 reads 8), 3 dB under at 25, and levels off near 27 dB on
+    a clean signal. The chip turns from clean to marginal under 18 dB and to
+    poor under 10 dB, the same limits as C4FM. Those limits are a guide,
+    not a decode threshold: the receiver had 0.04 % symbol errors at a
+    reading of 13 dB and 5 % at 8 dB.
+  - On an empty channel it says **no signal** and the chip reads poor. The
+    estimate has no answer when the symbols look like noise, and the usual
+    convention of returning the maximum there would show an empty channel
+    as a perfect one.
+  - TETRA and P25 Phase 2 keep their balance reading. Their points are
+    products of two consecutive symbols, so this estimate reads 3 to 4 dB
+    low on them and has no answer below about 5 dB, where it is needed
+    most.
+  - The Scanner page shows the SNR beside each system's symbol chip, as
+    the Dashboard does. It showed the chip alone.
+
+  The number is computed in the browser; nothing changes in the daemon, the
+  API or the per-call EVM / SNR in History. Checked against the receiver on
+  synthetic signals, not on a CQPSK site. On a build without the #1492
+  fix an empty CQPSK channel stops the symbol stream within seconds, so
+  "no signal" shows only once both are in.
+- **A warning when voice calls receive no samples at all** (#1487). When
+  three calls in a row on one SDR end without a single IQ sample having
+  reached their voice chain, the daemon logs one WARN naming the SDR and
+  what to look for (`composer: voice calls on this SDR are receiving no IQ
+  samples at all ...`), repeats it every ten minutes while that goes on, and
+  logs one line when samples return. It counts samples, not signal, so a
+  weak or absent transmission never sets it off: an empty channel still
+  delivers noise. It covers a voice path whose stream is not running for a
+  reason the recovery loops did not catch, such as a wideband SDR that was
+  not connected when the daemon started.
+- **Wideband voice taps follow the SDR's measured clock error** (#1438). An
+  SDR whose reference is a few ppm off receives every channel off frequency
+  by the same ppm. Its control channel still locks, but voice has to find
+  the carrier afresh at every key-up, and P25 Phase 2 voice finds one only
+  to about 3.4 kHz (4.4 ppm at 770 MHz): past that, calls on an uncalibrated
+  SDR record nothing while the control channel looks healthy. On a
+  `role: wideband` SDR the voice taps now use what the control channel
+  measures. Once a P25 control channel on the SDR shows its carrier and its
+  symbol rate off by the same ppm, over at least 10 s of lock (a wrong
+  frequency moves the carrier alone, and never starts this), each call bound
+  to one of that SDR's `voice_taps` or `signalling_taps` has its tap moved by
+  the channel's frequency times that error. Through the production chain on
+  a synthetic call, with the SDR 6.5 ppm off (carrier 5.0 kHz off at
+  770 MHz) and 12 ppm off (9.2 kHz): 0 of 176 voice frames before, 174 with
+  the tap following. The estimate is the median of the control channel's last
+  three readings, follows a drifting SDR back to zero, is held while the
+  control channel is not decoding, and is dropped when two readings in a row
+  have the symbol rate disagree with the carrier; each change is logged. A
+  call's record still shows the SDR's whole error in `carrier_offset_hz`,
+  with the tap's share in the new `sdr.carrier_tap_hz` and
+  `tap.ddc.clock_correction_hz` / `clock_ppm`, and the clock warning still
+  appears (it now says the taps follow), because nothing else the SDR feeds
+  is corrected. On by default; `sdr.clock_correction: false` leaves every tap
+  on its nominal frequency, and the key is applied on a config reload. Not
+  covered: a `role: voice` SDR (its own reference), an SDR whose control
+  channel is not P25 (no symbol timing), an error under about 3 ppm (the two
+  readings cannot be told apart there, and the voice chains pull that much in
+  alone). Measured for this on a real control-channel capture: the wideband
+  P25 Phase 1 control tap decodes the same with its carrier from 8 kHz below
+  to 8 kHz above the configured frequency and reads the offset to within its
+  own few Hz. Synthetic-verified only; no SDR with a known clock error has
+  been through it. See
+  [docs/voice-diagnostics.md](docs/voice-diagnostics.md#voice-taps-that-follow-the-clock-error).
+- **`talkgroup_id` on scan-list channels in `GET /api/v1/scanner`** (#1479,
+  patch by @mmiller7). Each `conventional.channels[]` entry now carries the
+  ID its calls are filed and streamed under: `scanner.conventional[].talkgroup_id`
+  when set, otherwise `0x80000000 |` the channel's place in
+  `scanner.conventional`. A client needs it for
+  `/api/v1/audio/stream?talkgroup=<id>` and to match a channel to its calls,
+  and could not work it out: `index` is the channel's place in the status
+  list, which differs from its place in the config once the scan list is
+  split across SDRs, and an explicit `talkgroup_id` was not visible at all.
+  `conventional.wideband_channels[]` already had the field. Additive; nothing
+  else in the status changes.
+- **Listen to a signal from the Spectrum panel** (#1483). The web console's
+  Spectrum panel has a Listen row: pick a mode (NFM, broadcast FM with 50 or
+  75 µs de-emphasis, AM, USB, LSB), type a frequency in MHz or Shift+click it
+  on the spectrum, and the daemon demodulates that frequency out of the span
+  the SDR is already receiving and the browser plays it. Nothing is retuned
+  and the decoders on that SDR are not disturbed; a frequency outside the
+  span is refused with the span named. A green line and band mark what is
+  being demodulated. The audio is `GET /api/v1/spectrum/listen`, an
+  open-ended 16-bit mono WAV stream (16 kHz, 32 kHz for broadcast FM) that
+  other players can open too; up to four at once. There is no squelch,
+  broadcast FM is mono, and an SDR group or an idle trunking voice SDR cannot
+  be listened to. The demodulators are tested on synthetic signals, and the
+  panel was driven in Chromium against a daemon replaying a synthetic IQ
+  recording; this has not been run on an SDR. Modes and limits:
+  [`docs/spectrum.md`](docs/spectrum.md#listen).
+- **`gophertrunk listen`: hear one frequency from a terminal** (#1483). The
+  console half of the Spectrum panel's Listen control, in the manner of
+  `rtl_fm`: `gophertrunk listen -f 96.3M -M wbfm` tunes an SDR to a
+  frequency, demodulates it (narrow FM, broadcast FM, AM, USB, LSB) and plays
+  it on this computer's audio output; `-out file.wav` writes a WAV instead,
+  and `-out -` (or a trailing `-`) writes bare signed 16-bit samples to
+  stdout for a pipe, as `rtl_fm` does (`-format wav` for a WAV stream, `-r`
+  to resample to a fixed rate, `-e` to stop after a length of audio). Like
+  `power` and `capture` it opens the SDR itself (a local one, `-rtltcp
+  host:port`, or `-iio addr` for a Pluto / PlutoSky) and reads no config
+  file, so it cannot share an SDR with a running daemon; the web control is
+  for that. The tuner is put a few hundred kilohertz beside the frequency
+  (518 kHz below at 2.4 MS/s; `-offset` changes it) so the tuner's own DC
+  line is not in the channel. There is no squelch, no scanning and no
+  undemodulated mode, and the narrow FM audio is filtered for listening, not
+  for feeding a pager decoder. Run against stand-in SDRs only (a simulated
+  FM transmitter behind the real `rtl_tcp` driver, to a file and through a
+  pipe); not yet on a real SDR, and the speaker path only against a stand-in
+  audio device. [docs/listen.md](docs/listen.md).
+- **Web consoles behind a reverse proxy under a path** (#1472, patch by
+  @mmiller7). The console assumed it sat at the root of its host name, so at
+  `https://host/sdr-scanner/2/` the connect screen offered `https://host`, the
+  live event, spectrum, IQ, symbol and mixer WebSockets opened at the host
+  root (the status stayed Connecting / Offline), and every mount on one host
+  shared one stored server address, so a second mount silently used the first
+  one's daemon. The console now takes its mount from the address of its own
+  page, keeps HTTP and WebSocket traffic under it, and stores the server
+  address and token per mount. The same goes for the Config Builder, Signal
+  Lab, RF Scope and Crypto Lab, the links between the consoles, the
+  no-trailing-slash redirects (`/config` now answers with a relative
+  `Location`), and the service worker, which no longer answers another
+  console's address (with or without its trailing slash) with the main
+  console's page. Nothing is configured for this and nothing changes for a
+  console served at `/`. Both layouts are covered: the whole path forwarded
+  to the daemon, or the static bundle with only `<path>/api/` forwarded.
+  Checked in Chromium behind a prefix-stripping test proxy; not run behind
+  nginx, Caddy or Apache. Examples and limits:
+  [`docs/web.md`](docs/web.md#behind-a-reverse-proxy-under-a-path-optional).
+- **Wideband: one control hunt per system on one SDR** (#1467, patch by
+  @mmiller7). `control_hunt` gave ONE P25 system a retunable control tap, so
+  a second system on the same wideband SDR needed a fixed `channels:` tap and
+  was lost when its site rotated its control channel. `control_hunts:` is a
+  list, one entry per system (`system`, optional `dwell_ms`), and gives each
+  listed system its own tap that walks only that system's `control_channels`.
+  The hunts are independent: when one site goes quiet only its tap moves on,
+  and the other stays parked. Use it instead of `control_hunt` /
+  `control_system` / `control_dwell_ms` (both on one device is refused); the
+  single form is unchanged. A listed system has no `channels:` entry on the
+  device, two listed systems may not share a control channel frequency, and
+  every candidate must be inside the device's IQ window. Each hunt is one
+  always-on tap, the cost of the fixed tap it replaces, and the voice taps
+  stay one pool for all systems. `GET /api/v1/scanner` reports each system's
+  own hunt state. The web Config Builder has an editor for the list, under
+  the wideband device. Pinned on a real two-site capture: one site removed
+  from the air, its hunt leaves and returns, the other tap never moves.
+  Reported working on the reporter's two systems with the patch as posted;
+  not yet run on air from this build.
+- **A scan mode per trunking system** (#1476, patch by @mmiller7).
+  `scanner.scan_mode` was one switch for the whole daemon, so a rig with a
+  curated system and an uncurated one had to pick `list` (and lose the
+  second) or `all` (and lose the list). `trunking.systems[].scan_mode` takes
+  `all` or `list` for that system alone; a system without it uses
+  `scanner.scan_mode` as before, and a config without the key behaves exactly
+  as it did. A talkgroup heard for the first time gets `Scan` off on a `list`
+  system and on on an `all` system. The runtime toggle (TUI `m`, the web
+  console's flip, `PATCH /api/v1/scanner`, `scanner_scan_mode`) changes
+  `scanner.scan_mode` only: a system with its own mode keeps it.
+  `GET /api/v1/scanner` lists those systems in a new `system_scan_modes`
+  field, and the TUI and web Scanner pages name them. A config reload
+  (`SIGHUP`) applies a changed per-system mode without a restart while the
+  list of systems is the same. The Config Builder (web and TUI) has a
+  **Scan mode** control on each system. The talkgroup catalogue is still one
+  table for all systems: a talkgroup ID two systems share has one `Scan`
+  flag. The reporter ran their patch on two systems on air; this build has
+  not been run on a radio.
+
+### Changed
+- **Windows `gophertrunk.exe` carries a version resource and an application
+  manifest** (#1460). Microsoft Defender removed the v1.4.8 portable `.zip`
+  on download while accepting the installer from the same release. The
+  builds are unsigned, and a Go program has no version information or
+  manifest unless a resource is linked in, so the binary was anonymous to
+  anything that looked: Properties → Details was empty. The release and PR
+  workflows now generate the resource (`scripts/windows-resource.sh`, a
+  pinned `go-winres`), link it into the amd64 and arm64 binaries, and fail
+  the build if either lacks it or carries another version
+  (`scripts/check-windows-resource.py`). The manifest asks for no elevation
+  and enables long paths; the program behaves as before. This is not a
+  code signature, and whether it changes Defender's verdict is NOT known:
+  the detection name was not reported, and no scanner was run. The install
+  guide now says what to do when Defender removes a download (use the
+  installer, or restore the file and check it against `SHA256SUMS`, and
+  report the detection name), and docs/release.md what to do on the
+  project's side.
+- **The clock diagnostics can now tell an SDR that is off from a frequency
+  that is wrong** (#1438). An SDR has one reference, and both its tuning
+  and its sample rate come from it, so an SDR that is off shows the same
+  ppm in the carrier and in the received symbol rate; a band plan with the
+  wrong base, a channel typed off its raster or a transmitter that is
+  itself off moves the carrier alone. Until now only the carrier was
+  measured, and the two cases read the same.
+  - *Symbol timing.* The voice record's `sdr` part gains
+    `symbol_timing_ppm`, `symbol_timing_err_ppm` and
+    `symbol_timing_span_s`: the received symbol rate against the nominal
+    one, read from the receiver's timing loop over an unbroken stretch of
+    decoded signal (3 s at least, after 1.5 s of settling), on P25 Phase 1
+    C4FM and P25 Phase 2 calls. In tests a 4.4 ppm clock error read
+    +4.2 ppm over 4.8 s of a call, and a carrier 3.4 kHz off on a good
+    clock read -0.1.
+  - *Each reading says how far to trust it.* A line through a timing loop
+    always gives a number, and two things make it wrong without making it
+    look wrong. The P25 Phase 1 C4FM loop wanders on a weak signal: a true
+    0 ppm read up to 6 ppm off from 5 s at 17 dB C/N (0.2 ppm over 30 s;
+    the Phase 2 loop stays within 0.5 ppm at every level tried). And IQ
+    lost on the way shortens the stream by no whole number of symbols: one
+    dropped chunk in a 9.5 s stretch read 0 ppm as -10. So
+    `symbol_timing_err_ppm` is estimated from how well a straight line
+    describes the stretch, and every break the daemon knows of ends the
+    stretch being fitted (IQ loss counted for the stream or the driver, a
+    short P25 Phase 1 LDU, a P25 Phase 2 slot grid laid down again, a
+    timing re-seed, a pause in decoded frames). The clock warning uses a
+    reading only when its estimate is within the tolerance it is compared
+    at.
+  - *How the offset was removed.* `carrier_coarse_hz` and `carrier_afc_hz`
+    split `carrier_offset_hz` into what the receiver's one-shot acquisition
+    took out and where its tracking loop sat on top of that (P25 Phase 1,
+    P25 Phase 2, DMR). A call with nothing in the first and hundreds of
+    hertz in the second was pulled in by the loop alone.
+  - *DMR and TETRA calls report their carrier offset*, so both feed the
+    clock warning. A TETRA call reports it only while its speech frames
+    decode, since the TETRA estimate can sit a quarter of the symbol rate
+    off when nothing confirms it.
+  - *A control channel carrier line.* `control channel carrier: …` (INFO)
+    gives each locked control channel's offset in Hz and ppm, with its
+    symbol timing over the latest 30 s on P25: a few seconds into the lock,
+    once more when the symbol timing has 10 s behind it, and again when the
+    offset has moved by 250 Hz. It is logged for P25 and TETRA control
+    channels on the single-channel decoder and for P25 channels on the
+    wideband engine, and needs no setting. `GET /api/v1/scanner` fills
+    `carrier_offset_hz` on a wideband P25 system's row as well.
+  - *The clock warning uses both.* When the symbol rate is off by the
+    carrier's ppm, the warning says so. When the carrier is off and the
+    symbol rate is not, a different warning says the SDR's clock does not
+    look like the cause and points at the frequencies, with no ppm remedy
+    (following one would detune a good SDR). And a P25 control channel can
+    now raise the warning alone, from 10 s of lock, which covers an SDR
+    that hosts only a control channel and one so far off that no voice
+    chain ever finds a carrier. A first warning that could not name a cause
+    is followed by one more when the symbol timing settles it.
+
+  Not measured: symbol timing on DMR, TETRA, NXDN, dPMR and the P25
+  Phase 1 CQPSK demodulator (its equalizer takes up timing drift before the
+  loop sees it); any carrier reading from YSF, D-STAR or TETRA DMO voice.
+  A short or weak P25 Phase 1 call seldom measures its symbol timing
+  tightly enough to settle a small clock error; Phase 2 calls and the
+  control channel's 30 s windows do. None of this has been seen on a real
+  SDR yet: it is pinned on synthetic signals resampled to a known clock
+  error, with white noise for the weak-signal figures. See
+  [Per-call voice diagnostics](docs/voice-diagnostics.md).
+
+### Fixed
+- **The History page no longer fails with a JSON parse error** (#1492,
+  reported by @mmiller7). `GET /api/v1/calls/history` answered `200` with an
+  empty body as soon as one call in the result had an infinite EVM, SNR or
+  signal level, and the web console showed `JSON.parse: unexpected end of
+  data`. Four things changed. A call's measured level and demod quality are
+  stamped only when they are finite numbers, so a call that could not be
+  measured reads as unmeasured. The call log stores no non-finite value, and
+  reads one that an earlier version stored as unmeasured, so a database that
+  already holds such rows works without any repair (the CSV export shows an
+  empty cell there). Every JSON response is now encoded before its status
+  line is sent: a value JSON cannot represent is sent as 0 and logged, and a
+  body that cannot be encoded at all answers `500` with an error message.
+  Before, any endpoint that met such a value answered with its success
+  status and no body.
+- **P25 Phase 1 CQPSK: a call no longer goes silent after the transmitter
+  keys up** (found while tracing #1492). On a `p25_phase1_demod_mode: cqpsk`
+  system the receiver's blind equalizer overflowed whenever the signal level
+  jumped by a few tens of dB, and on an empty channel within seconds. Its
+  state then stayed invalid: the receiver produced nothing usable until it
+  was rebuilt, which for a voice call means until the call ended. A voice
+  chain starts at the grant, so a transmitter that keyed up after it hit
+  this in every case tested, and a later over of the same call after a
+  pause is exposed the same way. In a test of the first case the chain
+  decoded 0 of 108 voice frames before and 90 after (99 when the same call
+  has no empty channel ahead of it), and such
+  calls were the source of the infinite EVM values above. The equalizer now
+  detects that it has diverged and starts again from pass-through, and the
+  carrier loop ignores a symbol that is not a number. The first voice frames
+  after a key-up can still be lost while the level control and the equalizer
+  settle. A control channel came back only when its decoder was reset after
+  two seconds without a decode; it now recovers by itself. The call's
+  `composer: p25p1 decode quality` line gains `equalizer_reseeds`. The web
+  console's symbol panels had the same fault on a CQPSK system: opened on a
+  channel with nothing on it, the constellation, eye and histogram stopped
+  updating within seconds and stayed that way until the panel was opened
+  again, because no frame after the overflow could be sent (845 of 902 in a
+  12 second test; none now). Checked on synthetic signals only, not on a
+  CQPSK site. The default C4FM path was tested the same way and never had
+  the fault.
+- **A wideband SDR that dropped off USB could take the voice path with it
+  until the daemon was restarted by hand** (#1487). After an IQ stream
+  death the retry loop waits and reopens the SDR. When that reopen did not
+  find the dongle yet (it had left the bus and not re-enumerated, the usual
+  state one second after a drop), the loop went back into the engine anyway.
+  The engine's tune on the closed handle failed with an error the loop did
+  not retry, the wideband engine ended, and the daemon ran on: the control
+  channel kept granting and about 1,450 calls were started and ended with no
+  audio over two outages, with nothing at WARN after the first three lines.
+  A failed reopen is now waited out and tried again on the same 1 / 2 / 5 /
+  10 s budget, the engine is started again only on a handle that opened, a
+  restarted engine that fails for any reason is retried too, and an SDR that
+  stays away for the whole budget ends the daemon with a fatal so a process
+  supervisor restarts it, as the control path already did.
+- **A CQPSK system is no longer shown with a C4FM symbol reading when
+  another system's control channel is in the same SDR's passband** (#1495,
+  reported with a patch by @mmiller7). An SDR's row in
+  `GET /api/v1/spectrum/devices` took its `p25_modulation` and
+  `symbol_proto` from the first configured system with a control channel in
+  the passband, and its `control_channel_hz` from the nearest control channel
+  being decoded anywhere in the daemon. With a C4FM system at 769.60625 MHz
+  listed ahead of a CQPSK one at 774.18125 MHz, the CQPSK system's 10 MS/s
+  SDR was labelled C4FM, and while its own channel was not decoding it was
+  also handed the other system's channel. The Dashboard then opened a C4FM
+  receiver for the CQPSK system and showed an SNR for it; the constellation,
+  eye, symbol-scope and mixer panels could open the wrong receiver the same
+  way. Decoding and audio were never affected. Three changes:
+  - The three fields are resolved together, per SDR: a channel that SDR is
+    decoding, then one it is tapped on but not decoding, then one another
+    SDR is decoding inside the passband, then the configured control channel
+    nearest the centre (the reporter's rule). The receiver is always that
+    channel's system's.
+  - Every system row in `GET /api/v1/scanner` carries its own
+    `symbol_proto`, from its configuration, and the per-system signal meters
+    on the Dashboard and Scanner read that. An SDR's row can name only one
+    receiver, so one wideband SDR carrying both systems (`control_hunts`)
+    could not have been labelled right for both.
+  - A wideband system's meter reads the SDR that decodes it
+    (`wideband_serial`), not whichever SDR's centre is nearest its channel.
+
+  One difference outside P25: `control_channel_hz` is now also set from a
+  configured control channel of a TETRA, DMR or NXDN system that nothing is
+  decoding yet (it was P25-only there), so the panels rest on that channel
+  instead of the SDR's centre. Checked with tests built on the report's two
+  systems and SDR tunings; not run on that rig.
+- **A control SDR that dropped off USB while its system was locked came back
+  and decoded nothing** (#1487). The reopened SDR is tuned to nothing and
+  the rebuilt control decoder has no protocol pipeline; both come from a
+  hunt round. The hunt, parked on the lock, waited for a "control channel
+  lost" event that only the decoder's pipeline publishes, and that pipeline
+  no longer existed. The log ended at `cchunt: control tuner swapped
+  (reacquired)`, the SDR streamed, the heartbeat looked healthy, and nothing
+  was decoded for 17 hours. The swap now ends the lock (and publishes
+  `cc.lost` with the lock's own payload, so metrics and alerts see it),
+  hunts that system first on the reopened SDR, and clears the back-off of a
+  system whose last round failed on the handle that died. The decoder is
+  rebuilt before the hunt is handed the new tuner, so it cannot miss the
+  round. If a system was locked and no control channel locks within two
+  minutes of the reopen, the daemon exits with a fatal, like an exhausted
+  retry budget. Both defects were reproduced with a stand-in SDR that drops
+  and re-enumerates; neither fix has run on a dongle that actually drops.
+- **An FM scan-list channel could be passed over with its carrier up, on a
+  machine slower than real time.** The channel's noise squelch needs about
+  25 ms of signal for its first reading, and the scan window waited for it
+  by the clock: one 60 ms extension. A scanner that processed its IQ slower
+  than real time (a loaded Raspberry Pi) reached the end of that with the
+  reading still to come, and moved on. The window now waits for the reading
+  for as long as samples keep arriving, until the squelch has had 60 ms of
+  signal; a stream that stops still ends it. Found as a test that failed on
+  a loaded CI runner, not in a field report.
+- **Go toolchain moved to 1.26.12, `golang.org/x/net` to v0.64.0**, for five
+  advisories published on 8 December that the `vulncheck` CI job began
+  failing every pull request on: GO-2026-7037 and GO-2026-7051 (a request
+  could make `net/http` spend memory or CPU parsing a media type or an
+  internationalised host name), GO-2026-7039 (`mime/multipart` kept large
+  `Content-Disposition` headers in memory), GO-2026-7049 (an HTTPS proxy's
+  HTTP/2 connection reused for another host) and GO-2026-7052 (CPU spent on
+  trailers; this one needs the `x/net` half too, which brings `x/sys` v0.50.0
+  and `x/text` v0.44.0). An older `go` downloads 1.26.12 automatically; CI's
+  `setup-go` pins the same version.
+- **Pluto / PlutoSky (`sdr.iio`, `-iio`): a stopped stream now hands its
+  buffer back to the board, and an `OPEN` the board does not answer says
+  why** (#1230). The driver ended every stream by dropping the connection
+  in the middle of a transfer and never sent the board `CLOSE`. The board's
+  iiod sends samples with a lock held that every `OPEN` needs, and waits
+  for the client with no timeout, so a board that missed that one reset
+  packet answered no `OPEN` until its TCP gave up on the dead connection.
+  That is one way to get what a reporter saw after changing the link speed:
+  `power -iio` failed with `open RX buffer: … i/o timeout` while the board
+  answered ping, until a reboot. A stream now reads the transfer in flight
+  to its end, sends `CLOSE`, waits for the answer and then closes, and
+  closing the device waits for it, so `power`, `capture` and the daemon
+  leave the board with no client. The stop waits for as long as the board
+  is still sending, so a slow link is not cut off in the middle of a
+  buffer; it gives up when nothing arrives for 300 ms, or after 2 s. The consumer's stream still
+  ends at once. An `OPEN` that times out now explains what holds the board
+  and that a retry after a short wait, or a power cycle of the board,
+  clears it. The cause is read from iiod's source (`iiod/ops.c`, the same file in
+  libiio v0.25 and v0.26, the two versions the board has reported) and not
+  reproduced on a board.
+- **TETRA voice recorded nothing on a dedicated voice SDR or a wideband
+  voice tap** (#1438). The TETRA receiver had the defect fixed for P25
+  Phase 2 in the next entry: it was built for a whole number of samples per
+  symbol (8 at 144 kHz), and only the control-channel paths hand it
+  144 kHz. The voice chain of a dedicated voice SDR divides the SDR rate by
+  a whole number, so it got 144 kHz only at rates 144 kHz divides (1.152,
+  1.44, 2.88 MS/s): 2.4 and 3 MS/s both give 150 kHz, 2.048 MS/s 146286 Hz.
+  A wideband voice tap streams 48 kHz. On any of those the call was granted
+  and followed, and every burst failed its CRC. Calls on the control
+  channel's own carrier were not affected. The receiver now resamples such
+  a stream to a whole number of samples per symbol itself, wherever one is
+  built (the voice chains, the control channels, the web symbol panels); a
+  stream already at 144 kHz is processed exactly as before. The
+  `composer: tetra voice follow started` line gains `demod_rate_hz`.
+  Measured: a synthetic call of real TCH/S bursts through the voice chain
+  recorded 0 of 80 speech frames before and 76 now, on a 2.4 MS/s voice SDR
+  and on a 48 kHz tap; a real control-channel capture heard at 150 kHz,
+  146286 Hz and 48 kHz decoded no sync burst before and 35 or 36 now, as
+  at 144 kHz. The DMR, NXDN, dPMR, YSF and D-STAR voice chains were
+  measured at the same rates and are not affected. Not yet run on an SDR,
+  and no real TETRA voice recording has been through it.
+- **The Phase 2 capture replay misread a cs16 capture named `.cfile`**
+  (#1438, found by @atmatthewat). `gophertrunk capture -format cs16` with
+  the default output name writes 16-bit samples to `capture.cfile`, and
+  the replay harness chose the format by the name, so it read such a file
+  as 32-bit float and reported NaN levels and a wrong verdict. It now
+  reads the format from the file's contents and prints which it read;
+  `GT_P25P2_FORMAT=cs16|f32` overrides it. The replay also prints the
+  capture's symbol timing in ppm beside its carrier offset, the two
+  readings that tell an SDR clock error from a wrong frequency, so a
+  capture can show both offline.
+- **A P25 control channel on the CQPSK demodulator logged a 0 Hz carrier
+  offset** (#1438). The `control channel locked` line read the C4FM AFC,
+  which does nothing in `p25_demod_mode: cqpsk`; it now adds the CQPSK
+  carrier loop's reading, on the single-channel and the wideband decoders.
+- **P25 Phase 2 voice recorded little or nothing on a dedicated voice SDR at
+  most sample rates** (#1438). The Phase 2 receiver was built for a whole
+  number of samples per symbol (8 at 48 kHz), and the voice chain of a
+  dedicated voice SDR divides the SDR rate by a whole number, so it got
+  48 kHz only at rates 48 kHz divides (2.4, 1.92, 2.88, 6 MS/s). At 3 MS/s
+  it got 48387 Hz and at 2.048 MS/s 48762 Hz: no burst was framed and a call
+  recorded nothing. At 2.5 and 10 MS/s (48077 Hz) most of each call was
+  lost. The control channel has its own down-converter and stayed locked, so
+  the site looked healthy. A wideband voice tap whose resampling ratio is
+  approximate (a 6.25 MS/s polyphase tap is 594 ppm off 48 kHz) lost part of
+  every call the same way. The receiver now resamples such a stream to a
+  whole number of samples per symbol itself, which covers every place one is
+  built: the voice chain, the Phase 2 control channel, the signalling
+  follower and the web symbol panels. A stream already at 48 kHz is
+  processed exactly as before. The `composer: p25p2 call census` line gains
+  `channel_rate_hz`, and `demod_rate_hz` when the stream was resampled.
+  Measured on a real Phase 2 carrier resampled to each rate, bursts framed
+  of 33: 3 MS/s and 2.048 MS/s 0 before and 33 now, 2.5 / 10 MS/s 9 and 33,
+  the 6.25 MS/s tap 26 and 33. A synthetic call modulated at 3 MS/s through
+  the voice chain recorded 0 of 110 voice frames before and 108 now. Not
+  yet run on an SDR.
+- **Config TUI: opening an SDR device crashed the editor.** `sdr.devices[]`
+  has a signed field the editor treated as a carrier frequency
+  (`dc_avoid_offset_hz`), and drawing it panicked, so no device could be
+  opened at all. The same fault crashed `recordings.enhance` (its four audio
+  corner frequencies) and a LoRa sub-channel (`offset_hz`). Those six fields
+  are now plain numbers in Hz, which is also what they are: an offset can be
+  negative, and 300 Hz is not a carrier. Found while adding `control_hunts`
+  (#1467). A new test draws and commits every row of every config struct.
+- **One encrypted P25 transmission is no longer followed again on every
+  repeat of its grant** (#1475 follow-up). A P25 control channel repeats a
+  call's grant for as long as the call is up, mostly in the update form,
+  which carries no service options and so looks clear. The engine kept no
+  record of a call the `encrypted_calls` policy had turned away, so each
+  repeat started the transmission again: under `ignore` one transmission
+  became a string of calls about 0.4 s long in History (in an engine test, a
+  10 s transmission with a grant each second was 10 calls; it is now 2), and
+  under `metadata` each repeat started another follow window, which held the
+  voice SDR for 11.2 s of a 12 s transmission (now 3.75 s). The engine
+  now remembers a transmission it found encrypted, by system, talkgroup,
+  timeslot and frequency, for `encrypted_calls.recheck_ms` (new, default
+  4000 ms, `-1` = off) and does not follow a matching grant. A grant that
+  names another radio, says the call is clear in a form that carries service
+  options, is an emergency, or is on another channel is followed at once,
+  and when the time is up the next grant is followed again whatever it says,
+  so a clear reply that nothing announced is heard at most `recheck_ms`
+  late. OP25 skips an encrypted talkgroup for 4 s in the same way. On a
+  system with `encryption_keys`, a call ended before the voice channel named
+  its key is not remembered. P25 only; other protocols are followed as
+  before. Tested in the engine only: not yet run on a radio, and how each
+  system announces a new talker inside a conversation decides how often the
+  backstop is what picks up a clear reply. See
+  [`docs/reference/encrypted-call-handling.md`](docs/reference/encrypted-call-handling.md).
+- **A call whose encryption only showed on the voice channel was logged as
+  clear** (#1475, report and patch by @mmiller7). On some P25 systems the
+  grant does not say a call is encrypted; the voice channel's encryption
+  sync does. The engine took the algorithm and key id from that sync but
+  never marked the call encrypted. With `encrypted_calls: {mode: ignore}`
+  it then ended the call as encrypted, and the History row read
+  `end_reason: encrypted` beside `encrypted: false`, so encrypted traffic
+  could not be filtered or counted. The reporter counted 28,846 such rows
+  in 24 hours on one system. The call is now marked encrypted when the sync
+  names a cipher, in every mode: the Active calls list shows it while the
+  call runs, and `call.end`, the call log and History carry it. That covers
+  `metadata` mode's timed release, a followed call that ends normally, and
+  scan-list calls. A clear sync (P25 Phase 2 sends one for clear calls)
+  marks nothing. A call ended as encrypted is also marked encrypted when a
+  grant moved it to another channel first, which used to drop the mark.
+- **A call that changed channel lost what its voice channel had shown about
+  its encryption** (#1475 follow-up). When a followed call was granted
+  another channel, the engine replaced everything it knew about the call
+  with that grant, which usually does not say whether the call is
+  encrypted. History then listed an encrypted call as clear. The key id
+  went too, so on a system with `encryption_keys` the engine no longer saw
+  that the operator holds the key, and `encrypted_calls` mode `ignore` or
+  `metadata` could end a call it is meant to keep. The call now keeps its
+  encrypted mark, algorithm and key id across the move, unless the new
+  grant names its own.
+- **`recordings.skip_encrypted` left a vocoder open** when a call's
+  encryption showed before any audio was written, as it does at key-up on
+  a P25 Phase 2 channel (#1475, found by @mmiller7). The built-in decoders
+  hold nothing, so this only mattered on a build with the DVSI hardware
+  vocoder, where the dongle's transport stayed open.
+- **History rows that ended as encrypted but were stored as clear are
+  repaired** (#1475 follow-up). A row with `end_reason: encrypted` beside
+  `encrypted: false` is marked encrypted the first time this version opens
+  the database, and the daemon logs how many rows it changed. Only the
+  encrypted-call policy writes that end reason, so every such row was an
+  encrypted call. The repair runs once per database. If the database is
+  locked, it is skipped with a warning and tried again at the next start.
+
+## [v1.4.9] — 2026-12-06
+
+### Added
+- **History: Previous / Next and auto-play next in the call window** (#1446,
+  patch by @mmiller7). Following an incident used to mean closing the call,
+  finding the next row and opening it. The call window now has **Previous**
+  and **Next**, which step through the calls of the current filter (the
+  table's search box included) in time order whatever the table's sort, with
+  the position shown as `n / total`. With **Auto-play next** ticked, Previous
+  and Next start the recording, and a recording that ends hands over to the
+  next call in time that has one. A plain row click still never starts audio.
+  The setting is remembered per browser. If the browser refuses to start a
+  recording on its own, the player says so instead of sitting silent.
+- **Per-call voice diagnostics** (#1438, requested by @mmiller7).
+  `log.voice_diagnostics: true` writes one record per voice call at its end:
+  the grant (frequency, channel id and number, timeslot, NAC, descramble
+  seed), the IQ the voice chain received (chunks, samples, dropped chunks,
+  RMS and peak dBFS, first and last chunk, the longest gap, and for a
+  wideband voice tap the SDR, centre, DDC offset and rates), the chain's own
+  decode counters, and what ended the call (`voice_hangtime`,
+  `no_voice_window`, `foreign_talkgroup` or `engine`). It is one INFO line,
+  `composer: voice call diagnostics`, and the last 256 records are served at
+  `GET /api/v1/diag/voice` and `GET /api/v1/diag/voice/{call_id}`. Off by
+  default (no record is built and nothing extra is logged), and it applies
+  on reload from the next call. Two smaller changes are always on: the
+  P25 Phase 2 call census now prints the voice bursts per logical channel
+  (`voice_bursts_by_lch`) beside the grant's timeslot, so voice on the other
+  slot is visible on its own, plus `last_burst_ms`; and a call ended by the
+  no-voice startup window logs that window and the elapsed time (the engine
+  logged it as a plain `timeout`). New page:
+  [Per-call voice diagnostics](docs/voice-diagnostics.md).
+- **Voice calls and P25 control channels report the carrier offset they
+  measure** (#1438). The `log.voice_diagnostics` record has a new `sdr`
+  part: the physical SDR the call's IQ came from (the parent of a wideband
+  tap), its configured `sdr.ppm`, and the offset of the received carrier
+  from the grant frequency in Hz and in ppm, from the P25 Phase 1 and
+  Phase 2, NXDN and dPMR voice chains. The no-voice-window line carries the
+  same fields (`carrier_offset="not measured"` when the chain never found a
+  carrier), the P25 Phase 2 call census prints the carrier measurement
+  (`carrier_seed`, `carrier_seed_hz`, `carrier_seed_ms`,
+  `carrier_offset_hz`), and the P25 `control channel locked` line prints
+  `carrier_offset_hz` / `carrier_offset_ppm`. The wideband engine's P25
+  control channels now fill `control_channel_carrier_offset_hz` on
+  `/api/v1/sites`, which only the single-channel decoder did before.
+- **The daemon warns when an SDR's clock is off** (#1438). An SDR whose
+  reference is a few ppm out receives every carrier off frequency by the
+  same ppm; on the reporter's uncalibrated Airspy Minis (+4.4 ppm, +3.4 kHz
+  at 770 MHz) the control channel locked, P25 Phase 2 voice decoded nothing,
+  and it took raw IQ and an FFT to find out why. Now, when at least three of
+  an SDR's last five voice calls measured a carrier offset, the readings
+  agree within 1 ppm, and their median is 1 kHz or more, one WARN names the
+  SDR, the error in ppm and Hz, the frequencies it was seen on, and a remedy
+  that works on its driver (`sdr.ppm` for RTL-SDR, rtl_tcp and SoapyRemote;
+  `airspy_calibrate` for an Airspy; and so on for the drivers that ignore
+  `sdr.ppm`). It needs no setting, is given once per SDR until the error
+  changes, and is fed by the P25 Phase 1 and Phase 2, NXDN and dPMR voice
+  chains. Scan-list calls count only across two frequencies, since one
+  channel may be one handheld that is itself off. A P25 Phase 2 call's
+  `carrier_offset_hz` is now the last reading made on the carrier: the chain
+  kept updating it through the hangtime after the transmitter unkeyed, when
+  the carrier loop runs on noise (up to 430 Hz of drift in 4 s on the test
+  capture). Also new: a skip-guarded
+  harness that replays a narrow IQ recording of a P25 Phase 2 voice channel
+  through the voice chain's receiver and reports the carrier it measured,
+  the sync words and the bursts
+  ([Replaying a voice-channel capture](docs/voice-diagnostics.md#replaying-a-voice-channel-capture)).
+  Not yet seen on a real SDR: the warning is pinned on synthetic calls
+  3.4 kHz off.
+- **A Pluto / PlutoSky that cannot deliver its sample rate now says so**
+  (#1230). iiod returns one whole buffer per request while the board keeps
+  filling its own, so a link that carries less than the rate (32 bits a
+  sample: 4.8 MS/s needs about 154 Mbit/s) loses the rest on the board as
+  holes between buffers, and nothing on the host counted it. The iio stream
+  now measures what arrives and logs one WARN when it stays under 90 % of
+  the rate, naming the delivered rate, the link throughput and the rate that
+  fits. `power`'s note for a sweep the SDR under-delivered now gives the
+  delivered rate, the Mbit/s for a network SDR (`-iio`, `-rtltcp`) instead
+  of blaming "a USB link or driver", says the levels are unaffected, and
+  names the `-rate` that fits with the same bins. The reporter's PlutoSky
+  delivered about 2.3 MS/s of 4.8 in every run.
+- **`power -dc-check`: a second measurement that tells a signal on a hop's
+  centre from the tuner's own DC line** (#1230). One tuning cannot tell
+  them apart: a leftover of the tuner's line and a narrowband signal exactly
+  on a hop's centre look the same in the three centre bins, and an
+  unmodulated carrier exactly there is removed with the line. With
+  `-dc-check`, every hop that has something at its centre is measured again
+  with the tuner a quarter of a hop higher, where a signal on the air is
+  still at its frequency and the tuner's line is not. `power` prints which
+  hop centres hold something on the air (and how far it stands out) and
+  which held only the tuner's line, `-dc-report` adds the result to each
+  hop's line, and the CSV's three centre bins for those hops are the second
+  measurement's, levelled to the first: a signal stays in at its own level
+  and a leftover line is gone. It takes a fifth of each hop's integration
+  time, needs hops of 64 bins or more, and keeps the gain held for the hop
+  on a Pluto / PlutoSky at `-gain auto`. The note about a line left at a
+  hop's centre now offers it beside `-fill-dc`. Checked on synthetic scenes
+  and on a recording in the repository whose centre holds a real narrowband
+  channel; not yet run on a PlutoSky.
+- **The daemon says when an SDR is open but nothing will decode with it**
+  (#1329). A role: voice SDR is used only by trunking.systems (call grants)
+  and scanner.conventional (the scan list); with neither configured it was
+  opened and then sat idle with nothing in the log, so a config that could
+  never hear anything looked the same as a quiet band. Each such SDR now
+  gets a start-up WARN naming the sections that would use it, and a config
+  that decodes nothing at all gets one summary WARN. A single-channel
+  decoder (aprs, pocsag, …) whose `serial:` names an SDR that is not open
+  now lists the SDRs that are (`open_sdrs`), and a scan list skipped for
+  want of a recorder now says so. New beginner page,
+  [How a config fits together](docs/config-structure.md): where SDRs are
+  declared, which section uses which SDR, and three complete examples (a
+  PlutoSky scan list, a PlutoSky APRS decoder, one RTL-SDR on a trunked
+  system).
+- **Airspy per-stage gain, and a warning for a fixed gain that starves the
+  tuner** (#1431, from @mmiller7's patch). `sdr.devices[].gain_elements`
+  sets the R820T stages by name after `gain`, like SoapyAirspy: `LNA`,
+  `MIX`, `VGA`, each 0–15 (Airspy R2 / Mini / HydraSDR; other SDRs ignore
+  it with a warning). `gain: auto` plus `VGA: 5` keeps LNA / mixer AGC with
+  that VGA. A fixed gain outside the documented `1200`–`1350` (e.g. `500`,
+  which is LNA 15 / MIX 1 / VGA 0 and never locks) is still applied but now
+  logs a startup WARN with the stage split. config.example.yaml no longer
+  gives `0–500` as the Airspy gain range.
+- **`data_calls` policy: data grants no longer have to take a voice SDR**
+  (#1429, from @mmiller7's patch). A data grant (today: P25 Phase 1 SNDCP
+  data channel grants) carries no audio, but it bound a voice SDR or
+  wideband tap for the whole call like a voice grant; on the reporter's
+  system data calls outnumbered clear voice calls about 3 to 1. Per system,
+  `data_calls.mode` is `follow` (the default, unchanged), `metadata` (never
+  take a voice SDR; log each data grant once at INFO) or `ignore` (never
+  take one; DEBUG only). The grant stays on the events stream and grant
+  webhook either way, and emergency grants are always followed.
+
+### Fixed
+- **P25 Phase 2 voice decodes on an SDR whose clock is a few ppm off**
+  (#1438). On an uncalibrated Airspy Mini (+4.4 ppm, +3.4 kHz at 770 MHz)
+  the control channel locked but no Phase 2 call decoded, while every call
+  decoded once the dongle was calibrated. The voice chain starts at the
+  grant, before the radio keys up, and its receiver measured the carrier
+  once, on the first 85 ms of IQ: that was noise, so it settled on 0 Hz for
+  the rest of the call, and the fine carrier loop only pulls in ±750 Hz. It
+  now keeps measuring until a window holds a carrier (for up to 3 s), and
+  the symbol-timing acquisition likewise ignores windows with no signal in
+  them. Measured on the real MMR Phase 2 carrier with the key-up 200 ms
+  after the grant and the carrier 3.4 kHz off either way: at most 1 of its
+  17 sync words before, 16 now. At 4 kHz off it still loses the carrier,
+  so a tuner that far off needs `sdr.ppm` (on drivers that apply it) or a
+  calibration.
+- **The P25 Phase 2 carrier offset read 375 Hz high** (#1438). The
+  receiver's carrier loop locks the constellation onto GT's π/8-rotated
+  grid, which the decoder then takes back out, and the reported offset
+  included that rotation (symbol rate / 16). On the real MMR carrier, at
+  +43.9 Hz by its 4th- and 8th-power lines, it read +419 Hz; it now reads
+  +44.2 Hz. This is the Phase 2 control channel's offset in the
+  control-carrier-offset WARN and the scanner status, the symbol scope's
+  carrier readout on a Phase 2 carrier, and the new voice diagnostics.
+  Decoding was not affected.
+
+- **Trunked analog recordings no longer end with seconds of static**
+  (#1408). On a Motorola Type II / SmartNet system (and LTR, MPT 1327,
+  analog EDACS) nothing on the control channel says when the transmitter
+  unkeys, and the voice chain had no squelch of its own, so every recording
+  closed with the open channel at full scale, louder than the speech before
+  it, until the control channel gave the call up (about 3 s later on the
+  reporter's system). The chain now watches its channel for a carrier, the
+  way the scan list's noise squelch does, and records and streams only what
+  a carrier covers; the call ends `voice_hangtime_ms` after the carrier
+  drops. Replayed over the reporter's ten captured call endings: 4.8-5.1 s
+  recorded, 0.8-1.0 s of it at over half scale, before; 2.2-3.0 s and none
+  after. A voice SDR tuned onto its channel also has the tuner's DC line in
+  it, which read as a weak carrier; the squelch removes it first. On by
+  default with no setting; `recordings.fm_trunk_squelch: false` records the
+  open channel as before. A grant that never has a carrier now records
+  nothing and logs one line saying so. Checked on captures, not yet on air.
+- **`voice_iq_debug` with `format: flac` wrote empty files from a physical
+  voice SDR** (#1408). FLAC cannot carry a sample rate above 1 048 575 Hz,
+  so at 2.4 MS/s the container failed to open and each call left a 0-byte
+  `.flac` and a sidecar marked truncated. Such a tap is now captured as
+  cs16 (the sidecar records `requested_format: flac`) with one WARN;
+  wideband-derived 48 kHz taps still get FLAC.
+
+## [v1.4.8] — 2026-12-03
+
+### Added
+- **A quiet scan list says what it is doing** (#1329). The conventional
+  scanner logged nothing while no channel opened, so a run that heard
+  nothing looked the same as a scanner that never started, and a scan
+  list with every channel locked out idled with no word. It now logs
+  `conv: scanning` at start-up (SDR, channel count, locked-out channels),
+  one `conv: first scan pass` line once every unlocked channel has been
+  scanned (the quietest and loudest channel's level against
+  `squelch_dbfs`, and how many sat above it: with nothing transmitting,
+  that is the noise floor at the current gain), and a WARN when every
+  channel is locked out.
+
+### Fixed
+- **`sdr list` labels an Airspy Mini as a Mini, not an R2** (#1428). Both
+  boards report the same USB IDs and the Product string `AIRSPY`, so every
+  Airspy was labelled `R820T (Airspy R2)`. The board now comes from its
+  sample-rate table (6 / 3 MS/s on a Mini, 10 / 2.5 MS/s on an R2) or its
+  firmware banner (`AirSpy MINI …` / `AirSpy NOS …`, what `airspy_info`
+  prints). Enumeration reads the banner once per board, and never from a
+  board this process already has open; if it can't be read (another
+  program holds the board, permissions), the label stays as before.
+  Device order and serials are unchanged.
+- **`power -iio` with `-gain auto` no longer leaves the tuner's DC line in
+  busy hops** (#1230). On a PlutoSky the AD9361's AGC kept stepping its gain
+  in hops with two strong stations, and each step moved the board's DC
+  offset, so its spike stayed in the CSV. The reporter's sweep at a fixed
+  `-gain 400` came out clean in every hop, which confirmed the cause. With
+  `-gain auto` on a Pluto / PlutoSky, `power` now lets the AGC set each hop's
+  gain after the retune and holds that gain while the hop is measured. It
+  says so at start-up, and `-dc-report` names each hop's held gain.
+
+### Fixed
+- **The Config Builder's CSV / PDF import works on a daemon started without
+  a config file** (#1403). Uploading a RadioReference CSV or PDF answered
+  `config: import parser not wired`, because the daemon wired its importer
+  only when `-config` named a file. Parsing an upload writes nothing, and a
+  daemon on built-in defaults is where the builder makes a first config, so
+  the importer is now always wired. Committing an import still needs a file:
+  without one it now says so, and once the builder has loaded a config the
+  commit merges into it.
+
+## [v1.4.7] — 2026-12-02
+
+### Added
+- **wM-Bus: decrypt your own meters** (#1256): `gophertrunk wmbus -key
+  ID:KEY` (repeatable) or `-keys FILE` decrypts the telegrams of meters whose
+  AES-128 key you have, and prints their readings like an unencrypted meter's.
+  Covers OMS security mode 5 (AES-CBC with IV), mode 7 (AES-CBC under an
+  AES-CMAC-derived key and the authentication layer's message counter), the
+  encrypted extended link layer (AES-CTR) and Qundis's encrypted walk-by block.
+  A wrong key is detected by each scheme's own check and reported, never
+  printed as readings; `-json` gains `decrypted` / `decrypt_error`. Tested on
+  real encrypted telegrams from wmbusmeters' test set with their published keys.
+  An extended link layer with a security value other than 1 (AES-CTR) is
+  reported as not supported rather than as a wrong key, and a key file entry
+  may carry a trailing `# comment`.
+- **wM-Bus: Qundis walk-by data sets** (#1256): Qundis heat cost allocators and
+  water/heat meters that send their readings in the manufacturer-specific
+  0D FF 5F record (101 of the 126 QDS telegrams on the reporter's 23 Nov walk)
+  now print the current reading, the readings at the last and the month-end set
+  day, and their dates. Checked against wmbusmeters' qcaloric values and against
+  a meter on the walk that sent both this block and a standard telegram: the
+  readings agree.
+- **wM-Bus mode S1** (#1256): `gophertrunk wmbus -s1` also decodes S mode
+  meters (868.3 MHz, 32.768 kchip/s Manchester). Live it tunes to 868.625 MHz,
+  so one stream carries T1, C1 and S1. Synthetic-verified only; no S1 capture
+  has been decoded yet.
+
+### Fixed
+- **TETRA same-carrier calls no longer lose most of their bursts as soon as
+  a second timeslot keys up** (#1001). The shared voice demux routes each
+  burst by its AACH usage marker. A burst whose marker did not decode went to
+  the call through the TCH/S CRC gate when only one call was up. With two or
+  more busy slots it was dropped, so each call kept only its marker-decoded
+  bursts, and the audio garbled under load. A field log showed
+  `undecoded_drops=24784` against `tch_frames=7052`. Each call now learns its
+  position in the TDMA frame from its own marker-routed bursts (training
+  sequence index modulo 1020 dibits, from the receiver's continuous dibit
+  count, not the SB slot index). A marker-less or stray-marker burst then goes
+  to the one call whose slot it rode. A burst on a slot GT is not following
+  still reaches nobody. The shared demux's ended line gains `phase_routed`.
+  Synthetic-verified only; a live run on a busy carrier is the check.
+- **An `sdr.devices` list that holds only the plan of a network SDR no
+  longer opens every local SDR** (#1404, regression in v1.4.6). The pool's
+  "only the devices I listed" mode counted local USB hints only, so a config
+  naming just a LimeSDR plan also opened an attached Airspy as a control SDR
+  and tried to set every RTL-SDR to `sdr.sample_rate` (`set sample rate
+  failed`). Any `sdr.devices` entry, plan or local, now keeps unlisted local
+  SDRs closed, as v1.4.5 did. Network SDRs named in their own section still
+  open whether or not they have a plan.
+
+- **Live audio on an Android phone keeps playing when the phone locks**
+  (#1417). The web console's live player now uses an `<audio>` element on
+  Android, which the OS keeps running as a media session; the Web Audio
+  player was suspended when the screen went off and did not come back. The
+  element asks for the new `?keepalive=1` on `/api/v1/audio/stream`, which
+  fills the gaps between calls with an inaudible sub-bass waveform so the
+  media notification stays up before the first call and between calls.
+  Desktop, iOS and daemons with a token keep the Web Audio player; the
+  stream is unchanged for clients that do not ask for the keepalive.
+
+- **A system's whole RadioReference download set imports as one system**
+  (#1403). RadioReference's download page offers a sites CSV, a talkgroups
+  CSV, a printable PDF and the same PDF sorted by talkgroup; selected
+  together they imported as three systems, two of them with the same name,
+  and the commit refused. Files of one upload that name the same System ID,
+  or a bare CSV export that shares most of a system's control channels (or
+  talkgroups), are now merged under the PDF's name and System ID. A CSV that
+  is neither a RadioReference export nor a GopherTrunk bundle (such as the
+  DSD-formatted downloads) is refused with a message that says so.
+
+- **A TETRA cell whose lock keeps dropping now says so** (#1321). A weak
+  cell whose sync bursts decode only now and then locks, falls silent past
+  the 5 s stale timeout, loses the lock and locks again: the reporter's
+  weakest cell did it nine times in ten minutes with nothing in the log but
+  lock / lost INFO pairs, because the `iq power very low` WARN stays quiet
+  for a channel that decodes at all. Three losses within ten minutes now
+  raise one `tetra cc lock keeps dropping` WARN (repeated at most every
+  30 minutes) with the loss count, and say whether any of the cell's
+  SYSINFO broadcasts has decoded: when none has, its location area is
+  unknown and its calls cannot be followed.
+
+- **Live audio: the lock-screen controls work, and a stopped stream can be
+  restarted** (#1417). On Android the notification's Pause / Play / Stop
+  now stop, restart and turn off the stream; before, Pause only paused the
+  `<audio>` element behind the console's back. A pause from the OS (a phone
+  call, another app taking audio focus) now shows **Tap to enable audio**
+  instead of a player that looks like it is playing. And **Audio failed —
+  tap to retry** retries: on desktop and Android alike, the tap used to do
+  nothing because the failed player was kept and reconnecting it to the
+  same stream was a no-op.
+
+## [v1.4.6] — 2026-11-29
+
+### Fixed
+- **A Motorola Type II analog call now ends when the control channel says
+  it has** (#1408). On a busy SmartNet / SmartZone system a call stayed
+  open, and held its voice SDR, for minutes: the analog voice chain keeps
+  the call alive on any audio that passes squelch, and the system hands a
+  finished call's channel straight to the next talkgroup, so audio never
+  stopped. Every other grant meanwhile logged `no voice device available
+  for grant`, and a later grant for the same talkgroup was taken as the old
+  call moving channel. Now a Motorola call ends when its voice channel is
+  granted to another talkgroup (`voice channel granted to another
+  talkgroup; ending the call it carried`), and 3 s after the control
+  channel last repeated its grant (`call's grant is no longer repeated on
+  the control channel`), trunk-recorder's rule for SmartNet. A grant that
+  arrives after that starts a new call. P25 and the other protocols are
+  unchanged. Not yet confirmed on air.
+
+## [v1.4.5] — 2026-11-27
+
+### Changed
+- **A system's RadioReference talkgroup CSV and sites CSV now import as
+  one system** (#1403). Selected together they used to become two
+  systems, one with talkgroups and no control channels and one the other
+  way round, and the web console's Import page refused the pair because
+  the talkgroup half had no control channel. `trs_tg_<id>.csv` and
+  `trs_sites_<id>.csv` with the same id are joined; so are a lone
+  talkgroup CSV and a lone sites CSV whose names do not name two different
+  systems. This applies to `import-pdf -csv … -csv …`, the web console's
+  Import page and the Config Builder's import dialog. A CSV imported on
+  its own is unchanged.
+
+### Fixed
+- **Importing a system with a RadioReference login now brings in its
+  control channels and talkgroups** (#1403). The import created a blank
+  system and reported nothing: it looked for `<siteList>`, `<siteFreq>` and
+  `<tgList>` in the service's replies, elements RadioReference's WSDL does
+  not define, and dropped the errors of the two calls that fetch sites and
+  talkgroups. It now reads the replies as the WSDL describes them, sends
+  `getTrsTalkgroups` its full parameter list, and fails with the service's
+  own message when a call is refused.
+  - The system type is a number in the service's replies. It was matched
+    as text, so every system imported as `p25`; it is now looked up, and
+    search results show the type's name.
+  - A system that imports with no sites or no talkgroups, or whose type
+    could not be read, says so. One with neither is an error.
+  - `GOPHERTRUNK_RR_DUMP=<dir>` saves every reply the service sends, for a
+    bug report. The files hold no password and no application key.
+  - Checked against RadioReference's published WSDL only: no account was
+    available to run it against the live service.
+- **The live audio stream no longer presents itself as a 2 GiB file**
+  (#1405). `GET /api/v1/audio/stream` answered an open-ended
+  `Range: bytes=0-`, which VLC, mpv, ffmpeg and a browser's `<audio>` all
+  send, with `206` and `Content-Range: bytes 0-2147483690/2147483691`.
+  Players then showed a seekable file 37 hours long, and ffmpeg
+  reconnected with a second range request, discarding the first four
+  seconds of audio it had read. An open-ended range is now ignored: the
+  reply is the `200` chunked stream a request without a Range header
+  gets, so a player sees a live stream. The bounded header probe
+  (`bytes=0-1`) still gets `206`. Checked with VLC 3.0.20, mpv 0.37,
+  ffmpeg 6.1.1 and Chromium's `<audio>`; all four played before and
+  after. One cost: a page using Chromium's `<audio autoplay>` starts
+  about four seconds later than before (18 s against 14 s on a steady
+  tone); with a `play()` call the start is unchanged. Not run in Safari
+  or Firefox.
+
+## [v1.4.4] — 2026-11-24
+
+### Added
+- **dPMR Mode 3 trunking** (#1374): a `protocol: dpmr` system now decodes
+  a real Mode 3 beacon channel and follows its calls. It locks on the beacon's
+  System Identity Code (from the Aloha or SYScast1) and turns each Goto Channel
+  for a voice call into a grant: the called party or talkgroup, the calling
+  party from the SYScasts that follow it, the emergency flag, and the traffic
+  channel's frequency, which the message carries itself, so no band plan is
+  needed (the standard's "custom" band excepted). The beacon format is decoded
+  per ETSI TS 102 658, with the message field's coding checked against dsdcc's
+  own routines. Not yet run on a real dPMR beacon.
+- **dPMR channels in the scan list** (#1374): `mode: dpmr` on a
+  `scanner.conventional` entry, or on a wideband dongle's `conventional:` list,
+  decodes 6.25 kHz dPMR, such as the licence-free dPMR446 handhelds on
+  446.1–446.2 MHz, through the dPMR voice chain. Until now nothing on the air
+  could start a dPMR call: the voice chain ran only on a grant from the dPMR
+  Mode 3 control channel, which could not decode a real beacon until the entry
+  above. The channel opens only once
+  the dPMR framer locks onto a transmission: a sync word followed by a valid
+  control channel. Analog FM, NXDN48 (the same modulation, different frames)
+  and noise are skipped. It closes on the radio's end frame, so the hangtime
+  starts when the transmitter releases. The scanner may stay on a `dpmr` channel
+  whose carrier is up for up to a second while it checks. Experimental: checked
+  against the standard and two decoders, not yet on a real dPMR radio.
+- **More in the Phase 2 end-of-call log line** (`composer: p25p2 call
+  census`), for two things the first on-air Phase 2 log could not explain:
+  - `voice_errs_by_frame` and `voice_errs_by_timeslot`: where the voice
+    error corrections fell. All in one position or one timeslot points at
+    the decoder; spread evenly is the signal.
+  - `iq_seconds`, `dibits` and `first_burst_ms`: whether a call that framed
+    nothing (`air_bursts=0`) was fed any signal at all.
+  - `ess_syncs`: encryption syncs read from the voice bursts.
+
+### Security
+- **gorilla/websocket upgraded past GO-2026-6278** (math/rand WebSocket mask
+  keys). The advisory names no tagged release with the fix, so the module now
+  pins the upstream commit `d67f41855da4` (`v1.5.4-0.20240701034025-…`),
+  which draws mask keys from crypto/rand. GopherTrunk only serves WebSockets
+  (mask keys are generated by clients), but the CI vulncheck gate blocks the
+  finding either way. Two upstream server changes come along: a request
+  without an `Upgrade: websocket` header to a WebSocket route now gets
+  426 Upgrade Required instead of 400, and the connection is hijacked through
+  `http.ResponseController`, which also reaches wrapped response writers.
+
+### Fixed
+- **P25 Phase 2: a call granted before the site's identity was known decoded
+  nothing** (#1364). A Phase 2 traffic channel is scrambled with a seed made
+  from the site's WACN, System ID and NAC, which a control channel learns from
+  its Network Status Broadcast. Until the first one, both Phase 2 control
+  channel decoders used a seed built from values the configuration never sets
+  (and the site number in place of the NAC), and a hybrid site's Phase 1
+  control channel built one from zeros. A call granted in those first seconds
+  was handed that wrong seed and stayed silent for its whole length, with no
+  warning. Such a grant now carries no seed. The voice chain holds the call's
+  bursts (up to 10 s) and decodes them once the control channel publishes the
+  site's identity, and the signalling follower adopts the seed the same way.
+  The call census reports `descramble_seed_late` and the held and dropped
+  burst counts. siglab's Phase 2 FEC tally takes the seed from the capture's
+  own Network Status Broadcast.
+- **P25 Phase 2 signalling decodes on weaker signals** (#1364). A signalling
+  burst whose Reed-Solomon decode fails is retried with its least reliable
+  symbols erased (the receiver's soft decisions now reach the decoder on the
+  voice chain, both control-channel decoders and the signalling follower).
+  On the real MMR Phase 2 carrier with noise added, it decodes 76 bursts where
+  the hard decode got 50 (at -1 dB wideband SNR) and 137 against 125 (at
+  0 dB), and every extra decode matches the clean capture's content. No
+  random burst out of 200 000 decodes, with or without the retry. The call
+  census reports how many bursts needed it (`mac_pdus_soft`).
+- **wM-Bus: a telegram that starts while another is being received is no
+  longer lost** (#1256). The framer stopped looking for a new telegram once it
+  had found one, until that one's last byte. Where many meters are in range,
+  one keys up during another, the stronger signal takes over the receiver, and
+  the stronger telegram went unheard while only the weaker one's CRC failure
+  was logged. A frame that starts inside another is now framed too, and
+  delivered when its header passes its CRC (a chance match inside the other
+  frame's data does not). On the reporter's 23 Nov run (721 saved telegrams)
+  two hidden telegrams now decode CRC-valid and two more, cut off by the end of
+  their snippets, have a valid header; all four are meters the run also hears
+  on their own. CRC-valid frames when the snippets are replayed in sequence
+  go from 630 to 639, with no more garbled-header frames than before (31).
+- **The dPMR Mode 3 control channel could not decode a real beacon** (#1374).
+  It was built on an invented model: 48-bit sync words that are not dPMR's, an
+  80-bit "CSBK" dPMR does not have, and a channel-number band plan, all agreeing
+  only with its own test fixtures. It is replaced by the beacon format above,
+  and the pipeline now runs the receiver the voice chain uses (carrier tracking,
+  and the timing seed without which a lock took up to 3 s or never came). The
+  reference pages on dPMR frame sync, "CSBK" and channel coding, which described
+  the invented model, are rewritten from the standard.
+- **A dPMR call could decode nothing at all, depending on when the voice chain
+  started** (#1374). The chain's timing loop starts at an arbitrary point in the
+  signal's symbol timing and could sit at a wrong point for a whole call.
+  Started at twenty points within one symbol, a call decoded nothing from five
+  of them and only part of the call from five more. The receiver now measures
+  the symbol timing at the start of a transmission and starts the loop there,
+  so the call decodes from every start point, including a radio that re-keys
+  within the hangtime. The call's end log line now reports `timing_seeds`.
+- **P25 Phase 2 signalling messages were read from a table that did not match
+  the air** (#1364). #1290 rebuilt how a Phase 2 signalling burst is framed
+  and error-corrected, and that part is confirmed on real air. The table that
+  says what each decoded message *is* was still an older model's. Checked
+  against two decoders that receive Phase 2 (SDRTrunk, OP25) and against a
+  real capture already in the repository:
+  - *A site's clock was read as an encryption key.* Message 0x70 is the
+    Synchronization Broadcast (date, time, superframe count). It was parsed as
+    an "encryption sync", so a clock whose first byte happened to equal a
+    registered algorithm number put that algorithm and a made-up key on the
+    call. A call's algorithm and key are now read only where they are sent.
+  - *Motorola patches were decoded one byte off.* A real MMR burst announces
+    supergroup 3202 patching talkgroup 201; it decoded as supergroup 2828 with
+    talkgroups 33280 and 51456. Fixed, and a patch is no longer cancelled by
+    message 0x83, which is a patched call in progress, not a delete (that is
+    0x89).
+  - *The talker of a private call or a patched call was never read.* Those
+    calls name their talker in their own messages (0x02 / 0x22, and Motorola
+    0x80 / 0xA0), not in the group message. Both now fill in the call's
+    source radio.
+  - *On a Phase 2 (TDMA) control channel:* a unit-to-unit grant (0x44) came
+    out as a group grant on a talkgroup read from the called radio's ID; the
+    explicit group grant (0xC0) and all four grant updates (0x42, 0xC3, 0x05,
+    0x25), which is how a receiver finds a call whose grant it missed, were
+    not parsed; affiliation and registration responses were looked for at
+    0x4C / 0x4D (they are 0x68 / 0x6C).
+  - *Log names.* `p25p2 mac pdu` lines printed 0x05 (a grant update) as
+    `MAC_HANGTIME`, 0x02 as `MAC_END`, 0x03 as `MAC_IDLE`, and 0x42 / 0x7C as
+    bare numbers. Every standard message is now named, a manufacturer message
+    is named with its manufacturer (`Motorola.GroupRegroupAdd`), and the line
+    carries `opcode_hex`.
+  - Two parsers that no reference has were removed: a "Harris regroup" and a
+    plain-text talker alias (0x81 / 0x82). The real Motorola alias (0x91 /
+    0x95) is unchanged.
+- **A P25 Phase 2 call joined after its key-up had no encryption algorithm or
+  key** (#1364). They were read only from the burst a radio sends as it keys
+  up. They also ride the voice itself, every 360 ms; that copy is now decoded
+  (four parts in the voice bursts, with Reed-Solomon parity that fills in a
+  lost burst), so `call.encryption` is published for such a call. One event
+  per change of algorithm or key, not one per repeat.
+- **A P25 Phase 2 call was one recording however many radios keyed** (#1364).
+  `trunking.voice_call_grouping: transmission`, the default, promises one
+  file per over for every protocol; Phase 1 and TETRA calls did that and
+  Phase 2 calls did not, because the burst a radio sends as it releases its
+  PTT (MAC_END_PTT) was ignored. It now ends the file, so each over is its
+  own recording with its own talker. `conversation` mode is unchanged.
+- **A P25 Phase 2 control channel could take a second to start decoding, or
+  miss a whole scan dwell** (#1364). The receiver starts at an arbitrary point
+  in the carrier's symbol timing; from about one start in four its timing loop
+  was slow to settle. #1377 fixed this for voice calls. The control-channel
+  decoder and the wideband engine now use the same fix, at start-up and after
+  every re-sync. On a real Phase 2 carrier, from the eight possible start
+  points: before, one of them decoded nothing in the 1.09 s capture; now all
+  eight decode 10 to 14 messages.
+
+## [v1.4.3] — 2026-11-21
+
+### Added
+- **The daemon warns about config keys that nothing reads.** A section
+  indented one level too far, or a misspelled key, used to load without a word
+  and leave its feature at the default. At start-up (and on a config reload)
+  each such key is now logged and pinned with the other start-up warnings, for
+  example `config line 38: "log" under trunking.systems[] is not a setting and
+  is ignored: "log" is a top-level section, so it is indented too far here;
+  move it to the left margin`. The file still loads, as before. This is what
+  hid a support request's diagnostics: `log:`, `recordings:` and `baseband:`
+  were pasted under the trunking system, so the debug log and the voice IQ
+  capture never switched on.
+
+### Fixed
+- **dPMR voice could not decode a real transmission** (#1374). Three things
+  were wrong, each of which alone left a call silent or garbled:
+  - *The vocoder frame layout.* The 72 bits of each voice frame were split
+    into their FEC sub-vectors in order, a placeholder. dPMR uses the AMBE+2
+    layout DMR and NXDN use, bit for bit, and the decoder now reads it that
+    way. (#1376 had already fixed the Golay code underneath.)
+  - *The framing.* The voice path looked for 48-bit sync words and a 48-bit
+    control field that are not in the standard. It now follows ETSI
+    TS 102 658: the 24-bit FS2 sync word, the channel code, the 72-bit
+    control channel (CRC7, Hamming (12,8), interleave, scrambler) and four
+    vocoder frames per 80 ms frame, to the end frame. It locks only on a
+    sync word the frames behind it confirm, takes either signal polarity,
+    and finds the frame grid again at once after dropped IQ.
+  - *The receiver.* It had no carrier correction, and dPMR's inner symbols
+    sit only 350 Hz from the carrier: a call 400 Hz off frequency decoded
+    nothing. The voice chain now uses the receiver NXDN48 uses, which is the
+    same modulation, with carrier tracking and a channel filter.
+
+  The call's calling ID is now published as its source, and an end frame
+  rolls the recording in per-transmission mode. The format is checked against
+  the standard and two decoders that receive dPMR on the air, **not yet
+  against a real transmission**. And nothing on the air can start a dPMR call
+  yet: the voice chain runs only on a grant from the dPMR Mode 3 control
+  channel, which is still an older model that cannot frame a real beacon, and
+  the scan list has no dPMR channel mode.
+- **P25 Phase 2 voice came out as garbled noise, "as if it is encrypted".**
+  The recorder decoded Phase 2 voice with the wrong AMBE table set: the
+  3600x2400 one, which only D-STAR uses. Phase 2 carries the AMBE+2 3600x2450
+  half-rate vocoder, the same one as DMR and NXDN. The two layouts share the
+  top four pitch bits and nothing else, so every call sounded like speech-shaped
+  noise while the same system played fine in DSD+. Phase 2 now uses the
+  `ambe2-dmr` decoder. Found on the first on-air Phase 2 report: the frames in
+  the reporter's `.raw` files decode to the same pitch, voicing and gain as
+  mbelib's 3600x2450 decoder, frame for frame. The rest of the Phase 2 voice
+  path from #1273 (timeslot framing, PN44 descramble, voice frame positions,
+  MAC decode) was correct on that system: 175 of 175 signalling bursts decoded
+  on a clean call. Notes:
+  - Recordings made before this fix can be recovered if you kept the `.raw`
+    sidecar (`recordings.write_raw: true`):
+    `gophertrunk decode -in call.raw -out call.wav -vocoder ambe2-dmr`.
+  - A Phase 2 call's `.json` sidecar now says `"vocoder": "ambe2-dmr"`.
+  - `decode -h` and the docs told you to decode DMR frames with
+    `-vocoder ambe2`, which has the same effect. They now name `ambe2-dmr`
+    for P25 Phase 2, DMR, NXDN, dPMR and YSF, and `ambe2` for D-STAR only.
+  - The Settings panel's vocoder table (`vocoder_map` in
+    `GET /api/v1/runtime`) showed `ambe2` for P25 Phase 2 and `—` for YSF. It
+    now shows what the recorder loads.
+- **A P25 Phase 2 call flooded the log and the event stream with
+  `call source update`.** A Phase 2 traffic channel repeats the talker's ID on
+  every signalling burst, about every 60 ms, and each copy was logged at INFO
+  and published as a `call.source` event: 79 lines in four seconds across three
+  calls in the first on-air Phase 2 log, and the same number of rows in the web
+  activity feed. The voice chain now passes a source update only when the
+  talker, or the call's encryption / emergency / priority, changes. The DMR
+  chain already did this.
+- **A build from source named itself `v0.0.0-N-g<sha>`** (reported on #1321).
+  On 20 November the release workflow was first started with the placeholder
+  its form pre-filled as the version. It published a `v0.0.0` pre-release and
+  put that tag on the v1.4.2 commit, and `git describe` then picked `v0.0.0`
+  over `v1.4.2` for every later commit. `make build` and `make dist` now leave
+  that tag out, so a source build reads `v1.4.2-N-g<sha>` again. The v1.4.2
+  release was not affected. The binaries attached to the `v0.0.0` pre-release
+  are the v1.4.2 code under the wrong version label; use v1.4.2.
+- **The release workflow checks the version before it builds anything.** Its
+  first job refuses a version that is not a well-formed `vX.Y.Z`, that names a
+  tag sitting on another commit, or that is not newer than every release
+  already in the released commit's history, so `v0.0.0`, a repeated version
+  and an older one all stop the run before an artifact exists. The form no
+  longer pre-fills a version. On a run started from the Actions tab the tag
+  is now created on the commit that was built, not on whatever `main` points
+  at when the release is published. See "The version check" in
+  `docs/release.md`.
+- **`config validate`, `doctor` and the web config builder accepted a trunking
+  system the daemon then refused to start on** (#1379 follow-up). The daemon
+  requires each system to have at least one control channel within
+  25–1300 MHz and stops at start-up with `trunking: at least one
+  control_channel frequency is required` otherwise, but config validation
+  never checked it. It now reports the same problem as
+  `trunking.systems[N].control_channels`, before you start the daemon. This is
+  not a new requirement: the daemon has refused such a system since May. A
+  conventional DMR system (`dmr-tier2` / `dmr-tier1`) whose carriers are
+  channels of a `role: wideband` device still needs no `control_channels`,
+  as before; the daemon and the validator now share that rule.
+
+### Documentation
+- **Recording `segment` numbers can have gaps** (#1379). They count a call's
+  transmissions, and a transmission whose file was discarded (under
+  `recordings.min_duration_ms`, or with no decoded audio) keeps its number,
+  so `GET /api/v1/recordings` can list segments 1 and 3 of a call with no 0
+  or 2.
+
+## [v1.4.2] — 2026-11-20
+
+### Fixed
+- **The decode chip read `decode: —` on a setup with only a wideband SDR.**
+  On a `role: wideband` dongle, the Dashboard, Scanner and Plots showed
+  `decode: —` beside a control channel that was decoding cleanly, because
+  `GET /api/v1/scanner` listed only the systems the control-channel hunter
+  follows, and a wideband-only setup has no hunter (`systems: []`).
+  - **Each wideband system is now listed**, with `wideband_serial` naming its
+    dongle. It reads `locked` while a control channel decodes, otherwise
+    `listening` (or `camped` for conventional DMR and other channels that are
+    idle between transmissions).
+  - **The chip shows the channel's decode quality:** P25 TSBKs and TETRA BSCH
+    bursts failed over the last 30 seconds, with the same clean / marginal /
+    poor limits as a dedicated control SDR. Other protocols show the lock and
+    the level, with no quality they could not measure.
+  - The per-system symbol chip and level bar now have the locked frequency and
+    level to read too.
+  - Hold, resume and retune are not offered for a wideband system, in the web
+    console or the TUI: nothing hunts it.
+- **Wideband paging decoded only while the Spectrum view was open.** On a
+  paging-only setup (one SDR, no trunking system, a `paging.wideband` group)
+  pages arrived only while a live view was open in the web console, and the
+  log showed the SDR starting and stopping with the view. The group listened
+  for the SDR's samples but never started the SDR's stream itself; the only
+  thing that did was a live view, which streams an otherwise idle SDR for as
+  long as it is open. The single-frequency `paging.pocsag` / `paging.flex`
+  entries were not affected.
+  - **A `paging.wideband` group now runs its SDR from start-up** and keeps
+    it running. The log says `paging.wideband: group starting` with the
+    centre, sample rate and channel list, and opening or closing a live view
+    no longer starts or stops the SDR.
+  - A failed tune or stream open at start-up is retried, where it used to
+    end the group until the daemon was restarted.
+  - **A decoder whose SDR stream ended never got it back.** After a stream
+    stopped under a decoder that owns its SDR (paging, APRS, AIS, DSC, M17,
+    MDC1200, FleetSync, LoRa, ADS-B), the log said `decoder stopped —
+    restarting` and the decoder then waited for ever without reopening the
+    stream. It reopens it now. A dongle that was unplugged still needs a
+    daemon restart.
+  - A wideband group on an SDR with its own `sample_rate` was set up for the
+    shared `sdr.sample_rate` and decoded nothing; it now uses that SDR's
+    rate.
+  - A channel outside the SDR's tuning window (centre ± half the sample
+    rate, less a 5 % guard) is reported as a startup warning and skipped. It
+    used to be a log line only.
+
+  Checked against a simulated SDR carrying a FLEX page, including the whole
+  daemon on the reported configuration; not yet run on a real dongle.
+- **Symbol panels opened on an unused frequency on a `role: wideband` SDR
+  (#557 follow-up).** The control channel the Constellation, Eye diagram,
+  Symbol scope and Histogram panels rest on was the *configured* control
+  channel nearest the tuner's centre. One wideband passband can hold dozens
+  of configured control channels — a site list imported from RadioReference
+  puts every frequency of every site in the config — so the panels could
+  open on a frequency nothing is transmitting on, while the control channel
+  being decoded sat a few hundred kHz away. The Plots health banner reads
+  the same field, so it showed `symbol: poor` with an unhelpfully healthy
+  level balance (noise sliced into four bins is evenly distributed) beside a
+  control channel decoding at 0.000% TSBK error. A control channel being
+  decoded **now** wins: one the control-channel hunter holds locked, or a
+  wideband channel that decoded within the last 15 seconds, the same two
+  sources the decode chip reads. One that decoded earlier and has since
+  gone quiet no longer counts. The configured nearest-to-centre P25
+  choice remains the fallback before a lock and after one is lost.
+  - **This applies to every protocol.** On a TETRA, DMR or NXDN setup the
+    panels used to open on the SDR's centre; they now open on the
+    decoding control channel.
+- **Scan list: an FM channel opened a call on noise and recorded it for as
+  long as the daemon ran (#1329).** A scan-list channel's `squelch_dbfs` is
+  an absolute level and was an FM channel's only test. On the reporter's
+  PlutoSky the empty channel's noise sat above the threshold, so a call
+  opened 100 ms after start-up and recorded noise for 33 and 41 minutes;
+  under automatic gain (`gain: auto`) a tuner raises its noise above almost
+  any threshold, so no setting would have helped.
+  - **`fm` / `nfm` channels now have a noise squelch**, on by default: the
+    channel opens, and a call stays open, only while a carrier quiets the FM
+    discriminator, as well as clearing `squelch_dbfs`. Receiver noise never
+    does, at any gain or sample rate, so the call also ends when the
+    transmitter drops even if the level never falls. It measures a ratio, so
+    there is nothing to set.
+  - A signal opens the squelch from about 0 dB carrier-to-noise in the
+    channel, which is too weak to understand, so it takes nothing that could
+    be heard. A channel now opens about 25 ms after its carrier comes up,
+    where the level alone opened on the first samples.
+  - `GET /api/v1/scanner` carries `quieting_db` per FM channel (about 0 on
+    noise, 3 where the squelch opens, 15 and up on a usable signal), each
+    call logs `conv: squelch opened` with the level, the threshold and the
+    quieting it measured, and a channel that sits above `squelch_dbfs` with
+    no carrier on it says so once.
+  - **`noise_squelch: false`** on a channel (new, also in the config
+    builders) restores the level-only squelch, for a channel listed as `fm`
+    to record something that is not FM.
+
+  Measured on the real receiver noise and FM transmissions in the
+  repository's captures at 48 kHz and 2.4 MS/s; not yet run on a PlutoSky.
+  AM and the digital modes already had level-independent squelches and are
+  unchanged.
+- **`power`: a tuner's DC spike that survives the removal is reported, and
+  `-fill-dc` takes it out (#1230).** v1.4.1 removes the spike at the centre
+  of every hop by taking out what holds still from one FFT to the next. On
+  the reporter's PlutoSky retest that cleared the hops with one strong
+  station and left the whole spike, 7 dB over the noise, in a hop with two
+  equally strong ones, and `power` said nothing: the offset had moved
+  during the hop, as it does when an AGC keeps changing its gain (inferred
+  from the sweep, not confirmed on the board).
+  - `power` now prints a note, once per run, naming the hops where a spike
+    of the tuner's shape is left and the two remedies.
+  - **A fixed `-gain`** keeps the offset still, so the removal takes all of
+    it.
+  - **`-fill-dc`** (new) fills the three centre bins of such a hop in from
+    the bins beside them, as rtl_power does. It is off by default because it
+    also hides a narrowband signal that sits exactly on a hop's centre; a
+    real capture in the repository has one, and a test pins that it is kept
+    by default.
+  - **`-dc-report`** (new) prints what each hop measured, so a field run
+    shows whether an offset moved or a carrier sits near the centre.
+
+  The default CSV is unchanged. Checked on a modelled jumping offset and on
+  real RTL-SDR noise; not checked on a PlutoSky.
+- **Every recording of a multi-radio call was attributed to the call's last
+  radio (#1379).** A reply that keys inside `voice_hangtime_ms` stays in the
+  same call, and with `voice_call_grouping: transmission` each over gets its
+  own file. The call row's `source_id` is updated as each radio keys, so it
+  ends as the last talker, and the recording files carried no radio of their
+  own: on a two-over call both files were presented as the second radio.
+  Each file now stores the radio heard in it.
+  - `GET /api/v1/recordings` carries `source_id` per file.
+  - A call row with more than one radio lists them in `talkers`, in the order
+    each first spoke, and the web History panel shows them all.
+    `source_id` keeps its meaning (the last talker).
+  - `GET /api/v1/calls/history?source_id=` and `/api/v1/rids/{id}/history`
+    also find a call through its files' radios, so a radio that opened a call
+    another radio answered is no longer missing from its own history.
+
+  Recordings made before this change have no per-file radio. If an over's own
+  radio ID never decodes, its file keeps the previous over's radio. Thanks to
+  @Damien0505 for the report and the storage change (#1380).
+- **HackRF and AirspyHF: a decoder that fell behind stopped the radio being
+  read, and the lost IQ was never counted (#1375).** Both drivers handed each
+  USB transfer to the stream through an 8-chunk buffer and waited when it was
+  full. The USB transport only asks for the next transfer after that hand-off
+  returns, so a slow decoder stopped the reads: samples were lost at the
+  radio, and on macOS the stream could stop with no error (the fault the
+  Airspy driver had before #1335). The buffer was also small: 6.6 ms of IQ on
+  a HackRF at 10 MS/s. Both now hold 400 ms at the stream's rate, like the
+  Airspy, RTL-SDR, SoapyRemote and Pluto drivers, and shed a chunk instead of
+  waiting when even that is full. Every shed chunk is counted, so
+  `iq_underruns_total`, the "host can't keep up" warning and the partial-
+  recording marking now see it. Not checked on hardware.
+- **dPMR voice decoded every AMBE+2 frame to the wrong vocoder parameters
+  (#1374).** The dPMR voice FEC corrected the C0 and C1 sub-vectors with
+  `framing.GolayDecode23_12`, a different (23,12) Golay code from the
+  mbelib one AMBE+2 uses, so even a clean frame came out wrong in its 24
+  most important bits and was reported as needing no correction. It now
+  uses the mbelib Golay the DMR decoder carries (the same defect D-STAR had
+  until #1365), pinned against MMDVMHost's DMR silence frame. dPMR audio is
+  still unverified on air: the frame's on-air interleave remains a
+  placeholder until a dPMR voice capture confirms it.
+- **P25 Phase 2 calls could lose their first second, including the burst
+  that names the talking radio (#1364).** The Phase 2 voice chain and the
+  signalling follower start at the grant, at an arbitrary point in the
+  symbol timing of a carrier that is already up. From about one start in
+  four the timing loop took 0.15 s to 1 s to pull in, and MAC_PTT (the
+  call's source radio) is sent at key-up. The receiver now measures the
+  symbol timing directly over the first ~35 ms and starts the loop there.
+  Measured on a real Phase 2 carrier from 72 cold starts: every one synced
+  within 0.12 s (before: up to 1 s, and two not within the 1.09 s capture).
+- **P25 Phase 2: after a hole in the IQ (dropped USB buffers, a lagging
+  subscriber) the decoder handed out garbage for up to 0.7 s (#1364).** The
+  burst framer kept cutting on its old timeslot grid until two superframes
+  passed without a recognised sync, so ~20 bursts came out with random
+  types (voice among them) and the signalling in them was lost. It now looks
+  for the moved grid as soon as one burst misses its sync. On the real
+  carrier, decoded control messages rose from 218 to 386 across the same 72
+  starts.
+- **The `composer: p25p2 call census` line repeated `duid_reserved`.** Each
+  reserved DUID value now has its own key (`duid_reserved_5`).
+
+### Added
+- **The first real-air test of the rebuilt P25 Phase 2 decode (#1364).**
+  `samples/mmr` holds an idle Phase 2 voice channel (MMR, 420.650 MHz) next
+  to the site's Phase 1 control channel. Its SACCH bursts decode with the
+  scrambling seed built from the control channel's own identity and with no
+  other, and carry the same Motorola supergroup patch the control channel
+  announces. A source radio from a live call is still unconfirmed: there is
+  no call in the capture.
+
+## [v1.4.1] — 2026-11-17
+
+### Fixed
+- **`power` showed a carrier at the centre of every hop that was not on the
+  air (#1230).** A tuner leaks a little of its own oscillator into its
+  output, and a sweep retunes for every hop, so the leak appeared as a
+  three-bin spike in the middle of every CSV line: 11 dB over the noise
+  every 3.6 MHz on the reporter's PlutoSky. It is now removed. The spike is
+  identical in every FFT a hop averages, so the three centre bins report
+  only what changed between FFTs; noise and real signals there read as
+  before. An unmodulated carrier within about a sixteenth of a bin of a
+  hop's centre (or exactly one bin either side) goes with it. `-keep-dc`
+  leaves the spike in. Checked on synthetic IQ and on real RTL-SDR IQ, not
+  yet on a PlutoSky.
+- **Pluto / PlutoSky: a sample rate read back one hertz low is no longer
+  taken as a different rate (#1230).** The AD9361 driver reports 4 800 000
+  as 4 799 999. `power` then laid its bins out on that, so each hop started
+  a hertz further off (91599999, 95199999, 98799998 …), and every start
+  printed a note that the SDR had "quantized" its rate.
+
+### Changed
+- **`wmbus` takes about a fifteenth of the CPU on a quiet channel
+  (#1256).** A meter is on the air for a few milliseconds every few
+  minutes, and the decoder demodulated everything in between as well. It
+  now watches the channel's power and demodulates only the IQ around a
+  burst that rises out of the noise, starting 1.3 ms before it: 0.004 of a
+  desktop core at 1.6 MS/s where it took 0.06. That is for the reporter's
+  phone, which dropped IQ for minutes at a time whenever it slowed the
+  process down. On their 16 Nov walk the same 602 of 770 saved telegrams
+  decode one by one with and without the gate, and 605 against 606 in
+  sequence; the weakest that decodes is 4.6 dB over the noise where the
+  gate opens at 1.5 dB. The progress line now says `5 access codes in 41
+  bursts`: the trickle of access codes found in noise is gone, and the
+  burst count is what shows the receiver hears the channel. `-no-gate`
+  runs the decoder on all of the IQ, as before. Not yet run on a phone.
+- **`wmbus` rings the terminal bell with every dropped-IQ warning
+  (#1256)**, which Termux turns into a vibration, so a warning is noticed
+  with the phone in a pocket.
+
+### Fixed
+- **`wmbus` printed a date a meter has not set as `invalid date FFFF`
+  (#1256).** All ones is the standard's "no value", for example the day of
+  an error that never happened. It now prints `not set`.
+- **TETRA: a lost control-channel lock is now logged, and the lock carries
+  the cell's location area (#1321).** Three things a weak cell showed:
+  - When a locked cell fell silent for 5 s the lock was dropped with no log
+    line, so the log showed `tetra cc locked` again and again with nothing
+    between. Every loss now writes `tetra cc lost` with the reason and how
+    long the cell had been silent.
+  - The lock line read `la=0` whatever the cell's location area was. On air
+    the location area arrives in SYSINFO, not in the sync burst that locks
+    the channel, and it never reached the lock. It now does, once two
+    SYSINFO broadcasts agree: a `tetra cc location area learned` line
+    follows the first lock, later lock and loss lines carry `la=`, and the
+    Systems panel shows the location area instead of 0.
+  - On a wideband SDR, the `channel iq power very low` warning told the
+    operator the carrier was probably mistuned or outside the passband even
+    after that channel had decoded. It now says the carrier is tuned
+    correctly but too weak to hold, and shows how long ago it last decoded.
+- **Removing or locking out a scan-list channel while the scanner was
+  tuning to it could crash the daemon (#1321 follow-up).** The scanner
+  only registered its visit to a channel once that channel's IQ stream was
+  open, so a remove landing during the tune found nothing to stop; the
+  scanner then measured, and could open a call on, a channel that no longer
+  existed (index out of range). The visit is now registered in the same
+  step that picks the channel.
+- **`wmbus` decodes far more telegrams from meters near the noise
+  (#1256).** The decoder now reads each bit by comparing the energy at the
+  two FSK tones, where it used to FM-demodulate the signal first, which
+  breaks down when a meter is not well above the receiver's noise. The
+  reporter's "strong telegrams that still fail" were such meters: their
+  tuner's noise floor is high, so a telegram that looked strong had only
+  about 13 dB to spare. On their five walks (2,005 saved telegrams) the
+  CRC-valid count goes from 1,190 to 1,418 in the order heard, and from
+  947 to 1,392 decoded one at a time, with 350 different meters instead of
+  296. CPU use is about the same. Checked on saved telegrams, not yet on a
+  live walk.
+- **Same-carrier voice calls are marked partial when IQ was lost (#1363).**
+  TETRA calls on a control carrier share one decode stream, and other calls
+  followed on the control channel's own carrier report through a tap with no
+  loss count, so a recording made across dropped IQ was announced as
+  complete. Each such call is now charged the stream's loss during its own
+  span (`iq_lost_chunks`, `partial`, `recordings_partial_total`): chunks its
+  tap dropped, chunks the SDR's driver dropped, and chunks the control
+  decoder shed when it fell behind. A call that starts after the loss is not
+  charged. Checked with tests only, not on a live rig.
+- **D-STAR: joining a call under way no longer loses its first second
+  (#1261).** From one start timing in ten the voice receiver took one or two
+  sync cycles to lock, so 1.0–1.7 s of a call the scanner had just opened
+  was never decoded. The voice chain now runs two receivers half a symbol
+  apart, as the scan-list gate does, and decodes from every timing within
+  0.04 s. It also recovers the speech it had already received before the
+  first slow-data sync (up to 0.42 s per join), which used to be dropped.
+  The `composer: dstar voice chain ended` line reports `lane_switches`.
+  Measured on synthetic transmissions; not yet checked on a real D-STAR
+  capture.
+
+## [v1.4.0] — 2026-11-14
+
+### Added
+- **`wmbus` repairs three-bit CRC errors (#1256).** The soft repair now also
+  tries every triple of a C mode block's 8 least reliable bits, after the
+  one- and two-bit search fails. On the reporter's five walks (2,005 saved
+  telegrams) it decodes 36 more one by one and 11 more in sequence, every
+  one from a meter the same walk heard without it. A garbage block now
+  passes about 1 in 410 instead of 1 in 487.
+- **`squelch_open_ms` on scan-list channels (#1321).** How long a channel
+  must stay above its squelch before a call opens: the leading-edge twin of
+  `activity_debounce_ms`. On a channel with impulsive noise, a click above
+  `squelch_dbfs` used to open a hangtime-length "call" (a 1.5 s recording of
+  one tick); with e.g. `squelch_open_ms: 60` it doesn't, so the squelch can
+  sit lower and still hear weak signals. `0` (default) opens at once, as
+  before; at most 1000. On scan-list channels the first `squelch_open_ms`
+  of a transmission is not recorded, so keep it short (30–80 ms). Also on wideband conventional channels and in
+  `POST /api/v1/scanner/manual_tune`.
+- **`GET /api/v1/scanner` reports each scan-list channel's live level
+  (#1321):** `level_dbfs` (or `level_cn_db` on AM) beside the
+  `squelch_dbfs` / `squelch_cn_db` it is compared with, smoothed over about
+  200 ms, plus `level_at`. Set the squelch from it instead of computing the
+  in-channel power from the spectrum.
+
+### Fixed
+- **D-STAR rebuilt to the on-air format (#1261).** GopherTrunk could never
+  decode a real D-STAR transmission: the frame and slow-data sync words, the
+  header FEC (code, interleaver, scrambler), the header CRC and the voice
+  frame's bit schedule were all invented, and the synthetic tests built
+  their signals from the same inventions. The decoder now follows the MMDVM
+  firmware that D-STAR hotspots and repeaters run (and DSD's voice
+  schedule), and is pinned by header bursts that firmware's own encoder
+  produced and by its null AMBE frame. The voice FEC also used the wrong
+  Golay(23,12) code. Both polarities are decoded, and the end-of-
+  transmission pattern ends the voice cadence. `dstar_fec_mode` now
+  defaults to `on` (the on-air header format; `off` reads unencoded header
+  bits). FLAG1's emergency bit is the urgent bit 0x08 (GT read 0x04, part
+  of the repeater-control code). Not yet checked on a real D-STAR capture.
+- **D-STAR scan-list channels open only on a D-STAR transmission
+  (#1261).** A `dstar` channel squelched on power alone, so any carrier
+  opened a call that recorded nothing. It now opens on a header with a
+  valid CRC or on two slow-data syncs one or two cycles apart (joining a
+  transmission under way), and closes on the end pattern. It may stay on a
+  `dstar` channel with a carrier up for up to 1.2 s while it checks.
+- **NXDN scan-list channels open only on an NXDN call (#1261).** An `nxdn`
+  or `nxdn48` channel squelched on in-channel power alone, so any carrier
+  on the frequency (an analog FM radio, a keyed carrier, a trunked site's
+  NXDN control channel) opened a call that recorded nothing. The channel
+  now opens only when it hears NXDN traffic frames: two frame syncs one
+  frame apart with a valid traffic-channel LICH. Checked on the reporter's
+  own recordings: both voice calls (NXDN96 and NXDN48) open, the control
+  channel and the analog-tone recording don't. A channel set to the wrong
+  width now never opens instead of recording silence.
+
+- **Removing a manual-tune channel, or locking out a channel, now leaves it
+  at once (#1321).** `DELETE /api/v1/scanner/manual_tune/<i>` on a channel
+  that was dwelling ended the call but left the scanner on the old
+  frequency with the old squelch until hangtime, and recordings kept coming
+  from it (with the squelch below the noise floor, until a restart); a
+  replacement manual tune was never tuned. Locking out a dwelling channel
+  had the same hole. Removing a manual-tune channel while it was still
+  being measured could also crash the daemon when a carrier appeared.
+- **`power` / `capture` say how to reach the network radio in your config
+  (#1230).** Both tools read no config file, so an `sdr.iio` (Pluto /
+  PlutoSky) or `sdr.rtl_tcp` entry did nothing and the run ended in a bare
+  "no SDRs found". When no local SDR is found, they now check the config the
+  daemon would load and name the flag for each network radio it lists
+  (`-iio 192.168.1.179`, `-rtltcp host:port`); a `sdr.soapy_remote` entry is
+  reported as daemon-only.
+- **TETRA: `tetra: SYSINFO cell parameters` no longer floods the log on
+  encrypted cells (#1350).** A cell with air-interface encryption alternates
+  one SYSINFO field between the hyperframe number and the CCK id, and every
+  alternation was read as a parameter change, so the INFO line was written on
+  every SYSINFO (about 1.2 M lines / 424 MB overnight on a 4-cell group). It
+  is now logged on the first decode, on a real parameter change, and when the
+  CCK id first appears or changes; the line keeps carrying the last CCK id.
+- **`recordings.write_raw: false` now applies to TETRA and DMR calls (#1321).**
+  The recorder wrote a `.raw` vocoder-frame sidecar for every TETRA (TMO and
+  DMO) and DMR call whatever the setting said, a leftover from before those
+  protocols had built-in vocoders. If you use those sidecars, set
+  `write_raw: true`. EDACS ProVoice, which has no built-in vocoder, still
+  always gets one.
+- **`gophertrunk decode` reports the real audio length (#1321).** The summary
+  line assumed 20 ms per frame, so a `tetra-acelp` decode (30 ms frames)
+  reported two thirds of the WAV's length. It now counts the samples written.
+
+### Documentation
+- **Airspy / HydraSDR `gain` values (#1321).** `docs/hardware.md` now explains
+  how the number is split across the LNA, mixer and VGA stages (filled in that
+  order, 30 per step, 1350 = maximum), and why a low value such as `400` leaves
+  the mixer and VGA at 0 and can lose the signal entirely. The `decode
+  -legacy-synthesis` help now says it affects the IMBE/AMBE vocoders only:
+  TETRA ACELP output is identical with or without it.
+
+## [v1.3.9] — 2026-11-12
+
+### Added
+- **`gophertrunk power -iio` and `gophertrunk capture -iio`** sweep or record
+  from an ADALM-Pluto / PlutoSky through the iiod on the board, like `-rtltcp`
+  for an rtl_tcp dongle (#1329, #1230). The one-shot tools read no config
+  file, so an `sdr.iio` entry did nothing for them and a sweep ended in "no
+  SDRs found". The iio driver's test fixture is now the #1329 reporter's real
+  PlutoSky device list (it replaces a reconstructed one that numbered the
+  devices differently), and every attribute the driver writes is checked
+  against it.
+
+### Fixed
+- **Go toolchain moved to 1.26.11** for GO-2026-6859: an HTTP/1 server using
+  `MaxBytesReader` could crash on a header race when a handler read the
+  request body while writing its response header. An older `go` downloads
+  1.26.11 automatically; CI's `setup-go` pins the same version.
+- **A `ysf` scan-list channel opens only on a System Fusion frame sync
+  (#1261).** It squelched on in-channel power alone, so an analog FM carrier
+  on the frequency (the reporter's first "YSF" capture was a 1 kHz test tone,
+  57 % of its samples at the ADC rail) opened a "ysf" call that recorded
+  nothing and said nothing about why. The channel now opens the way a `dmr`
+  channel does, on the protocol's own sync, and may dwell up to half a second
+  on a carrier to hear one. The YSF receiver also seeds its symbol timing
+  feed-forward when started on a running transmission (the first frame sync
+  came 0.6–1.2 s in from three of ten start timings; now 0.11 s from all), and
+  the `composer: ysf voice chain ended` line carries `sync_hits` and
+  `adc_rail_pct`, with a WARN when a call had no frame sync at all.
+  `TestYSFReplay` (`GT_YSF_IQ`) is the capture harness.
+- **`wmbus`: a noise spike no longer knocks the chip clock off a strong
+  telegram (#1256).** A crossing of the slicing threshold within half a chip
+  of the previous one cannot be a chip edge, but the clock took it as one and
+  pulled its phase and period toward it. On a clean −16.8 dBFS heat-cost-
+  allocator telegram from the reporter's 8 Nov walk one such spike, right
+  before a 107-chip run of zeros, drifted the clock through that run and the
+  next, failing the last two CRC blocks (the same telegram decoded when
+  replayed alone). The clock now ignores such crossings; the telegram decodes
+  and the walk's 417 snippets give 240 CRC-valid in sequence (was 239) and
+  170 cold (was 171). Pinned by `clock_longrun_test.go` on that telegram.
+- **`wmbus`: a lost SDR that stays away is said so, loudly (#1256).** Once a
+  live run has waited a minute for its SDR the waiting line says whether the
+  dongle is still on the USB bus at all and asks for a replug (a phone's OTG
+  port stays off after a disconnect until then), and every waiting line rings
+  the terminal bell, which Termux turns into a vibration. On the 8 Nov walk
+  the run polled "no SDRs found" for 19 minutes in a pocket.
+- **The web player's REC button switched recordings off on its first click
+  (#1351).** Nothing in the web console loaded the daemon's audio state, so
+  the button always rendered as "off" and its first click sent
+  `recording_enabled: false`, which looked like turning recording on while
+  turning it off. The player now loads `GET /api/v1/audio`, follows
+  `audio.state` events and PATCH replies, shows the real state (red = on),
+  and is disabled until that state is known.
+
+### Added
+- **The web player says why nothing plays.** Its status reads the call being
+  played, `waiting for a call`, or `no decoded audio yet` when the daemon has
+  decoded no voice since it started. `GET /api/v1/audio` gains
+  `stream_samples_total` (decoded PCM received by the live path, counted
+  whether or not anything was listening) and `last_audio_at` for that.
+  `gophertrunk audio list` now says what its entries are: host outputs for
+  `audio.enabled`, with `null` playing nothing, and none of them used by the
+  web player.
+
+## [v1.3.8] — 2026-11-04
+
+### Added
+- **Recordings are marked partial when IQ was lost during them (#1288).**
+  A recording made while its voice tap dropped IQ to a lagging consumer, or
+  while the SDR's driver dropped IQ, used to be announced like a complete one.
+  Now each recording file is charged with the IQ its call lost while that
+  file was being written, so with `transmission` grouping every over says
+  whether its own audio has gaps, not only the call's last file. It appears
+  on the `call.complete` event (`IQLostChunks`), in the `.json` sidecar
+  (`iq_lost_chunks`), and in `GET /api/v1/recordings` (`partial`,
+  `iq_lost_chunks`). The `gophertrunk_recordings_partial_total` metric counts
+  these recordings, and the daemon logs a `recorder: recording is partial`
+  WARN for each. Covered: wideband conventional channels, wideband virtual
+  voice taps, the sequential scanner and physical voice SDRs. Not yet covered:
+  same-carrier voice taps (TETRA and the single-channel CC decoder's), whose
+  calls share one demux stream.
+- **`gophertrunk iio probe` checks a Pluto / PlutoSky without changing it
+  (#1329).** It connects to the board's iiod and reports what `sdr.iio`
+  would see: iiod version, board model and firmware, the IIO devices and
+  sample formats, whether the board is usable (and if not, why), the current
+  RX LO / sample rate / bandwidth / gain, and the level of one buffer of
+  samples. `-out board.xml` saves the board's device list for a bug report.
+  No libiio, SoapySDR or netcat needed.
+- **Native ADALM-Pluto / PlutoSky driver, `sdr.iio` (#1329).** Pluto-firmware
+  AD936x boards are reached through iiod, the libiio daemon running on the
+  board (TCP 30431), so the host no longer needs SoapySDR, SoapyPlutoSDR or
+  libiio. Tuning, sample rate (260.4 kS/s to 61.44 MS/s, with the x8
+  decimation path below 2.083 MS/s), RX bandwidth, AGC or manual gain, and
+  12-bit samples at full scale 2048. Config: `sdr.iio: [{addr: "192.168.2.1",
+  serial, role, gain}]`; see `docs/hardware.md`. Not yet confirmed on air.
+
+## [v1.3.7] — 2026-11-03
+
+### Fixed
+- **NXDN: one misread VCALL no longer turns a clear call into an encrypted
+  one (#1261).** On the reporter's 27 Oct log, a clear call (all 104 voice
+  frames released as clear) decoded one late VCALL as "scrambler, key 0".
+  That call failed 12 of its 52 SACCH blocks, and a SACCH block's CRC is only
+  6 bits. The one VCALL published `call.encryption`, and with
+  `recordings.skip_encrypted` the recorder deleted the clear recording. The
+  first VCALL of a call still takes effect at once. A later VCALL that
+  differs now takes effect only when the next superframe agrees. The voice
+  chain's ended line gains `clear_frames`, plus `vcall_unconfirmed` when a
+  VCALL was ignored.
+- **`wmbus`: a telegram cut by dropped IQ now says so (#1256).** On the
+  reporter's 1 Nov walk the phone dropped 626 s of IQ in a 21.6-minute run,
+  and a CRC-failed warm-water meter (`header OK`, blocks 3-5 failed, at
+  -27.7 dBFS) read exactly like one too weak to decode; its snippet holds
+  3.3 ms of a 6.7 ms telegram, then noise. A live run now notes where each
+  run of dropped chunks fell. A CRC-failed telegram that one overlapped is
+  marked `cut by dropped IQ` (`iq_gap` in `-json` and in the snippet's
+  metadata), and the progress lines count them.
 - **Airspy / HydraSDR: "dropping live IQ chunks" on short consumer pauses
   (#1321).** Each USB transfer carries only 16 KiB (~1.4 ms of IQ at 3 MS/s),
   and the driver's output buffer held 8 of them, so any downstream pause over
@@ -40,18 +1779,6 @@ for tagged releases.
   from 1.024 to 1.6 MS/s, so a lower rate does not help a slow phone.
 
 ### Added
-- **Recordings are marked partial when IQ was lost during the call (#1288).**
-  A recording made while its voice tap dropped IQ to a lagging consumer, or
-  while the SDR's driver dropped IQ, used to be announced like a complete one.
-  Now the count of lost IQ chunks reaches the recorder at call end. It appears
-  on the `call.complete` event (`IQLostChunks`), in the `.json` sidecar
-  (`iq_lost_chunks`), and in `GET /api/v1/recordings` (`partial`,
-  `iq_lost_chunks`). The `gophertrunk_recordings_partial_total` metric counts
-  these recordings, and the daemon logs a `recorder: recording is partial`
-  WARN for each. Covered: wideband conventional channels, wideband virtual
-  voice taps, the sequential scanner and physical voice SDRs. Not yet covered:
-  same-carrier voice taps (TETRA and the single-channel CC decoder's), whose
-  calls share one demux stream.
 - **Encryption keys per talkgroup (#1261).** An `encryption_keys` entry takes
   an optional `talkgroup`, for systems that give every talkgroup the same key
   ID but a different key (a reporter's NXDN site: TG 21 and TG 10 both on key

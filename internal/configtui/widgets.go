@@ -3,6 +3,7 @@ package configtui
 import (
 	"fmt"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -79,6 +80,11 @@ func displayValue(fv reflect.Value, r formRow) string {
 		return "set  →"
 	case kindMap:
 		return fmt.Sprintf("%d set  →", nonDefaultMapCount(fv))
+	case kindIntMap:
+		if fv.Len() == 0 {
+			return "(none)"
+		}
+		return intMapText(fv)
 	case kindUnsupported:
 		return "(unsupported — edit in file)"
 	}
@@ -103,6 +109,8 @@ func editText(fv reflect.Value, r formRow) string {
 		return strings.Join(stringSlice(fv), ", ")
 	case kindNumberList:
 		return strings.Join(numberSlice(fv), ", ")
+	case kindIntMap:
+		return intMapText(fv)
 	case kindNumber:
 		return scalarString(fv)
 	case kindNumberPtr:
@@ -175,6 +183,8 @@ func commitText(fv reflect.Value, r formRow, text string) error {
 		} else {
 			fv.Set(out)
 		}
+	case kindIntMap:
+		return setIntMap(fv, text)
 	case kindNumber:
 		return setNumber(fv, text)
 	case kindNumberPtr:
@@ -300,4 +310,50 @@ func numberSlice(fv reflect.Value) []string {
 		out[i] = scalarString(fv.Index(i))
 	}
 	return out
+}
+
+// intMapText renders a map[string]int as "NAME=value, …" in key order
+// (sdr.devices[].gain_elements, e.g. "LNA=15, MIX=15, VGA=5").
+func intMapText(fv reflect.Value) string {
+	keys := make([]string, 0, fv.Len())
+	for _, k := range fv.MapKeys() {
+		keys = append(keys, k.String())
+	}
+	sort.Strings(keys)
+	parts := make([]string, len(keys))
+	for i, k := range keys {
+		parts[i] = fmt.Sprintf("%s=%d", k, fv.MapIndex(reflect.ValueOf(k)).Int())
+	}
+	return strings.Join(parts, ", ")
+}
+
+// setIntMap parses intMapText's form back into a map[string]int. Empty text
+// clears the map (nil, so YAML omits it).
+func setIntMap(fv reflect.Value, text string) error {
+	out := reflect.MakeMap(fv.Type())
+	for _, p := range strings.FieldsFunc(text, func(r rune) bool { return r == ',' || r == ';' }) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		name, val, ok := strings.Cut(p, "=")
+		if !ok {
+			name, val, ok = strings.Cut(p, ":")
+		}
+		name, val = strings.TrimSpace(name), strings.TrimSpace(val)
+		if !ok || name == "" {
+			return fmt.Errorf("%q: want NAME=value", p)
+		}
+		n, err := strconv.Atoi(val)
+		if err != nil {
+			return fmt.Errorf("%q is not a whole number", val)
+		}
+		out.SetMapIndex(reflect.ValueOf(name), reflect.ValueOf(n))
+	}
+	if out.Len() == 0 {
+		fv.Set(reflect.Zero(fv.Type()))
+		return nil
+	}
+	fv.Set(out)
+	return nil
 }

@@ -2,6 +2,7 @@ package wmbus
 
 import (
 	"errors"
+	"fmt"
 	"math"
 
 	"github.com/MattCheramie/GopherTrunk/internal/dsp"
@@ -48,34 +49,21 @@ const (
 	// thresholdWindow is the slicing-threshold average: 32 chips. Both
 	// preambles, the access code and T mode data are DC-balanced over it.
 	thresholdWindow = 128
-	// smoothLen is the post-discriminator boxcar: half a chip.
-	smoothLen = 2
 	// sampleLoopGain and sampleLoopRateGain are the mid-chip clock's
 	// phase and period gains, per transition.
 	sampleLoopGain     = 0.15
 	sampleLoopRateGain = 0.004
-	// decideSpan is how many samples either side of a chip's centre (in
-	// total, plus the centre) its decision averages: with the half-chip
-	// boxcar that makes about a chip-long matched filter.
-	decideSpan = 2
-	// clickClipRad bounds each discriminator sample to this far either
-	// side of the carrier: 48 kHz, just above the C mode deviation
-	// (±45 kHz), so a clean C mode sample is never clipped; a T mode one
-	// (±50 kHz) is only trimmed and keeps its sign. On the issue #1256
-	// walk (156 saved telegrams) it is what makes the soft CRC repair work:
-	// without it the bit errors were mostly the decisions with the LARGEST
-	// margin (clicks), so ranking bits by margin found nothing.
-	//
-	// It was 64 kHz, picked at 8 samples per chip, where the gain was flat
-	// from 51 to 77 kHz. At 4 samples per chip (#1306) the boxcar and the
-	// decision span are half as long, so a click carries twice the weight
-	// in a chip's decision and the optimum moved down: on the reporter's
-	// 25 Oct walk (945 telegrams) 64 kHz decoded 543 in sequence, fewer
-	// than v1.3.4's 570; 48 kHz decodes 582 (and 134 / 83 on the 20 / 23
-	// Oct walks, was 133 / 78), with the T mode telegrams and rtl-wmbus's
-	// sample captures unchanged. 32–44 kHz scores a few more on that walk
-	// but cuts into clean T mode samples; 56 kHz and up loses frames.
-	clickClipRad = 2 * math.Pi * 48_000 / procRateHz
+	// corrLen is the tone correlators' length in samples: a chip and a
+	// quarter. toneDevRad is how far either side of the carrier they sit:
+	// the C mode deviation (±45 kHz); a T mode tone (±50 kHz) is 5 kHz off
+	// a correlator a hundred kHz wide. Both were swept on the issue #1256
+	// walks (see toneStat): 4 and 6 samples, and 40 / 50 kHz, each decode
+	// within 3 % of these.
+	corrLen    = 5
+	toneDevRad = 2 * math.Pi * 45_000 / procRateHz
+	// toneRefresh is how often, in samples, the correlators are re-aimed
+	// at the carrier estimate between frames.
+	toneRefresh = 16
 )
 
 // interpAt linearly interpolates h at fractional index x, clamped to h.
@@ -100,6 +88,15 @@ type ReceiverOptions struct {
 	OffsetHz float64
 	// OnFrame receives every framed packet, including CRC failures.
 	OnFrame func(Frame, FrameInfo)
+	// NoBurstGate runs the demodulator on every sample, as the receiver
+	// did before the burst gate (gate.go). For tests and A/B measurements.
+	NoBurstGate bool
+	// S1 also runs a mode S1 receiver (s1.go) on the same IQ, for the
+	// 868.3 MHz channel at S1OffsetHz from the input's centre. With the
+	// input centred on 868.625 MHz both fit a 1.6 MS/s stream: OffsetHz
+	// +325 kHz, S1OffsetHz -325 kHz.
+	S1         bool
+	S1OffsetHz float64
 }
 
 // FrameInfo is receiver-side metadata for a frame.
@@ -128,6 +125,18 @@ type ReceiverStats struct {
 	// it has one (and is running the narrow channel filter).
 	CarrierOffsetHz float64
 	CarrierLocked   bool
+	// Bursts counts the times the channel's power rose above its noise
+	// floor (a telegram, another transmitter in the channel, or now and
+	// then the noise itself), and Demodulated the input samples the
+	// demodulator ran on: with the burst gate that is the IQ around those
+	// bursts, not all of it (see gate.go).
+	Bursts      int64
+	Demodulated int64
+	// Gated reports that the burst gate is on.
+	Gated bool
+	// S1Framer counts the S1 receiver's framing alone (it is included in
+	// Framer too); zero without ReceiverOptions.S1.
+	S1Framer FramerStats
 }
 
 // Receiver turns IQ into wM-Bus frames.
@@ -145,10 +154,7 @@ type Receiver struct {
 
 	mixBuf, rsBuf, afcBuf, chBuf []complex64
 
-	prev   complex64
-	smooth [smoothLen]float64
-	smIdx  int
-	smSum  float64
+	prev complex64
 
 	ring   [thresholdWindow]float64
 	ringN  int
@@ -164,11 +170,20 @@ type Receiver struct {
 	level     bool    // current sliced level
 	lastCross float64 // time of the last transition
 	vPrev     float64
-	spc       float64                 // tracked samples per chip
-	tSample   float64                 // the next chip centre
-	hist      [decideSpan + 2]float64 // recent sliced values, newest last
+	spc       float64    // tracked samples per chip
+	tSample   float64    // the next chip centre
+	hist      [4]float64 // recent detector values, newest last
+	histE     [4]float64 // both tones' energy at each of those values (see decide)
 
-	framers [2]*Framer // normal, inverted
+	// Tone-correlator detector (see toneStat): the recent channel-filtered
+	// samples, and the two tones' phasors (cos, sin) per correlator tap.
+	iq      [thresholdWindow]complex64
+	iqIdx   int
+	toneP   [corrLen][2]float64
+	toneM   [corrLen][2]float64
+	toneAge int
+
+	framers [2]*framerBank // normal, inverted
 	stats   ReceiverStats
 	samples int64
 
@@ -179,6 +194,15 @@ type Receiver struct {
 	afcLocked bool
 	narrow    bool
 	afcAt     int64
+
+	// gate, when set, keeps the demodulator off the IQ between bursts
+	// (gate.go); skipFrac carries the fraction of a processed sample left
+	// over when skipped input is counted into n.
+	gate     *burstGate
+	skipFrac float64
+
+	// s1 is the mode S1 receiver, when ReceiverOptions.S1 is set.
+	s1 *s1Receiver
 }
 
 // NewReceiver builds a Receiver.
@@ -186,7 +210,17 @@ func NewReceiver(o ReceiverOptions) (*Receiver, error) {
 	if o.SampleRateHz < 400_000 {
 		return nil, errors.New("wmbus: sample rate must be at least 400 kS/s")
 	}
+	if o.S1 && math.Abs(o.S1OffsetHz)+s1CutoffHz > o.SampleRateHz/2 {
+		return nil, fmt.Errorf("wmbus: the S1 channel at %+.0f Hz does not fit %.0f S/s (centre the input on 868.625 MHz, or tune 868.3 MHz)", o.S1OffsetHz, o.SampleRateHz)
+	}
 	r := &Receiver{opts: o, spc: nominalSPC}
+	if o.S1 {
+		r.s1 = newS1Receiver(o, func(f Frame, info FrameInfo) {
+			if o.OnFrame != nil {
+				o.OnFrame(f, info)
+			}
+		})
+	}
 	if o.OffsetHz != 0 {
 		r.nco = dsp.NewNCO(o.OffsetHz, o.SampleRateHz)
 	}
@@ -203,9 +237,12 @@ func NewReceiver(o ReceiverOptions) (*Receiver, error) {
 	}
 	r.ratio = o.SampleRateHz / procRateHz
 	r.chf = channelFilter(channelCutoffHz)
+	if !o.NoBurstGate {
+		r.gate = newBurstGate(o.SampleRateHz)
+	}
 	for i := range r.framers {
 		inv := i == 1
-		r.framers[i] = NewFramer(func(f Frame) {
+		r.framers[i] = newFramerBank(func(f Frame) {
 			off := r.carrierHz(inv)
 			if f.CRCOK && !inv {
 				r.afc(off)
@@ -290,14 +327,12 @@ func (r *Receiver) Stats() ReceiverStats {
 	s := r.stats
 	s.Samples = r.samples
 	s.CarrierOffsetHz, s.CarrierLocked = r.afcHz, r.afcLocked
-	for _, f := range r.framers {
-		fs := f.Stats()
-		s.Framer.Syncs += fs.Syncs
-		s.Framer.Frames += fs.Frames
-		s.Framer.CRCOK += fs.CRCOK
-		s.Framer.CodingError += fs.CodingError
-		s.Framer.BadLength += fs.BadLength
-		s.Framer.Repaired += fs.Repaired
+	s.Gated = r.gate != nil
+	for _, b := range r.framers {
+		b.stats(&s.Framer)
+	}
+	if r.s1 != nil {
+		r.s1.addStats(&s)
 	}
 	return s
 }
@@ -309,23 +344,34 @@ const processBlock = 8192
 
 // Process feeds IQ samples at the configured rate.
 func (r *Receiver) Process(iq []complex64) {
+	r.samples += int64(len(iq))
+	if r.s1 != nil {
+		r.s1.process(iq)
+	}
+	if r.nco != nil {
+		// The burst gate measures the channel, so the channel is moved to
+		// DC first.
+		r.mixBuf = r.nco.Mix(r.mixBuf, iq)
+		iq = r.mixBuf
+	}
+	if r.gate != nil {
+		r.gate.feed(r, iq)
+		return
+	}
 	for len(iq) > 0 {
 		n := min(len(iq), processBlock)
-		r.processBlock(iq[:n])
+		r.demod(iq[:n])
 		iq = iq[n:]
 	}
 }
 
-func (r *Receiver) processBlock(iq []complex64) {
-	r.samples += int64(len(iq))
+// demod runs the demodulator on one block of input, the channel at DC.
+func (r *Receiver) demod(iq []complex64) {
+	r.stats.Demodulated += int64(len(iq))
 	// The correction this block is mixed with: a frame decoded from it
 	// measures its residual offset against this, even if a frame earlier
 	// in the block has already moved the NCO for the next one.
 	r.appliedHz = r.afcHz
-	if r.nco != nil {
-		r.mixBuf = r.nco.Mix(r.mixBuf, iq)
-		iq = r.mixBuf
-	}
 	if r.rs != nil {
 		r.rsBuf = r.rs.Process(r.rsBuf[:0], iq)
 		iq = r.rsBuf
@@ -350,55 +396,112 @@ func (r *Receiver) processBlock(iq []complex64) {
 // decides the chips after them, so a frame that ends the input is
 // delivered. Call it once, at the end of the input.
 func (r *Receiver) Flush() {
+	if r.s1 != nil {
+		r.s1.flush()
+	}
+	if r.gate != nil {
+		r.gate.flush(r)
+	}
 	if r.ringN < thresholdWindow {
 		return
 	}
 	for i := 1; i < thresholdWindow/2; i++ {
 		r.n++
-		r.clock(r.ring[(r.rIdx+thresholdWindow/2+i)%thresholdWindow] - r.thr)
+		r.clock(r.ring[(r.rIdx+thresholdWindow/2+i)%thresholdWindow]-r.thr, 0)
 	}
-	r.decide(float64(r.n) + decideSpan/2)
+	r.decide(float64(r.n))
 }
 
 func (r *Receiver) sample(x complex64) {
 	r.n++
+	r.iq[r.iqIdx] = x
+	r.iqIdx = (r.iqIdx + 1) % thresholdWindow
 	p := float64(real(x))*float64(real(x)) + float64(imag(x))*float64(imag(x))
 	r.power += (p - r.power) / 512
 
-	// FM discriminator, then a half-chip boxcar.
+	// FM discriminator. It no longer decides chips (toneStat does); it
+	// measures the carrier, as the mean frequency over the threshold
+	// window. It is deliberately not clipped: a clip around the estimate
+	// was right when the discriminator sliced the chips, but it drags a
+	// first estimate toward where the receiver started (a tuner 50 kHz
+	// off read as 26 kHz off), and the correlators need the carrier
+	// itself. Without it the issue #1256 walks decode 1349 telegrams one
+	// by one instead of 1282.
 	d := x * complex(real(r.prev), -imag(r.prev))
 	r.prev = x
 	f := math.Atan2(float64(imag(d)), float64(real(d)))
-	// Clip FM clicks: at low SNR the phase can wrap within a sample and
-	// the discriminator throws a spike of up to ±π, several times the
-	// signal's own swing, which outweighs the rest of a chip's average and
-	// flips it with a large margin. Clipped around the carrier (the
-	// slicing threshold), a clean sample keeps its sign, and a spike counts
-	// no more than a strong chip.
-	f = min(max(f, r.thr-clickClipRad), r.thr+clickClipRad)
-	r.smSum += f - r.smooth[r.smIdx]
-	r.smooth[r.smIdx] = f
-	r.smIdx = (r.smIdx + 1) % smoothLen
-	s := r.smSum / smoothLen
 
-	// Slice the sample from the middle of the threshold window against
-	// the window's mean. The mean absorbs a carrier offset of any size
-	// within the channel filter; it is frozen while a frame is being
-	// received, because C mode NRZ data is not DC-balanced.
-	r.rSum += s - r.ring[r.rIdx]
-	r.ring[r.rIdx] = s
+	// The window's mean absorbs a carrier offset of any size within the
+	// channel filter; it is frozen while a frame is being received,
+	// because C mode NRZ data is not DC-balanced.
+	r.rSum += f - r.ring[r.rIdx]
+	r.ring[r.rIdx] = f
 	r.rIdx = (r.rIdx + 1) % thresholdWindow
 	if r.ringN < thresholdWindow {
 		r.ringN++
 		return
 	}
-	busy := r.framers[0].Busy() || r.framers[1].Busy()
+	busy := r.busy()
 	if !busy || !r.frozen {
 		r.thr = r.rSum / thresholdWindow
 	}
 	r.frozen = busy
-	v := r.ring[(r.rIdx+thresholdWindow/2)%thresholdWindow] - r.thr
-	r.clock(v)
+	r.clock(r.toneStat())
+}
+
+// toneStat is the chip detector: the energy at the upper FSK tone minus
+// the energy at the lower one, each measured by correlating the last
+// corrLen samples (taken from the middle of the threshold window, where
+// the carrier estimate is centred) against that tone. Positive is a 1.
+//
+// It replaced slicing the FM discriminator (issue #1256). A discriminator
+// works on the noise in its whole input bandwidth (±100 kHz here, for
+// ±45 kHz FSK at 100 kchip/s), and when the signal is not far above that
+// its phase slips a cycle now and then: each slip is a wrong chip. Two
+// tone correlators are the textbook non-coherent FSK detector: each sees
+// only the noise in about a chip-rate bandwidth around its tone.
+//
+// The reporter's "strong telegrams that still fail" were not strong
+// against the noise: their RTL-SDR's floor in the channel is about
+// -44 dBFS, so a -28 dBFS telegram has 13 dB of signal-to-noise. On their
+// 8 Nov walk, decoded one telegram at a time, the 188 telegrams with
+// 8-16 dB went from 34 CRC-valid to 102, and the 160 with 16-28 dB from 94
+// to 138. Over all five walks (2005 saved telegrams) the CRC-valid count
+// went from 947 to 1392 one by one and from 1190 to 1418 in sequence,
+// with 350 distinct meters instead of 296; all 43 newly decoded IDs that
+// differ from the ID the live run read off a damaged header belong to
+// meters the walks also decode elsewhere. On synthetic telegrams in white
+// noise it decodes about 2 dB lower (detector_test.go).
+//
+// The value's scale follows the signal power, which is fine: the clock
+// uses its zero crossings and the CRC repair only ranks a frame's bits.
+// The second value is the two tones' energy together, which decide uses
+// for that ranking.
+func (r *Receiver) toneStat() (v, e float64) {
+	if r.toneAge == 0 || (!r.frozen && r.toneAge >= toneRefresh) {
+		// Aim the correlators at the carrier estimate. Held through a
+		// frame, like the estimate itself.
+		for k := 0; k < corrLen; k++ {
+			sp, cp := math.Sincos((r.thr + toneDevRad) * float64(k))
+			sm, cm := math.Sincos((r.thr - toneDevRad) * float64(k))
+			r.toneP[k] = [2]float64{cp, sp}
+			r.toneM[k] = [2]float64{cm, sm}
+		}
+		r.toneAge = 0
+	}
+	r.toneAge++
+	var pr, pi, mr, mi float64
+	m := r.iqIdx + thresholdWindow/2 // the window's middle sample, mod the ring
+	for k := 0; k < corrLen; k++ {
+		x := r.iq[(m-k)%thresholdWindow]
+		xr, xi := float64(real(x)), float64(imag(x))
+		pr += xr*r.toneP[k][0] - xi*r.toneP[k][1]
+		pi += xr*r.toneP[k][1] + xi*r.toneP[k][0]
+		mr += xr*r.toneM[k][0] - xi*r.toneM[k][1]
+		mi += xr*r.toneM[k][1] + xi*r.toneM[k][0]
+	}
+	p, q := pr*pr+pi*pi, mr*mr+mi*mi
+	return p - q, p + q
 }
 
 // clock is the chip clock: a timing loop that decides each chip from the
@@ -412,7 +515,10 @@ func (r *Receiver) sample(x complex64) {
 // after it (issue #1256, strong real-air frames failing their CRC; on
 // simulated 192-byte C mode frames at 13 dB SNR every failure was such a
 // slip). Decided at the centre, a glitch costs at most one chip.
-func (r *Receiver) clock(v float64) {
+//
+// e is the tones' energy that goes with v (toneStat), or 0 when there is
+// none.
+func (r *Receiver) clock(v, e float64) {
 	t := float64(r.n)
 	if hi := v > 0; hi != r.level {
 		frac := 0.0
@@ -424,9 +530,43 @@ func (r *Receiver) clock(v float64) {
 			// Silence before this burst: restart the loop on it.
 			r.spc = nominalSPC
 			r.tSample = tc + r.spc/2
+		} else if run := tc - r.lastCross; run < r.spc/2 {
+			// A second crossing within half a chip of the last one is a
+			// noise spike through the threshold, not a chip edge (chip
+			// edges are a chip apart): it measures nothing, so the loop
+			// ignores it and the run goes on being counted from the real
+			// transition before it. It used to feed the loop a phase
+			// error of up to half a chip that was pure noise — on a
+			// clean -16.8 dBFS #1256 telegram one such spike, right
+			// before a 107-chip run of NRZ zeros, kicked the period 0.2 %
+			// and the phase a third of a sample, and the clock drifted
+			// through the run and the 74-chip run after it: the last two
+			// CRC blocks failed (clock_longrun_test.go). Replayed alone
+			// the same telegram decoded, because the state the spike met
+			// differed; across the reporter's 417-snippet walk the skip
+			// changes the live count by +1 (239 → 240).
+			r.level = hi
+			r.push(v, e)
+			r.decide(t)
+			return
 		} else {
 			// The transition should fall half a chip before a centre;
 			// e is how late it came, wrapped to ±half a chip.
+			//
+			// Known limit (#1256, measured on the 8 Nov walk): after a
+			// long NRZ run the error is what accumulated over the whole
+			// run, and this loop pulls it in 15 % per transition while
+			// the rate term integrates every residual. Measured on all
+			// five of the reporter's walks (2005 telegrams, 14 Nov), the
+			// clock is NOT what limits yield: the two gains swept 0.08-0.25
+			// / 0.001-0.01 move it ±2 % with these values on top; a rate
+			// term divided by the run length was neutral (911/1179 cold /
+			// live → 907/1178); a least-squares period over every
+			// transition of the frame lost cold telegrams (883/1181); and
+			// earlier, a phase gain scaled by run length (149/226 on one
+			// walk) and a two-point long-baseline period (164/239). The
+			// failures that remain are mostly strong telegrams with 3-5
+			// bit errors spread over the frame (see repairBlock).
 			e := tc - (r.tSample - r.spc/2)
 			e -= r.spc * math.Round(e/r.spc)
 			r.tSample += sampleLoopGain * e
@@ -436,7 +576,6 @@ func (r *Receiver) clock(v float64) {
 			// several percent off nominal within a preamble. Inside a
 			// frame that estimate's noise would cost more than it
 			// tracks, so only the loop runs there.
-			run := tc - r.lastCross
 			if n := math.Round(run / r.spc); n >= 1 && n <= 4 && !r.frozen {
 				r.spc += 0.1 * (run/n - r.spc)
 			}
@@ -445,33 +584,75 @@ func (r *Receiver) clock(v float64) {
 		r.level = hi
 		r.lastCross = tc
 	}
-	copy(r.hist[:], r.hist[1:])
-	r.hist[len(r.hist)-1] = v
-	r.vPrev = v
+	r.push(v, e)
 	r.decide(t)
 }
 
-// decide pushes every chip whose centre lies at least decideSpan/2 samples
-// before limit. A chip's value is the sliced stream averaged over
-// decideSpan samples around its centre, which with the half-chip boxcar
-// ahead of it spans about one chip.
+// push adds a detector value and its tone energy to the history decide
+// reads.
+func (r *Receiver) push(v, e float64) {
+	copy(r.hist[:], r.hist[1:])
+	r.hist[len(r.hist)-1] = v
+	copy(r.histE[:], r.histE[1:])
+	r.histE[len(r.histE)-1] = e
+	r.vPrev = v
+}
+
+// decide pushes every chip whose centre lies before limit. A chip's value
+// is the detector's output at its centre: toneStat has already integrated
+// over the chip.
 func (r *Receiver) decide(limit float64) {
 	t := float64(r.n)
-	for r.tSample+decideSpan/2 <= limit {
-		x := 0.0
-		c := r.tSample - (t - float64(len(r.hist)-1)) // the centre, as an index into hist
-		for k := -decideSpan / 2; k <= decideSpan/2; k++ {
-			x += interpAt(r.hist[:], c+float64(k))
-		}
+	for r.tSample <= limit {
+		// The centre, as an index into hist.
+		at := r.tSample - (t - float64(len(r.hist)-1))
+		x := interpAt(r.hist[:], at)
 		chip := uint8(0)
 		if x > 0 {
 			chip = 1
 		}
-		// |x| is how far the decision sat from the threshold: the
-		// reliability a C mode CRC repair ranks bits by.
-		rel := float32(math.Abs(x))
-		r.framers[0].PushSoft(chip, rel)
-		r.framers[1].PushSoft(chip^1, rel)
+		rel := float32(chipReliability(x, interpAt(r.histE[:], at)))
+		r.framers[0].push(chip, rel)
+		r.framers[1].push(chip^1, rel)
 		r.tSample += r.spc
 	}
+}
+
+// chipReliability is the reliability a C mode CRC repair ranks a chip's
+// bit by (repairBlock tries its least reliable bits): x is the difference
+// between the energies at the two tones, e their sum.
+//
+// It was |x|, how far the decision sat from the threshold. x²/e is |x|
+// times |x|/e, the share of the energy that sits in the winning tone. A
+// clean chip has nearly all of it there (|x|/e near 1); a chip that a
+// burst of noise hit has energy in both tones, so its |x|/e falls even
+// when |x| does not. The reporter's 11 Dec walk (issue #1256) had such
+// bursts: about 3600 a second, 5 µs each, mostly 175 µs apart, as strong
+// outside the channel as in it, a quarter of the noise energy between
+// telegrams, against 1000-1500 a second and 4-7 % on the earlier walks.
+// That walk's telegrams decoded about 6 dB worse than the 1 Dec walk's
+// at the same signal-to-noise ratio, and its known bit errors sat on a
+// burst three times as often as chance.
+//
+// Replayed one by one / in sequence on five walks (2,306 saved
+// telegrams), x²/e decodes 1800 / 1835 where |x| decoded 1758 / 1782,
+// gaining on every walk (11 Dec 83 / 86 → 86 / 94) and losing two
+// telegrams on one. 49 of the 55 newly decoded frames carry a meter ID
+// the walks also decode elsewhere; the other six carry the ID the phone
+// read off the same header (two sit between decoded neighbours). Where
+// the phone had repaired the same telegram live, from another receiver
+// state, the bytes agree. The repair tries the
+// same number of candidates, so the chance of passing a damaged block is
+// unchanged (TestRepairGarbageBlockFalseAcceptRate). |x|³/e², and |x|
+// scaled down where e is above its recent mean, measured within a few
+// telegrams of x²/e. Leaving the bursts out of the tone correlators lost
+// most telegrams: a detector broadband enough to see them also fires on
+// the telegram's own chip transitions.
+//
+// With no energy (e = 0, the end-of-input flush) it is |x|.
+func chipReliability(x, e float64) float64 {
+	if e > 0 {
+		return x * x / e
+	}
+	return math.Abs(x)
 }

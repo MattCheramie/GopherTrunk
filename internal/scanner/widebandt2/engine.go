@@ -57,17 +57,18 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/MattCheramie/GopherTrunk/internal/dsp/iqpower"
+	dsync "github.com/MattCheramie/GopherTrunk/internal/dsp/sync"
 	"github.com/MattCheramie/GopherTrunk/internal/dsp/tuner"
 	"github.com/MattCheramie/GopherTrunk/internal/events"
 	"github.com/MattCheramie/GopherTrunk/internal/radio/dmr"
 	dmrrx "github.com/MattCheramie/GopherTrunk/internal/radio/dmr/receiver"
 	"github.com/MattCheramie/GopherTrunk/internal/radio/dmr/tier2"
 	"github.com/MattCheramie/GopherTrunk/internal/radio/dmr/tier3"
-	"github.com/MattCheramie/GopherTrunk/internal/radio/framing"
 	"github.com/MattCheramie/GopherTrunk/internal/radio/nxdn"
 	nxdnrx "github.com/MattCheramie/GopherTrunk/internal/radio/nxdn/receiver"
 	p25phase1 "github.com/MattCheramie/GopherTrunk/internal/radio/p25/phase1"
@@ -217,6 +218,14 @@ type IQPowerObserver interface {
 	ClearWidebandInput(serial string)
 }
 
+// ControlHuntSpec is one system's independent retunable control tap on a
+// multi-hunt wideband device. Dwell <= 0 falls back to the legacy
+// ControlHuntDwell, then the engine default.
+type ControlHuntSpec struct {
+	System string
+	Dwell  time.Duration
+}
+
 // Options bundles the inputs Engine needs at construction time.
 type Options struct {
 	Log *slog.Logger
@@ -258,6 +267,39 @@ type Options struct {
 	// set it get no warning.
 	Gain string
 
+	// AllowNoChannels lets an engine run with an empty Channels list. An
+	// sdr.groups member the planner placed only for voice-grant coverage or
+	// the stitched spectrum view has nothing to decode, but something must
+	// still own its IQ stream (tune the dongle, StreamIQ the broker) so the
+	// virtual voice taps and the spectrum view that Subscribe to it get IQ.
+	// Such an engine streams and drains, doing no per-channel work.
+	AllowNoChannels bool
+
+	// Group names the sdr.groups entry this engine's dongle belongs to
+	// ("" for a standalone wideband dongle). Reporting only.
+	Group string
+
+	// ControlHunt gives one system ONE retunable control tap that walks
+	// its control_channels (#1412), instead of a fixed tap per candidate:
+	// the tap dwells ControlHuntDwell on each candidate, parks on the first
+	// that decodes, and moves on when the parked one stops decoding for
+	// ControlHuntLossTimeout. Needs the DDC strategy (forced), a P25 Phase 1
+	// / Phase 2 system, every candidate inside the IQ window, and no fixed
+	// channel for the same system.
+	ControlHunt bool
+	// ControlHuntSystem names the hunted system; "" picks the only one.
+	ControlHuntSystem string
+	// ControlHuntDwell / ControlHuntLossTimeout default to 5 s / 10 s,
+	// measured in signal time.
+	ControlHuntDwell       time.Duration
+	ControlHuntLossTimeout time.Duration
+
+	// ControlHunts is the multi-system form of ControlHunt: one
+	// independent retunable control tap per entry, all on this device.
+	// Each tap walks only its system's control_channels. Mutually
+	// exclusive with ControlHunt/ControlHuntSystem/ControlHuntDwell.
+	ControlHunts []ControlHuntSpec
+
 	// Channels is the list of per-repeater carriers to monitor.
 	// All FrequencyHz values must fall inside the dongle's IQ
 	// band (CenterFreqHz ± SampleRateHz/2 minus guardFrac).
@@ -291,8 +333,20 @@ type Engine struct {
 	metrics IQPowerObserver
 	// serial labels the whole-capture power/clip gauges (issue #749).
 	serial string
+	group  string
 	// now is the clock the diagnostics window uses; injectable for tests.
 	now func() time.Time
+	// nowOpt is Options.Now verbatim (may be nil), for channels the control
+	// hunt builds after New.
+	nowOpt func() time.Time
+	// hunts are the control hunts (#1412), one per hunted system, nil
+	// when the engine has none.
+	hunts []*controlHunt
+	// chanMu guards the channel fields API goroutines read (Channels,
+	// ChannelProtocolTags, channel, ChannelHealth) against the control
+	// hunt's in-place channel rebuild. The pump reads them without it: it
+	// is the only writer.
+	chanMu sync.RWMutex
 	// lastDiagAt is the wall-clock time the per-channel diagnostics were
 	// last flushed. Owned by the Run pump goroutine.
 	lastDiagAt time.Time
@@ -320,12 +374,27 @@ type Engine struct {
 	// spurious grants whose voice taps capture no audio (empty TG folders).
 	// Read on the pump goroutine; set via Suspend/Resume from another goroutine.
 	suspended atomic.Bool
+
+	// health is the per-channel decode-health snapshot ChannelHealth serves
+	// (the web console's decode chip). Written by the pump once per
+	// diagnostics window, read from the API goroutine under its mutex.
+	health healthTracker
 }
 
 // Serial returns the dongle serial this engine decodes on (the value passed as
 // Options.Serial). It lets a coordinator — e.g. the daemon's hunt acquirer —
 // match a running engine to the SDR a hunt is about to borrow.
 func (e *Engine) Serial() string { return e.serial }
+
+// Group is the sdr.groups entry this engine's dongle is a member of, or "".
+func (e *Engine) Group() string { return e.group }
+
+// CenterFreqHz is the frequency the engine tunes its dongle to.
+func (e *Engine) CenterFreqHz() uint32 { return e.centerHz }
+
+// SampleRateHz is the IQ rate the engine's down-converter bank was built for:
+// the rate the dongle streams (its own sdr.devices[].sample_rate when set).
+func (e *Engine) SampleRateHz() uint32 { return e.sampleRate }
 
 // Suspend pauses decoding: the Run pump keeps draining the IQ stream (so the
 // SDR/broker never blocks) but processes nothing until Resume. Idempotent and
@@ -412,6 +481,9 @@ type engineChannel struct {
 	// conventional marks a tap-only analog FM channel (issue #1288): no
 	// receiver, and silence between transmissions is its normal state.
 	conventional bool
+	// sysProto is the channel's system protocol, reported by ChannelHealth
+	// in trunking.Protocol.String() spelling. Unset on conventional channels.
+	sysProto trunking.Protocol
 	// dmrTier3 is the typed Tier III control channel for "dmr-tier3"
 	// channels (nil otherwise). Exposed via DMRTier3ControlChannel so the
 	// DMR LCN autoconfig learner can hot-swap a learned band-plan resolver.
@@ -437,6 +509,17 @@ type engineChannel struct {
 	// isn't transmitting is normal, not a fault — unlike an always-on trunked
 	// control channel. See maybeLogDiagnostics.
 	lowPowerWarned bool
+
+	// tsbkCounts, set on a P25 Phase 1 control channel, returns the CC's
+	// cumulative TSBK decoded / failed counts. checkTSBKHealth diffs them
+	// over tsbkHealthWindow and WARNs when the control channel is losing a
+	// large share of its TSBKs (#1242); tsbkWin* hold the window baseline
+	// and tsbkWarnAt throttles the WARN.
+	tsbkCounts  func() (decoded, failed int64)
+	tsbkWinAt   time.Time
+	tsbkWinDec  int64
+	tsbkWinFail int64
+	tsbkWarnAt  time.Time
 
 	// deafWindows counts consecutive diagnostics windows in which a Tier II
 	// channel that HAS synced before saw no sync at all while its power stayed
@@ -478,6 +561,22 @@ type engineChannel struct {
 	// activity (delta > 0). Set per protocol in buildChannel.
 	decoded     func() uint64
 	lastDecoded uint64
+	// carrier reports the carrier offset the channel's receiver is tracking
+	// from the channel frequency, and clock fits its recovered symbol rate
+	// (health.go, issue #1438). Nil where the receiver measures neither.
+	carrier func() float64
+	clock   *channelClock
+	// frameCounts returns the channel's cumulative (decoded, failed) frame
+	// counts where the protocol counts its failures (P25 Phase 1 TSBKs,
+	// TETRA BSCH), so ChannelHealth can bucket a frame-error rate; nil
+	// elsewhere. healthRing/healthNext/healthCount hold the last
+	// healthSpanWindows windows of it, and decodingSince is when the current
+	// decoding stretch began. All pump-owned (see health.go).
+	frameCounts   func() (decoded, failed int64)
+	healthRing    [healthSpanWindows + 1]frameTally
+	healthNext    int
+	healthCount   int
+	decodingSince time.Time
 	// lastDecodeAt is when the channel last showed a positive decode delta.
 	// It gates the low-power WARN: a channel with live decode evidence within
 	// lowPowerDecodeGrace is healthy whatever its absolute dBFS reads, so the
@@ -540,7 +639,7 @@ func New(opts Options) (*Engine, error) {
 	if opts.CenterFreqHz == 0 {
 		return nil, errors.New("widebandt2: CenterFreqHz is required")
 	}
-	if len(opts.Channels) == 0 {
+	if len(opts.Channels) == 0 && !opts.AllowNoChannels && !opts.ControlHunt && len(opts.ControlHunts) == 0 {
 		return nil, errors.New("widebandt2: at least one channel is required")
 	}
 	if len(opts.Systems) == 0 && !allConventional(opts.Channels) {
@@ -555,6 +654,39 @@ func New(opts Options) (*Engine, error) {
 		log = slog.Default()
 	}
 
+	// Control hunts (#1412, multi-system): each hunt gets its own tap, first
+	// in the plan (taps 0..N-1), starting on that system's first candidate.
+	specs, err := controlHuntSpecs(opts)
+	if err != nil {
+		return nil, err
+	}
+	var huntSystems []trunking.System
+	var huntDwells []time.Duration
+	if len(specs) > 0 {
+		switch opts.TunerStrategy {
+		case "", "auto", "ddc":
+		default:
+			return nil, fmt.Errorf("widebandt2: control hunt needs tuner_strategy ddc (it retunes one DDC tap per hunt), not %q", opts.TunerStrategy)
+		}
+		opts.TunerStrategy = "ddc"
+		seen := make(map[string]bool, len(specs))
+		huntChannels := make([]ChannelConfig, 0, len(specs))
+		for _, spec := range specs {
+			sys, err := controlHuntSystem(spec.System, opts, systemsByName)
+			if err != nil {
+				return nil, err
+			}
+			if seen[sys.Name] {
+				return nil, fmt.Errorf("widebandt2: control hunt system %q is listed more than once", sys.Name)
+			}
+			seen[sys.Name] = true
+			huntSystems = append(huntSystems, sys)
+			huntDwells = append(huntDwells, spec.Dwell)
+			huntChannels = append(huntChannels, ChannelConfig{FrequencyHz: sys.ControlChannels[0], SystemName: sys.Name})
+		}
+		opts.Channels = append(huntChannels, opts.Channels...)
+	}
+
 	// Pre-compute every channel's offset from the dongle centre so the
 	// strategy picker can see the actual plan (how close taps sit to bin
 	// edges, how wide the set spans) and so the DDC fallback can size its
@@ -565,6 +697,15 @@ func New(opts Options) (*Engine, error) {
 		offsets[i] = float64(ch.FrequencyHz) - float64(opts.CenterFreqHz)
 		if a := math.Abs(offsets[i]); a > maxAbsOffset {
 			maxAbsOffset = a
+		}
+	}
+	// The shared decimator must keep every hunt candidate in band, not only
+	// the one each tap starts on.
+	for _, sys := range huntSystems {
+		for _, cc := range sys.ControlChannels {
+			if a := math.Abs(float64(cc) - float64(opts.CenterFreqHz)); a > maxAbsOffset {
+				maxAbsOffset = a
+			}
 		}
 	}
 
@@ -646,6 +787,18 @@ func New(opts Options) (*Engine, error) {
 		return nil, fmt.Errorf("widebandt2: unknown tuner strategy %q", strategy)
 	}
 
+	if len(huntSystems) > 0 {
+		ddc := bank.(*tuner.DDCBank) // forced above
+		for _, sys := range huntSystems {
+			for _, cc := range sys.ControlChannels {
+				if off := float64(cc) - float64(opts.CenterFreqHz); !ddc.OffsetInBand(off) {
+					return nil, fmt.Errorf("widebandt2: control hunt candidate %d Hz of %q (offset %.0f Hz) is outside this dongle's IQ window",
+						cc, sys.Name, off)
+				}
+			}
+		}
+	}
+
 	now := opts.Now
 	if now == nil {
 		now = time.Now
@@ -660,7 +813,9 @@ func New(opts Options) (*Engine, error) {
 		strategyTag: tag,
 		metrics:     opts.Metrics,
 		serial:      opts.Serial,
+		group:       opts.Group,
 		now:         now,
+		nowOpt:      opts.Now,
 	}
 
 	for i, ch := range opts.Channels {
@@ -697,6 +852,7 @@ func New(opts Options) (*Engine, error) {
 			if ec, err = buildChannel(sys, ch, outRateHz, opts.Bus, log, opts.Now); err != nil {
 				return nil, err
 			}
+			ec.sysProto = sys.Protocol
 		}
 		ec.rateHz = outRateHz
 		ec.fan = newChannelFanout(log, opts.Serial, ch.FrequencyHz, outRateHz)
@@ -715,6 +871,9 @@ func New(opts Options) (*Engine, error) {
 				ec.fan.broadcast(out)
 				if ec.receiver != nil {
 					ec.receiver.Process(out)
+					if ec.clock != nil {
+						ec.clock.sample(sdr.IQDropCount(opts.Serial))
+					}
 				}
 			}
 		}(ec)
@@ -728,6 +887,30 @@ func New(opts Options) (*Engine, error) {
 				ch.FrequencyHz, offset, err)
 		}
 		engine.channels = append(engine.channels, ec)
+	}
+
+	if len(huntSystems) > 0 {
+		engine.hunts = make([]*controlHunt, 0, len(huntSystems))
+		for i, sys := range huntSystems {
+			dwellIn, lossIn := controlHuntDurations(opts, huntDwells[i])
+			h := &controlHunt{
+				sys:        sys,
+				candidates: append([]uint32(nil), sys.ControlChannels...),
+				tapIndex:   i,
+				dwellIn:    dwellIn,
+				lossIn:     lossIn,
+				state:      ControlHuntHunting,
+				status: ControlHuntStatus{
+					System:     sys.Name,
+					Candidates: append([]uint32(nil), sys.ControlChannels...),
+				},
+			}
+			h.publish()
+			engine.hunts = append(engine.hunts, h)
+			log.Info("widebandt2: control hunt: one retunable control tap for the system's control channels",
+				"system", sys.Name, "candidates", len(sys.ControlChannels),
+				"dwell", dwellOf(opts, huntDwells[i]), "serial", opts.Serial)
+		}
 	}
 
 	if cb, ok := bank.(*tuner.ChannelizerBank); ok {
@@ -875,6 +1058,11 @@ func buildChannel(sys trunking.System, ch ChannelConfig, outRateHz float64, bus 
 		// TrellisOff / ScramblerOff / zero seed and MAC decode fails.
 		// Parse and forward the same knobs the ccdecoder pipeline does.
 		p2Trellis, p2RS, p2Interleave, p2Scrambler, p2SoftDecision, p2Equalizer, p2DCBlock := parseP25Phase2FECModes(sys, log)
+		// rx is forward-declared so the control channel's CarrierOffsetHz
+		// provider can close over it, as the ccdecoder pipeline does; the
+		// control channel calls it from inside rx.Process (the lock line,
+		// site updates), after rx is assigned below (issues #815, #1438).
+		var rx *p25phase1rx.Receiver
 		cc := p25phase1.New(p25phase1.Options{
 			Bus:         bus,
 			Log:         log.With("system", sys.Name, "freq_hz", freqHz, "phase", 1),
@@ -882,6 +1070,11 @@ func buildChannel(sys trunking.System, ch ChannelConfig, outRateHz float64, bus 
 			FrequencyHz: freqHz,
 			BandPlan:    bandPlan,
 			Rotations:   rotations,
+			// The tap is centred on the configured frequency and nothing
+			// corrects it ahead of the receiver, so what the receiver tracks is
+			// the whole offset from it: the C4FM AFC's, or the CQPSK
+			// carrier loop's (each reads 0 in the other mode).
+			CarrierOffsetHz: func() float64 { return rx.AFCOffsetHz() + rx.CQPSKCarrierOffsetHz() },
 			// Stamp the resolved demod mode onto every voice grant this CC
 			// publishes so the composer decodes the traffic channel on the
 			// same path — an LSM site's grants must run the LSM voice chain
@@ -915,7 +1108,7 @@ func buildChannel(sys trunking.System, ch ChannelConfig, outRateHz float64, bus 
 			// Soft TSBK path, mirroring the ccdecoder pipeline (C4FM only).
 			p1RxOpts.BitLLRSink = cc.StashSoft
 		}
-		rx := p25phase1rx.New(p1RxOpts)
+		rx = p25phase1rx.New(p1RxOpts)
 		// Decode-drought watchdog, mirroring the ccdecoder p25Phase1Pipeline.
 		// The CC's Process handles the non-contiguous dibit index a receiver
 		// reset produces (its buffer resync path), so rx.Reset alone suffices.
@@ -925,8 +1118,21 @@ func buildChannel(sys trunking.System, ch ChannelConfig, outRateHz float64, bus 
 			log:       log, system: sys.Name, label: "p25-phase1",
 			rateHz: outRateHz, window: p25Phase1ResyncWindow,
 		}
+		tsbkCounts := func() (int64, int64) {
+			st := cc.Stats()
+			return st.TSBKDecoded, st.TSBKTrellisFailed + st.TSBKCRCFailed
+		}
+		// The carrier and symbol-rate readings for ChannelHealth (issue
+		// #1438). A decoded TSBK is the evidence that the timing loop is on
+		// the carrier.
+		evidence := dsync.NewFrameEvidence(outRateHz)
+		clock := newChannelClock(outRateHz, rx.SamplesPerSymbol(), rx.SymbolClock, nil,
+			func(pos float64) bool { return evidence.OnCarrier(cc.Stats().TSBKDecoded, pos) })
 		return &engineChannel{freqHz: freqHz, sysName: sys.Name, protoTag: "p25-phase1", processor: cc, receiver: rcv,
-			decoded: func() uint64 { return uint64(cc.Stats().TSBKDecoded) }}, nil
+			decoded:    func() uint64 { return uint64(cc.Stats().TSBKDecoded) },
+			tsbkCounts: tsbkCounts, frameCounts: tsbkCounts,
+			carrier: func() float64 { return rx.AFCOffsetHz() + rx.CQPSKCarrierOffsetHz() },
+			clock:   clock}, nil
 
 	case trunking.ProtocolP25Phase2:
 		if err := requireControlChannel(sys, freqHz, "p25-phase2 / Phase 2"); err != nil {
@@ -944,22 +1150,38 @@ func buildChannel(sys trunking.System, ch ChannelConfig, outRateHz float64, bus 
 			log.Warn("widebandt2: unrecognised p25_phase2_clock_mode; falling back to gardner",
 				"system", sys.Name, "value", sys.P25Phase2ClockMode)
 		}
+		// Soft path: the same hard dibits plus their reliabilities, which
+		// the signalling decode uses to retry a burst it cannot correct
+		// with its least reliable symbols erased (issue #1364).
+		var rel []float32
 		rx := p25phase2rx.New(p25phase2rx.Options{
 			SampleRateHz: outRateHz,
-			DibitSink:    p25phase2.DibitSink(func(d []uint8, b int) { cc.ProcessAir(d, b) }),
-			ClockMode:    clockMode,
-			GardnerGain:  p25Phase2GardnerGain,
+			SoftDecision: true,
+			SoftSink: p25phase2.SoftDibitSink(func(d []uint8, soft []complex64, b int) {
+				rel = p25phase2.SoftReliability(soft, rel)
+				cc.ProcessAirSoft(d, rel, b)
+			}),
+			ClockMode:   clockMode,
+			GardnerGain: p25Phase2GardnerGain,
 		})
+		// Seed the symbol timing feed-forward at every start, as the
+		// ccdecoder p25Phase2Pipeline does (issue #1364): the engine starts on
+		// a carrier that is already up, at an arbitrary sub-symbol phase.
+		rx.ArmTimingAcquisition()
 		// Decode-drought watchdog, mirroring the ccdecoder p25Phase2Pipeline:
 		// the air framer re-hunts on the receiver's restarted dibit count.
 		rcv := &droughtGuardReceiver{
 			rx: rx, activity: cc.LastActivityNano,
-			reacquire: func() { rx.Reset() },
+			reacquire: func() { rx.Reset(); rx.ArmTimingAcquisition() },
 			log:       log, system: sys.Name, label: "p25-phase2",
 			rateHz: outRateHz, window: p25Phase2ResyncWindow,
 		}
+		clock := newChannelClock(outRateHz, rx.SamplesPerSymbol(), rx.SymbolClock,
+			func() int { return rx.TimingSeeds() + cc.AirGridChanges() },
+			func(float64) bool { return cc.OnAirGrid() })
 		return &engineChannel{freqHz: freqHz, sysName: sys.Name, protoTag: "p25-phase2", processor: cc, receiver: rcv,
-			decoded: func() uint64 { return cc.DecodedFrames() }}, nil
+			decoded: func() uint64 { return cc.DecodedFrames() },
+			carrier: rx.CarrierOffsetHz, clock: clock}, nil
 
 	case trunking.ProtocolNXDN:
 		if err := requireControlChannel(sys, freqHz, "nxdn"); err != nil {
@@ -1125,9 +1347,12 @@ func applyP25Phase2Modes(cc *p25phase2.ControlChannel, sys trunking.System, log 
 			"system", sys.Name)
 	}
 	cc.SetScramblerMode(scramblerMode)
-	cc.SetScramblerSeed(framing.PN44SeedFromIdentity(
-		sys.WACN, sys.SystemID, uint16(sys.Site),
-	))
+	// No descramble seed is installed here: the seed is (WACN, System ID,
+	// Color Code = NAC), the configuration carries none of them, and a seed
+	// built from the system's Site (8 bits, not the 12-bit Color Code) only
+	// ever named a sequence no site sends. The control channel installs the
+	// real seed from the clear LCCH's Network Status Broadcast, and until
+	// then its grants carry no seed rather than a wrong one (issue #1364).
 	softDecision, softOK := p25phase2rx.ParseSoftDecision(sys.P25Phase2SoftDecision)
 	if !softOK {
 		log.Warn("widebandt2: unrecognised p25_phase2_soft_decision; falling back to off",
@@ -1152,6 +1377,8 @@ func applyP25Phase2Modes(cc *p25phase2.ControlChannel, sys trunking.System, log 
 // monitoring. Used by callers (the daemon, tests) for logging and
 // status snapshots.
 func (e *Engine) Channels() []uint32 {
+	e.chanMu.RLock()
+	defer e.chanMu.RUnlock()
 	out := make([]uint32, 0, len(e.channels))
 	for _, c := range e.channels {
 		out = append(out, c.freqHz)
@@ -1164,6 +1391,8 @@ func (e *Engine) Channels() []uint32 {
 // or "p25-phase2"). Used by the daemon's startup log and by tests to
 // verify the dispatcher picked the right state machine per channel.
 func (e *Engine) ChannelProtocolTags() map[uint32]string {
+	e.chanMu.RLock()
+	defer e.chanMu.RUnlock()
 	out := make(map[uint32]string, len(e.channels))
 	for _, c := range e.channels {
 		out[c.freqHz] = c.protoTag
@@ -1181,6 +1410,8 @@ func (e *Engine) Strategy() string { return e.strategyTag }
 // daemon uses it to bind a dmrlcn.Learner's resolver hot-swap to the
 // running control channel.
 func (e *Engine) DMRTier3ControlChannel(freqHz uint32) *tier3.ControlChannel {
+	e.chanMu.RLock()
+	defer e.chanMu.RUnlock()
 	for _, c := range e.channels {
 		if c.freqHz == freqHz && c.dmrTier3 != nil {
 			return c.dmrTier3
@@ -1272,7 +1503,13 @@ func (e *Engine) Run(ctx context.Context) error {
 			}
 			e.widebandPwr.Add(chunk)
 			e.foldInputClip(chunk)
+			if len(e.channels) == 0 {
+				// A channel-less group member: it streams only for the
+				// subscribers on its broker (voice taps, spectrum).
+				continue
+			}
 			e.bank.Process(chunk)
+			e.stepControlHunts(len(chunk))
 			e.maybeLogDiagnostics(e.now())
 		}
 	}
@@ -1282,6 +1519,57 @@ func (e *Engine) Run(ctx context.Context) error {
 // WARN so a genuinely dead stream logs once every few seconds instead
 // of every window. Matches the ccdecoder cadence (decoder.go).
 const lowPowerWarnInterval = 5 * time.Second
+
+// TSBK-health check on a wideband P25 Phase 1 control channel (#1242): over
+// each tsbkHealthWindow, a channel that attempted at least
+// tsbkHealthMinAttempts TSBKs and failed more than tsbkHealthErrPct of them
+// gets a WARN, repeated at most every tsbkHealthWarnInterval while it lasts.
+// The thresholds match ccdecoder's zero-IF / impaired-CC check.
+const (
+	tsbkHealthWindow       = 30 * time.Second
+	tsbkHealthMinAttempts  = 100
+	tsbkHealthErrPct       = 20
+	tsbkHealthWarnInterval = 10 * time.Minute
+)
+
+// checkTSBKHealth WARNs when a P25 Phase 1 control channel on this engine
+// is locked onto its carrier yet losing a large share of its TSBKs. Before
+// #1242 nothing said so: the operator saw ~59 % TSBK errors only as a
+// percentage in event_log and had to infer "weak signal" from a dBFS figure
+// in power_log. The level is reported for context and never gates the WARN
+// (an absolute dBFS threshold is a gain-staging trap); decode evidence is
+// the verdict.
+func (e *Engine) checkTSBKHealth(ec *engineChannel, now time.Time, dbfs float64, wbOverloaded bool) {
+	if ec.tsbkCounts == nil {
+		return
+	}
+	dec, fail := ec.tsbkCounts()
+	if ec.tsbkWinAt.IsZero() {
+		ec.tsbkWinAt, ec.tsbkWinDec, ec.tsbkWinFail = now, dec, fail
+		return
+	}
+	if now.Sub(ec.tsbkWinAt) < tsbkHealthWindow {
+		return
+	}
+	dDec, dFail := dec-ec.tsbkWinDec, fail-ec.tsbkWinFail
+	ec.tsbkWinAt, ec.tsbkWinDec, ec.tsbkWinFail = now, dec, fail
+	attempts := dDec + dFail
+	if attempts < tsbkHealthMinAttempts || dFail*100 <= int64(tsbkHealthErrPct)*attempts {
+		return
+	}
+	if !ec.tsbkWarnAt.IsZero() && now.Sub(ec.tsbkWarnAt) < tsbkHealthWarnInterval {
+		return
+	}
+	ec.tsbkWarnAt = now
+	hint := "check, one at a time while watching tsbk_err_pct: gain in both directions (too little buries the channel in noise, too much overloads the front end), the antenna, and IQ loss (\"dropping live IQ\" or host_drops lines)"
+	if wbOverloaded {
+		hint = "the wideband front end is clipping in this window — reduce gain or add attenuation first, do NOT raise gain"
+	}
+	e.log.Warn("widebandt2: P25 control channel is failing a large share of its TSBKs — the signal reaching the decoder is impaired, so grants will be missed and voice will decode badly; "+hint+". A clean control channel fails a few percent or less.",
+		"freq_hz", ec.freqHz, "system", ec.sysName,
+		"tsbk_err_pct", int(dFail*100/attempts), "tsbk_attempts", attempts,
+		"dbfs", math.Round(dbfs*10)/10)
+}
 
 // noSyncHintDbFS is the per-channel IQ power (dBFS) at or above which a
 // channel is treated as carrying a real signal for the "strong signal but
@@ -1422,11 +1710,12 @@ func (e *Engine) maybeLogDiagnostics(now time.Time) {
 	}
 
 	debug := e.log.Enabled(context.Background(), slog.LevelDebug)
-	for _, ec := range e.channels {
+	for i, ec := range e.channels {
 		if ec.pwr.Samples() == 0 {
 			continue
 		}
 		dbfs, _ := ec.pwr.MeanDbFSAndReset()
+		prevDecodeAt := ec.lastDecodeAt
 		if e.metrics != nil {
 			e.metrics.RecordIQPowerDbFS(ec.powerLabel(), dbfs)
 		}
@@ -1458,6 +1747,9 @@ func (e *Engine) maybeLogDiagnostics(now time.Time) {
 				})
 			}
 		}
+		e.updateHealth(i, ec, now, dbfs, prevDecodeAt)
+		e.checkTSBKHealth(ec, now, dbfs, wbOverloaded)
+
 		// A channel with recent protocol decodes is healthy whatever its
 		// absolute dBFS says — never warn "outside the passband / mistuned"
 		// against live decode evidence (the Tier III CC field report: WARN
@@ -1497,6 +1789,13 @@ func (e *Engine) maybeLogDiagnostics(now time.Time) {
 					// a stronger site is clipping the shared ADC and burying
 					// this one (issue #749). Reduce gain, don't raise it.
 					hint = "wideband front end is overloaded (clipping) — a stronger co-channel is burying this site; reduce gain or add attenuation, do NOT raise gain"
+				case !ec.lastDecodeAt.IsZero():
+					// This tap has decoded the carrier, so it is on frequency
+					// and inside the passband by construction; decodes merely
+					// stopped for longer than the grace. Blaming the tuning
+					// here sent an operator with a weak indoor antenna after
+					// the wrong fault (#1321).
+					hint = "this carrier has decoded on this tap, so it is tuned correctly, but it is now too weak to hold; improve the antenna or its position, or raise this site's level (on a shared front end 'gain: auto' lets a weaker site clear the ADC floor)"
 				case wbHealthy:
 					// The shared capture is healthy and other taps may be
 					// decoding, yet this one sits at the floor. Most often the
@@ -1506,9 +1805,12 @@ func (e *Engine) maybeLogDiagnostics(now time.Time) {
 					// the front end runs hot enough for it to clear (issue #749).
 					hint = "wideband input is healthy — this carrier is likely outside the captured passband or tuned to the wrong frequency; if other taps on this dongle decode, try 'gain: auto' (AGC) so a weaker co-tenant site can clear the shared ADC floor"
 				}
-				e.log.Warn("widebandt2: channel iq power very low — "+hint,
-					"freq_hz", ec.freqHz, "system", ec.sysName, "proto", ec.protoTag,
-					"dbfs", dbfs, "wideband_input_dbfs", wbDbFS)
+				args := []any{"freq_hz", ec.freqHz, "system", ec.sysName, "proto", ec.protoTag,
+					"dbfs", dbfs, "wideband_input_dbfs", wbDbFS}
+				if !ec.lastDecodeAt.IsZero() {
+					args = append(args, "last_decode_ago", now.Sub(ec.lastDecodeAt).Round(time.Second))
+				}
+				e.log.Warn("widebandt2: channel iq power very low — "+hint, args...)
 				ec.pwLowLogAt = now
 				ec.lowPowerWarned = true
 			}

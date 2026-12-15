@@ -25,7 +25,6 @@ import (
 	"github.com/MattCheramie/GopherTrunk/internal/config"
 	gtdiag "github.com/MattCheramie/GopherTrunk/internal/diag"
 	"github.com/MattCheramie/GopherTrunk/internal/dsp/narrowband"
-	"github.com/MattCheramie/GopherTrunk/internal/dsp/tuner"
 	"github.com/MattCheramie/GopherTrunk/internal/events"
 	"github.com/MattCheramie/GopherTrunk/internal/hunt"
 	gtlog "github.com/MattCheramie/GopherTrunk/internal/log"
@@ -54,6 +53,7 @@ import (
 	"github.com/MattCheramie/GopherTrunk/internal/sdr"
 	"github.com/MattCheramie/GopherTrunk/internal/sdr/baseband"
 	"github.com/MattCheramie/GopherTrunk/internal/sdr/decimate"
+	"github.com/MattCheramie/GopherTrunk/internal/sdr/iio"
 	"github.com/MattCheramie/GopherTrunk/internal/sdr/iqtap"
 	"github.com/MattCheramie/GopherTrunk/internal/sdr/ka9qradio"
 	"github.com/MattCheramie/GopherTrunk/internal/sdr/rtltcp"
@@ -523,11 +523,20 @@ type Daemon struct {
 	// the control tuner (issue #402); kept so the USB-reacquire path can
 	// re-wrap the fresh tuner handle and preserve the offset. Zero disables.
 	controlLOOffsetHz float64
+	// ccRelockPending marks a running check that a control channel locks
+	// again after the control SDR was reopened (armControlRelock). Guarded
+	// by mu.
+	ccRelockPending bool
 	// autotune is the per-dongle carrier-error registry shared by the CC
 	// decoder and the voice composer (sdr.autotune). Nil-safe: when the
 	// knob is off, Get returns nil and both paths keep their pre-autotune
 	// behaviour. See internal/autotune.
 	autotune *autotune.Registry
+	// clockCorr holds the clock error each wideband SDR's control channel
+	// has established; that SDR's voice and signalling taps follow it
+	// (sdr.clock_correction, issue #1438). Always built; switched off it
+	// establishes nothing.
+	clockCorr *composer.ClockCorrection
 	// convScans holds one conventional scanner per SDR (issue #1260). The
 	// LAST one is the shared scanner SDR, which also takes manual-tune
 	// temporary channels.
@@ -536,6 +545,12 @@ type Daemon struct {
 	// `device:`; they are withheld from the trunking voice pool.
 	convDedicated map[string]bool
 	widebandT2    []*widebandt2.Engine
+	// sdrGroups is the plan of every sdr.groups entry (sdrgroups.go): which
+	// member serial covers which slice of the group's span. The daemon builds
+	// from a config whose group members are already expanded into plain
+	// wideband devices; this is what the spectrum view, the capture routes
+	// and the member-loss WARN need to treat the members as one receiver.
+	sdrGroups []config.SDRGroupPlan
 	// dmrLearners holds one DMR LCN autoconfig learner per wideband DMR
 	// Tier III control channel whose system ships without a dmr_band_plan.
 	// Each watches grants + RF onsets to learn the LCN→frequency plan and
@@ -932,13 +947,30 @@ func resolveFMChannelBandwidth(rec config.RecordingsConfig) uint32 {
 	return uint32(rec.FMChannelBandwidthHz)
 }
 
+// fmTrunkSquelchOff maps recordings.fm_trunk_squelch to the composer's
+// TrunkSquelchOff (issue #1408). The carrier squelch on trunked analog voice
+// is on unless the key is set to false.
+func fmTrunkSquelchOff(rec config.RecordingsConfig) bool {
+	return rec.FMTrunkSquelch != nil && !*rec.FMTrunkSquelch
+}
+
 func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *slog.Logger) (*Daemon, error) {
 	if log == nil {
 		return nil, errors.New("daemon: logger is required")
 	}
+	// sdr.groups: build from a copy whose group members are plain wideband
+	// devices (planned centre + their share of the channels), so every
+	// wideband consumer below runs on them unchanged. d.cfg keeps the
+	// operator's config as written (the API serves and writes it back).
+	origCfg := cfg
+	cfg, groupPlans, err := cfg.WithSDRGroupsExpanded()
+	if err != nil {
+		return nil, fmt.Errorf("daemon: %w", err)
+	}
 
 	d := &Daemon{
-		cfg:       cfg,
+		cfg:       origCfg,
+		sdrGroups: groupPlans,
 		cfgPath:   cfgPath,
 		log:       log,
 		bus:       events.NewBus(64),
@@ -950,7 +982,9 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 		scannerBrokers:   make(map[string]*iqtap.Broker),
 		scannerLOOffsets: make(map[string]float64),
 		autotune:         autotune.NewRegistry(cfg.SDR.Autotune, log),
+		clockCorr:        newClockCorrection(cfg, log),
 	}
+	d.logSDRGroupPlans()
 	if cfg.SDR.Autotune {
 		log.Info("autotune: enabled — tracking per-dongle carrier error and applying digital correction (P25 Phase 1 control + voice)")
 	}
@@ -1001,6 +1035,15 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 					BandwidthHz:     e.BandwidthHz,
 					SlotsPerCarrier: e.SlotsPerCarrier,
 				})
+			}
+		}
+		var motorolaCustomBandPlan *trunking.MotorolaCustomBandPlan
+		if bp := sys.MotorolaCustomBandPlan; bp != nil {
+			motorolaCustomBandPlan = &trunking.MotorolaCustomBandPlan{
+				BaseHz:    bp.BaseHz,
+				HighHz:    bp.HighHz,
+				SpacingHz: bp.SpacingHz,
+				Offset:    bp.Offset,
 			}
 		}
 		var dmrBandPlan *trunking.DMRBandPlan
@@ -1069,11 +1112,9 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 		// carrier is then listed exactly once. Trunked protocols (dmr Tier III,
 		// p25, …) keep requiring an explicit control_channels list. A non-empty
 		// list is always honoured verbatim.
-		ctrlChannels := sys.ControlChannels
-		if len(ctrlChannels) == 0 &&
-			(proto == trunking.ProtocolDMRTier2 || proto == trunking.ProtocolDMRTier1) {
-			ctrlChannels = widebandChannelsForSystem(cfg.SDR.Devices, sys.Name)
-		}
+		// config.validateSystemControlChannels applies the same rule, so
+		// `config validate` accepts exactly the systems this loop can start.
+		ctrlChannels := sys.EffectiveControlChannels(cfg.SDR.Devices)
 		s := trunking.System{
 			Name:                    sys.Name,
 			Protocol:                proto,
@@ -1114,6 +1155,7 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 			MPT1327CWSCTolerance:    sys.MPT1327CWSCTolerance,
 			MotorolaBCHMode:         sys.MotorolaBCHMode,
 			MotorolaBandPlan:        sys.MotorolaBandPlan,
+			MotorolaCustomBandPlan:  motorolaCustomBandPlan,
 			DStarFECMode:            sys.DStarFECMode,
 		}
 		if err := s.Validate(); err != nil {
@@ -1157,11 +1199,30 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 	// logs nothing, and finds no SDR.
 	if len(cfg.SDR.Devices) > 0 || len(cfg.Baseband.Replay) > 0 ||
 		len(cfg.SDR.RTLTCP) > 0 || len(cfg.SDR.SoapyRemote) > 0 ||
-		len(cfg.SDR.Ka9qRadio) > 0 || len(cfg.SDR.Sidecar) > 0 {
+		len(cfg.SDR.Ka9qRadio) > 0 || len(cfg.SDR.Sidecar) > 0 ||
+		len(cfg.SDR.IIO) > 0 {
 		d.pool = sdr.NewPool(log)
 		d.pool.SetBus(d.bus)
 		var hints []sdr.Hint
+		// An sdr.devices entry may be the PLAN of a network source (#1404):
+		// the radio gets ONE pool hint, built here from the plan, taking gain
+		// / ppm / bias_tee from the network entry when the plan leaves them
+		// unset; the network block below then adds no hint of its own.
+		planned := make(map[string]bool)
 		for _, dev := range cfg.SDR.Devices {
+			remote, isPlan := cfg.RemotePlan(dev)
+			if isPlan {
+				planned[config.SerialKey(dev.Serial)] = true
+				if dev.Gain == "" {
+					dev.Gain = remote.Gain
+				}
+				if dev.PPM == 0 {
+					dev.PPM = remote.PPM
+				}
+				dev.BiasTee = dev.BiasTee || remote.BiasTee
+				log.Info("daemon: sdr.devices entry is the plan for a network SDR",
+					"serial", dev.Serial, "source", remote.Path, "role", dev.Role)
+			}
 			h := sdr.Hint{
 				Serial:           dev.Serial,
 				Role:             sdr.ParseRole(dev.Role),
@@ -1173,6 +1234,7 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 				ForceBlogV4:      dev.BlogV4,
 				ForceBlogV4Lite:  dev.BlogV4Lite,
 				SampleRateHz:     dev.SampleRate,
+				GainElements:     dev.GainElements,
 			}
 			// Always resolve a gain hint so the pool applies it explicitly:
 			// an empty/omitted `gain:` parses to -1 (auto/AGC), matching the
@@ -1230,7 +1292,7 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 					Role:           r.Role,
 					ConnectTimeout: time.Duration(r.ConnectTimeoutMs) * time.Millisecond,
 				})
-				if r.Serial != "" {
+				if r.Serial != "" && !planned[config.SerialKey(r.Serial)] {
 					h := sdr.Hint{
 						Serial:  r.Serial,
 						Role:    sdr.ParseRole(r.Role),
@@ -1295,7 +1357,7 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 					DiversityCaptureFormat:  s.DiversityCaptureFormat,
 					VerboseDebug:            s.VerboseDebug,
 				})
-				if s.Serial != "" {
+				if s.Serial != "" && !planned[config.SerialKey(s.Serial)] {
 					h := sdr.Hint{
 						Serial:  s.Serial,
 						Role:    sdr.ParseRole(s.Role),
@@ -1344,7 +1406,7 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 					Channels:       k.Channels,
 					ConnectTimeout: time.Duration(k.ConnectTimeoutMs) * time.Millisecond,
 				})
-				if k.Serial != "" {
+				if k.Serial != "" && !planned[config.SerialKey(k.Serial)] {
 					hints = append(hints, sdr.Hint{
 						Serial: k.Serial,
 						Role:   sdr.ParseRole(k.Role),
@@ -1354,6 +1416,44 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 			if len(kspecs) > 0 {
 				sdr.Register(ka9qradio.New(kspecs, log))
 				log.Info("ka9q_radio channels mounted", "count", len(kspecs))
+			}
+		}
+		// Mount Pluto-style AD936x boards over their own iiod daemon (#1329).
+		// Same lazy pattern: the driver dials inside Pool.Open, so an
+		// unreachable board is a warning, not a stalled startup. The AD9361
+		// has no ppm trim here, so the Hint carries role and gain only.
+		if len(cfg.SDR.IIO) > 0 {
+			ispecs := make([]iio.Spec, 0, len(cfg.SDR.IIO))
+			for _, b := range cfg.SDR.IIO {
+				if b.Addr == "" {
+					log.Warn("daemon: iio entry missing addr; skipping")
+					continue
+				}
+				ispecs = append(ispecs, iio.Spec{
+					Addr:           b.Addr,
+					Serial:         b.Serial,
+					Role:           b.Role,
+					RFBandwidthHz:  b.RFBandwidthHz,
+					RFPort:         b.RFPort,
+					ConnectTimeout: time.Duration(b.ConnectTimeoutMs) * time.Millisecond,
+				})
+				if b.Serial != "" && !planned[config.SerialKey(b.Serial)] {
+					h := sdr.Hint{Serial: b.Serial, Role: sdr.ParseRole(b.Role)}
+					gain, ok := parseGain(b.Gain)
+					if !ok {
+						log.Warn("daemon: ignoring unparseable iio gain",
+							"serial", b.Serial, "gain", b.Gain)
+					} else {
+						warnGainUnits(log, b.Serial, b.Gain, gain)
+						warnLowGain(log, b.Serial, h.Role, b.Gain, gain)
+						h = h.WithGain(gain)
+					}
+					hints = append(hints, h)
+				}
+			}
+			if len(ispecs) > 0 {
+				sdr.Register(iio.New(ispecs, log))
+				log.Info("iio (Pluto) boards mounted", "count", len(ispecs))
 			}
 		}
 		if len(cfg.SDR.Sidecar) > 0 {
@@ -1374,7 +1474,7 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 					Role:           sc.Role,
 					ConnectTimeout: time.Duration(sc.ConnectTimeoutMs) * time.Millisecond,
 				})
-				if sc.Serial != "" {
+				if sc.Serial != "" && !planned[config.SerialKey(sc.Serial)] {
 					h := sdr.Hint{Serial: sc.Serial, Role: sdr.ParseRole(sc.Role)}
 					if sc.Gain != "" {
 						gain, ok := parseGain(sc.Gain)
@@ -1407,6 +1507,11 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 			// that are physically connected but not named are left
 			// alone — they may belong to another process on the
 			// host (issue #264).
+			// Every entry counts, including the plan of a network SDR
+			// (#1404): listing devices is the signal that only the radios
+			// named may be touched. Network sources are hinted by their own
+			// sections, so they still open. Counting only local hints made
+			// a plan-only list open every local dongle at sdr.sample_rate.
 			Strict: len(cfg.SDR.Devices) > 0,
 		}); err != nil {
 			log.Warn("daemon: SDR pool open failed", "err", err)
@@ -1460,9 +1565,13 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 			continue
 		}
 		for i := 1; i <= taps; i++ {
-			d.ccVoiceSources = append(d.ccVoiceSources, ccdecoder.NewCCVoiceSource(
+			src := ccdecoder.NewCCVoiceSource(
 				func() *ccdecoder.Decoder { return d.ccDecoder },
-				fmt.Sprintf("cc:same-carrier:%d", i)))
+				fmt.Sprintf("cc:same-carrier:%d", i))
+			// The control SDR is chosen further down; a call's IQ loss
+			// includes that SDR's driver drops (issue #1363).
+			src.SetPhysicalSerial(func() string { return d.controlSerial })
+			d.ccVoiceSources = append(d.ccVoiceSources, src)
 		}
 		break
 	}
@@ -1628,7 +1737,7 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 				dcAvoid := false
 				dcAvoidOffsetHz := 0
 				for _, dev := range cfg.SDR.Devices {
-					if dev.Serial == controlEntry.Info.Serial {
+					if config.SerialKey(dev.Serial) == config.SerialKey(controlEntry.Info.Serial) {
 						iqCorrect = dev.IQCorrect
 						iqInvert = dev.IQInvert
 						dcAvoid = dev.DCAvoid
@@ -1638,7 +1747,9 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 				}
 				// Build the down-converter from the rate the hardware
 				// actually delivers, not the requested one (issue #402).
-				effectiveRate := effectiveStreamRate(log, controlEntry.Device, controlEntry.Info.Serial, cfg.SDR.SampleRate)
+				// The control SDR may run at its own sample_rate (#1411).
+				effectiveRate := effectiveStreamRate(log, controlEntry.Device, controlEntry.Info.Serial,
+					controlEntry.SampleRateHz(cfg.SDR.SampleRate))
 				// DC-spike-avoidance LO offset (issue #402). The same value
 				// feeds the cchunt tuner wrapper (shifts the physical LO) and
 				// the ccdecoder DDC (mixes the channel back to baseband); the
@@ -1728,6 +1839,7 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 					iqSrc = br
 					tuner = br
 				}
+				controlSerialForLoss := controlEntry.Info.Serial
 				d.ccDecoderOpts = ccdecoder.Options{
 					Bus:          d.bus,
 					Log:          log,
@@ -1743,6 +1855,9 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 					Autotune:     d.autotune.Get(controlEntry.Info.Serial),
 					// 0 → ccdecoder's built-in default (issue #815).
 					CarrierOffsetWarnHz: int(cfg.SDR.CarrierOffsetWarnHz),
+					// The control SDR's driver drops: a lost chunk ends the
+					// stretch the symbol-rate measurement is fitting (#1438).
+					UpstreamIQLoss: func() uint64 { return sdr.IQDropCount(controlSerialForLoss) },
 					// A baseband record entry with tap: ddc on this control
 					// serial tees the narrowband channelized stream (the DDC
 					// output the decoder sees) to WAV or FLAC — small,
@@ -1761,7 +1876,7 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 				// Reacquire re-requests the configured rate (and re-quantizes
 				// on the fresh handle); the decoder, by contrast, is built from
 				// the delivered effectiveRate above.
-				d.controlSampleRate = cfg.SDR.SampleRate
+				d.controlSampleRate = controlEntry.SampleRateHz(cfg.SDR.SampleRate)
 				dec, err := ccdecoder.New(d.ccDecoderOpts)
 				if err != nil {
 					return nil, fmt.Errorf("daemon: ccdecoder: %w", err)
@@ -1806,6 +1921,12 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 		if d.player != nil {
 			convRec = convFanoutRecorder{d.recorder, playerSink{p: d.player, engine: d.engine}}
 		}
+	}
+	if convWanted && d.pool != nil && (d.recorder == nil || d.engine == nil) {
+		// Said aloud since #1329: a scan list that silently never ran was
+		// indistinguishable from one hearing only noise.
+		log.Warn("daemon: scanner.conventional / manual_tune_enabled configured but the scanner is not built: it needs a recorder (set recordings.dir) and the trunking engine",
+			"recorder", d.recorder != nil, "engine", d.engine != nil)
 	}
 	if d.pool != nil && d.recorder != nil && d.engine != nil && convWanted {
 		if len(voiceEntries) == 0 {
@@ -1893,7 +2014,9 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 			// clock drifts on non-exact-divisor rates (issue #402). Query the
 			// raw entry.Device: the iqtap broker doesn't forward the optional
 			// ActualSampleRate() extension. Mirrors the CC decoder above.
-			effectiveRate := effectiveStreamRate(log, entry.Device, entry.Info.Serial, cfg.SDR.SampleRate)
+			// A wideband SDR may run at its own sample_rate (#1411).
+			effectiveRate := effectiveStreamRate(log, entry.Device, entry.Info.Serial,
+				entry.SampleRateHz(cfg.SDR.SampleRate))
 			// Per-channel + whole-capture IQ-power diagnostics (issue #749).
 			// Same typed-nil guard as the CC decoder above: a nil
 			// *metrics.Metrics wrapped in the interface still tests non-nil
@@ -1915,6 +2038,22 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 				Serial:        entry.Info.Serial,
 				Metrics:       wbIQObs,
 				Gain:          devCfg.Gain,
+				// A group member may carry no channel (it is there for
+				// voice-grant coverage / the stitched spectrum view); its
+				// engine still owns the stream its broker fans out.
+				// A voice-only device (voice_taps, no channels, #1411)
+				// likewise: a separate control SDR decodes the grants
+				// and this engine only streams IQ to the voice taps.
+				AllowNoChannels: devCfg.Group != "" || devCfg.VoiceTaps > 0,
+				Group:           devCfg.Group,
+				// One retunable control tap walks the system's control
+				// channels instead of a tap per candidate (#1412).
+				// ControlHunts is the multi-system form: one tap per
+				// listed system.
+				ControlHunt:       devCfg.ControlHunt,
+				ControlHuntSystem: devCfg.ControlSystem,
+				ControlHuntDwell:  time.Duration(devCfg.ControlDwellMs) * time.Millisecond,
+				ControlHunts:      widebandControlHuntSpecs(devCfg.ControlHunts),
 			})
 			if err != nil {
 				return nil, fmt.Errorf("daemon: widebandt2 %q: %w", devCfg.Serial, err)
@@ -2218,6 +2357,21 @@ func (d *Daemon) buildEngine(cfg config.Config, log *slog.Logger) error {
 		}
 		return out
 	}
+	// trunking.systems[].data_calls (#1429), the same shape.
+	dataModesBySystem := func(systems []config.SystemConfig) map[string]trunking.DataMode {
+		var out map[string]trunking.DataMode
+		for _, s := range systems {
+			m := trunking.ParseDataMode(s.DataCalls.Mode)
+			if m == trunking.DataFollow {
+				continue // default — no entry needed
+			}
+			if out == nil {
+				out = make(map[string]trunking.DataMode)
+			}
+			out[s.Name] = m
+		}
+		return out
+	}
 	encryptedFollowsBySystem := func(systems []config.SystemConfig) map[string]time.Duration {
 		var out map[string]time.Duration
 		for _, s := range systems {
@@ -2232,16 +2386,39 @@ func (d *Daemon) buildEngine(cfg config.Config, log *slog.Logger) error {
 		return out
 	}
 
+	// trunking.systems[].scan_mode (issue #1476): a system with its own
+	// scan mode is gated by it, every other system by scanner.scan_mode.
+	// Said in the log, because "why is this talkgroup not followed" is
+	// otherwise answered by the global mode alone.
+	scanModes := scanModesBySystem(cfg.Trunking.Systems)
+	if len(scanModes) > 0 {
+		log.Info("engine: systems with their own scan_mode (the others use scanner.scan_mode)",
+			"scanner_scan_mode", trunking.ParseScanMode(cfg.Scanner.ScanMode).String(),
+			"systems", scanModeLogList(scanModes))
+	}
+
+	// encrypted_calls (issues #711, #1475): say which systems turn
+	// encrypted calls away and for how long a transmission found encrypted
+	// is left alone, because "why was this talkgroup not followed" is
+	// otherwise answered only at debug level.
+	if list := encryptedRecheckLogList(cfg.Trunking.Systems); len(list) > 0 {
+		log.Info("engine: systems that turn encrypted calls away (P25: a transmission found encrypted is not followed again until its recheck time is up)",
+			"systems", list)
+	}
+
 	engine, err := trunking.NewEngine(trunking.EngineOptions{
-		Bus:              d.bus,
-		Log:              log,
-		VoicePool:        d.voicePool,
-		Talkgroups:       d.talkgroups,
-		ScanMode:         trunking.ParseScanMode(cfg.Scanner.ScanMode),
-		CallTimeout:      engineCallTimeout(cfg.Trunking, log),
-		EncryptedModes:   encryptedModesBySystem(cfg.Trunking.Systems),
-		EncryptedFollows: encryptedFollowsBySystem(cfg.Trunking.Systems),
-		ConfiguredKeys:   configuredKeysBySystem(d.keySystems),
+		Bus:               d.bus,
+		Log:               log,
+		VoicePool:         d.voicePool,
+		Talkgroups:        d.talkgroups,
+		ScanMode:          trunking.ParseScanMode(cfg.Scanner.ScanMode),
+		ScanModes:         scanModes,
+		CallTimeout:       engineCallTimeout(cfg.Trunking, log),
+		EncryptedModes:    encryptedModesBySystem(cfg.Trunking.Systems),
+		EncryptedFollows:  encryptedFollowsBySystem(cfg.Trunking.Systems),
+		EncryptedRechecks: encryptedRechecksBySystem(cfg.Trunking.Systems),
+		DataModes:         dataModesBySystem(cfg.Trunking.Systems),
+		ConfiguredKeys:    configuredKeysBySystem(d.keySystems),
 		// Same per-transmission grouping the voice composer uses (below): lets the
 		// engine roll a TETRA recording on a talker change so each over is
 		// attributed to its own source.
@@ -2578,6 +2755,22 @@ func (d *Daemon) buildComposer(cfg config.Config, log *slog.Logger) error {
 			// wide filter passes (issue #1184). 0 keeps the legacy 25 kHz
 			// front end; digital voice chains are unaffected.
 			FMChannelBandwidthHz: resolveFMChannelBandwidth(cfg.Recordings),
+			// Carrier squelch on trunked analog voice (recordings.
+			// fm_trunk_squelch, issue #1408): on unless set false.
+			TrunkSquelchOff: fmTrunkSquelchOff(cfg.Recordings),
+			// Per-call voice diagnostic record (log.voice_diagnostics,
+			// issue #1438); a reload switches it (reload.go).
+			VoiceDiagnostics: cfg.Log.VoiceDiagnostics,
+			// The sdr.ppm each SDR was opened with, printed beside the
+			// carrier offset a voice chain measures (issue #1438).
+			SDRPPM: d.sdrPPM,
+			// And its driver, so the clock-error warning names a remedy
+			// that works on it (some drivers ignore sdr.ppm).
+			SDRDriver: d.sdrDriver,
+			// The clock error established for each wideband SDR (issue
+			// #1438). The composer only reads it, for the clock warning:
+			// the taps get it from the daemon (clockErrorOf).
+			ClockCorrection: d.clockCorr,
 			VoiceIQDebug: composer.VoiceIQDebugConfig{
 				Enabled:  cfg.Baseband.VoiceIQDebug.Enabled,
 				Dir:      cfg.Baseband.VoiceIQDebug.Dir,
@@ -2591,6 +2784,35 @@ func (d *Daemon) buildComposer(cfg config.Config, log *slog.Logger) error {
 		d.composer = comp
 	}
 	return nil
+}
+
+// sdrPPM is the frequency correction (sdr.ppm) a pooled SDR was opened with,
+// for the voice chains' carrier-offset report (issue #1438). ok is false for
+// a serial the pool does not hold (a same-carrier tap's pseudo-serial, or no
+// pool at all). The value is what was configured, not what took effect: some
+// drivers (Airspy, AirspyHF, HackRF) do not apply a ppm correction at all.
+func (d *Daemon) sdrPPM(serial string) (int, bool) {
+	if d.pool == nil {
+		return 0, false
+	}
+	e := d.pool.FindBySerial(serial)
+	if e == nil {
+		return 0, false
+	}
+	return e.Hint.PPM, true
+}
+
+// sdrDriver is the driver name of a pooled SDR ("" for a serial the pool
+// does not hold), for the composer's clock-error warning (issue #1438).
+func (d *Daemon) sdrDriver(serial string) string {
+	if d.pool == nil {
+		return ""
+	}
+	e := d.pool.FindBySerial(serial)
+	if e == nil {
+		return ""
+	}
+	return e.Info.Driver
 }
 
 // buildPeripheralReceivers constructs the auxiliary (non-trunking) protocol
@@ -2668,11 +2890,13 @@ func (d *Daemon) buildPeripheralReceivers(cfg config.Config, log *slog.Logger) {
 	// paging.wideband entry sharing a single SDR across several paging
 	// channels. Constructed here; the Run loop tunes the dongle to the
 	// group's center, builds the tuner.DDCBank, and feeds each tap into
-	// the receiver built below. Same skip-with-warning policy as the
+	// the receiver built below. The bank is built for the rate the
+	// group's own SDR streams at, which is not sdr.sample_rate when the
+	// dongle sets its own (#1316). Same skip-with-warning policy as the
 	// single-frequency paging loops: a bad group is logged and dropped
 	// without disturbing the rest of the pipeline.
 	for _, wg := range cfg.Paging.Wideband {
-		if group := d.buildWidebandPagingGroup(wg, cfg.SDR.SampleRate, log); group != nil {
+		if group := d.buildWidebandPagingGroup(wg, d.decoderSDRRate(cfg, wg.Serial), log); group != nil {
 			d.pagingGroups = append(d.pagingGroups, *group)
 		}
 	}
@@ -3003,11 +3227,28 @@ func (d *Daemon) buildAPIServer(cfg config.Config, version string, log *slog.Log
 			TLSCert:        cfg.API.TLSCert,
 			TLSKey:         cfg.API.TLSKey,
 		}
+		if d.composer != nil {
+			// GET /api/v1/diag/voice: the per-call voice diagnostic
+			// records (log.voice_diagnostics, issue #1438).
+			opts.VoiceDiag = d.composer
+		}
 		if len(d.iqBrokers) > 0 {
 			// Every live view goes through acquireViewerIQ so an SDR no
 			// decoder streams still produces frames while it is watched.
 			sp := newSpectrumProvider(d.pool, d.iqBrokers, d.systems, log)
+			sp.groups = d.sdrGroups
 			sp.viewerIQ = d.acquireViewerIQ
+			// Let the symbol panels rest on the CC this SDR is decoding,
+			// not merely the configured one nearest the tuner (#557
+			// follow-up, #1384, #1495): the hunter's lock on the control
+			// SDR and every wideband control tap on its own dongle. The
+			// hunter and the engines are built before the API and never
+			// replaced.
+			sp.liveCCs = scannerCockpit{
+				cchunt:        d.cchuntSup,
+				wideband:      widebandHealthSources(d.widebandT2),
+				controlSerial: d.controlSerial,
+			}.LiveControlChannels
 			opts.Spectrum = sp
 			dp := newDiagProvider(d.pool, d.iqBrokers, cfg.SDR.SampleRate, log)
 			dp.viewerIQ = d.acquireViewerIQ
@@ -3019,6 +3260,7 @@ func (d *Daemon) buildAPIServer(cfg config.Config, version string, log *slog.Log
 			mp.viewerIQ = d.acquireViewerIQ
 			opts.Mixer = mp
 			cp := newCaptureProvider(d.pool, d.iqBrokers, log)
+			cp.sp.groups = d.sdrGroups
 			cp.viewerIQ = d.acquireViewerIQ
 			opts.Capture = cp
 		}
@@ -3171,8 +3413,15 @@ func (d *Daemon) buildAPIServer(cfg config.Config, version string, log *slog.Log
 			// reflected by later settings edits.
 			opts.ConfigWriter = d
 			opts.SettingsApplier = newDaemonSettingsApplier(d, version)
-			opts.Importer = newDaemonImporter(d)
 		}
+		// PDF / CSV import. Wired whether or not a config file backs the
+		// daemon (#1403): parsing an upload (the Config Builder's
+		// POST /api/v1/config/parse, the import preview) writes nothing,
+		// and a daemon started on built-in defaults is exactly where the
+		// builder is used to make a first config. Only Commit needs a
+		// file, and it reads the live path, so it works once the builder
+		// has loaded one.
+		opts.Importer = newDaemonImporter(d)
 		// Config hot-swap (reload/restart) from the web Config Builder.
 		// Wired unconditionally so a daemon started on built-in defaults
 		// can still load a freshly-created config file (restart mode
@@ -3244,6 +3493,13 @@ func (d *Daemon) buildStorage(cfg config.Config, log *slog.Logger) error {
 			return fmt.Errorf("daemon: storage: %w", err)
 		}
 		d.db = db
+		if n, err := db.EncryptedRepair(); err != nil {
+			log.Warn("storage: could not repair call history rows that ended as encrypted but are stored as clear (issue #1475); it is tried again at the next start",
+				"err", err)
+		} else if n > 0 {
+			log.Info("storage: call history rows that ended as encrypted but were stored as clear are now marked encrypted (issue #1475)",
+				"rows", n)
+		}
 		cl, err := storage.NewCallLog(db, d.bus, log)
 		if err != nil {
 			db.Close()
@@ -3594,6 +3850,13 @@ func (d *Daemon) Run(ctx context.Context) error {
 			return d.composer.Run(ctx)
 		})
 	}
+	if d.ccDecoder != nil || len(d.widebandT2) > 0 {
+		// Log each locked control channel's carrier and feed the SDR
+		// clock warning (cc_clock.go, issue #1438).
+		d.spawn(runCtx, "control-carrier", false, func(ctx context.Context) error {
+			return d.runControlCarrierWatch(ctx)
+		})
+	}
 	if d.audioPub != nil {
 		d.spawn(runCtx, "audio-publisher", false, func(ctx context.Context) error {
 			return d.audioPub.Run(ctx)
@@ -3685,106 +3948,17 @@ func (d *Daemon) Run(ctx context.Context) error {
 		})
 	}
 	// Wideband paging groups — one DDC bank per configured
-	// paging.wideband group. The group's SDR tunes once to the group
-	// center; a tuner.DDCBank splits its IQ into one narrow-band tap per
-	// channel, each feeding the matching POCSAG / FLEX receiver. This is
-	// what lets two pagers a few hundred kHz apart share one dongle.
-	// Non-essential: a missing SDR or an out-of-band channel is logged
-	// and skipped without bringing down the rest of the pipeline.
+	// paging.wideband group. The group's SDR tunes to the group center
+	// and streams; a tuner.DDCBank splits its IQ into one narrow-band tap
+	// per channel, each feeding the matching POCSAG / FLEX receiver. This
+	// is what lets two pagers a few hundred kHz apart share one dongle.
+	// Non-essential: a missing SDR is logged and skipped without bringing
+	// down the rest of the pipeline.
 	for _, g := range d.pagingGroups {
 		g := g
 		name := fmt.Sprintf("pager-wideband-%s-%d", g.serial, g.centerFreq)
 		d.spawn(runCtx, name, false, func(ctx context.Context) error {
-			br := d.iqBrokers[g.serial]
-			if br == nil {
-				d.log.Warn("paging.wideband: SDR not found, skipping group",
-					"serial", g.serial)
-				return nil
-			}
-			if err := br.SetCenterFreq(g.centerFreq); err != nil {
-				d.log.Warn("paging.wideband: SetCenterFreq failed",
-					"serial", g.serial, "center_hz", g.centerFreq, "err", err)
-				return nil
-			}
-			bank := tuner.NewDDCBank(
-				float64(d.cfg.SDR.SampleRate), pagingWidebandRateHz, 0.05)
-
-			// One buffered IQ channel per registered tap. The DDC sink
-			// copies each narrow-band chunk into the feed (the bank
-			// reuses its output slice across taps); a full feed drops the
-			// chunk rather than back-pressuring the shared bank and
-			// stalling the sibling taps. Paging is low-rate, so the
-			// 64-deep buffer is effectively never exhausted.
-			var (
-				wg    sync.WaitGroup
-				feeds []chan []complex64
-			)
-			for i := range g.channels {
-				ch := g.channels[i]
-				feed := make(chan []complex64, 64)
-				if err := bank.AddTap(ch.offsetHz, func(out []complex64) {
-					if len(out) == 0 {
-						return
-					}
-					cp := make([]complex64, len(out))
-					copy(cp, out)
-					select {
-					case feed <- cp:
-					default:
-					}
-				}); err != nil {
-					d.log.Warn("paging.wideband: channel offset out of band, skipping",
-						"serial", g.serial, "freq_hz", ch.freq,
-						"offset_hz", ch.offsetHz, "err", err)
-					close(feed)
-					continue
-				}
-				feeds = append(feeds, feed)
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
-					var perr error
-					switch {
-					case ch.pocsag != nil:
-						perr = ch.pocsag.Process(ctx, feed)
-					case ch.flex != nil:
-						perr = ch.flex.Process(ctx, feed)
-					}
-					if perr != nil && !errors.Is(perr, context.Canceled) {
-						d.log.Warn("paging.wideband: receiver exited with error",
-							"serial", g.serial, "freq_hz", ch.freq, "err", perr)
-					}
-				}()
-			}
-			if len(feeds) == 0 {
-				return nil // every channel fell outside the IQ window
-			}
-			closeFeeds := func() {
-				for _, f := range feeds {
-					close(f)
-				}
-			}
-
-			sub := br.Subscribe()
-			defer sub.Close()
-			// Pump wide-band IQ through the bank until the stream or
-			// context ends, then close the feeds so the per-channel
-			// receivers drain and exit.
-			for {
-				select {
-				case <-ctx.Done():
-					closeFeeds()
-					wg.Wait()
-					return ctx.Err()
-				case chunk, ok := <-sub.C:
-					if !ok {
-						closeFeeds()
-						wg.Wait()
-						return nil
-					}
-					bank.Process(chunk)
-				}
-			}
+			return d.runWidebandPagingGroup(ctx, g)
 		})
 	}
 	// M17 link-layer receivers — same shape as the paging receivers
@@ -4221,6 +4395,10 @@ func (d *Daemon) installIQDropObserver(log *slog.Logger) {
 	type dropState struct {
 		lastLogNanos atomic.Int64
 		sinceLog     atomic.Uint64
+		// rt is the runtime snapshot taken at this SDR's previous drop
+		// WARN; only the goroutine that wins the log slot touches it.
+		rtMu sync.Mutex
+		rt   iqDropRuntime
 	}
 	var states sync.Map // serial -> *dropState
 	sdr.SetIQDropObserver(func(info sdr.Info) {
@@ -4238,9 +4416,26 @@ func (d *Daemon) installIQDropObserver(log *slog.Logger) {
 		if !st.lastLogNanos.CompareAndSwap(prev, now) {
 			return // another drop won this second's log slot
 		}
+		cur := readIQDropRuntime()
+		st.rtMu.Lock()
+		rt := cur.since(st.rt)
+		st.rt = cur
+		st.rtMu.Unlock()
+		// The runtime fields cover the window since this SDR's previous drop
+		// WARN (none on the first one). cpu_busy_pct near 100 or a large
+		// sched_wait_p99_ms means the process was short of CPU; a large
+		// gc_cpu_pct or gc_pause_max_ms means the GC stalled the stream;
+		// neither means the decode work itself is too slow (#1321).
 		log.Warn("sdr: dropping live IQ chunks; consumer can't keep up",
 			"driver", info.Driver, "serial", info.Serial,
-			"dropped_since_last", st.sinceLog.Swap(0))
+			"dropped_since_last", st.sinceLog.Swap(0),
+			"window_s", round1(rt.WindowSeconds),
+			"cpu_busy_pct", round1(rt.CPUBusyPct),
+			"gc_cpu_pct", round1(rt.GCCPUPct),
+			"gc_cycles", rt.GCCycles,
+			"gc_pause_max_ms", round1(rt.GCPauseMaxMs),
+			"sched_wait_p99_ms", round1(rt.SchedP99Ms),
+			"sched_wait_max_ms", round1(rt.SchedMaxMs))
 	})
 }
 
@@ -4356,6 +4551,7 @@ func (d *Daemon) runCCDecoderWithRetry(ctx context.Context) error {
 		// captured, skip re-acquire and rebuild against whatever the
 		// captured opts hold — restores legacy behaviour for callers
 		// that drive the loop with a logical IQSource.
+		var reopened cchunt.Tuner
 		if d.pool != nil && d.controlSerial != "" {
 			if newEntry, rerr := d.pool.Reacquire(d.controlSerial, d.controlSampleRate); rerr != nil {
 				// Failure to re-acquire is *not* terminal — the
@@ -4383,19 +4579,13 @@ func (d *Daemon) runCCDecoderWithRetry(ctx context.Context) error {
 				}
 				d.ccDecoderOpts.IQ = iqSrc
 				d.ccDecoderOpts.Tuner = tuner
-				if d.cchuntSup != nil {
-					// Re-wrap with the DC-spike-avoidance offset so the
-					// reacquired handle keeps tuning the LO off-channel
-					// (issue #402); the decoder's DDC offset is preserved in
-					// d.ccDecoderOpts.LOOffsetHz, untouched here.
-					var swapTuner cchunt.Tuner = tuner
-					if d.controlLOOffsetHz != 0 {
-						swapTuner = offsetTuner{inner: tuner, offsetHz: uint32(d.controlLOOffsetHz)}
-					}
-					if serr := d.cchuntSup.SwapTuner(swapTuner); serr != nil {
-						d.log.Warn("daemon: cchunt: SwapTuner failed",
-							"err", serr)
-					}
+				// Re-wrap with the DC-spike-avoidance offset so the
+				// reacquired handle keeps tuning the LO off-channel
+				// (issue #402); the decoder's DDC offset is preserved in
+				// d.ccDecoderOpts.LOOffsetHz, untouched here.
+				reopened = tuner
+				if d.controlLOOffsetHz != 0 {
+					reopened = offsetTuner{inner: tuner, offsetHz: uint32(d.controlLOOffsetHz)}
 				}
 			}
 		}
@@ -4414,7 +4604,113 @@ func (d *Daemon) runCCDecoderWithRetry(ctx context.Context) error {
 		d.mu.Lock()
 		d.ccDecoder = dec
 		d.mu.Unlock()
+		// Hand the hunt the reopened SDR only now that the rebuilt decoder
+		// is subscribed to the bus. A reopened SDR is tuned to nothing and
+		// the rebuilt decoder has no pipeline; both come from a hunt round
+		// (the hunter tunes, its HuntProgress builds the pipeline). The swap
+		// starts that round, so a decoder that subscribed after it would
+		// miss the round's HuntProgress (#1487).
+		if reopened != nil && d.cchuntSup != nil {
+			d.cchuntSup.SetIQHealthProvider(dec)
+			wasLocked, serr := d.cchuntSup.SwapTuner(reopened)
+			if serr != nil {
+				d.log.Warn("daemon: cchunt: SwapTuner failed", "err", serr)
+			} else if len(wasLocked) > 0 {
+				d.armControlRelock(ctx, wasLocked)
+			}
+		}
 	}
+}
+
+// ccRelockDeadline is how long the control SDR may go without a control-
+// channel lock after it was reopened while a system was locked on it. Past
+// it the daemon escalates to a fatal, like an exhausted retry budget, so an
+// external supervisor starts a clean process.
+//
+// The hunt tries the last known control channel first, and a lock on a
+// control channel that is still there takes a dwell or less (3 s by
+// default), so two minutes is many rounds. It is not reached by a system
+// that was never locked: only a lock the reopen interrupted arms it.
+var ccRelockDeadline = 2 * time.Minute
+
+// ccRelockPoll is how often the pending relock check reads the hunt state.
+var ccRelockPoll = 500 * time.Millisecond
+
+// armControlRelock starts the one pending check that a control channel
+// locks again after the control SDR was reopened under the named, formerly
+// locked systems (#1487). A reopen that leaves the SDR streaming and nothing
+// decoding is otherwise silent: the retry loop sees a healthy stream, and no
+// later event tells the operator the control path is gone. A check that is
+// already pending keeps its deadline, so an SDR that keeps dropping without
+// ever locking between drops does not push the deadline out each time.
+//
+// A lock on ANY system of the hunt satisfies it (two systems sharing the
+// control SDR are time-multiplexed, and the hunt may settle on the other).
+// A formerly locked system the operator has since put on hold excuses it.
+func (d *Daemon) armControlRelock(ctx context.Context, wasLocked []string) {
+	sup := d.cchuntSup
+	if sup == nil {
+		return
+	}
+	d.mu.Lock()
+	if d.ccRelockPending {
+		d.mu.Unlock()
+		return
+	}
+	d.ccRelockPending = true
+	d.mu.Unlock()
+
+	deadline, poll := ccRelockDeadline, ccRelockPoll
+	go func() {
+		defer gtlog.Recover(d.log, "control-relock", nil)
+		defer func() {
+			d.mu.Lock()
+			d.ccRelockPending = false
+			d.mu.Unlock()
+		}()
+		expire := time.NewTimer(deadline)
+		defer expire.Stop()
+		tick := time.NewTicker(poll)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				if controlRelockSettled(sup.Snapshot(), wasLocked) {
+					return
+				}
+			case <-expire.C:
+				if controlRelockSettled(sup.Snapshot(), wasLocked) {
+					return
+				}
+				d.log.Error("daemon: ccdecoder: the control SDR was reopened and no control channel has locked since; escalating to fatal",
+					"serial", d.controlSerial, "was_locked", wasLocked, "waited", deadline)
+				d.recordFatal(fmt.Errorf("ccdecoder: no control channel locked within %s of reopening control SDR %s (was locked: %s)",
+					deadline, d.controlSerial, strings.Join(wasLocked, ", ")))
+				return
+			}
+		}
+	}()
+}
+
+// controlRelockSettled reports whether the hunt has a lock again, or the
+// operator holds one of the systems the reopen interrupted (a held system is
+// not hunted, so no lock is owed).
+func controlRelockSettled(snap []cchunt.SystemStatus, wasLocked []string) bool {
+	for _, st := range snap {
+		if st.State == cchunt.StateLocked {
+			return true
+		}
+		if st.State == cchunt.StateHeld {
+			for _, name := range wasLocked {
+				if st.Name == name {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // runWidebandWithRetry drives one widebandt2 engine under the same
@@ -4425,19 +4721,32 @@ func (d *Daemon) runCCDecoderWithRetry(ctx context.Context) error {
 // would otherwise stop decoding for that dongle with no recovery until a
 // process restart. On the sentinel it backs off, reacquires the dongle by
 // serial, re-points the engine's iqtap broker at the fresh handle, and
-// restarts Run. Backoff exhaustion escalates to a fatal so an external
-// supervisor restarts a clean process. ctx cancel and any other Run error
-// end the loop without escalation. See issue #345.
+// restarts Run. A reacquire that fails (the dongle has not re-enumerated
+// yet) is retried on the same backoff schedule, and so is a restarted Run
+// that fails for any reason; backoff exhaustion escalates to a fatal so an
+// external supervisor restarts a clean process. ctx cancel, and an error
+// from the very first Run (an SDR that cannot start at all), end the loop
+// without escalation. See issues #345 and #1487.
 func (d *Daemon) runWidebandWithRetry(ctx context.Context, eng *widebandt2.Engine) error {
 	serial := eng.Serial()
 	var attempt int
+	// restarted is set once the engine has been run again after a stream
+	// death. From then on ANY failure of Run is part of the recovery: the
+	// engine tunes the SDR before it streams, and on a handle that is
+	// closed, or was reopened a moment ago on a flaky port, that tune fails
+	// with an error that is not ErrIQStreamClosed. Returning it would end
+	// the component for good while the daemon runs on with no voice path
+	// and nothing looking for the SDR (#1487). The first Run keeps the
+	// old rule: an SDR that cannot start at all is a start-up condition
+	// reported once, not a reason to exit.
+	restarted := false
 	for {
 		started := time.Now()
 		err := eng.Run(ctx)
 		if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return err
 		}
-		if !errors.Is(err, widebandt2.ErrIQStreamClosed) {
+		if !errors.Is(err, widebandt2.ErrIQStreamClosed) && !restarted {
 			return err
 		}
 		// Credit the retry budget for how long the just-ended Run survived
@@ -4451,42 +4760,79 @@ func (d *Daemon) runWidebandWithRetry(ctx context.Context, eng *widebandt2.Engin
 		case ran >= ccDecoderHealthyProgressDuration && attempt > 0:
 			attempt--
 		}
-		if attempt >= len(ccDecoderRetryBackoffs) {
-			d.log.Error("daemon: widebandt2: IQ stream died and retries exhausted; escalating to fatal",
-				"serial", serial, "attempts", attempt, "err", err)
-			// err already carries the "widebandt2:" prefix (ErrIQStreamClosed);
-			// re-wrapping it here printed "widebandt2: widebandt2: IQ stream
-			// closed unexpectedly: ...". Record it as-is.
-			d.recordFatal(err)
-			return err
+		// Wait, then reopen the SDR; a reopen that fails is waited out and
+		// tried again, each try spending one attempt of the budget. The
+		// engine is run again only on a handle that opened (or when there
+		// is no pool to reopen through). It used to be run after a FAILED
+		// reopen too, straight into a tune on the closed handle: an SDR
+		// that took three seconds to re-enumerate lost its voice path
+		// until the daemon was restarted by hand.
+		why := "daemon: widebandt2: IQ stream died; retrying"
+		if !errors.Is(err, widebandt2.ErrIQStreamClosed) {
+			why = "daemon: widebandt2: the engine did not start on the reopened SDR; retrying"
 		}
-		wait := ccDecoderRetryBackoffs[attempt]
-		attempt++
-		d.log.Warn("daemon: widebandt2: IQ stream died; retrying",
-			"serial", serial, "attempt", attempt, "max_attempts", len(ccDecoderRetryBackoffs),
-			"backoff", wait, "err", err)
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(wait):
-		}
-		// Reacquire the dongle by serial and re-point the broker the
-		// engine streams through, so the restarted Run subscribes to a
-		// live handle instead of the dead one. When no broker exists for
-		// this serial the engine still holds the stale device; the
-		// escalate-to-fatal path then restarts a clean process. Mirrors
-		// the ccdecoder reacquire above.
-		if d.pool != nil && serial != "" {
-			if newEntry, rerr := d.pool.Reacquire(serial, d.cfg.SDR.SampleRate); rerr != nil {
-				d.log.Warn("daemon: widebandt2: SDR reacquire failed; will retry",
-					"serial", serial, "err", rerr)
-			} else {
+		var reopenErr error
+		for first := true; ; first = false {
+			if attempt >= len(ccDecoderRetryBackoffs) {
+				// err already carries the "widebandt2:" prefix (ErrIQStreamClosed);
+				// re-wrapping it here printed "widebandt2: widebandt2: IQ stream
+				// closed unexpectedly: ...". Record it as-is, with the reason the
+				// SDR could not be reopened when that is what used the budget up.
+				fatal := err
+				if reopenErr != nil {
+					fatal = fmt.Errorf("%w (the SDR did not come back: %v)", err, reopenErr)
+				}
+				d.log.Error("daemon: widebandt2: IQ stream died and retries exhausted; escalating to fatal",
+					"serial", serial, "attempts", attempt, "err", fatal)
+				d.recordFatal(fatal)
+				return fatal
+			}
+			wait := ccDecoderRetryBackoffs[attempt]
+			attempt++
+			if attempt == 1 {
+				d.warnSDRGroupMemberLost(serial, err)
+			}
+			if first {
+				d.log.Warn(why,
+					"serial", serial, "attempt", attempt, "max_attempts", len(ccDecoderRetryBackoffs),
+					"backoff", wait, "err", err)
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(wait):
+			}
+			// Reacquire the dongle by serial and re-point the broker the
+			// engine streams through, so the restarted Run subscribes to a
+			// live handle instead of the dead one. When no broker exists for
+			// this serial the engine still holds the stale device; the
+			// escalate-to-fatal path then restarts a clean process. Mirrors
+			// the ccdecoder reacquire above.
+			if d.pool == nil || serial == "" {
+				break
+			}
+			rate := d.cfg.SDR.SampleRate
+			if e := d.pool.FindBySerial(serial); e != nil {
+				rate = e.SampleRateHz(rate) // its own sample_rate (#1411) wins
+			}
+			newEntry, rerr := d.pool.Reacquire(serial, rate)
+			if rerr == nil {
 				d.log.Info("daemon: widebandt2: SDR reacquired", "serial", serial)
 				if br := d.iqBrokers[serial]; br != nil {
 					br.SetInner(newEntry.Device)
 				}
+				break
 			}
+			reopenErr = rerr
+			next := "none left"
+			if attempt < len(ccDecoderRetryBackoffs) {
+				next = ccDecoderRetryBackoffs[attempt].String()
+			}
+			d.log.Warn("daemon: widebandt2: SDR reacquire failed; will retry",
+				"serial", serial, "attempt", attempt, "max_attempts", len(ccDecoderRetryBackoffs),
+				"next_backoff", next, "err", rerr)
 		}
+		restarted = true
 	}
 }
 
@@ -4602,21 +4948,7 @@ func isControlChannel(sys trunking.System, freqHz uint32) bool {
 // listed exactly once (in sdr.devices[].channels). The returned slice is freshly
 // allocated and never aliases the config's backing arrays.
 func widebandChannelsForSystem(devices []config.DeviceConfig, system string) []uint32 {
-	var out []uint32
-	seen := make(map[uint32]bool)
-	for _, dev := range devices {
-		if dev.Role != "wideband" {
-			continue
-		}
-		for _, ch := range dev.Channels {
-			if ch.System != system || seen[ch.FrequencyHz] {
-				continue
-			}
-			seen[ch.FrequencyHz] = true
-			out = append(out, ch.FrequencyHz)
-		}
-	}
-	return out
+	return config.WidebandChannelsForSystem(devices, system)
 }
 
 // cchuntSystems returns the systems the sequential cchunt supervisor should
@@ -4638,6 +4970,20 @@ func widebandChannelsForSystem(devices []config.DeviceConfig, system string) []u
 // whose control channels are ALL wideband-hosted is dropped entirely — passing
 // it with an empty ControlChannels slice would fail trunking.System.Validate in
 // the per-round Hunter and mark the system failed forever.
+func widebandControlHuntSpecs(hunts []config.ControlHuntConfig) []widebandt2.ControlHuntSpec {
+	if len(hunts) == 0 {
+		return nil
+	}
+	out := make([]widebandt2.ControlHuntSpec, 0, len(hunts))
+	for _, h := range hunts {
+		out = append(out, widebandt2.ControlHuntSpec{
+			System: h.System,
+			Dwell:  time.Duration(h.DwellMs) * time.Millisecond,
+		})
+	}
+	return out
+}
+
 func cchuntSystems(systems []trunking.System, devices []config.DeviceConfig) []trunking.System {
 	// Wideband-hosted (system, frequency) pairs. Pairing by system name (not
 	// frequency alone) avoids filtering a coincidentally-equal frequency that
@@ -4653,6 +4999,36 @@ func cchuntSystems(systems []trunking.System, devices []config.DeviceConfig) []t
 				wb[ch.System] = make(map[uint32]bool)
 			}
 			wb[ch.System][ch.FrequencyHz] = true
+		}
+		// A control_hunt device (#1412) hosts every control channel of its
+		// system; control_hunts hosts one such tap per listed system.
+		var hunted []string
+		if dev.ControlHunt {
+			name := dev.ControlSystem
+			if name == "" && len(systems) == 1 {
+				name = systems[0].Name
+			}
+			if name != "" {
+				hunted = append(hunted, name)
+			}
+		}
+		for _, h := range dev.ControlHunts {
+			if name := strings.TrimSpace(h.System); name != "" {
+				hunted = append(hunted, name)
+			}
+		}
+		for _, name := range hunted {
+			for _, sys := range systems {
+				if sys.Name != name {
+					continue
+				}
+				if wb[name] == nil {
+					wb[name] = make(map[uint32]bool)
+				}
+				for _, cc := range sys.ControlChannels {
+					wb[name][cc] = true
+				}
+			}
 		}
 	}
 	if len(wb) == 0 {
@@ -4755,13 +5131,15 @@ func (d *Daemon) buildVirtualVoiceTuners(cfg config.Config, log *slog.Logger) er
 		// non-exact-divisor rates (issue #402). Same fix as the wideband
 		// engine and CC decoder; query the raw device since the broker doesn't
 		// forward ActualSampleRate().
-		effectiveRate := effectiveStreamRate(log, entry.Device, entry.Info.Serial, cfg.SDR.SampleRate)
+		effectiveRate := effectiveStreamRate(log, entry.Device, entry.Info.Serial,
+			entry.SampleRateHz(cfg.SDR.SampleRate)) // its own sample_rate (#1411) wins
 		for i := 0; i < taps; i++ {
 			vt, err := wbvoice.New(wbvoice.Options{
 				Serial:           fmt.Sprintf("wb:%s:tap-%d", entry.Info.Serial, i),
 				Broker:           br,
 				WidebandCenterHz: devCfg.CenterFreqHz,
 				SDRSampleRateHz:  effectiveRate,
+				ClockErrorPPM:    d.clockErrorOf(entry.Info.Serial),
 				Log:              log,
 			})
 			if err != nil {
@@ -4867,13 +5245,15 @@ func (d *Daemon) buildP25P2SignallingFollower(cfg config.Config, log *slog.Logge
 			log.Warn("daemon: wideband: high signalling_taps count; CPU scales ~linearly per tap (each is an independent DDC)",
 				"serial", devCfg.Serial, "signalling_taps", taps)
 		}
-		effectiveRate := effectiveStreamRate(log, entry.Device, entry.Info.Serial, cfg.SDR.SampleRate)
+		effectiveRate := effectiveStreamRate(log, entry.Device, entry.Info.Serial,
+			entry.SampleRateHz(cfg.SDR.SampleRate)) // its own sample_rate (#1411) wins
 		for i := 0; i < taps; i++ {
 			vt, err := wbvoice.New(wbvoice.Options{
 				Serial:           fmt.Sprintf("sig:%s:tap-%d", entry.Info.Serial, i),
 				Broker:           br,
 				WidebandCenterHz: devCfg.CenterFreqHz,
 				SDRSampleRateHz:  effectiveRate,
+				ClockErrorPPM:    d.clockErrorOf(entry.Info.Serial),
 				Log:              log,
 			})
 			if err != nil {
@@ -5304,6 +5684,22 @@ func (f fanoutSink) NotifyIQLoss(serial string, callID uint64, lostChunks uint64
 	}
 }
 
+// TrackIQLoss forwards a call's live IQ-loss reader (issue #1288) to the sinks
+// that charge each recording file with its own loss (the recorder). It must be
+// forwarded for the same reason as NotifyIQLoss: the composer asserts on this
+// fanoutSink, and because the fanoutSink has the method the composer no longer
+// sends the end-of-call total either, so an unforwarded reader would leave
+// every recording marked complete.
+func (f fanoutSink) TrackIQLoss(serial string, callID uint64, read func() uint64) {
+	for _, s := range f {
+		if lt, ok := s.(interface {
+			TrackIQLoss(string, uint64, func() uint64)
+		}); ok {
+			lt.TrackIQLoss(serial, callID, read)
+		}
+	}
+}
+
 // toneProfilesFromConfig converts the YAML config shape into the
 // internal toneout.Profile shape, parsing duration strings.
 func toneProfilesFromConfig(in []config.ToneProfileConfig) ([]toneout.Profile, error) {
@@ -5457,8 +5853,12 @@ func (d *Daemon) wrapBasebandRecorders(cfg config.Config, log *slog.Logger) {
 	if len(cfg.Baseband.Record) == 0 || d.pool == nil {
 		return
 	}
-	recBySerial := make(map[string]config.BasebandRecordConfig, len(cfg.Baseband.Record))
-	for _, r := range cfg.Baseband.Record {
+	// A record entry naming an sdr.groups entry records every member; the
+	// group's plan goes beside the files so they can be lined up.
+	d.writeSDRGroupRecordPlans(cfg, log)
+	entries := cfg.BasebandRecordEntries()
+	recBySerial := make(map[string]config.BasebandRecordConfig, len(entries))
+	for _, r := range entries {
 		if r.TapDDC() {
 			// Narrowband DDC-output recording is teed at the control-channel
 			// decoder (ccDecoderOpts.DDCRecordDir), not by wrapping the raw
@@ -5480,7 +5880,10 @@ func (d *Daemon) wrapBasebandRecorders(cfg config.Config, log *slog.Logger) {
 			continue
 		}
 		rec := baseband.NewRecordingDevice(e.Device, rc.Dir, rc.RecordFormat(), log)
-		_ = rec.SetSampleRate(rate)
+		// Re-programs the device through the recorder so it learns the
+		// rate: the device's own sample_rate when set (#1260, #1411), or
+		// the global one would silently replace it.
+		_ = rec.SetSampleRate(e.SampleRateHz(rate))
 		e.Device = rec
 		log.Info("baseband recording enabled", "serial", e.Info.Serial,
 			"dir", rc.Dir, "format", rc.RecordFormat())
@@ -5596,7 +5999,8 @@ func (d *Daemon) runSingleChannelDecoder(ctx context.Context, name, serial strin
 	fe *narrowband.FrontEnd, decode func(context.Context, <-chan []complex64) error) error {
 	br := d.iqBrokers[serial]
 	if br == nil {
-		d.log.Warn(name+": SDR not found, skipping receiver", "serial", serial, "freq_hz", freq)
+		d.log.Warn(name+": SDR not found, skipping receiver: "+sdrNotFoundHint(d.openSDRSerials()),
+			"serial", serial, "freq_hz", freq, "open_sdrs", d.openSDRSerials())
 		return nil
 	}
 	loHz := freq
@@ -5621,8 +6025,12 @@ func (d *Daemon) runSingleChannelDecoder(ctx context.Context, name, serial strin
 		if err := tuneWithRetry(ctx, d.log, name, br, loHz); err != nil {
 			return nil // ctx ended
 		}
-		iqCh, cleanup, err := d.openSingleChannelIQ(ctx, br, serial)
+		// The stream runs on its own context so this pass can be sure it
+		// has stopped before cleanup gives the SDR up for the next one.
+		streamCtx, stopStream := context.WithCancel(ctx)
+		iqCh, cleanup, err := d.openSingleChannelIQ(streamCtx, br, serial)
 		if err != nil {
+			stopStream()
 			d.log.Warn(name+": open IQ failed — retrying",
 				"serial", serial, "freq_hz", freq, "err", err, "retry_in", singleChannelRetryBackoff(attempt))
 			if !wait(attempt) {
@@ -5636,6 +6044,7 @@ func (d *Daemon) runSingleChannelDecoder(ctx context.Context, name, serial strin
 			in = fe.Pump(ctx, iqCh)
 		}
 		err = decode(ctx, in)
+		stopStream()
 		cleanup()
 		if ctx.Err() != nil {
 			return nil
@@ -5666,8 +6075,13 @@ func (d *Daemon) runSingleChannelDecoder(ctx context.Context, name, serial strin
 //
 // The first caller per serial (when no trunking/wideband primary already owns
 // the broker) becomes the primary and gets StreamIQ; later callers on the same
-// serial Subscribe. The returned cleanup must be deferred. StreamIQ
-// self-terminates on ctx cancel, so the primary's cleanup is a no-op.
+// serial Subscribe. The returned cleanup must be called once the caller is
+// done with the channel, and for the primary only after its stream has ended
+// (StreamIQ self-terminates when ctx is cancelled): it gives the serial up,
+// so the caller's next open — or another decoder's — drives StreamIQ again.
+// Without that a decoder restarting after its stream died found the serial
+// still "owned", only Subscribed, and waited for ever on a broker nothing
+// was streaming.
 func (d *Daemon) openSingleChannelIQ(ctx context.Context, br *iqtap.Broker, serial string) (<-chan []complex64, func(), error) {
 	d.iqPrimaryMu.Lock()
 	primary := !d.iqPrimary[serial]
@@ -5698,7 +6112,11 @@ func (d *Daemon) openSingleChannelIQ(ctx context.Context, br *iqtap.Broker, seri
 			d.iqPrimaryMu.Unlock()
 			return nil, func() {}, err
 		}
-		return ch, func() {}, nil
+		return ch, func() {
+			d.iqPrimaryMu.Lock()
+			delete(d.iqPrimary, serial)
+			d.iqPrimaryMu.Unlock()
+		}, nil
 	}
 	sub := br.Subscribe()
 	return sub.C, sub.Close, nil
@@ -6154,13 +6572,16 @@ type m17Spec struct {
 
 // widebandPagingGroup captures the broker-side wiring for one configured
 // paging.wideband group: a single SDR tuned to centerFreq, fanned through
-// a DDC bank into per-channel receivers. The Run loop builds the bank,
-// adds one tap per channel at (freq - centerFreq), and pumps the SDR's
-// iqtap subscription through it.
+// a DDC bank into per-channel receivers. runWidebandPagingGroup streams
+// the SDR, builds the bank, adds one tap per channel at
+// (freq - centerFreq), and pumps the IQ through it.
 type widebandPagingGroup struct {
 	serial     string
 	centerFreq uint32
-	channels   []widebandPagingChannel
+	// sampleRateHz is the IQ rate the group's SDR streams at; the DDC bank
+	// is built for it.
+	sampleRateHz uint32
+	channels     []widebandPagingChannel
 }
 
 // widebandPagingChannel binds one DDC tap to its decoder. Exactly one of
@@ -6180,12 +6601,13 @@ type widebandPagingChannel struct {
 const pagingWidebandRateHz = 48_000
 
 // buildWidebandPagingGroup constructs the receiver set for one
-// paging.wideband config entry. It resolves the group center (auto-
-// computed as the channel-frequency midpoint when CenterFreqHz is 0),
-// builds one POCSAG / FLEX receiver per channel at the DDC output rate,
-// and records each channel's offset from center. Invalid groups /
-// channels are logged via addWarning and dropped; returns nil when no
-// usable channel remains.
+// paging.wideband config entry on an SDR streaming at sampleRateHz. It
+// resolves the group center (auto-computed as the channel-frequency
+// midpoint when CenterFreqHz is 0), builds one POCSAG / FLEX receiver per
+// channel at the DDC output rate, and records each channel's offset from
+// center. Invalid groups / channels — a channel outside the SDR's IQ
+// window included — are logged via addWarning and dropped; returns nil
+// when no usable channel remains.
 func (d *Daemon) buildWidebandPagingGroup(wg config.PagingWidebandConfig, sampleRateHz uint32, log *slog.Logger) *widebandPagingGroup {
 	if wg.Serial == "" || len(wg.Channels) == 0 {
 		d.addWarning(fmt.Sprintf(
@@ -6219,7 +6641,14 @@ func (d *Daemon) buildWidebandPagingGroup(wg config.PagingWidebandConfig, sample
 		center = min + (max-min)/2
 	}
 
-	group := &widebandPagingGroup{serial: wg.Serial, centerFreq: center}
+	if sampleRateHz == 0 {
+		sampleRateHz = sdr.DefaultSampleRateHz
+	}
+	group := &widebandPagingGroup{serial: wg.Serial, centerFreq: center, sampleRateHz: sampleRateHz}
+	// The bank the run loop builds per stream session; used here only to
+	// tell which channels the IQ window reaches, so a group never starts
+	// (and restarts) with nothing it can decode.
+	bank := newWidebandPagingBank(sampleRateHz)
 	for _, ch := range wg.Channels {
 		if ch.FrequencyHz == 0 {
 			d.addWarning(fmt.Sprintf(
@@ -6227,6 +6656,13 @@ func (d *Daemon) buildWidebandPagingGroup(wg config.PagingWidebandConfig, sample
 			continue
 		}
 		offset := float64(ch.FrequencyHz) - float64(center)
+		if !bank.OffsetInBand(offset) {
+			d.addWarning(fmt.Sprintf(
+				"paging.wideband[%s]: channel %d Hz is %.1f kHz from the group center %d Hz, outside the SDR's IQ window "+
+					"at %d S/s (center ± sample_rate/2, minus a 5%% guard) — skipped; move center_freq_hz or put it on another SDR",
+				wg.Serial, ch.FrequencyHz, offset/1e3, center, sampleRateHz))
+			continue
+		}
 		wbc := widebandPagingChannel{freq: ch.FrequencyHz, offsetHz: offset}
 		switch strings.ToLower(ch.Protocol) {
 		case "pocsag":

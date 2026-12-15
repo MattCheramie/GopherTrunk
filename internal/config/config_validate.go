@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -121,7 +122,10 @@ func (c Config) validateSDR() []error {
 			errs = append(errs, errors.New("sdr.input_sample_rate must be <= 20 MHz"))
 		}
 	}
-	seenSerials := make(map[string]int, len(c.SDR.Devices))
+	// Serials are compared as the pool binds them (SerialKey: trimmed,
+	// case-folded), so a trailing space cannot slip a collision past
+	// validation (#1404). seenSerials maps a key to the entry that took it.
+	seenSerials := make(map[string]string, len(c.SDR.Devices))
 	for i, d := range c.SDR.Devices {
 		switch d.Role {
 		case "", "control", "voice", "auto", "wideband", "dedicated":
@@ -133,8 +137,24 @@ func (c Config) validateSDR() []error {
 			errs = append(errs, err)
 			continue
 		}
-		if d.Role == "wideband" {
-			if err := validateWidebandDevice(i, d, c.SDR.SampleRate, c.Trunking.Systems); err != nil {
+		if err := validateGainElements(i, d.GainElements); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if (d.ControlHunt || d.ControlSystem != "" || d.ControlDwellMs != 0 || len(d.ControlHunts) > 0) && d.Role != "wideband" {
+			errs = append(errs, fmt.Errorf("sdr.devices[%d]: control_hunt / control_hunts / control_system / control_dwell_ms apply only to role: wideband (a role: control SDR already hunts its system's control channels)", i))
+			continue
+		}
+		if d.Role == "wideband" && strings.TrimSpace(d.Group) == "" {
+			// Group members are validated by validateSDRGroups, on their
+			// expanded (planned) form.
+			// The channel plan is checked against the window this device
+			// actually streams: its own sample_rate when set (#1411).
+			planRate := c.SDR.SampleRate
+			if d.SampleRate != 0 {
+				planRate = d.SampleRate
+			}
+			if err := validateWidebandDevice(i, d, planRate, c.Trunking.Systems); err != nil {
 				errs = append(errs, err)
 				continue
 			}
@@ -158,16 +178,38 @@ func (c Config) validateSDR() []error {
 		if d.Serial == "" {
 			continue
 		}
-		if prev, dup := seenSerials[d.Serial]; dup {
+		if prev, dup := seenSerials[SerialKey(d.Serial)]; dup {
 			errs = append(errs, fmt.Errorf(
-				"sdr.devices[%d]: duplicate serial %q (also at sdr.devices[%d]) — "+
+				"sdr.devices[%d]: duplicate serial %q (also at %s) — "+
 					"one physical SDR cannot serve multiple roles; P25 trunking needs "+
 					"separate dongles for control and voice",
 				i, d.Serial, prev))
 			continue
 		}
-		seenSerials[d.Serial] = i
+		seenSerials[SerialKey(d.Serial)] = fmt.Sprintf("sdr.devices[%d]", i)
+		// An sdr.devices entry may be the plan of a network source (#1404).
+		if r, plan := c.RemotePlan(d); plan {
+			if err := validateRemotePlan(i, d, r); err != nil {
+				errs = append(errs, err)
+			}
+		}
 	}
+	// claimRemote registers a network source's serial. Sharing one with an
+	// sdr.devices entry is that entry being the source's plan (checked
+	// above); sharing one with another network source is a collision.
+	// Network sources are checked against each other in their own map, so
+	// two of them sharing a serial collide even when an sdr.devices entry
+	// claimed it first.
+	seenRemote := make(map[string]string)
+	claimRemote := func(path, serial string) error {
+		key := SerialKey(serial)
+		if prev, dup := seenRemote[key]; dup {
+			return fmt.Errorf("%s: serial %q collides with %s", path, serial, prev)
+		}
+		seenRemote[key] = path
+		return nil
+	}
+	errs = append(errs, c.validateSDRGroups()...)
 	// Validate rtl_tcp endpoints. Addr is required; role must match
 	// the standard set; serial collisions with local devices are
 	// rejected for the same reason serial dedup runs above.
@@ -179,13 +221,9 @@ func (c Config) validateSDR() []error {
 		if r.Serial == "" {
 			continue
 		}
-		if prev, dup := seenSerials[r.Serial]; dup {
-			errs = append(errs, fmt.Errorf(
-				"sdr.rtl_tcp[%d]: serial %q collides with sdr.devices[%d]",
-				i, r.Serial, prev))
-			continue
+		if err := claimRemote(fmt.Sprintf("sdr.rtl_tcp[%d]", i), r.Serial); err != nil {
+			errs = append(errs, err)
 		}
-		seenSerials[r.Serial] = i
 	}
 	// Validate SoapySDRServer endpoints. Same rules as rtl_tcp, plus the
 	// stream protocol and sample format must be ones the driver supports.
@@ -197,13 +235,9 @@ func (c Config) validateSDR() []error {
 		if s.Serial == "" {
 			continue
 		}
-		if prev, dup := seenSerials[s.Serial]; dup {
-			errs = append(errs, fmt.Errorf(
-				"sdr.soapy_remote[%d]: serial %q collides with sdr.devices[%d]",
-				i, s.Serial, prev))
-			continue
+		if err := claimRemote(fmt.Sprintf("sdr.soapy_remote[%d]", i), s.Serial); err != nil {
+			errs = append(errs, err)
 		}
-		seenSerials[s.Serial] = i
 	}
 	// Validate ka9q-radio channels. Addr + SSRC are required; role, encoding
 	// and serial collisions follow the same rules as the blocks above.
@@ -215,13 +249,24 @@ func (c Config) validateSDR() []error {
 		if k.Serial == "" {
 			continue
 		}
-		if prev, dup := seenSerials[k.Serial]; dup {
-			errs = append(errs, fmt.Errorf(
-				"sdr.ka9q_radio[%d]: serial %q collides with sdr.devices[%d]",
-				i, k.Serial, prev))
+		if err := claimRemote(fmt.Sprintf("sdr.ka9q_radio[%d]", i), k.Serial); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	// Validate iiod (Pluto) boards. Addr is required, the decode rate has
+	// to fit the AD9361 without a FIR, and serials follow the same
+	// collision rule as every other source.
+	for i, b := range c.SDR.IIO {
+		if err := validateIIOFields(i, b, c.planSampleRate(b.Serial)); err != nil {
+			errs = append(errs, err)
 			continue
 		}
-		seenSerials[k.Serial] = i
+		if b.Serial == "" {
+			continue
+		}
+		if err := claimRemote(fmt.Sprintf("sdr.iio[%d]", i), b.Serial); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	// Validate sidecar endpoints. Same serial-collision rule; the transport
 	// and format must be ones the driver implements, and the sample rate is
@@ -234,13 +279,9 @@ func (c Config) validateSDR() []error {
 		if sc.Serial == "" {
 			continue
 		}
-		if prev, dup := seenSerials[sc.Serial]; dup {
-			errs = append(errs, fmt.Errorf(
-				"sdr.sidecar[%d]: serial %q collides with sdr.devices[%d]",
-				i, sc.Serial, prev))
-			continue
+		if err := claimRemote(fmt.Sprintf("sdr.sidecar[%d]", i), sc.Serial); err != nil {
+			errs = append(errs, err)
 		}
-		seenSerials[sc.Serial] = i
 	}
 	return errs
 }
@@ -299,7 +340,7 @@ func validateKa9qFields(i int, k Ka9qRadioConfig) error {
 	switch k.Role {
 	case "", "control", "voice", "auto", "dedicated":
 	default:
-		return fmt.Errorf("sdr.ka9q_radio[%d]: role must be control|voice|auto|dedicated", i)
+		return fmt.Errorf("sdr.ka9q_radio[%d]: role must be control|voice|auto|dedicated (for role: wideband, add an sdr.devices entry with the same serial and put the role, center_freq_hz, channels and voice_taps there)", i)
 	}
 	switch k.Encoding {
 	case "", "s16be", "s16le", "f32le", "f32be":
@@ -312,6 +353,32 @@ func validateKa9qFields(i int, k Ka9qRadioConfig) error {
 	return nil
 }
 
+// iioMinSampleRate is the AD9361's lowest RX rate without a FIR filter
+// loaded: 25 MHz/96 (the PHY at 8x through the RX core's decimator), as in
+// internal/sdr/iio.SampleRatePlan.
+const iioMinSampleRate = 25_000_000 / 96
+
+func validateIIOFields(i int, b IIOConfig, sampleRate uint32) error {
+	if b.Addr == "" {
+		return fmt.Errorf("sdr.iio[%d]: addr is required (the board's address, e.g. 192.168.2.1)", i)
+	}
+	switch b.Role {
+	case "", "control", "voice", "auto", "dedicated":
+	default:
+		return fmt.Errorf("sdr.iio[%d]: role must be control|voice|auto|dedicated (for role: wideband, add an sdr.devices entry with the same serial and put the role, center_freq_hz, channels and voice_taps there)", i)
+	}
+	if sampleRate != 0 && sampleRate < iioMinSampleRate {
+		return fmt.Errorf("sdr.iio[%d]: sdr.sample_rate %d is below the AD9361's %d Hz floor without a FIR filter", i, sampleRate, iioMinSampleRate)
+	}
+	if b.RFBandwidthHz != 0 && (b.RFBandwidthHz < 200_000 || b.RFBandwidthHz > 56_000_000) {
+		return fmt.Errorf("sdr.iio[%d]: rf_bandwidth_hz must be 200000-56000000 (or 0 to follow sample_rate)", i)
+	}
+	if b.ConnectTimeoutMs < 0 {
+		return fmt.Errorf("sdr.iio[%d]: connect_timeout_ms must not be negative", i)
+	}
+	return nil
+}
+
 func validateRTLTCPFields(i int, r RTLTCPConfig) error {
 	if r.Addr == "" {
 		return fmt.Errorf("sdr.rtl_tcp[%d]: addr is required (host:port)", i)
@@ -319,7 +386,7 @@ func validateRTLTCPFields(i int, r RTLTCPConfig) error {
 	switch r.Role {
 	case "", "control", "voice", "auto", "dedicated":
 	default:
-		return fmt.Errorf("sdr.rtl_tcp[%d]: role must be control|voice|auto|dedicated", i)
+		return fmt.Errorf("sdr.rtl_tcp[%d]: role must be control|voice|auto|dedicated (for role: wideband, add an sdr.devices entry with the same serial and put the role, center_freq_hz, channels and voice_taps there)", i)
 	}
 	return nil
 }
@@ -331,7 +398,7 @@ func validateSoapyFields(i int, s SoapyRemoteConfig) error {
 	switch s.Role {
 	case "", "control", "voice", "auto", "dedicated":
 	default:
-		return fmt.Errorf("sdr.soapy_remote[%d]: role must be control|voice|auto|dedicated", i)
+		return fmt.Errorf("sdr.soapy_remote[%d]: role must be control|voice|auto|dedicated (for role: wideband, add an sdr.devices entry with the same serial and put the role, center_freq_hz, channels and voice_taps there)", i)
 	}
 	switch s.Format {
 	case "", "CS16", "cs16", "CF32", "cf32":
@@ -464,9 +531,39 @@ func (c Config) validateTrunking() []error {
 	for i, s := range c.Trunking.Systems {
 		if err := validateSystem(i, s); err != nil {
 			errs = append(errs, err)
+			continue
+		}
+		if err := validateSystemControlChannels(i, s, c.WidebandDevices()); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	return errs
+}
+
+// validateSystemControlChannels rejects a system the daemon would refuse to
+// start on. The daemon checks every system with trunking.System.Validate,
+// which needs at least one control channel within 25–1300 MHz, after
+// filling an empty list for conventional DMR from the wideband channels
+// (EffectiveControlChannels). Without this check `config validate`,
+// `doctor` and the web config builder passed such a config and the daemon
+// then failed at start-up. It runs after validateSystem so a system with
+// several problems reports its other field errors first.
+func validateSystemControlChannels(i int, s SystemConfig, devices []DeviceConfig) error {
+	ccs := s.EffectiveControlChannels(devices)
+	if len(ccs) == 0 {
+		return fmt.Errorf("trunking.systems[%d].control_channels: at least one control channel frequency is required "+
+			"(a conventional DMR system may instead list its carriers as channels of a role: wideband device; "+
+			"to scan single channels with no control channel, use scanner.conventional)", i)
+	}
+	for k, f := range ccs {
+		if f < 25_000_000 || f > 1_300_000_000 {
+			if len(s.ControlChannels) == 0 {
+				return fmt.Errorf("trunking.systems[%d]: wideband channel %d Hz outside 25-1300 MHz", i, f)
+			}
+			return fmt.Errorf("trunking.systems[%d].control_channels[%d]: %d Hz outside 25-1300 MHz", i, k, f)
+		}
+	}
+	return nil
 }
 
 // validateSystem returns the first error in one trunking system (the
@@ -479,6 +576,13 @@ func validateSystem(i int, s SystemConfig) error {
 	proto, err := trunking.ParseProtocol(s.Protocol)
 	if err != nil {
 		return fmt.Errorf("trunking.systems[%d]: %w", i, err)
+	}
+	// The system's own scan mode (issue #1476): the two values of
+	// scanner.scan_mode, or empty to use that one.
+	switch s.ScanMode {
+	case "", "all", "list":
+	default:
+		return fmt.Errorf("trunking.systems[%d].scan_mode: %q is not \"all\" or \"list\" (leave it out to use scanner.scan_mode)", i, s.ScanMode)
 	}
 	if s.DMRColorCode != nil {
 		if *s.DMRColorCode > 15 {
@@ -509,6 +613,26 @@ func validateSystem(i int, s SystemConfig) error {
 		default:
 			return fmt.Errorf("trunking.systems[%d].p25_band_plan[%d]: slots_per_carrier %d must be 0 or 1 (FDMA), 2 or 4 (TDMA)", i, k, e.SlotsPerCarrier)
 		}
+	}
+	customMotoPlan := motorolaBandPlanIsCustom(s.MotorolaBandPlan)
+	if cbp := s.MotorolaCustomBandPlan; cbp != nil {
+		if !customMotoPlan {
+			return fmt.Errorf("trunking.systems[%d].motorola_custom_band_plan is set but motorola_band_plan (%q) does not select the custom VHF/UHF plan (use \"custom\", \"obt\", \"400\", \"vhf\" or \"uhf\")", i, s.MotorolaBandPlan)
+		}
+		if cbp.SpacingHz == 0 {
+			return fmt.Errorf("trunking.systems[%d].motorola_custom_band_plan: spacing_hz required (nonzero)", i)
+		}
+		if cbp.BaseHz == 0 {
+			return fmt.Errorf("trunking.systems[%d].motorola_custom_band_plan: base_hz required (nonzero)", i)
+		}
+		if cbp.HighHz < cbp.BaseHz {
+			return fmt.Errorf("trunking.systems[%d].motorola_custom_band_plan: high_hz (%d) must be ≥ base_hz (%d)", i, cbp.HighHz, cbp.BaseHz)
+		}
+		if span := (cbp.HighHz - cbp.BaseHz) / cbp.SpacingHz; uint32(cbp.Offset)+span > 0x3FF {
+			return fmt.Errorf("trunking.systems[%d].motorola_custom_band_plan: offset %d + %d channels exceeds the 10-bit SmartNet channel space (0x3FF); check spacing_hz/high_hz", i, cbp.Offset, span)
+		}
+	} else if customMotoPlan {
+		return fmt.Errorf("trunking.systems[%d].motorola_band_plan selects the custom VHF/UHF plan but motorola_custom_band_plan is missing (needs base_hz, high_hz, spacing_hz, offset)", i)
 	}
 	if bp := s.DMRBandPlan; bp != nil {
 		hasLinear := bp.Linear != nil
@@ -610,6 +734,14 @@ func validateSystem(i int, s SystemConfig) error {
 	}
 	if s.EncryptedCalls.MetadataFollowMs < 0 {
 		return fmt.Errorf("trunking.systems[%d].encrypted_calls.metadata_follow_ms: %d ms must be ≥ 0", i, s.EncryptedCalls.MetadataFollowMs)
+	}
+	if s.EncryptedCalls.RecheckMs < -1 {
+		return fmt.Errorf("trunking.systems[%d].encrypted_calls.recheck_ms: %d must be ≥ 0, or -1 to follow every repeated grant again", i, s.EncryptedCalls.RecheckMs)
+	}
+	switch s.DataCalls.Mode {
+	case "", "follow", "metadata", "ignore":
+	default:
+		return fmt.Errorf("trunking.systems[%d].data_calls.mode: %q must be \"follow\", \"metadata\", or \"ignore\"", i, s.DataCalls.Mode)
 	}
 	return nil
 }
@@ -773,7 +905,7 @@ func (c Config) validateScanner() []error {
 	// Wideband conventional channels share the engine's (system, GroupID)
 	// keying with the scan list (issue #1288).
 	k := 0
-	for di, d := range c.SDR.Devices {
+	for di, d := range c.WidebandDevices() {
 		if d.Role != "wideband" {
 			continue
 		}
@@ -817,12 +949,12 @@ func validateConvChannelAt(path string, ch ConvChannelConfig) error {
 		return fmt.Errorf("%s: frequency_hz required", path)
 	}
 	switch ch.Mode {
-	case "", "fm", "nfm", "am", "p25", "dmr", "nxdn", "nxdn48", "dstar", "ysf":
+	case "", "fm", "nfm", "am", "p25", "dmr", "nxdn", "nxdn48", "dstar", "ysf", "dpmr":
 	default:
-		return fmt.Errorf("%s: mode must be fm|nfm|am|p25|dmr|nxdn|nxdn48|dstar|ysf", path)
+		return fmt.Errorf("%s: mode must be fm|nfm|am|p25|dmr|nxdn|nxdn48|dstar|ysf|dpmr", path)
 	}
 	switch ch.Mode {
-	case "p25", "dmr", "nxdn", "nxdn48", "dstar", "ysf":
+	case "p25", "dmr", "nxdn", "nxdn48", "dstar", "ysf", "dpmr":
 		// A digital channel carries digital voice: a sub-audible tone gate
 		// and the analog FFSK/MSK data decoders have nothing to listen to.
 		if ch.Tone.Mode != "" && ch.Tone.Mode != "none" {
@@ -872,6 +1004,16 @@ func validateConvChannelAt(path string, ch ConvChannelConfig) error {
 	}
 	if ch.SquelchHysteresisDb < 0 {
 		return fmt.Errorf("%s: squelch_hysteresis_db must be ≥ 0", path)
+	}
+	if ch.SquelchOpenMs < 0 || ch.SquelchOpenMs > 1000 {
+		return fmt.Errorf("%s: squelch_open_ms must be 0..1000", path)
+	}
+	if ch.NoiseSquelch != nil {
+		switch ch.Mode {
+		case "", "fm", "nfm":
+		default:
+			return fmt.Errorf("%s: noise_squelch applies to mode fm / nfm, not mode: %s (am squelches on carrier-to-noise, digital modes on their own frames)", path, ch.Mode)
+		}
 	}
 	if g := strings.TrimSpace(ch.Gain); g != "" && !strings.EqualFold(g, "auto") {
 		if _, err := strconv.ParseFloat(strings.ReplaceAll(g, ",", "."), 64); err != nil {
@@ -950,6 +1092,9 @@ func (c Config) validateBaseband() []error {
 		case "", "wideband", "ddc":
 		default:
 			errs = append(errs, fmt.Errorf("baseband.record[%d]: tap must be wideband|ddc", i))
+		}
+		if c.sdrGroupNamed(r.Serial) && r.TapDDC() {
+			errs = append(errs, fmt.Errorf("baseband.record[%d]: serial %q is an sdr.groups entry; a group records its members' wideband IQ (tap: wideband), it has no single DDC stream", i, r.Serial))
 		}
 		switch strings.ToLower(strings.TrimSpace(r.Format)) {
 		case "", "wav", "flac":
@@ -1084,13 +1229,20 @@ func validateWidebandDevice(idx int, d DeviceConfig, sampleRateHz uint32, system
 	if d.CenterFreqHz == 0 {
 		return fmt.Errorf("sdr.devices[%d]: role: wideband requires center_freq_hz", idx)
 	}
+	// A group member may carry no channel: the planner tiles the group's
+	// span, and a member there only for voice-grant coverage (its virtual
+	// voice taps) or the stitched spectrum view has nothing to decode.
+	member := strings.TrimSpace(d.Group) != ""
 	switch d.TunerStrategy {
 	case "", "auto", "ddc", "polyphase":
 	default:
 		return fmt.Errorf("sdr.devices[%d]: tuner_strategy must be auto|ddc|polyphase, got %q", idx, d.TunerStrategy)
 	}
-	if len(d.Channels) == 0 && len(d.Conventional) == 0 {
-		return fmt.Errorf("sdr.devices[%d]: role: wideband requires at least one channel (channels: or conventional:)", idx)
+	// A voice-only wideband device (voice_taps > 0, no channels) records the
+	// grants a separate control SDR decodes (#1411): its engine streams the
+	// dongle so the virtual voice taps have IQ, and decodes nothing itself.
+	if len(d.Channels) == 0 && len(d.Conventional) == 0 && !member && d.VoiceTaps == 0 && !d.ControlHunt && len(d.ControlHunts) == 0 {
+		return fmt.Errorf("sdr.devices[%d]: role: wideband requires at least one channel (channels: or conventional:), voice_taps > 0 for a voice-only device beside a separate control SDR, or a control hunt (control_hunt: true, or control_hunts:)", idx)
 	}
 	rate := sampleRateHz
 	if rate == 0 {
@@ -1100,6 +1252,9 @@ func validateWidebandDevice(idx int, d DeviceConfig, sampleRateHz uint32, system
 	systemsByName := make(map[string]SystemConfig, len(systems))
 	for _, s := range systems {
 		systemsByName[s.Name] = s
+	}
+	if err := validateControlHunt(idx, d, usableHalfBand, rate, systems); err != nil {
+		return err
 	}
 	seenFreq := make(map[uint32]int, len(d.Channels))
 	for j, ch := range d.Channels {
@@ -1314,7 +1469,7 @@ func convSpecificNAC(s string) (uint64, bool) {
 // voice.
 func isDigitalConvMode(m string) bool {
 	switch m {
-	case "p25", "dmr", "nxdn", "nxdn48", "dstar", "ysf":
+	case "p25", "dmr", "nxdn", "nxdn48", "dstar", "ysf", "dpmr":
 		return true
 	}
 	return false
@@ -1476,14 +1631,22 @@ func scale(v []int, k int) []int {
 }
 
 // validateDeviceSampleRate checks a per-device sample_rate override (issue
-// #1260). The conventional scanner is the one consumer that reads its SDR's
-// own rate end to end (scanner, LO offset, data decoders, the call's voice
-// chain), so the override is accepted only on a role: voice SDR that a
-// scanner.conventional channel names with `device:` — such an SDR is the
-// scanner's alone and never serves trunking grants. Anywhere else (control,
-// wideband, a shared voice SDR) dozens of readers still assume
-// sdr.sample_rate, and a silently mismatched rate decodes nothing, so it is
-// rejected rather than half-honoured.
+// #1260, extended to control and wideband SDRs by #1411). It is accepted only
+// where every reader of the device's IQ is built from the rate the pool
+// programmed on that device (PoolEntry.SampleRateHz):
+//   - a role: voice SDR that a scanner.conventional channel names with
+//     `device:` — the scanner's alone, never serving trunking grants;
+//   - an SDR pinned to a single-channel decoder (#1316);
+//   - a role: control SDR — the control-channel hunter and decoder, their
+//     DC-avoid offset, same-carrier voice taps and recorders all read it;
+//   - a standalone role: wideband SDR — its engine, channel plan, virtual
+//     voice and signalling taps and recorders all read it.
+//
+// Everywhere else it is rejected rather than half-honoured, because a
+// silently mismatched rate decodes nothing: a shared voice SDR (the voice pool
+// and composer assume sdr.sample_rate), role: auto (it may become a voice
+// SDR), and an sdr.groups member (the group planner tiles every member at
+// sdr.sample_rate).
 func validateDeviceSampleRate(i int, d DeviceConfig, c Config) error {
 	if d.SampleRate == 0 {
 		return nil
@@ -1505,8 +1668,17 @@ func validateDeviceSampleRate(i int, d DeviceConfig, c Config) error {
 	if d.Serial != "" && c.SingleChannelDecoderSerials()[d.Serial] {
 		return nil
 	}
+	switch d.Role {
+	case "control":
+		return nil
+	case "wideband":
+		if strings.TrimSpace(d.Group) != "" {
+			return fmt.Errorf("sdr.devices[%d]: sample_rate cannot be set on an sdr.groups member (group %q): the group planner tiles every member at sdr.sample_rate", i, d.Group)
+		}
+		return nil
+	}
 	if d.Role != "voice" {
-		return fmt.Errorf("sdr.devices[%d]: sample_rate is supported only on a role: voice SDR used by scanner.conventional channels (`device:`) or on an SDR pinned to a single-channel decoder (aprs/ais/dsc/adsb/paging/m17/mdc1200/fleetsync/lora channels naming serial %q); other roles share sdr.sample_rate", i, d.Serial)
+		return fmt.Errorf("sdr.devices[%d]: sample_rate is supported only on a role: control SDR, a role: wideband SDR, a role: voice SDR used by scanner.conventional channels (`device:`) or an SDR pinned to a single-channel decoder (aprs/ais/dsc/adsb/paging/m17/mdc1200/fleetsync/lora channels naming serial %q); role %q shares sdr.sample_rate", i, d.Serial, d.Role)
 	}
 	if d.Serial != "" {
 		for _, ch := range c.Scanner.Conventional {
@@ -1534,4 +1706,209 @@ func validateDedicatedRole(path, serial, role string, c Config) error {
 		return fmt.Errorf("%s: role: dedicated but no aprs/ais/dsc/adsb/paging/m17/mdc1200/fleetsync/lora channel names serial %q — the dongle would never be used; pin a decoder to it or pick another role", path, serial)
 	}
 	return nil
+}
+
+// validateControlHunt checks a wideband device's control_hunt (#1412): one
+// retunable tap walking a P25 system's control channels. Every candidate must
+// fit the device's IQ window (the tap is retuned digitally, never the SDR), and
+// the system must not also have a fixed tap here — the hunt owns its control
+// channels.
+func validateControlHunt(idx int, d DeviceConfig, usableHalfBand float64, rate uint32, systems []SystemConfig) error {
+	if len(d.ControlHunts) > 0 {
+		if d.ControlHunt || d.ControlSystem != "" || d.ControlDwellMs != 0 {
+			return fmt.Errorf("sdr.devices[%d]: control_hunts is mutually exclusive with control_hunt / control_system / control_dwell_ms", idx)
+		}
+		if strings.TrimSpace(d.Group) != "" {
+			return fmt.Errorf("sdr.devices[%d]: control_hunts cannot be used on an sdr.groups member", idx)
+		}
+		if d.TunerStrategy == "polyphase" {
+			return fmt.Errorf("sdr.devices[%d]: control_hunts needs tuner_strategy auto or ddc (it retunes one DDC tap per hunt), not polyphase", idx)
+		}
+		seen := make(map[string]bool, len(d.ControlHunts))
+		for j, h := range d.ControlHunts {
+			name := strings.TrimSpace(h.System)
+			if name == "" {
+				return fmt.Errorf("sdr.devices[%d].control_hunts[%d]: system is required", idx, j)
+			}
+			if seen[name] {
+				return fmt.Errorf("sdr.devices[%d].control_hunts[%d]: system %q is listed more than once", idx, j, name)
+			}
+			seen[name] = true
+			if h.DwellMs < 0 {
+				return fmt.Errorf("sdr.devices[%d].control_hunts[%d].dwell_ms must be >= 0 (0 = 5000)", idx, j)
+			}
+			if err := validateOneControlHunt(idx, fmt.Sprintf("control_hunts[%d]", j), name, d.CenterFreqHz, usableHalfBand, rate, systems, d.Channels); err != nil {
+				return err
+			}
+		}
+		return validateControlHuntFrequencies(idx, d, systems)
+	}
+	if !d.ControlHunt {
+		if d.ControlSystem != "" || d.ControlDwellMs != 0 {
+			return fmt.Errorf("sdr.devices[%d]: control_system / control_dwell_ms need control_hunt: true", idx)
+		}
+		return nil
+	}
+	if strings.TrimSpace(d.Group) != "" {
+		return fmt.Errorf("sdr.devices[%d]: control_hunt cannot be used on an sdr.groups member", idx)
+	}
+	if d.TunerStrategy == "polyphase" {
+		return fmt.Errorf("sdr.devices[%d]: control_hunt needs tuner_strategy auto or ddc (it retunes one DDC tap), not polyphase", idx)
+	}
+	if d.ControlDwellMs < 0 {
+		return fmt.Errorf("sdr.devices[%d]: control_dwell_ms must be >= 0 (0 = 5000)", idx)
+	}
+	name := strings.TrimSpace(d.ControlSystem)
+	if name == "" {
+		if len(systems) != 1 {
+			return fmt.Errorf("sdr.devices[%d]: control_hunt needs control_system when trunking.systems has %d entries", idx, len(systems))
+		}
+		name = systems[0].Name
+	}
+	var sys *SystemConfig
+	for i := range systems {
+		if systems[i].Name == name {
+			sys = &systems[i]
+			break
+		}
+	}
+	if sys == nil {
+		return fmt.Errorf("sdr.devices[%d]: control_system %q is not declared in trunking.systems", idx, name)
+	}
+	switch sys.Protocol {
+	case "p25", "p25-phase2", "p25_phase2", "p25p2":
+	default:
+		return fmt.Errorf("sdr.devices[%d]: control_hunt supports P25 Phase 1 / Phase 2 systems; %q is %q", idx, name, sys.Protocol)
+	}
+	if len(sys.ControlChannels) == 0 {
+		return fmt.Errorf("sdr.devices[%d]: control_hunt system %q has no control_channels", idx, name)
+	}
+	for _, cc := range sys.ControlChannels {
+		off := math.Abs(float64(cc) - float64(d.CenterFreqHz))
+		if off > usableHalfBand {
+			return fmt.Errorf("sdr.devices[%d]: control_hunt candidate %d Hz of %q is %.1f kHz from center_freq_hz, outside this device's usable ±%.1f kHz at %d S/s",
+				idx, cc, name, off/1000, usableHalfBand/1000, rate)
+		}
+	}
+	for j, ch := range d.Channels {
+		if ch.System == name {
+			return fmt.Errorf("sdr.devices[%d].channels[%d]: %q is hunted by control_hunt on this device; remove its fixed channel", idx, j, name)
+		}
+	}
+	return nil
+}
+
+// validateOneControlHunt checks one per-system hunt entry on a multi-hunt
+// wideband device. label names the entry (control_hunts[j]) for errors.
+func validateOneControlHunt(idx int, label, name string, centerHz uint32, usableHalfBand float64, rate uint32, systems []SystemConfig, channels []DeviceChannelConfig) error {
+	var sys *SystemConfig
+	for i := range systems {
+		if systems[i].Name == name {
+			sys = &systems[i]
+			break
+		}
+	}
+	if sys == nil {
+		return fmt.Errorf("sdr.devices[%d]: %s %q is not declared in trunking.systems", idx, label, name)
+	}
+	switch sys.Protocol {
+	case "p25", "p25-phase2", "p25_phase2", "p25p2":
+	default:
+		return fmt.Errorf("sdr.devices[%d]: %s supports P25 Phase 1 / Phase 2 systems; %q is %q", idx, label, name, sys.Protocol)
+	}
+	if len(sys.ControlChannels) == 0 {
+		return fmt.Errorf("sdr.devices[%d]: %s %q has no control_channels", idx, label, name)
+	}
+	for _, cc := range sys.ControlChannels {
+		off := math.Abs(float64(cc) - float64(centerHz))
+		if off > usableHalfBand {
+			return fmt.Errorf("sdr.devices[%d]: %s candidate %d Hz of %q is %.1f kHz from center_freq_hz, outside this device's usable ±%.1f kHz at %d S/s",
+				idx, label, cc, name, off/1000, usableHalfBand/1000, rate)
+		}
+	}
+	for j, ch := range channels {
+		if ch.System == name {
+			return fmt.Errorf("sdr.devices[%d].channels[%d]: %q is hunted by control_hunt/control_hunts on this device; remove its fixed channel", idx, j, name)
+		}
+	}
+	return nil
+}
+
+// validateControlHuntFrequencies rejects a carrier that two control taps of
+// one device would share. A P25 control tap parks on any control channel that
+// decodes at its frequency and files what it hears under its own system, so a
+// frequency two hunted systems both list, or one a hunted system shares with
+// another system's fixed tap, would publish one site's grants under two names.
+// Every entry has passed validateOneControlHunt, so each system exists.
+func validateControlHuntFrequencies(idx int, d DeviceConfig, systems []SystemConfig) error {
+	owner := make(map[uint32]string)
+	for _, h := range d.ControlHunts {
+		name := strings.TrimSpace(h.System)
+		for i := range systems {
+			if systems[i].Name != name {
+				continue
+			}
+			for _, cc := range systems[i].ControlChannels {
+				if other, taken := owner[cc]; taken && other != name {
+					return fmt.Errorf("sdr.devices[%d]: control_hunts: %d Hz is a control channel of both %q and %q; two hunt taps on one carrier cannot tell the systems apart — remove it from one system's control_channels", idx, cc, other, name)
+				}
+				owner[cc] = name
+			}
+			break
+		}
+	}
+	for j, ch := range d.Channels {
+		if name, taken := owner[ch.FrequencyHz]; taken {
+			return fmt.Errorf("sdr.devices[%d].channels[%d]: %d Hz is a control_hunts candidate of %q; a fixed tap for %q on the same carrier would decode it under both names", idx, j, ch.FrequencyHz, name, ch.System)
+		}
+	}
+	return nil
+}
+
+// planSampleRate is the rate a network source runs at: its sdr.devices plan's
+// own sample_rate when it has one (#1404), else sdr.sample_rate.
+func (c Config) planSampleRate(serial string) uint32 {
+	if key := SerialKey(serial); key != "" {
+		for _, d := range c.SDR.Devices {
+			if SerialKey(d.Serial) == key && d.SampleRate != 0 {
+				return d.SampleRate
+			}
+		}
+	}
+	return c.SDR.SampleRate
+}
+
+// validateGainElements checks sdr.devices[i].gain_elements (issue #1431):
+// stage names are not blank and values are 0-15, the tuner's step range on
+// the radios that have per-stage gain. Which names a radio accepts is the
+// driver's business (an Airspy takes LNA / MIX / VGA and rejects others at
+// open with a warning); validation only rules out what no radio takes.
+func validateGainElements(i int, elements map[string]int) error {
+	names := make([]string, 0, len(elements))
+	for name := range elements {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if strings.TrimSpace(name) == "" {
+			return fmt.Errorf("sdr.devices[%d].gain_elements: a stage name is empty", i)
+		}
+		if v := elements[name]; v < 0 || v > 15 {
+			return fmt.Errorf("sdr.devices[%d].gain_elements.%s: %d is outside 0-15", i, name, v)
+		}
+	}
+	return nil
+}
+
+// motorolaBandPlanIsCustom reports whether a motorola_band_plan value selects
+// the operator-supplied VHF/UHF (OBT) custom plan. It mirrors
+// motorola.IsCustomBandPlan; the alias set is duplicated here (rather than
+// importing the radio package into config) the same way the DMR / NXDN band
+// plan math is duplicated between config validation and the radio packages.
+func motorolaBandPlanIsCustom(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "custom", "obt", "400", "400_custom", "vhf", "uhf", "vhf_uhf", "vhfuhf", "vhf/uhf":
+		return true
+	}
+	return false
 }

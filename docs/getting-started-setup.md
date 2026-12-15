@@ -119,4 +119,6 @@ In a hurry to reach a specific feature? Jump straight to
 - **No sound when playing a call** — make sure your computer's audio output is
   selected and turned up.
 - **Nothing is decoding** — double-check the control-channel frequency and
-  protocol you entered for the system in step 5.
+  protocol you entered for the system in step 5. If the log says an SDR
+  `is open but nothing in this config will decode with it`, see
+  [How a config fits together](config-structure.html).

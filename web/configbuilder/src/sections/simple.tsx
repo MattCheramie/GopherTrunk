@@ -10,6 +10,7 @@ import {
 import { ListEditor } from "../components/ListEditor";
 import { RRCredentials } from "../components/RRCredentials";
 import { formatCommaList, parseCommaList } from "../lib/csvList";
+import { NOISE_SQUELCH_OPTIONS, isAnalogFM, noiseSquelchValue, parseNoiseSquelch } from "../lib/noiseSquelch";
 import { useStore } from "../store/shared";
 import type {
   APIConfig,
@@ -65,6 +66,32 @@ export function LogSection() {
           { value: "json", label: "json" },
         ]}
       />
+      <BoolField
+        label="Voice call diagnostics"
+        value={!!cfg.VoiceDiagnostics}
+        onChange={(x) => set({ ...cfg, VoiceDiagnostics: x })}
+        help="End every voice call with one diagnostic line: the grant, what the IQ source delivered to the voice chain, the decode counters and how the call ended. Also served by GET /api/v1/diag/voice. A config reload switches it."
+      />
+      <Fieldset legend="Diagnostic log file">
+        <BoolField
+          label="Enabled"
+          value={!!cfg.File?.Enabled}
+          onChange={(x) => set({ ...cfg, File: { ...cfg.File, Enabled: x } })}
+          help="Copy the daemon's diagnostic log (what it prints to stderr: decode-quality, recorder and WARN lines) to a file. Attach this file to bug reports."
+        />
+        <TextField
+          label="Path"
+          value={cfg.File?.Path ?? ""}
+          onChange={(x) => set({ ...cfg, File: { ...cfg.File, Path: x } })}
+          placeholder="/var/log/gophertrunk/debug.log"
+        />
+        <NumberField
+          label="Max size (MB)"
+          value={cfg.File?.MaxSizeMB ?? 0}
+          onChange={(x) => set({ ...cfg, File: { ...cfg.File, MaxSizeMB: x } })}
+          placeholder="16"
+        />
+      </Fieldset>
       <Fieldset legend="Decoded-message log">
         <BoolField
           label="Enabled"
@@ -490,6 +517,7 @@ export function ScannerSection() {
             HangtimeMs: 0,
             ActivityDebounceMs: 0,
             SquelchHysteresisDb: 0,
+            SquelchOpenMs: 0,
             Priority: 0,
             TalkgroupID: 0,
             Gain: "",
@@ -510,7 +538,8 @@ export function ScannerSection() {
                 <SelectField
                   label="Mode"
                   value={ch.Mode}
-                  onChange={(x) => setCh({ ...ch, Mode: x })}
+                  // The noise squelch is an fm / nfm setting: another mode must not carry it.
+                  onChange={(x) => setCh({ ...ch, Mode: x, NoiseSquelch: isAnalogFM(x) ? ch.NoiseSquelch : undefined })}
                   options={[
                     { value: "", label: "(fm)" },
                     { value: "fm", label: "fm" },
@@ -522,6 +551,7 @@ export function ScannerSection() {
                     { value: "nxdn48", label: "nxdn48 (NXDN48, 6.25 kHz)" },
                     { value: "dstar", label: "dstar (digital, experimental)" },
                     { value: "ysf", label: "ysf (System Fusion DN, experimental)" },
+                    { value: "dpmr", label: "dpmr (dPMR / dPMR446, 6.25 kHz, experimental)" },
                   ]}
                 />
                 {ch.Mode === "am" ? (
@@ -535,8 +565,18 @@ export function ScannerSection() {
                   <NumberField label="Squelch (dBFS)" step={0.1} value={ch.SquelchDbFS} onChange={(x) => setCh({ ...ch, SquelchDbFS: x })} />
                 )}
                 <NumberField label="Hangtime (ms)" value={ch.HangtimeMs} onChange={(x) => setCh({ ...ch, HangtimeMs: x })} />
+                <NumberField label="Squelch open delay (ms)" value={ch.SquelchOpenMs} onChange={(x) => setCh({ ...ch, SquelchOpenMs: x })} />
                 <NumberField label="Activity debounce (ms)" value={ch.ActivityDebounceMs} onChange={(x) => setCh({ ...ch, ActivityDebounceMs: x })} />
                 <NumberField label="Squelch hysteresis (dB)" step={0.1} value={ch.SquelchHysteresisDb} onChange={(x) => setCh({ ...ch, SquelchHysteresisDb: x })} />
+                {isAnalogFM(ch.Mode) ? (
+                  <SelectField
+                    label="Noise squelch"
+                    value={noiseSquelchValue(ch.NoiseSquelch)}
+                    onChange={(x) => setCh({ ...ch, NoiseSquelch: parseNoiseSquelch(x) })}
+                    options={NOISE_SQUELCH_OPTIONS}
+                    help="On: the channel opens only on a carrier, never on noise above the squelch level, at any gain. Off is for a channel listed as fm to record something that is not FM."
+                  />
+                ) : null}
                 <NumberField label="Priority" value={ch.Priority} onChange={(x) => setCh({ ...ch, Priority: x })} />
                 <NumberField label="Talkgroup ID (0 = positional)" value={ch.TalkgroupID} onChange={(x) => setCh({ ...ch, TalkgroupID: x })} />
                 <TextField

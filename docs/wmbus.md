@@ -1,7 +1,7 @@
 ---
 layout: page
 title: Wireless M-Bus meter decoder (gophertrunk wmbus)
-description: Decode Wireless M-Bus / OMS utility meter telegrams (heat cost allocators, water, gas, heat and electricity meters) at 868.95 MHz, live or from a capture
+description: Decode Wireless M-Bus / OMS utility meter telegrams (heat cost allocators, water, gas, heat and electricity meters) in modes T1, C1 and S1, live or from a capture, and decrypt your own meters with their AES keys
 nav_group: Reference
 ---
 
@@ -18,7 +18,13 @@ capture file.
 
 - **Modes T1 and C1**, the two meter-to-reader modes nearly all installed
   meters use, both on **868.95 MHz** at 100 kchip/s. T1 is 3-of-6 coded;
-  C1 uses frame format A or B. Mode S1 (868.3 MHz) is not decoded.
+  C1 uses frame format A or B.
+- **Mode S1** with `-s1`: 868.3 MHz, 32.768 kchip/s Manchester coded,
+  frame format A. Live, `-s1` tunes the SDR to 868.625 MHz, between the two
+  channels, so one 1.6 MS/s stream carries T1, C1 and S1 at once (S1 at
+  -325 kHz, T1/C1 at +325 kHz). With `-freq 868300000 -offset 650000` the
+  tuner sits on S1 itself. S1 is synthetic-verified only (no S1 capture has
+  been decoded yet); a capture of an S1 meter is welcome on issue #1256.
 - **The sender** of every telegram: manufacturer code (e.g. `TCH` Techem,
   `QDS` Qundis, `KAM` Kamstrup), the 8-digit meter ID printed on the
   device, version and device type.
@@ -26,6 +32,15 @@ capture file.
   (volume, energy, heat cost allocation units, temperatures, dates, …),
   including historic values such as the reading at the last set day
   (`[storage 1]`).
+- **Qundis walk-by data sets.** Qundis heat cost allocators and water/heat
+  meters (`QDS`, Siemens/Qundis `LSE`) often send their readings in one
+  manufacturer-specific record (DIF 0D, VIF FF, VIFE 5F) instead of standard
+  records. `wmbus` decodes it into the readings it carries: the current value,
+  the value at the last set day (`[storage 1]`) and at the month-end set day
+  (`[storage 17]`), with their dates and the error date, exactly as a
+  standard meter's records print. The layout follows wmbusmeters' qcaloric
+  driver. A Qundis meter that encrypts this block decodes with its key, see
+  below.
 
 ### Encrypted meters
 
@@ -38,7 +53,56 @@ when, and the device type, and prints the security mode, for example:
 T1-A  -11.7 dBFS  BMT 19131290  water (v13)  encrypted: AES-128-CBC with IV (mode 5), access 121
 ```
 
-No decryption is attempted, and there is no key option yet.
+### Decrypting your own meters
+
+If you have a meter's AES-128 key (the metering company or the meter's
+supplier gives it to the meter's owner; it is usually printed on the delivery
+note or sent as a key file), `wmbus` decrypts that meter's telegrams and
+prints its readings like an unencrypted meter's:
+
+```
+gophertrunk wmbus -key 12345678:00112233445566778899AABBCCDDEEFF
+gophertrunk wmbus -keys meters.keys
+```
+
+`-key` takes the 8-digit meter ID exactly as `wmbus` prints it, a colon, and
+the 32 hex digits of the key; it can be given more than once. A `-keys` file
+holds one `ID:KEY` per line (a space, comma or `=` works too); blank lines,
+lines starting with `#`, and a `# comment` after an entry (a meter's room, say)
+are ignored. Telegrams of meters without a key are
+shown as before.
+
+Supported:
+
+- **Security mode 5** (AES-128-CBC, the IV built from the meter's
+  manufacturer, address and access number). Behind a radio converter the
+  meter's own address from the long transport header is used.
+- **Security mode 7** (AES-128-CBC under a key derived from the meter key with
+  AES-CMAC and the authentication layer's message counter, key derivation
+  function 1), as Techem and other OMS 4 meters send it.
+- **Encrypted extended link layer** (CI 8D, AES-128-CTR, ELL security value 1).
+  Any other ELL security value is reported as not supported, not as a wrong
+  key.
+- **Encrypted Qundis walk-by data sets** (see above).
+
+Each scheme checks its own result (modes 5 and 7: the decrypted data opens
+with `2F 2F`; the link layer: a CRC over the payload; Qundis: the block's
+fixed header bytes), so a wrong key is reported rather than printed as
+readings:
+
+```
+T1-A  -11.7 dBFS  BMT 19131290  water (v13)  encrypted, key did not decrypt it (AES-128-CBC with IV (mode 5): plaintext does not open with 2F 2F: wrong key)
+```
+
+A decrypted telegram's line ends in `(decrypted)`, and in `-json` it carries
+`"decrypted": true` (or `decrypt_error`). Mode 10 (AES-CCM) and the
+deprecated DES modes are recognised but not decrypted.
+
+The decryption follows wmbusmeters' implementation of EN 13757-7 / OMS and is
+tested against real encrypted telegrams from its test set with their published
+keys, decoding to the readings wmbusmeters publishes for them. Mode 7 is
+tested against a telegram built with an independent AES/CMAC implementation,
+since no keyed real mode 7 telegram is public.
 
 ## Listening live
 
@@ -59,12 +123,13 @@ wmbusmeters' simulation set, modulated and decoded by GopherTrunk):
     date [storage 1] 2018-12-31
     heat cost allocation [storage 17] 79
     date [storage 17] 2019-01-31
-    date (error) invalid date FFFF
+    date (error) not set
     date time 2019-02-20 11:32
 ```
 
 Storage 0 is the current value, and higher storage numbers are historic
-values. Here, storage 1 is the reading at the last set day. A capture file
+values. Here, storage 1 is the reading at the last set day. `date (error)
+not set` is the day of the meter's last error, and this meter has had none. A capture file
 prints the time into the capture (`t=   2.802s`) instead of the wall clock.
 
 - `-json` prints one JSON object per telegram instead. Its `frame` field is
@@ -85,6 +150,16 @@ prints the time into the capture (`t=   2.802s`) instead of the wall clock.
   `-json`, a failed frame carries `crc_blocks`, `crc_failed_blocks`,
   `header_crc_ok` and `raw` (the frame as received, CRC bytes included), so
   it can be checked offline.
+
+  On a live run, a failed frame that the SDR dropped IQ in the middle of says
+  so: `CRC FAILED (blocks 4,5 of 5; header OK) — cut by dropped IQ (the SDR
+  dropped chunks during it), not a weak meter`. That failure says nothing
+  about the meter's signal: the device never delivered the rest of the
+  telegram. With `-json` such a frame has `"iq_gap": true`, its saved snippet
+  has `iq_gap` in its `.metadata.json`, and the progress lines count them
+  (`; 3 of the CRC failures were cut by dropped IQ`). Replaying that snippet
+  cannot recover it. A failed frame without the mark failed on the air: a
+  weak or interfered signal.
 - `-seconds N` stops after N seconds.
 - `-save-frames DIR` keeps the radio signal (IQ) around each telegram; see
   [Saving telegrams to share](#saving-telegrams-to-share).
@@ -106,6 +181,21 @@ prints the time into the capture (`t=   2.802s`) instead of the wall clock.
   `?`). GopherTrunk notices and says so at start; then type `q` and Enter to
   stop it, or stop it from a root shell with `pkill gophertrunk`, or give
   `-seconds`. The same holds for `capture` and `power`.
+- If the SDR disappears mid-run (it drops off the USB bus, or the rtl_tcp
+  server hangs up), a live run waits for it and carries on, logging
+  `wmbus: lost the SDR at …` with the reason and `wmbus: SDR back after …`
+  when it reopens. On a walk this keeps a loose OTG cable from ending the
+  recording unnoticed (issue #1256). `-reconnect=false` stops instead, with
+  the reason. Every waiting line rings the terminal bell (Termux vibrates
+  the phone on it by default), and once the SDR has been gone for a minute
+  the line says whether it is still on the USB bus and asks for a replug:
+  on the 8 Nov walk the dongle came back by itself after 8 s once, then
+  dropped off the bus for good, and only unplugging and replugging it
+  brought it back (a phone's OTG port stays off after a disconnect). The
+  run carries on from the replug.
+- The run never asks "Show full diagnostic trace? [y/N]" while it is
+  reading `q` from the terminal: the two would compete for the same input.
+  Add `-verbose-errors` if you want the full trace printed.
 - `-status 30s` (the default) prints a progress line that often; `0` turns
   it off. `gophertrunk help wmbus` lists every flag.
 
@@ -113,11 +203,21 @@ prints the time into the capture (`t=   2.802s`) instead of the wall clock.
 a live run can be quiet for a long time. The progress line shows it is alive:
 
 ```
-wmbus: listening 5m0s: 3 frames (1 CRC-valid, 2 CRC-failed), 412 access codes, 0 dropped chunks, carrier -50.1 kHz (-58 ppm)
+wmbus: listening 5m0s (14:02:39): 3 frames (1 CRC-valid, 2 CRC-failed), 5 access codes in 41 bursts, 0 dropped chunks, carrier -50.1 kHz (-58 ppm)
 ```
 
-- *Access codes* are sync words. They also appear by chance in noise, so a
-  steady trickle with no frames is normal.
+The first time is *stream time*, how much IQ the decoder has worked
+through; the time in brackets is the time of day, so the line lines up with
+the telegram timestamps. The two drift apart whenever IQ is dropped.
+
+- *Bursts* counts the times something rose out of the channel's noise: a
+  meter, or any other transmitter on the channel. The decoder only works on
+  the IQ around a burst (see **CPU** below), so this number moving is the
+  sign that the receiver is hearing the channel. A few bursts with no
+  frames is normal.
+- *Access codes* are the sync words found in those bursts. Up to v1.4.0
+  the decoder also ran on the noise between bursts and found a steady
+  trickle of them there by chance; that trickle is gone.
 - *CRC-failed* frames are telegrams that were heard but damaged: the
   signal is there but weak, clipped or interfered with. Add `-all` to see them.
 - *Dropped chunks* must stay at 0. Any drop means the computer did not keep
@@ -127,6 +227,49 @@ wmbus: listening 5m0s: 3 frames (1 CRC-valid, 2 CRC-failed), 412 access codes, 0
   the 1.6 MS/s default. Close other programs and check the USB link, or
   record with `capture` and decode the file afterwards, which has no
   real-time limit.
+
+  When the drops come from the computer starving GopherTrunk of CPU, the
+  warning says how much of real time the decoder actually got, for example
+  `in the last 3m44s the decoder got through only 30s of IQ (13% of real
+  time)`. On a phone this is the system throttling the process, usually
+  because the screen went off or Termux went to the background: on the
+  1 Nov 2026 walk in issue #1256 about 10 of 21 minutes went unheard that
+  way. Keep the screen on (Termux's "keep screen on" option), run
+  `termux-wake-lock` before starting, and exempt Termux from battery
+  optimisation. Every drop warning rings the terminal bell, which Termux
+  turns into a vibration, so you notice it with the phone in a pocket.
+
+  If the drops continue with the screen off, look for the phone's
+  performance or power profile. On the issue #1256 reporter's Samsung S5
+  (LineageOS, Android 11), moving it from "balanced" to "more performance"
+  took three runs (23 Nov 2026, 18.5 minutes, screen switching off on its
+  own) to 0 dropped chunks, where earlier walks lost 20-30 % of the IQ.
+  The setting's name and place differ between Android builds.
+
+**Overlapping telegrams.** Where many meters are in range, one can key up
+while another is still sending. The stronger one then takes over the
+receiver. After v1.4.3 the decoder keeps looking for the start of a new
+telegram while it is still receiving one, so the stronger telegram is
+decoded; before, it was lost and only the weaker one's CRC failure was
+logged. The weaker telegram still fails from the point the other one began.
+On the 23 Nov 2026 run in issue #1256, 4 of 721 saved telegrams had a
+stronger meter hidden in them this way.
+
+**CPU.** A meter is on the air for a few milliseconds every few minutes, so
+nearly all of the IQ is noise. After v1.4.0 the decoder watches the
+channel's power and demodulates only the IQ around a burst that rises out
+of the noise, starting 1.3 ms before it. On noise that takes about a
+fifteenth of the CPU the decoder took before (0.004 of a desktop core at
+1.6 MS/s, where it took 0.06), which is what a slow or throttled phone
+needs. The burst detector opens 1.5 dB over the noise; on the 16 Nov 2026
+walk in issue #1256 the weakest telegram that decoded was 4.6 dB over it,
+and the same 602 of 770 saved telegrams decode with and without the gate.
+
+One case where it can cost reception: a strong transmitter that stays on
+for many seconds elsewhere in the dongle's 1.6 MHz span raises what the
+detector takes for noise, and a weak telegram may then not open it.
+`-no-gate` runs the decoder on all of the IQ, as before, if you want to
+compare.
 
 - *Repaired* (`12 CRC-valid of which 2 repaired`) counts telegrams that
   passed only after a CRC repair; see **Weak telegrams** below.
@@ -147,18 +290,34 @@ progress line suggests a `-ppm` value that would centre the tuner; the sign
 convention is the driver's, so try both signs and keep the one that shrinks
 the offset. If nothing decodes near a meter, try `-ppm` and a fixed `-gain`.
 
-**Weak telegrams.** At the edge of reception a telegram can fail its CRC
-on one or two bits. For C mode telegrams the decoder then tries flipping the
-bits it was least sure of, at most two per CRC block, and accepts the
-telegram only if the block's CRC then passes. The CRC catches every error of
-up to five bits in a block, so a real one- or two-bit error has exactly one
-repair. A telegram repaired this way prints `(CRC repaired: N bits)`, and
-its JSON carries `corrected_bits`. A badly damaged block passes this way
-about once in 500 tries, so skip telegrams with `corrected_bits` if a reading
-must never be wrong. The decoder also limits the clicks that FM reception
-produces at low signal levels, which are what made the strongest-looking
-bits of a weak telegram the wrong ones. On the S5's saved telegrams the two
-together took the CRC-valid count from 128 to 133.
+**Weak telegrams.** A telegram can fail its CRC on a few bits. For C mode
+telegrams the decoder then tries flipping the bits it was least sure of, and
+accepts the telegram only if the block's CRC then passes. It tries one or
+two of a block's 16 least reliable bits, then three of its 8 least reliable
+bits. The CRC catches every error of up to five bits in a block, so a real
+error of up to three bits has exactly one repair. A telegram repaired this
+way prints `(CRC repaired: N bits)`, and its JSON carries `corrected_bits`.
+A badly damaged block passes this way about once in 400 tries, so skip
+telegrams with `corrected_bits` if a reading must never be wrong.
+
+The decoder reads each bit by comparing the energy at the two FSK tones,
+not by FM-demodulating the signal first. That matters when a meter is not
+far above the receiver's noise: on the S5 reporter's five walks (2,005
+saved telegrams, issue #1256) it decodes 1,418 in the order they were
+heard, where the FM demodulator it replaced decoded 1,190, and it hears
+350 different meters instead of 296. Most of the gain is in telegrams that
+looked strong but were only 8 to 20 dB above that tuner's noise floor.
+
+**Noise from nearby electronics.** A phone or computer next to the dongle can
+add short bursts of broadband noise. The decoder takes those bursts into
+account when it repairs a telegram, but they still cost telegrams: on the
+reporter's 11 Dec walk, with the phone's screen kept on, the noise between
+telegrams came in bursts about every 175 µs, and telegrams decoded about
+6 dB worse than on a walk two weeks earlier at the same signal strength. If
+many telegrams fail with their header OK (`CRC FAILED (block N of M; header
+OK)`), move the dongle away from the phone on a USB extension cable and
+compare a run with the screen off. Which part of the phone the bursts come
+from has not been measured.
 
 **Gain.** `-gain` (on `wmbus` and `capture`) takes tenths of a dB: `-gain 200`
 is 20 dB, `-gain 0` the tuner's minimum, and `auto` lets the tuner's AGC
@@ -181,7 +340,8 @@ gophertrunk wmbus -json | perl meters.pl
 ```
 
 Each object carries `time`, `mode`, `crc_ok`, `level_dbfs`,
-`carrier_offset_hz`, `manufacturer`, `id`, `device`, `encrypted`, `frame`
+`carrier_offset_hz`, `manufacturer`, `id`, `device`, `encrypted`,
+`decrypted` / `decrypt_error` (with `-key`), `frame`
 (the telegram in hex), `corrected_bits` (only when the CRC repair flipped
 bits; see **Weak telegrams**) and `records`, one per reading, with `quantity`,
 `storage`, `value` (a number) or `text` (a date, or hex for data GopherTrunk
@@ -313,7 +473,8 @@ On air (issue #1256, 20 Oct 2026), a Samsung S5 with an RTL-SDR walking
 past a block of flats decoded Qundis heat cost allocators and Diehl water
 meters. Its 156 saved telegrams are the yield check for receiver changes
 (`TestWMBusRealAirSnippets`): 74 decoded with a valid CRC on v1.3.1, 97
-with the mid-chip clock, 128 with the carrier tracking, and 133 with the
-FM click limit and the CRC repair (decoded one at a time, without a carrier
-estimate carried over from earlier telegrams: 97, then 110). If you try it
+with the mid-chip clock, 128 with the carrier tracking, 133 with the
+CRC repair, and 141 with the tone-comparing detector (decoded one at a
+time, without a carrier estimate carried over from earlier telegrams: 97,
+110, then 140). If you try it
 near meters, a capture with the decoder's output is welcome on that issue.

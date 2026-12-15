@@ -92,10 +92,125 @@ depends on the path:
   single `role: control`/`auto` tuner the hunter is a time multiplexer that
   camps on the first system that locks, and the daemon now warns at startup
   when several systems share one control SDR.
+  Each wideband system is listed in `GET /api/v1/scanner` (`systems`) beside
+  the hunted ones, with `wideband_serial` naming its dongle. Its `state` is
+  `locked` while one of its control channels decodes, otherwise `listening`
+  (`camped` for conventional DMR and other channels that are silent between
+  transmissions). The decode chip on the Dashboard, Scanner and Plots reads
+  `decode_quality` from it: the share of P25 TSBKs or TETRA BSCH bursts that
+  failed over the last 30 seconds, as clean (≤ 1 %), marginal (≤ 5 %) or poor.
+  Other protocols do not count their failures, so their chip stays `decode: —`
+  while the state reads `locked`. Hold, resume and retune do not apply to a
+  wideband system: nothing hunts it.
+  Every system row also carries `symbol_proto`, the symbol receiver its own
+  configuration calls for (`p25-c4fm`, `p25-cqpsk`, `tetra`, ...; empty for a
+  protocol with no symbol receiver). The per-system signal meters read it, so
+  a C4FM and a CQPSK system whose control channels share one SDR's passband
+  each get their own receiver. An SDR's row in `GET /api/v1/spectrum/devices`
+  can name only one system: the one that SDR is decoding, with
+  `control_channel_hz`, `symbol_proto` and `p25_modulation` all describing
+  that same channel.
+- **A P25 system whose control channel rotates, on one wideband SDR.** A
+  `channels:` entry is a tap that runs all the time, so following a site that
+  moves its control channel among eleven frequencies took eleven taps to listen
+  to one, and the CPU to match. `control_hunt: true` gives the system **one**
+  retunable control tap instead (#1412). It walks the system's
+  `control_channels` like a `role: control` SDR's hunter: it tries each for
+  `control_dwell_ms` (default 5000), parks on the first that decodes, and moves
+  on when the parked one goes 10 s without a decoded frame. The tap moves
+  digitally inside the IQ window and the SDR is never retuned, so the voice
+  taps keep recording through a rotation:
+
+  ```yaml
+  sdr:
+    devices:
+      - serial: "00000009"
+        role: wideband
+        sample_rate: 10_000_000
+        center_freq_hz: 855_368_750   # every candidate inside the IQ window
+        voice_taps: 3
+        control_hunt: true
+        # control_system: "Spotsylvania"  # needed with more than one system
+  ```
+
+  Leave the system out of `channels:` (the hunt owns its control channels), and
+  use `tuner_strategy` `auto` or `ddc`. P25 Phase 1 and Phase 2 only. While it
+  walks, `GET /api/v1/scanner` reports the system as `hunting` with
+  `attempted_freq_hz`, `attempt_index` and `total_candidates`, as for a hunted
+  system; once it parks, `locked`.
+
+- **Two or more such systems on one wideband SDR.** `control_hunt` follows one
+  system. `control_hunts:` is a list, one entry per system, and gives **each**
+  system its own retunable control tap (#1467). Each tap walks only its own
+  system's `control_channels`, and each parks, loses its channel and moves on
+  by itself: when one site rotates, the other system's tap stays where it is.
+
+  ```yaml
+  sdr:
+    devices:
+      - serial: "00000009"
+        role: wideband
+        sample_rate: 10_000_000
+        center_freq_hz: 771_875_000   # every candidate of both systems inside the IQ window
+        voice_taps: 4
+        control_hunts:
+          - system: "County North"
+          - system: "County South"
+            dwell_ms: 3000            # optional, per system; 0 or absent = 5000
+  ```
+
+  - Use one form or the other on a device: `control_hunts:` is refused beside
+    `control_hunt` / `control_system` / `control_dwell_ms`.
+  - A listed system has no `channels:` entry on that device, and two listed
+    systems may not share a control channel frequency: a control tap parks on
+    whatever control channel decodes there, so it could not tell them apart.
+  - The voice taps are one pool for every system on the device.
+  - Each hunt is one more tap that runs all the time, the same cost as the
+    fixed `channels:` tap it replaces. If the log shows
+    `sdr: dropping live IQ chunks`, the host cannot keep up at this sample
+    rate with this many taps: lower `voice_taps` or the sample rate.
+  - `GET /api/v1/scanner` has one row per system, each `hunting` or `locked`
+    with its own candidate count, and the log lines
+    (`widebandt2: control hunt tuned` / `locked` / `lost the control channel`)
+    name the system.
+- **A scan list on one system and everything on another.** `scanner.scan_mode`
+  is one switch for the whole daemon. A system can set its own with
+  `scan_mode` under its `trunking.systems` entry (#1476), on any kind of SDR:
+
+  ```yaml
+  trunking:
+    systems:
+      - name: "County North"
+        talkgroup_file: "county-north.csv"
+        scan_mode: list     # only County North's Scan talkgroups
+      - name: "County South"
+        scan_mode: all      # every grant on County South
+      - name: "State"       # no scan_mode: uses scanner.scan_mode
+  scanner:
+    scan_mode: list         # the mode of every system without its own
+  ```
+
+  - The runtime toggle (TUI `m`, the web console's flip,
+    `PATCH /api/v1/scanner`, `scanner_scan_mode` in
+    `PATCH /api/v1/settings`) changes `scanner.scan_mode`. A system with its
+    own `scan_mode` keeps it. `GET /api/v1/scanner` lists those systems in
+    `system_scan_modes`, and the TUI and web Scanner pages name them.
+  - To change a system's own mode, edit the file and reload it (`SIGHUP`; on
+    Windows, restart the daemon): the reload reports
+    `trunking.systems.scan_mode` as applied and the next grant uses it. No
+    restart, as long as the list of systems is the same.
+  - A talkgroup heard for the first time is added with `Scan` off on a `list`
+    system (traffic never widens a curated list) and on on an `all` system.
+  - The talkgroup catalogue is one table for all systems, keyed by talkgroup
+    ID. An ID two systems share has one entry (the `talkgroup_file` loaded
+    last wins) and so one `Scan` flag for both.
+  - Lockout, emergency grants, hold and avoid work as before: an emergency
+    grant and a held talkgroup pass a system's own list as they pass the
+    global one.
 - **Many conventional channels on one wideband SDR, all at once.** List them
   under the device's `conventional:` key (the same fields as a
   `scanner.conventional` channel, and every scan-list mode: `fm`, `nfm`, `am`,
-  `p25`, `dmr`, `nxdn`, `nxdn48`, `dstar`, `ysf`). Each channel gets its own tap, squelch, tone gate
+  `p25`, `dmr`, `nxdn`, `nxdn48`, `dstar`, `ysf`, `dpmr`). Each channel gets its own tap, squelch, tone gate
   and hangtime, so overlapping transmissions on different channels record as
   separate, simultaneous calls; nothing scans, so a long call on one channel
   never hides another. They can sit on the same dongle as trunked `channels:`
@@ -111,6 +226,10 @@ depends on the path:
           - { label: "Fire Dispatch", frequency_hz: 460_100_000, mode: nfm, squelch_dbfs: -50 }
           - { label: "EMS", frequency_hz: 460_200_000, mode: nfm, tone: { mode: ctcss, ctcss_hz: 123.0 } }
   ```
+
+  An `fm` / `nfm` channel here has the scan list's noise squelch too: it
+  opens only on a carrier, not on noise above `squelch_dbfs`
+  (`noise_squelch: false` switches that off).
 
   An AM channel (air band) squelches on its carrier-to-noise ratio
   (`squelch_cn_db`, default 12 dB) measured from its own tap, exactly as on the
@@ -168,7 +287,8 @@ depends on the path:
   The digital modes work as they do on the scan list, only continuously: a
   `p25` channel takes `nac` and `p25_phase1_demod_mode` and opens only on its
   own NAC (#1262), a `dmr` channel opens only on a call, not on a repeater's
-  idle beacons (#1261), and each call runs the same voice chain as a scan-list
+  idle beacons, a `ysf` channel only on a System Fusion frame sync, not on an
+  analog carrier (#1261), a `dpmr` channel only once its frames decode (#1374), and each call runs the same voice chain as a scan-list
   call. P25 channels may share one frequency when each sets its own `nac`
   (not F7E / F7F), the P25 counterpart of a tone gate: an operator's own units
   and another agency's on one frequency record as two channels. Their serials

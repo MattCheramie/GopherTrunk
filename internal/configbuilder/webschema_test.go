@@ -24,7 +24,9 @@ var webRoundTripAllow = map[string][]string{
 	// Rarely-tuned SDR watchdog interval + the autotune enable flag; the web
 	// SDR section doesn't render a bespoke editor for either (they round-trip
 	// via the SDRConfig index signature). Editable in the TUI and raw YAML.
-	"SDRConfig": {"WatchdogIntervalMs", "Autotune", "CarrierOffsetWarnHz", "InputSampleRate"},
+	// ClockCorrection (issue #1438) is the same kind of switch: on unless
+	// set false, and there is nothing to tune.
+	"SDRConfig": {"WatchdogIntervalMs", "Autotune", "CarrierOffsetWarnHz", "InputSampleRate", "ClockCorrection"},
 
 	// The LoRa section round-trips through the web Config Builder's generic
 	// index-signature editor; a bespoke typed editor in types.ts is a
@@ -39,8 +41,16 @@ var webRoundTripAllow = map[string][]string{
 	// through the SystemConfig index signature and the whole Sites array
 	// (each a SiteConfig) is preserved as unknown JSON. Editable in the TUI
 	// and raw YAML; a bespoke web editor is a follow-up.
-	"SystemConfig": {"Sites"},
+	"SystemConfig": {"Sites", "MotorolaCustomBandPlan"},
 	"SiteConfig":   {"RFSS", "Site", "Name"},
+
+	// VHF/UHF (OBT) SmartNet custom band plan: base/spacing/offset for a
+	// system whose channel→frequency mapping is not a fixed 800/900 formula.
+	// Round-trips through the SystemConfig index signature alongside the
+	// MotorolaBandPlan string (both edited via Advanced JSON / the TUI);
+	// the FieldMeta registry supplies labels/help. A bespoke web editor is a
+	// follow-up.
+	"MotorolaCustomBandPlanConfig": {"BaseHz", "HighHz", "SpacingHz", "Offset"},
 
 	// Research/offline cryptolab crypto-frame capture path, and cross-site
 	// duplicate-recording suppression (recordings.dedup) — both round-trip via
@@ -48,10 +58,11 @@ var webRoundTripAllow = map[string][]string{
 	// the web builder's generic editor. A bespoke web editor is a follow-up.
 	// Analog-FM voice audio knobs (recordings.fm_deemphasis /
 	// fm_audio_lowpass_hz / fm_audio_highpass_hz / fm_channel_bandwidth_hz,
-	// issue #1184) round-trip through the RecordingsConfig index signature; the
+	// issue #1184, and fm_trunk_squelch, issue #1408) round-trip through the
+	// RecordingsConfig index signature; the
 	// FieldMeta registry supplies their label/help/options to the TUI and the
 	// web builder's generic editor. A bespoke typed web editor is a follow-up.
-	"RecordingsConfig": {"CryptoCapturePath", "Dedup", "FilenameTemplate", "PathTemplate", "FMDeEmphasis", "FMAudioLowpassHz", "FMAudioHighpassHz", "FMChannelBandwidthHz"},
+	"RecordingsConfig": {"CryptoCapturePath", "Dedup", "FilenameTemplate", "PathTemplate", "FMDeEmphasis", "FMAudioLowpassHz", "FMAudioHighpassHz", "FMChannelBandwidthHz", "FMTrunkSquelch"},
 	"DedupConfig":      {"Enabled", "WindowSeconds"},
 
 	// Event-driven raw-IQ auto-record (baseband.auto_record) — a debug/research

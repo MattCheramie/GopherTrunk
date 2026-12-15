@@ -130,9 +130,30 @@ func (h PIHeader) IsRC4() bool {
 	return h.FID == PIFIDDMRA && h.AlgID&0x07 == 0x01
 }
 
+// IsHyteraBasicPrivacy reports whether the header announces Hytera's "Basic
+// Privacy" — the 40-bit static-keystream voice scramble (internal/radio/dmr/
+// voice.DescrambleSuperframeHyteraBP), as distinct from Hytera's Enhanced
+// Privacy (0x02, a 40-bit MI with a vendor key schedule, not decoded here).
+//
+// DSD-FME's own decode gate (src/dsd_mbe.c) is "manufacturer Hytera (FID 0x68)
+// and key ID 0". We additionally require the algorithm octet's low three bits
+// to be 0x01 — the stream-cipher slot, by analogy to the DMRA 0x01 = RC4
+// convention — so a mis-configured hytera-bp key can never be applied to a
+// Hytera Enhanced (0x02) call and garble it. This fails safe: if a real BP
+// capture turns out to carry a different algorithm octet, BP simply does not
+// engage (the call records as ciphertext) and the no-decoder log prints the
+// octet so the gate can be corrected. The exact Hytera BP algorithm octet is
+// reference-derived and not yet on-air verified (#764/#771) — see
+// docs/dmr-encryption.md.
+func (h PIHeader) IsHyteraBasicPrivacy() bool {
+	return h.FID == PIFIDHytera && h.AlgID&0x07 == 0x01 && h.KeyID == 0
+}
+
 // AlgName renders the algorithm octet for logs.
 func (h PIHeader) AlgName() string {
 	switch {
+	case h.IsHyteraBasicPrivacy():
+		return "hytera-basic-privacy"
 	case h.FID == PIFIDHytera:
 		return fmt.Sprintf("hytera-0x%02X", h.AlgID)
 	case h.FID == PIFIDKirisun:

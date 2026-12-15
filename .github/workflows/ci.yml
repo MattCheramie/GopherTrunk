@@ -39,6 +39,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Version references match the newest stable tag
         run: make version-refs-check
+      - name: Release-version guard tests
+        run: make release-refs-test
 
   build-test:
     runs-on: ubuntu-latest
@@ -46,7 +48,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.26.10"
+          go-version: "1.26.12"
       # Linux audio playback runs through internal/voice/player/alsa_linux.go,
       # which dlopens libasound2.so.2 via github.com/ebitengine/purego at
       # runtime. No build-time dev headers required; the runtime library
@@ -69,6 +71,20 @@ jobs:
       - run: go test -race -count=1 -timeout 25m ./...
       - run: make integration
 
+  # The unit tests as a 32-bit build (#1504). The termux-armv7 release build is
+  # 32-bit ARM: int is 32 bits there, and a 64-bit atomic on a struct field
+  # that is not 8-byte aligned panics. The P25 Phase 1 control channel did, on
+  # its first frame, and nothing ran the tests on a 32-bit build to see it.
+  # GOARCH=386 shares those rules and runs on the hosted runner.
+  test-32bit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.12"
+      - run: make test-32bit
+
   # Android / Termux builds (#1230) are GOOS=android, linked with the NDK the
   # runner image preinstalls (ANDROID_NDK_HOME). scripts/check-android.sh fails
   # the job unless each binary uses Android's linker, links only Android system
@@ -81,7 +97,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.26.10"
+          go-version: "1.26.12"
       - run: echo "NDK at ${ANDROID_NDK_HOME:-unset}"
       - run: make termux-build
       - run: go vet -tags nolibasound ./internal/voice/player/
@@ -97,7 +113,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.26.10"
+          go-version: "1.26.12"
       - name: Build (CGO disabled)
         env:
           CGO_ENABLED: "0"
@@ -117,7 +133,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.26.10"
+          go-version: "1.26.12"
       - name: Build (CGO disabled)
         env:
           CGO_ENABLED: "0"
@@ -142,7 +158,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.26.10"
+          go-version: "1.26.12"
       - name: Vet (tagged)
         run: go vet -tags dvsi ./internal/voice/dvsi/...
       - name: Build (tagged)
@@ -162,7 +178,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.26.10"
+          go-version: "1.26.12"
       - run: make test-integration
 
   # web-test runs the SPA's vitest suite (web/src/**/*.test.tsx) so a
@@ -232,7 +248,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.26.10"
+          go-version: "1.26.12"
       - name: Install govulncheck
         run: go install golang.org/x/vuln/cmd/govulncheck@latest
       - name: Scan
@@ -252,7 +268,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.26.10"
+          go-version: "1.26.12"
       - name: Install go-licenses
         run: go install github.com/google/go-licenses/v2@latest
       - name: Regenerate inventory

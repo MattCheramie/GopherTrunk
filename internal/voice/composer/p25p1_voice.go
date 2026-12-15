@@ -257,6 +257,9 @@ func (c *Composer) runP25Phase1VoiceChain(ctx context.Context, serial, system st
 	// (#1242). rx is assigned below; the receiver only calls Sink from
 	// Process, after that.
 	var rx *p25p1rx.Receiver
+	// symClock measures the received symbol rate off the receiver's timing
+	// loop (issue #1438); assigned with rx.
+	var symClock *symbolTiming
 	txq := &p25p1TxQuality{log: c.log, serial: serial}
 	counters := func() p25p1TxCounters {
 		short, missing := rx.FrameSlips()
@@ -359,6 +362,11 @@ func (c *Composer) runP25Phase1VoiceChain(ctx context.Context, serial, system st
 			preLDU := counters()
 			// Count LDU delivery for the decode-quality telemetry.
 			frames.Add(1)
+			// The carrier offset the receiver is tracking: the autotune
+			// correction already mixed out, and on top of it the residual
+			// the demodulator tracks, the C4FM AFC's or the CQPSK carrier
+			// loop's (each reads 0 in the other mode) (issue #1438).
+			bt.noteCarrierParts(float64(atApplied), rx.AFCOffsetHz()+rx.CQPSKCarrierOffsetHz())
 
 			var blocks [phase1.LDULCESBlockCount][]byte
 			haveBlocks := false
@@ -522,6 +530,7 @@ func (c *Composer) runP25Phase1VoiceChain(ctx context.Context, serial, system st
 			}
 		},
 	})
+	symClock = newSymbolTiming(bt, rx, symbolHz)
 
 	// At end-of-call fold this call's residual carrier offset into the
 	// dongle's running average — but only from a call that decoded *cleanly*.
@@ -567,6 +576,27 @@ func (c *Composer) runP25Phase1VoiceChain(ctx context.Context, serial, system st
 	// 180 ms per LDU) so it does not spam the log every touch tick.
 	var lastQualityLogLDUs uint64
 	const qualityLogEveryLDUs = 25
+	// decodeAttrs is the decode-quality line's counters, also the call's
+	// diagnostic record's decode half (issue #1438).
+	decodeAttrs := func() []any {
+		shortLDUs, missing := rx.FrameSlips()
+		attrs := []any{
+			"serial", serial, "demod_mode", mode,
+			"ldus", frames.Load(), "uncorrectable_ldus", uncorrectableLDUs.Load(),
+			"gated_ldus", gatedLDUs.Load(),
+			"corrected_bit_errs", corrErrBits.Load(),
+			"lc_rs_uncorrectable", lcRSUncorrectable.Load(),
+			"ess_rs_uncorrectable", essRSUncorrectable.Load(),
+			"short_ldus", shortLDUs, "missing_symbols", missing,
+		}
+		if mode == p25p1rx.DemodCQPSK {
+			// How often the blind equalizer was lost and put back to
+			// pass-through (issue #1492): a few per key-up is normal, a count
+			// that keeps climbing means the signal is too poor for it.
+			attrs = append(attrs, "equalizer_reseeds", rx.CQPSKEqualizerReseeds())
+		}
+		return attrs
+	}
 	logDecodeQuality := func(final bool) {
 		n := frames.Load()
 		if n == 0 || (!final && n-lastQualityLogLDUs < qualityLogEveryLDUs) {
@@ -578,14 +608,7 @@ func (c *Composer) runP25Phase1VoiceChain(ctx context.Context, serial, system st
 			txq.end(counters(), rx.AFCOffsetHz())
 		}
 		shortLDUs, missing := rx.FrameSlips()
-		c.log.Info("composer: p25p1 decode quality",
-			"serial", serial, "demod_mode", mode,
-			"ldus", n, "uncorrectable_ldus", uncorrectableLDUs.Load(),
-			"gated_ldus", gatedLDUs.Load(),
-			"corrected_bit_errs", corrErrBits.Load(),
-			"lc_rs_uncorrectable", lcRSUncorrectable.Load(),
-			"ess_rs_uncorrectable", essRSUncorrectable.Load(),
-			"short_ldus", shortLDUs, "missing_symbols", missing)
+		c.log.Info("composer: p25p1 decode quality", decodeAttrs()...)
 		if final && shortLDUs > 0 {
 			// An LDU is always 864 symbols; one whose successor's frame
 			// sync arrived early lost IQ before this chain saw it. That
@@ -600,6 +623,9 @@ func (c *Composer) runP25Phase1VoiceChain(ctx context.Context, serial, system st
 		}
 	}
 
+	// The record takes the counters even for a call that decoded no LDU,
+	// which logs no quality line.
+	defer func() { bt.recordDecode(decodeAttrs()) }()
 	for {
 		select {
 		case <-ctx.Done():
@@ -623,6 +649,14 @@ func (c *Composer) runP25Phase1VoiceChain(ctx context.Context, serial, system st
 				samples = atNCO.Mix(samples, samples)
 			}
 			rx.Process(samples)
+			// The symbol rate, off the timing loop (issue #1438). A decoded
+			// LDU within the last 0.4 s is the evidence that the loop is on
+			// the call's carrier, and an LDU that arrived short says the
+			// symbol stream has a hole in it: the line being fitted has a
+			// step there.
+			short, _ := rx.FrameSlips()
+			symClock.discontinuity(short)
+			symClock.observeFrames(int64(frames.Load()))
 		}
 	}
 }

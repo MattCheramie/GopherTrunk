@@ -23,12 +23,20 @@ export interface EventLogConfig {
   MaxSizeMB: number;
 }
 
+export interface LogFileConfig {
+  Enabled: boolean;
+  Path: string;
+  MaxSizeMB: number;
+}
+
 export interface LogConfig {
   Level: string;
   Format: string;
   MessageLog: MessageLogConfig;
   PowerLog: PowerLogConfig;
   EventLog: EventLogConfig;
+  File: LogFileConfig;
+  VoiceDiagnostics?: boolean;
 }
 
 export interface DiagnosticsConfig {
@@ -74,11 +82,21 @@ export interface DeviceChannelConfig {
   P25Phase1DemodMode?: string;
 }
 
+// One system's own retunable control tap on a wideband device (#1467).
+export interface ControlHuntConfig {
+  System: string;
+  // Per-candidate dwell in ms; 0 = 5000.
+  DwellMs?: number;
+}
+
 export interface DeviceConfig {
   Serial: string;
   Role: string;
   PPM: number;
   Gain: string;
+  // Per-stage tuner gain (issue #1431), e.g. { VGA: 5 } on an Airspy.
+  // Edited through the device's AdvancedJSON block.
+  GainElements?: Record<string, number> | null;
   BiasTee: boolean;
   CenterFreqHz: number;
   Channels?: DeviceChannelConfig[] | null;
@@ -88,6 +106,16 @@ export interface DeviceConfig {
   TunerStrategy?: string;
   VoiceTaps?: number;
   SignallingTaps?: number;
+  // One retunable control tap walking a P25 system's control channels (#1412).
+  ControlHunt?: boolean;
+  ControlSystem?: string;
+  ControlDwellMs?: number;
+  // One retunable control tap PER listed P25 system (#1467). Not together
+  // with ControlHunt / ControlSystem / ControlDwellMs.
+  ControlHunts?: ControlHuntConfig[] | null;
+  // Member of the named sdr.groups entry: the group supplies channels, taps
+  // and strategy and plans CenterFreqHz unless it is set (a pin).
+  Group?: string;
   // Per-device IQ rate (issue #1260): only on a role: voice SDR that
   // scanner.conventional channels name with `device:`, or on an SDR a
   // single-channel decoder section pins by serial (#1316). 0 = sdr.sample_rate.
@@ -158,13 +186,38 @@ export interface Ka9qRadioConfig {
   ConnectTimeoutMs: number;
 }
 
+export interface IIOConfig {
+  Addr: string;
+  Serial: string;
+  Role: string;
+  Gain: string;
+  RFBandwidthHz: number;
+  RFPort: string;
+  ConnectTimeoutMs: number;
+}
+
+// A group of role: wideband SDRs tiling one span (sdr.groups).
+export interface SDRGroupConfig {
+  Name: string;
+  LowHz: number;
+  HighHz: number;
+  OverlapHz: number;
+  VoiceTaps: number;
+  SignallingTaps: number;
+  TunerStrategy: string;
+  Channels?: DeviceChannelConfig[] | null;
+  Conventional?: ConvChannelConfig[] | null;
+}
+
 export interface SDRConfig {
   SampleRate: number;
   Devices: DeviceConfig[];
+  Groups?: SDRGroupConfig[] | null;
   RTLTCP?: RTLTCPConfig[] | null;
   SoapyRemote?: SoapyRemoteConfig[] | null;
   Sidecar?: SidecarConfig[] | null;
   Ka9qRadio?: Ka9qRadioConfig[] | null;
+  IIO?: IIOConfig[] | null;
   [k: string]: unknown;
 }
 
@@ -255,13 +308,19 @@ export interface ConvToneConfig {
 export interface ConvChannelConfig {
   Label: string;
   FrequencyHz: number;
-  Mode: string; // "" | fm | nfm | am | p25 | dmr | nxdn | nxdn48 | dstar | ysf
+  Mode: string; // "" | fm | nfm | am | p25 | dmr | nxdn | nxdn48 | dstar | ysf | dpmr
   SquelchDbFS: number;
   // AM channels: carrier-to-noise open threshold in dB (#1219).
   SquelchCNDb: number;
   HangtimeMs: number;
   ActivityDebounceMs: number;
   SquelchHysteresisDb: number;
+  // How long the channel must stay above squelch before a call opens;
+  // 0 = at once (#1321).
+  SquelchOpenMs: number;
+  // fm / nfm: open only on a carrier, not on noise above the squelch level.
+  // Unset or true = on; false = the level alone (#1329).
+  NoiseSquelch?: boolean;
   Priority: number;
   TalkgroupID: number;
   // Per-channel tuner gain on the scanner SDR: "auto" or tenths of a dB;
@@ -398,6 +457,9 @@ export interface SystemConfig {
   ControlChannels: number[] | null;
   TalkgroupFile: string;
   RIDAliasFile?: string;
+  // This system's own scan mode: "all", "list", or "" / absent to use
+  // ScannerConfig.ScanMode (trunking.systems[].scan_mode, issue #1476).
+  ScanMode?: string;
   Sites?: SiteConfig[] | null;
   P25BandPlan?: P25BandPlanEntry[] | null;
   DMRBandPlan?: DMRBandPlan | null;
@@ -405,15 +467,25 @@ export interface SystemConfig {
   EncryptionKeys?: EncryptionKey[] | null;
   EncryptionKeyFiles?: EncryptionKeyFile[] | null;
   EncryptedCalls?: EncryptedCallsConfig;
+  DataCalls?: DataCallsConfig;
   // Long-tail protocol decoder knobs (TETRA*, LTR*, P25Phase1/2*, NXDN*,
   // EDACS*, MPT1327*, Motorola*, DStarFEC, DMRInterleavedVoice) round-trip
   // through this index signature and are edited via AdvancedJSON.
   [k: string]: unknown;
 }
 
+export interface DataCallsConfig {
+  Mode: string;
+  [k: string]: unknown;
+}
+
 export interface EncryptedCallsConfig {
   Mode: string;
   MetadataFollowMs: number;
+  // How long (ms) a P25 transmission found encrypted is remembered, so the
+  // control channel's repeats of its grant are not followed again. 0 = the
+  // engine default (4000), -1 = off.
+  RecheckMs?: number;
   [k: string]: unknown;
 }
 
@@ -822,6 +894,9 @@ export interface RRFullSystem {
   state?: string;
   sites: RRSiteDetail[] | null;
   talkgroups: RRTalkgroupDetail[] | null;
+  // Things to tell the operator about a system that did import: a protocol
+  // that had to be guessed, or no sites / no talkgroups listed.
+  notes?: string[];
 }
 
 export interface RRSystemResponse {

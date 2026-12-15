@@ -98,8 +98,11 @@ func convChannelFromConfig(ch config.ConvChannelConfig, tgid uint32) conventiona
 		// (50 ms debounce / 3 dB hysteresis) in one place.
 		ActivityDebounce:    msToDuration(ch.ActivityDebounceMs, 0),
 		SquelchHysteresisDb: ch.SquelchHysteresisDb,
-		Priority:            ch.Priority,
-		TalkgroupID:         tgid,
+		SquelchOpenDelay:    msToDuration(ch.SquelchOpenMs, 0),
+		// On unless the channel says noise_squelch: false (#1329).
+		NoiseSquelchOff: ch.NoiseSquelch != nil && !*ch.NoiseSquelch,
+		Priority:        ch.Priority,
+		TalkgroupID:     tgid,
 		Tone: conventional.ToneConfig{
 			Mode:        ch.Tone.Mode,
 			CTCSSHz:     ch.Tone.CTCSSHz,

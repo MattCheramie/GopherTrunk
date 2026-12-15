@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/MattCheramie/GopherTrunk/internal/events"
+	"github.com/MattCheramie/GopherTrunk/internal/sdr/baseband"
 	"github.com/MattCheramie/GopherTrunk/internal/siglab"
 	"github.com/MattCheramie/GopherTrunk/internal/trunking"
 )
@@ -126,6 +127,10 @@ type voiceIQDebugWriter struct {
 // newVoiceIQDebugWriter opens the capture files and starts the disk
 // goroutine. The sidecar is written immediately (so a crashed daemon still
 // leaves a replayable pair) and rewritten at close with the final counts.
+// voiceIQFLACRateWarn limits the flac-rate fallback WARN to one a process:
+// every call on a full-rate voice SDR takes the same fallback.
+var voiceIQFLACRateWarn sync.Once
+
 func newVoiceIQDebugWriter(cfg VoiceIQDebugConfig, cs trunking.CallStart, rateHz float64, maxBytes int64, log *slog.Logger) (*voiceIQDebugWriter, error) {
 	dir := cfg.Dir
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -145,6 +150,20 @@ func newVoiceIQDebugWriter(cfg VoiceIQDebugConfig, cs trunking.CallStart, rateHz
 	format := cfg.Format
 	if format == siglab.FormatU8 {
 		format = siglab.FormatS16
+	}
+	// FLAC cannot carry a rate above its 20-bit STREAMINFO field
+	// (1,048,575 Hz). A physical voice SDR's tap runs at the SDR rate, so
+	// at 2.4 MS/s every flac capture used to open, fail to start its
+	// container and close empty with truncated: true (issue #1408). Such a
+	// call is captured as cs16 instead, and the sidecar says so.
+	requested := ""
+	if format == siglab.FormatFLAC && int(rateHz+0.5) > baseband.FLACMaxSampleRateHz {
+		requested = format.String()
+		format = siglab.FormatS16
+		voiceIQFLACRateWarn.Do(func() {
+			log.Warn("composer: voice_iq_debug format flac cannot carry this voice tap's sample rate; these calls are captured as cs16 instead (wideband-derived 48 kHz taps still get flac)",
+				"rate_hz", int(rateHz+0.5), "flac_max_rate_hz", baseband.FLACMaxSampleRateHz)
+		})
 	}
 	w := &voiceIQDebugWriter{
 		path:     filepath.Join(dir, base+"."+format.String()),
@@ -178,6 +197,9 @@ func newVoiceIQDebugWriter(cfg VoiceIQDebugConfig, cs trunking.CallStart, rateHz
 			"encrypted":  strconv.FormatBool(cs.Grant.Encrypted),
 			"emergency":  strconv.FormatBool(cs.Grant.Emergency),
 		},
+	}
+	if requested != "" {
+		w.meta.System["requested_format"] = requested
 	}
 	f, err := os.Create(w.path)
 	if err != nil {

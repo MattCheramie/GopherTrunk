@@ -148,6 +148,10 @@ type TrafficExtractor struct {
 	// 255-dibit slot grid; haveAnchor is false until the first SB is seen.
 	sbAnchor   int
 	haveAnchor bool
+
+	// curLead is the absolute leading dibit of the burst being handed to
+	// onBurst (see BurstLead); -1 outside a callback.
+	curLead int
 }
 
 // NewTrafficExtractor returns an extractor that calls onBurst with each
@@ -164,7 +168,7 @@ type TrafficExtractor struct {
 // same-carrier calls reliably (the channel-allocation timeslot field does not map
 // to the physical slot on real air). onBurst must not retain the slice.
 func NewTrafficExtractor(colourCode uint32, onBurst func(frame []byte, softType5 []float32, slot, usage uint8)) *TrafficExtractor {
-	te := &TrafficExtractor{colourCode: colourCode, onBurst: onBurst}
+	te := &TrafficExtractor{colourCode: colourCode, onBurst: onBurst, curLead: -1}
 	// π/4-DQPSK leaves a constant 0..3 dibit rotation (residual CFO), so
 	// correlate the training sequence under all four rotations of the
 	// pattern — the same trick processSB uses for the sync burst.
@@ -383,8 +387,25 @@ func (te *TrafficExtractor) emit(L int, stolen bool) {
 	if te.colourCode != 0 {
 		bits = framing.DescrambleTetra(bits, te.colourCode)
 	}
+	te.curLead = L
 	te.onBurst(framing.PackBitsMSB(bits), te.softFrame(L), te.slotOf(L), te.usageOf(L))
+	te.curLead = -1
 }
+
+// BurstLead returns the absolute dibit index (in the receiver's continuous
+// dibit count) of the normal training sequence of the burst currently being
+// delivered to onBurst, or -1 when called outside an onBurst callback.
+//
+// The TMO downlink is continuous: every timeslot is exactly ndbSlotDibits
+// long and the training sequence sits at the same offset in each, so a burst's
+// lead modulo one TDMA frame (TDMAFrameDibits) names its physical
+// timeslot without the SB anchor. A receiver symbol slip moves that residue by
+// a dibit or so; callers that key on it must track it.
+func (te *TrafficExtractor) BurstLead() int { return te.curLead }
+
+// TDMAFrameDibits is the dibit span of one TMO downlink TDMA frame: four
+// 255-dibit timeslots.
+const TDMAFrameDibits = 4 * ndbSlotDibits
 
 // softFrame builds the descrambled 432-LLR type-5 stream for the burst leading
 // at L from the parallel soft buffer, mirroring emit's hard BKN1+BKN2 slicing,

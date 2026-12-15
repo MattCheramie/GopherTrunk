@@ -536,9 +536,9 @@ func TestComposerP25Phase2DropsOutOfSetEncryptionSync(t *testing.T) {
 	c := &Composer{bus: bus, log: discardLogger()}
 
 	// Out-of-set algid (bit-error smear) — must be dropped.
-	c.publishP25Phase2CallEncryption("VOICE-1", p25p2.EncryptionSync{AlgorithmID: 0x37, KeyID: 0xABCD})
+	c.publishP25Phase2CallEncryption("VOICE-1", p25p2.EncryptionSync{AlgorithmID: 0x37, KeyID: 0xABCD}, nil)
 	// Valid AES-256 — must publish.
-	c.publishP25Phase2CallEncryption("VOICE-1", p25p2.EncryptionSync{AlgorithmID: 0x84, KeyID: 0x1234})
+	c.publishP25Phase2CallEncryption("VOICE-1", p25p2.EncryptionSync{AlgorithmID: 0x84, KeyID: 0x1234}, nil)
 
 	var got []trunking.CallEncryption
 	deadline := time.After(500 * time.Millisecond)
@@ -593,7 +593,7 @@ func TestComposerP25Phase2VoiceChainWarnsWithoutSeed(t *testing.T) {
 	close(iqCh)
 	done := make(chan struct{})
 	c.runP25Phase2VoiceChain(context.Background(), "VOICE-1", "TestSys",
-		p25p2.MACDecodeConfig{}, 0, iqCh, 48_000, done)
+		p25p2.MACDecodeConfig{}, 0, 0, iqCh, 48_000, done)
 	<-done
 
 	if out := buf.String(); !strings.Contains(out, "has no scrambler seed") {
@@ -630,7 +630,7 @@ func TestComposerP25Phase2CallCensusAlwaysFires(t *testing.T) {
 	close(iqCh)
 	done := make(chan struct{})
 	c.runP25Phase2VoiceChain(context.Background(), "VOICE-1", "TestSys",
-		p25p2.MACDecodeConfig{Seed: 12345}, 0, iqCh, 48_000, done)
+		p25p2.MACDecodeConfig{Seed: 12345}, 0, 0, iqCh, 48_000, done)
 	<-done
 
 	out := buf.String()
@@ -639,6 +639,14 @@ func TestComposerP25Phase2CallCensusAlwaysFires(t *testing.T) {
 	}
 	if !strings.Contains(out, "air_bursts=0") {
 		t.Fatalf("census must report air_bursts=0 for a zero-IQ call, got:\n%s", out)
+	}
+	// A call that framed nothing must say what reached the chain at all
+	// (issue #1364: one tap logged air_bursts=0 on a carrier another tap
+	// framed, and the line could not tell a starved chain from a deaf one).
+	for _, want := range []string{"first_burst_ms=-1", "iq_seconds=", "dibits="} {
+		if !strings.Contains(out, want) {
+			t.Errorf("census is missing %q, got:\n%s", want, out)
+		}
 	}
 }
 
@@ -679,7 +687,7 @@ func TestComposerP25Phase2CallCensusCountsMAC(t *testing.T) {
 	close(iqCh)
 	done := make(chan struct{})
 	c.runP25Phase2VoiceChain(context.Background(), "VOICE-1", "MMR",
-		p25p2.MACDecodeConfig{Seed: p25p2TestSeed}, 0, iqCh, sampleRate, done)
+		p25p2.MACDecodeConfig{Seed: p25p2TestSeed}, 0, 0, iqCh, sampleRate, done)
 	<-done
 
 	out := buf.String()
@@ -688,6 +696,12 @@ func TestComposerP25Phase2CallCensusCountsMAC(t *testing.T) {
 	}
 	if strings.Contains(out, "mac_pdus=0") {
 		t.Fatalf("census reported mac_pdus=0 despite MAC signalling in the stream, got:\n%s", out)
+	}
+	// Where the voice FEC corrections fell, and the ESS count.
+	for _, want := range []string{"voice_errs_by_frame=0/0/0/0", "voice_errs_by_timeslot=0/0/0/0/0", "ess_syncs=", "mac_pdus_soft=0", "descramble_seed_late=false"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("census is missing %q, got:\n%s", want, out)
+		}
 	}
 	if !strings.Contains(out, "duid_"+p25p2.DUIDFACCHScrambled.String()+"=") {
 		t.Fatalf("census missing duid_%s bucket, got:\n%s", p25p2.DUIDFACCHScrambled, out)
@@ -825,8 +839,13 @@ func TestComposerP25Phase2VoiceChainSurvivesAdjacentChannel(t *testing.T) {
 // (or the wait expires).
 func runP25P2Grant(t *testing.T, dibits []uint8, timeslot uint8, min int) [][]byte {
 	t.Helper()
+	return runP25P2GrantIQ(t, demod.ModulateHDQPSKSpec(dibits, 8, 8, 0.20), timeslot, min)
+}
+
+// runP25P2GrantIQ is runP25P2Grant on a 48 kHz IQ stream the caller built.
+func runP25P2GrantIQ(t *testing.T, iq []complex64, timeslot uint8, min int) [][]byte {
+	t.Helper()
 	const sampleRate = 48_000.0
-	iq := demod.ModulateHDQPSKSpec(dibits, 8, 8, 0.20)
 	src := newFakeSource()
 	bus := events.NewBus(8)
 	sink := &recordingSink{}
@@ -907,5 +926,123 @@ func TestComposerP25Phase2UnknownTimeslotBindsOneChannel(t *testing.T) {
 	}
 	if a != 0 && b != 0 {
 		t.Errorf("recorded both logical channels (%d and %d frames)", a, b)
+	}
+}
+
+// TestP25P2CensusDUIDKeysAreDistinct: every DUID value gets its own census
+// key. The seven reserved values used to share "duid_reserved", so the census
+// line on real air repeated that key six times with different counts (#1364).
+func TestP25P2CensusDUIDKeysAreDistinct(t *testing.T) {
+	seen := map[string]int{}
+	for d := 0; d < 16; d++ {
+		k := p25p2CensusDUIDKey(p25p2.DUID(d))
+		if prev, dup := seen[k]; dup {
+			t.Errorf("DUID %d and %d share census key %q", prev, d, k)
+		}
+		seen[k] = d
+	}
+	if got := p25p2CensusDUIDKey(p25p2.DUIDSACCHScrambled); got != "duid_sacch-s" {
+		t.Errorf("SACCH-S key = %q, want duid_sacch-s", got)
+	}
+	if got := p25p2CensusDUIDKey(5); got != "duid_reserved_5" {
+		t.Errorf("reserved DUID 5 key = %q, want duid_reserved_5", got)
+	}
+}
+
+// TestComposerP25Phase2SourceUpdateOncePerChange is the regression for the
+// source-update flood in the first on-air Phase 2 log: a traffic channel
+// repeats the talker's GROUP_VOICE_CHANNEL_USER on every signalling burst,
+// and the chain published every copy (79 "call source update" lines in four
+// seconds across three calls). The metadata stream names one radio twelve
+// times over six superframes (a MAC_PTT and a SACCH each), so the bus must
+// carry it once.
+func TestComposerP25Phase2SourceUpdateOncePerChange(t *testing.T) {
+	const (
+		sampleRate = 48_000.0
+		sps        = 8
+		span       = 8
+		alpha      = 0.20
+	)
+	dibits, wantSrc, _, _, _ := buildP25P2MetadataStream(t, 6)
+	iq := demod.ModulateHDQPSKSpec(dibits, sps, span, alpha)
+
+	bus := events.NewBus(256)
+	defer bus.Close()
+	sub := bus.Subscribe()
+	defer sub.Close()
+	c, err := New(Options{
+		Bus:           bus,
+		Devices:       &fakeDevices{src: map[string]IQSource{}},
+		Sink:          &recordingSink{},
+		Engine:        &fakeEngine{},
+		IQSampleRate:  uint32(sampleRate),
+		PCMSampleRate: 8000,
+		TouchInterval: 30 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	iqCh := make(chan []complex64, 1)
+	iqCh <- iq
+	close(iqCh)
+	done := make(chan struct{})
+	c.runP25Phase2VoiceChain(context.Background(), "VOICE-1", "MMR",
+		p25p2.MACDecodeConfig{Seed: p25p2TestSeed}, 0, 0, iqCh, sampleRate, done)
+	<-done
+
+	var updates []trunking.CallSourceUpdate
+	for drained := false; !drained; {
+		select {
+		case ev := <-sub.C:
+			if u, ok := ev.Payload.(trunking.CallSourceUpdate); ok && ev.Kind == events.KindCallSourceUpdate {
+				updates = append(updates, u)
+			}
+		default:
+			drained = true
+		}
+	}
+	if len(updates) != 1 {
+		t.Fatalf("%d call source updates for one unchanged talker, want 1", len(updates))
+	}
+	if updates[0].SourceID != wantSrc || !updates[0].Encrypted || updates[0].DeviceSerial != "VOICE-1" {
+		t.Errorf("update = %+v, want source %d, encrypted, serial VOICE-1", updates[0], wantSrc)
+	}
+}
+
+// TestCallSourceFilter pins what counts as news: a new talker, a talker
+// coming back after another, and a change of the call's flags, but not a
+// repeat and not a hang-time update that names no radio.
+func TestCallSourceFilter(t *testing.T) {
+	a := trunking.CallSourceUpdate{DeviceSerial: "V", SourceID: 100, Priority: 4}
+	b := trunking.CallSourceUpdate{DeviceSerial: "V", SourceID: 200, Priority: 4}
+	hang := trunking.CallSourceUpdate{DeviceSerial: "V", Priority: 4}
+	hangEmerg := trunking.CallSourceUpdate{DeviceSerial: "V", Priority: 4, Emergency: true}
+	steps := []struct {
+		name string
+		upd  trunking.CallSourceUpdate
+		want bool
+	}{
+		{"first talker", a, true},
+		{"repeat", a, false},
+		{"hang time, same flags", hang, false},
+		{"same talker keys up again", a, false},
+		{"second talker", b, true},
+		{"repeat of the second", b, false},
+		{"first talker returns", a, true},
+		{"hang time raises emergency", hangEmerg, true},
+		{"hang time repeat", hangEmerg, false},
+	}
+	var f callSourceFilter
+	for _, s := range steps {
+		if got := f.admit(s.upd); got != s.want {
+			t.Errorf("%s: admit = %v, want %v", s.name, got, s.want)
+		}
+	}
+	// A call entered in hang time has no talker yet: the first update still
+	// goes out (it carries the flags), its repeats do not.
+	var late callSourceFilter
+	if !late.admit(hang) || late.admit(hang) {
+		t.Error("late entry: want the first source-less update passed and its repeat dropped")
 	}
 }

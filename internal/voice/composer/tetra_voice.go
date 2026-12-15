@@ -91,26 +91,43 @@ func (c *Composer) runTETRAVoiceChain(ctx context.Context, serial string, iqCh <
 	}
 	rx := tetrarx.New(rxOpts)
 
+	// rate_hz is the stream the front end hands the receiver; demod_rate_hz
+	// is what the receiver demodulates. They differ when the first is not a
+	// whole number of samples per symbol (every dedicated voice SDR, and a
+	// 48 kHz wideband tap): the receiver resamples (issue #1438).
 	c.log.Info("composer: tetra voice follow started — TCH/S decode + ACELP vocoder",
 		"serial", serial, "group", groupID, "timeslot", timeslot,
-		"usage_marker", usageMarker, "colour_code", colourExt&0x3F, "rate_hz", symbolHz)
+		"usage_marker", usageMarker, "colour_code", colourExt&0x3F,
+		"rate_hz", symbolHz, "demod_rate_hz", rx.DemodRateHz())
 
 	defer func() {
-		c.log.Info("composer: tetra voice follow ended",
+		attrs := []any{
 			"serial", serial, "bursts", bursts.Load(),
 			"speech_frames", speech.Load(), "tch_frames", speech.Load(),
 			"stch_bursts", extractor.StolenBursts(), "bfi_count", bfi.Load(),
-			"other_call_bursts", offSlot.Load())
+			"other_call_bursts", offSlot.Load(),
+		}
+		c.log.Info("composer: tetra voice follow ended", attrs...)
+		bt.recordDecode(attrs)
 	}()
 
 	// feBuf is the reused front-end output scratch — fe.Process(nil, …)
 	// allocated a fresh slice per chunk (~2700/s on SoapyRemote's small
 	// datagrams), pure GC pressure on the tap-drain goroutine.
 	var feBuf []complex64
+	var carrierAt uint64
 	process := func(iq []complex64) {
 		bt.observe(iq)
 		feBuf = fe.Process(feBuf[:0], iq)
 		rx.Process(feBuf)
+		// The carrier offset the AFC is tracking (issue #1438), taken only
+		// when this chunk decoded CRC-valid speech. The AFC's estimate is
+		// ambiguous by a quarter of the symbol rate (4.5 kHz), and speech
+		// does not decode in the wrong bucket, so speech vouches for it.
+		if n := speech.Load(); n != carrierAt {
+			carrierAt = n
+			bt.noteCarrierOffset(rx.CarrierOffsetHz())
+		}
 	}
 	touchTicker := time.NewTicker(c.touchEvery)
 	defer touchTicker.Stop()
@@ -289,6 +306,10 @@ type tetraSlotDemux struct {
 	trafficLMS bool
 	cancel     context.CancelFunc
 	done       chan struct{}
+	// lost reports the IQ chunks the demux's shared stream has lost since it
+	// opened (streamWithLoss); set once before the demux runs. Each call on
+	// the carrier takes its own span's share (followTETRASameCarrier).
+	lost func() uint64
 
 	mu     sync.Mutex
 	owners map[uint8]*tetraSlotOwner // usage marker (>=DLUsageTraffic) -> current owner
@@ -316,6 +337,11 @@ type tetraSlotDemux struct {
 	// a valid TCH/S CRC proves a burst is speech, not WHOSE speech, so funnelling
 	// another slot's speech into the sole recording bled calls together.
 	concurrencySuppressed atomic.Uint64
+	// phaseRouted counts bursts with no routable usage marker that were
+	// delivered to the one owner whose learned TDMA-frame phase they matched
+	// (tetra_slot_phase.go). Before #1001's follow-up these were dropped
+	// whenever two or more calls shared the carrier.
+	phaseRouted atomic.Uint64
 
 	// Voice-path decode telemetry, aggregated across all owners on this carrier
 	// and logged at demux teardown (the voice analogue of the CC decode-status
@@ -389,6 +415,14 @@ type tetraSlotOwner struct {
 
 	jobs         chan tetraDecodeJob // decoded bursts awaiting the vocoder worker
 	vocoderDrops atomic.Uint64       // bursts dropped because the worker queue was full
+
+	// phase is this call's learned TDMA-frame phase, from its marker-routed
+	// bursts; it routes the call's marker-less bursts (tetra_slot_phase.go).
+	// Touched only on the demux goroutine.
+	phase slotPhase
+	// carrierAt is the speech count at which this call last took the
+	// carrier offset (noteCarrier). Touched only on the demux goroutine.
+	carrierAt uint64
 }
 
 // enqueue hands a decoded burst to the owner's vocoder worker without ever
@@ -460,7 +494,10 @@ func (d *tetraSlotDemux) run(ctx context.Context, iqCh <-chan []complex64, iqHz 
 
 	fe := newTETRAVoiceFrontEnd(iqHz, d.c.bw)
 	symbolHz := fe.OutRateHz()
-	extractor := tetra.NewTrafficExtractor(d.colour, d.onBurst)
+	var extractor *tetra.TrafficExtractor
+	extractor = tetra.NewTrafficExtractor(d.colour, func(frame []byte, softType5 []float32, slot, usage uint8) {
+		d.onBurstAt(frame, softType5, extractor.BurstLead(), slot, usage)
+	})
 	rxOpts := tetrarx.Options{
 		SampleRateHz:        symbolHz,
 		DibitSink:           func(di []uint8, base int) { extractor.Process(di, base) },
@@ -490,7 +527,8 @@ func (d *tetraSlotDemux) run(ctx context.Context, iqCh <-chan []complex64, iqHz 
 			"ownerless_drops", d.ownerlessDrops.Load(),
 			"crc_fallbacks", d.crcFallbacks.Load(),
 			"marker_collisions", d.markerCollisions.Load(),
-			"concurrency_suppressed", d.concurrencySuppressed.Load())
+			"concurrency_suppressed", d.concurrencySuppressed.Load(),
+			"phase_routed", d.phaseRouted.Load())
 	}()
 
 	for {
@@ -503,7 +541,32 @@ func (d *tetraSlotDemux) run(ctx context.Context, iqCh <-chan []complex64, iqHz 
 			}
 			d.observe(iq)
 			rx.Process(fe.Process(nil, iq))
+			d.noteCarrier(rx.CarrierOffsetHz())
 		}
+	}
+}
+
+// noteCarrier publishes the carrier offset the shared receiver's AFC is
+// tracking to every call that has decoded speech since it was last told
+// (issue #1438). All the carrier's calls ride one downlink carrier, so they
+// share the number; each takes it only on its own CRC-valid speech, because
+// the AFC's estimate is ambiguous by a quarter of the symbol rate and speech
+// does not decode in the wrong bucket.
+func (d *tetraSlotDemux) noteCarrier(hz float64) {
+	d.mu.Lock()
+	for _, o := range d.owners {
+		o.noteCarrier(hz)
+	}
+	for _, o := range d.wildcards {
+		o.noteCarrier(hz)
+	}
+	d.mu.Unlock()
+}
+
+func (o *tetraSlotOwner) noteCarrier(hz float64) {
+	if n := o.speech.Load(); n != o.carrierAt {
+		o.carrierAt = n
+		o.bt.noteCarrierOffset(hz)
 	}
 }
 
@@ -530,6 +593,16 @@ func (d *tetraSlotDemux) observe(iq []complex64) {
 // possible. Runs on the single demux goroutine, so each owner's boundary tracker
 // has exactly one writer.
 func (d *tetraSlotDemux) onBurst(frame []byte, softType5 []float32, slot, usage uint8) {
+	d.onBurstAt(frame, softType5, -1, slot, usage)
+}
+
+// onBurstAt is onBurst with the burst's absolute leading dibit (lead, -1 when
+// unknown). A marker-routed burst teaches its owner the call's TDMA-frame
+// phase; a burst the marker cannot route, which onBurst used to drop when
+// several calls shared the carrier, goes to the one owner whose confirmed
+// phase it matches (tetra_slot_phase.go, #1001).
+func (d *tetraSlotDemux) onBurstAt(frame []byte, softType5 []float32, lead int, slot, usage uint8) {
+	ph := framePhase(lead)
 	// Fold this burst's physical slot into the concurrency window (traffic-marked
 	// bursts only — those unambiguously mark a slot as carrying an active call).
 	d.noteSlotActivity(slot, usage)
@@ -548,6 +621,9 @@ func (d *tetraSlotDemux) onBurst(frame []byte, softType5 []float32, slot, usage 
 	// rather than mixed into an arbitrary recording.
 	if usage < tetra.DLUsageTraffic {
 		if d.onAirConcurrent() {
+			if d.routeByPhase(ph, frame, softType5) {
+				return
+			}
 			d.concurrencySuppressed.Add(1)
 			d.undecodedDrops.Add(1)
 			return
@@ -564,6 +640,9 @@ func (d *tetraSlotDemux) onBurst(frame []byte, softType5 []float32, slot, usage 
 		}
 		d.mu.Unlock()
 		if sole == nil {
+			if d.routeByPhase(ph, frame, softType5) {
+				return
+			}
 			d.undecodedDrops.Add(1)
 			return
 		}
@@ -594,12 +673,21 @@ func (d *tetraSlotDemux) onBurst(frame []byte, softType5 []float32, slot, usage 
 			sole = only
 		}
 	}
+	if o != nil {
+		o.phase.learn(ph)
+	}
 	d.mu.Unlock()
 	if o == nil {
 		if sole != nil {
 			d.crcFallbacks.Add(1)
 			sole.bursts.Add(1)
 			sole.enqueue(frame, softType5)
+			return
+		}
+		// A decoded traffic marker nobody owns: on a loaded carrier this is
+		// usually one of our calls' bursts whose AACH miscorrected to a stray
+		// value. Its frame phase still says which slot it rode.
+		if d.routeByPhase(ph, frame, softType5) {
 			return
 		}
 		if d.onAirConcurrent() {
@@ -610,6 +698,33 @@ func (d *tetraSlotDemux) onBurst(frame []byte, softType5 []float32, slot, usage 
 	}
 	o.bursts.Add(1)
 	o.enqueue(frame, softType5)
+}
+
+// routeByPhase delivers a burst that carries no routable usage marker to the
+// one owner whose confirmed TDMA-frame phase it matches. It returns false, and
+// delivers nothing, when the phase is unknown, matches no owner (a slot GT is
+// not following), or would match more than one.
+func (d *tetraSlotDemux) routeByPhase(ph int, frame []byte, softType5 []float32) bool {
+	if ph < 0 {
+		return false
+	}
+	d.mu.Lock()
+	var match *tetraSlotOwner
+	n := 0
+	for _, o := range d.owners {
+		if o.phase.matches(ph) {
+			match = o
+			n++
+		}
+	}
+	d.mu.Unlock()
+	if n != 1 {
+		return false
+	}
+	d.phaseRouted.Add(1)
+	match.bursts.Add(1)
+	match.enqueue(frame, softType5)
+	return true
 }
 
 // noteSlotActivity folds a traffic-marked burst's physical slot into the sliding
@@ -728,9 +843,12 @@ func (c *Composer) runTETRASameCarrierChain(ctx context.Context, d *tetraSlotDem
 		// session and drop them (the "missing trailing voice frames" report).
 		d.removeOwner(o)
 		<-workerDone
-		c.log.Info("composer: tetra voice follow ended",
+		attrs := []any{
 			"serial", serial, "bursts", o.bursts.Load(), "speech_frames", o.speech.Load(),
-			"vocoder_drops", o.vocoderDrops.Load())
+			"vocoder_drops", o.vocoderDrops.Load(),
+		}
+		c.log.Info("composer: tetra voice follow ended", attrs...)
+		bt.recordDecode(attrs)
 	}()
 
 	<-ctx.Done()

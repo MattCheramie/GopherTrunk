@@ -2,6 +2,9 @@ package composer
 
 import (
 	"context"
+	"math"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -66,9 +69,11 @@ const p25p2VoiceGardnerGain = 0.005
 // on Phase 2 systems whose CCs never emit alias fragments (e.g. MMR).
 //
 // The recorder maps protocol "p25-phase2" to the pure-Go AMBE+2
-// vocoder (voice.DefaultVocoderForProtocol), so WriteRawFrame here
-// decodes each 7-byte frame to PCM and into the call's WAV — unlike the
-// DMR chain, whose pre-FEC frames the vocoder cannot consume.
+// 3600x2450 (half-rate) decoder, registered as "ambe2-dmr"
+// (voice.DefaultVocoderForProtocol), so WriteRawFrame here decodes each
+// FEC-decoded 7-byte frame to PCM and into the call's WAV. It is the
+// decoder DMR and NXDN use: the 72-bit codeword and the 49-bit payload
+// are the same on all three.
 //
 // Voice is framed in the real TDMA air format (p25p2.AirFramer: S-/I-ISCH
 // timeslot grid, DUID, PN44 descramble, OP25/SDRTrunk frame positions)
@@ -78,7 +83,12 @@ const p25p2VoiceGardnerGain = 0.005
 // Two calls share a Phase 2 carrier, one per logical channel, and the
 // chain used to record both into one WAV (#1273). The MAC signalling
 // (SACCH/FACCH) rides the same bursts and decodes on the air format too.
-func (c *Composer) runP25Phase2VoiceChain(ctx context.Context, serial string, system string, macCfg p25p2.MACDecodeConfig, timeslot uint8, iqCh <-chan []complex64, iqHz float64, done chan<- struct{}) {
+//
+// grantNAC is the NAC the grant was heard on. A grant made before the site's
+// identity was known carries no seed (issue #1364); the chain then holds its
+// bursts (p25p2SeedWaitMaxBursts) and decodes them once the control channel
+// publishes the identity (KindSiteUpdate), so the call loses nothing.
+func (c *Composer) runP25Phase2VoiceChain(ctx context.Context, serial string, system string, macCfg p25p2.MACDecodeConfig, timeslot uint8, grantNAC uint16, iqCh <-chan []complex64, iqHz float64, done chan<- struct{}) {
 	defer close(done)
 	defer gtlog.Recover(c.log, "voice-chain-p25p2:"+serial, nil)
 
@@ -101,9 +111,16 @@ func (c *Composer) runP25Phase2VoiceChain(ctx context.Context, serial string, sy
 	// interleave / scrambler modes no longer change anything; the seed is
 	// the one input that matters (issue #451): without it neither the voice
 	// frames nor the scrambled SACCH/FACCH can be descrambled.
+	seedLate := false
 	if macCfg.Seed == 0 {
-		c.log.Warn("composer: p25p2 has no scrambler seed; voice and scrambled MAC decode will fail until the system identity is known (set WACN/SystemID/site, or wait for a Network Status Broadcast on Phase 2 control channels)",
-			"serial", serial, "system", system, "seed", macCfg.Seed)
+		if s := c.p25IDs.Seed(system, grantNAC); s != 0 {
+			macCfg.Seed, seedLate = s, true
+			c.log.Info("composer: p25p2 grant carried no scrambler seed; using the site identity the control channel has published since",
+				"serial", serial, "system", system, "seed", s)
+		} else {
+			c.log.Warn("composer: p25p2 has no scrambler seed yet; holding the call's bursts until the control channel decodes the site's Network Status Broadcast",
+				"serial", serial, "system", system, "max_wait_bursts", p25p2SeedWaitMaxBursts)
+		}
 	}
 
 	// Front-end decimator: an 81-tap anti-alias FIR that convolves ONLY at
@@ -140,15 +157,32 @@ func (c *Composer) runP25Phase2VoiceChain(ctx context.Context, serial string, sy
 	// The voice chain wires the call-bound source / encryption PDUs to
 	// its engine-backfill publishers; the alias the dispatcher publishes
 	// itself (identical in both paths).
+	// srcFilter keeps the call's source updates to the ones that say
+	// something new; see callSourceFilter. encFilter does the same for the
+	// encryption sync, which now also arrives every 360 ms in the voice
+	// bursts' ESS (below).
+	var srcFilter callSourceFilter
+	var encFilter callEncryptionFilter
 	dispatcher := sigfollow.NewMACDispatcher(sigfollow.MACDispatcherOptions{
 		Bus:              c.bus,
 		Log:              c.log,
 		LogPrefix:        "composer",
 		System:           system,
 		Serial:           serial,
-		OnCallSource:     func(u p25p2.GroupVoiceChannelUser) { c.publishP25Phase2CallSource(serial, u) },
-		OnCallEncryption: func(es p25p2.EncryptionSync) { c.publishP25Phase2CallEncryption(serial, es) },
+		OnCallSource:     func(u p25p2.GroupVoiceChannelUser) { c.publishP25Phase2CallSource(serial, u, &srcFilter) },
+		OnCallEncryption: func(es p25p2.EncryptionSync) { c.publishP25Phase2CallEncryption(serial, es, &encFilter) },
+		// MAC_END_PTT is the radio releasing its PTT: the Phase 2 form of
+		// the Phase 1 terminator. In per-transmission recording mode it
+		// rolls the file, so each over is a file of its own carrying its
+		// own talker (issue #1379 did this for Phase 1 and TETRA).
+		OnTransmissionEnd: bt.onTransmissionEnd,
 	})
+	// ess reads the encryption sync carried in the voice bursts themselves
+	// (four parts in the VOICE-4 bursts, the Reed-Solomon parity in the
+	// VOICE-2 burst). MAC_PTT gives the same sync, but only at key-up: a
+	// call this chain joined late, or whose key-up burst was lost, had no
+	// algorithm or key at all (issue #1364).
+	var ess p25p2.ESSTracker
 	// voiceSubframes counts P25 Phase 2 voice-bearing subframes the
 	// receiver delivered — i.e. real voice activity. The touch ticker
 	// (below) only refreshes the engine's LastHeardAt when this counter
@@ -177,22 +211,116 @@ func (c *Composer) runP25Phase2VoiceChain(ctx context.Context, serial string, sy
 		macBursts      atomic.Uint64
 		macPDUsDecoded atomic.Uint64
 		duidHist       [16]atomic.Uint64
+		// essSyncs counts encryption syncs decoded from the voice bursts.
+		essSyncs atomic.Uint64
+		// Where the voice FEC corrections fell: by the frame's position in
+		// its burst (four) and by the burst's voice timeslot (five per
+		// logical channel). The first on-air Phase 2 log had one call with
+		// about two corrections in every voice frame beside signalling that
+		// decoded 70 of 72 bursts. Corrections that sit in one position or
+		// one timeslot are a layout or mask fault; spread evenly they are
+		// the signal. The next log can tell which without a capture.
+		errsByFrame [4]atomic.Uint64
+		errsBySlot  [5]atomic.Uint64
+		// What reached the chain at all, for a call whose framer never
+		// locked (air_bursts=0): IQ samples in, dibits out of the receiver,
+		// and the stream position of the first burst framed (-1: none).
+		iqSamples  atomic.Uint64
+		dibitsSeen atomic.Uint64
+		firstBurst atomic.Int64
+		// lastBurst is the stream position of the last burst framed: with
+		// first_burst_ms it says how long the framer held the grid.
+		lastBurst atomic.Int64
+		// voiceByLCH counts voice bursts on each logical channel before the
+		// call's own channel is picked out, so a call whose voice sat on the
+		// other channel than its grant named reads as such on one line
+		// (issue #1438).
+		voiceByLCH [2]atomic.Uint64
 	)
-	// macRun collects this call's signalling bursts for the dispatcher.
-	var macRun []p25p2.AirBurst
+	firstBurst.Store(-1)
+	lastBurst.Store(-1)
+	// oneBurst hands the dispatcher one signalling burst at a time, in
+	// stream order with the voice bursts around it: a MAC_END_PTT must roll
+	// the recording before the next over's first voice burst is written.
+	var oneBurst [1]p25p2.AirBurst
+	dispatchSig := func(b p25p2.AirBurst) {
+		oneBurst[0] = b
+		nSig, nDec := dispatcher.DispatchAir(oneBurst[:], airMasks)
+		macBursts.Add(uint64(nSig))
+		macPDUsDecoded.Add(uint64(nDec))
+	}
+	decodeVoice := func(b p25p2.AirBurst) {
+		if es, _, ok := ess.Add(b, airMasks); ok {
+			essSyncs.Add(1)
+			c.publishP25Phase2CallEncryption(serial, es, &encFilter)
+		}
+		if rs == nil {
+			return
+		}
+		frames, errs := p25p2.ExtractAirVoiceFramesDetail(b, airMasks)
+		for i, e := range errs {
+			if e <= 0 {
+				continue
+			}
+			corrErrBits.Add(uint64(e))
+			errsByFrame[i].Add(uint64(e))
+			if vs := b.Slot >> 1; vs >= 0 && vs < len(errsBySlot) {
+				errsBySlot[vs].Add(uint64(e))
+			}
+		}
+		for _, f := range frames {
+			if werr := rs.WriteRawFrame(serial, f); werr != nil {
+				c.log.Warn("composer: p25p2 raw-frame write failed",
+					"serial", serial, "err", werr)
+			}
+		}
+	}
+	// held is the call's own bursts (its voice and its scrambled
+	// signalling) kept in stream order while the chain has no seed;
+	// heldDropped counts the oldest ones a long wait pushed out.
+	var held []p25p2.AirBurst
+	var heldDropped, heldReplayed atomic.Uint64
+	hold := func(b p25p2.AirBurst) {
+		if len(held) >= p25p2SeedWaitMaxBursts {
+			copy(held, held[1:])
+			held = held[:len(held)-1]
+			heldDropped.Add(1)
+		}
+		held = append(held, b)
+	}
+	// adoptSeed installs a seed the site's identity named after the chain
+	// started and decodes what was held, in order.
+	adoptSeed := func() {
+		s := c.p25IDs.Seed(system, grantNAC)
+		if s == 0 {
+			return
+		}
+		macCfg.Seed, seedLate = s, true
+		airMasks = p25p2.NewAirMasks(s)
+		c.log.Info("composer: p25p2 scrambler seed learned from the site's identity; decoding the held bursts",
+			"serial", serial, "system", system, "seed", s,
+			"held_bursts", len(held), "dropped_bursts", heldDropped.Load())
+		for _, b := range held {
+			heldReplayed.Add(1)
+			if b.DUID.IsSignalling() {
+				dispatchSig(b)
+			} else {
+				decodeVoice(b)
+			}
+		}
+		held = nil
+	}
 	// drainAirBursts records the granted logical channel's voice frames and
 	// dispatches its MAC signalling.
 	drainAirBursts := func(bursts []p25p2.AirBurst) {
-		macRun = macRun[:0]
-		defer func() {
-			if len(macRun) > 0 {
-				nSig, nDec := dispatcher.DispatchAir(macRun, airMasks)
-				macBursts.Add(uint64(nSig))
-				macPDUsDecoded.Add(uint64(nDec))
-			}
-		}()
+		if airMasks == nil && len(bursts) > 0 {
+			adoptSeed()
+		}
 		for _, b := range bursts {
-			airBursts.Add(1)
+			if airBursts.Add(1) == 1 {
+				firstBurst.Store(int64(b.StartDibit))
+			}
+			lastBurst.Store(int64(b.StartDibit))
 			if b.DUID >= 0 && int(b.DUID) < len(duidHist) {
 				duidHist[b.DUID].Add(1)
 			}
@@ -201,13 +329,18 @@ func (c *Composer) runP25Phase2VoiceChain(ctx context.Context, serial string, sy
 				// belongs to the other call; a clear LCCH is the
 				// carrier's own and is always taken.
 				if b.DUID == p25p2.DUIDLCCHClear || wantLCH < 0 || b.LogicalChannel == wantLCH {
-					macRun = append(macRun, b)
+					if airMasks == nil && b.DUID != p25p2.DUIDLCCHClear {
+						hold(b)
+					} else {
+						dispatchSig(b)
+					}
 				}
 				continue
 			}
 			if !b.DUID.IsVoice() {
 				continue
 			}
+			voiceByLCH[b.LogicalChannel&1].Add(1)
 			if wantLCH < 0 {
 				wantLCH = b.LogicalChannel
 				c.log.Info("composer: p25p2 grant names no timeslot; following the first logical channel with voice",
@@ -219,43 +352,46 @@ func (c *Composer) runP25Phase2VoiceChain(ctx context.Context, serial string, sy
 			}
 			voiceSubframes.Add(1)
 			bt.onVoice(0)
-			if rs == nil || airMasks == nil {
+			if airMasks == nil {
+				hold(b)
 				continue
 			}
-			frames, errBits := p25p2.ExtractAirVoiceFrames(b, airMasks)
-			if errBits > 0 {
-				corrErrBits.Add(uint64(errBits))
-			}
-			for _, f := range frames {
-				if werr := rs.WriteRawFrame(serial, f); werr != nil {
-					c.log.Warn("composer: p25p2 raw-frame write failed",
-						"serial", serial, "err", werr)
-				}
-			}
+			decodeVoice(b)
 		}
 	}
-	// Build the receiver on the hard slicer by default; when the grant
-	// carries the soft-decision flag (issue #915) wire the soft sink. The
-	// air framer slices hard dibits either way; the soft path keeps the
-	// receiver's soft-decision demod.
+	// The receiver always runs its soft path: it slices the same hard
+	// dibits as the hard path (identical on the real MMR carrier) and adds
+	// each dibit's reliability, which lets a signalling burst the hard
+	// Reed-Solomon decode cannot correct retry with its least reliable
+	// symbols erased (p25p2.DecodeAirMAC; issue #1364). The grant's
+	// soft-decision flag selected that path for the older working-model
+	// trellis and no longer changes anything here.
+	var rel []float32
 	rxOpts := p25p2rx.Options{
 		SampleRateHz:  symbolHz,
 		ClockMode:     p25p2rx.ClockGardner,
 		GardnerGain:   p25p2VoiceGardnerGain,
 		Equalizer:     macCfg.Equalizer,
 		EnableDCBlock: macCfg.DCBlock,
-	}
-	if macCfg.SoftDecision {
-		rxOpts.SoftDecision = true
-		rxOpts.SoftSink = func(dibits []uint8, soft []complex64, baseIdx int) {
-			drainAirBursts(airFramer.Process(dibits, baseIdx))
-		}
-	} else {
-		rxOpts.DibitSink = func(dibits []uint8, baseIdx int) {
-			drainAirBursts(airFramer.Process(dibits, baseIdx))
-		}
+		SoftDecision:  true,
+		SoftSink: func(dibits []uint8, soft []complex64, baseIdx int) {
+			dibitsSeen.Add(uint64(len(dibits)))
+			rel = p25p2.SoftReliability(soft, rel)
+			drainAirBursts(airFramer.ProcessSoft(dibits, rel, baseIdx))
+		},
 	}
 	rx := p25p2rx.New(rxOpts)
+	// The chain starts at the grant, at an arbitrary sub-symbol phase of a
+	// carrier that is already up, and MAC_PTT (the call's source radio) rides
+	// the key-up bursts: seed the timing loop feed-forward instead of waiting
+	// up to a second for it to pull in (issue #1364).
+	rx.ArmTimingAcquisition()
+	// symClock measures the received symbol rate off the timing loop, the
+	// second witness to an SDR clock error (issue #1438).
+	// The receiver may resample the stream (issue #1438): the loop's sample
+	// positions are counted at the rate it demodulates at.
+	symClock := newSymbolTiming(bt, rx, rx.DemodRateHz())
+	timingSeeds := rx.TimingSeeds()
 
 	touchTicker := time.NewTicker(c.touchEvery)
 	defer touchTicker.Stop()
@@ -278,7 +414,9 @@ func (c *Composer) runP25Phase2VoiceChain(ctx context.Context, serial string, sy
 	// even when nothing ever framed. It is the field diagnostic that
 	// disambiguates the failure modes when no "composer: p25p2 mac pdu"
 	// line ever appears:
-	//   - air_bursts=0                     → the TDMA framer never locked
+	//   - air_bursts=0                     → the TDMA framer never locked;
+	//                                         iq_seconds / dibits say whether
+	//                                         the chain was fed at all
 	//   - descramble_seed_known=false      → voice and scrambled MAC cannot
 	//                                         be descrambled (no identity)
 	//   - mac_bursts>0, mac_pdus=0         → every signalling burst failed
@@ -292,17 +430,60 @@ func (c *Composer) runP25Phase2VoiceChain(ctx context.Context, serial string, sy
 			"air_bursts", airBursts.Load(),
 			"voice_bursts", voiceSubframes.Load(),
 			"other_slot_voice_bursts", otherSlotVoice.Load(),
+			// The voice bursts on logical channels 0/1, beside the
+			// grant's timeslot (1-based, 0 = not named) and the channel
+			// the chain recorded: timeslot t is logical channel t-1.
+			"voice_bursts_by_lch", p25p2CensusCounts(voiceByLCH[:]),
+			"grant_timeslot", timeslot,
 			"logical_channel", wantLCH,
 			"descramble_seed_known", airMasks != nil,
+			"descramble_seed_late", seedLate,
+			"seed_wait_replayed_bursts", heldReplayed.Load(),
+			"seed_wait_dropped_bursts", heldDropped.Load() + uint64(len(held)),
 			"mac_bursts", macBursts.Load(),
 			"mac_pdus", macPDUsDecoded.Load(),
+			// Of those, the bursts only the soft retry decoded: their
+			// least reliable symbols erased (issue #1364).
+			"mac_pdus_soft", dispatcher.SoftDecoded(),
+			"ess_syncs", essSyncs.Load(),
+			"voice_errs_by_frame", p25p2CensusCounts(errsByFrame[:]),
+			"voice_errs_by_timeslot", p25p2CensusCounts(errsBySlot[:]),
+			"iq_seconds", math.Round(float64(iqSamples.Load())/iqHz*100) / 100,
+			// The rate the front end hands the receiver. demod_rate_hz
+			// follows when that is not a whole number of samples per
+			// symbol and the receiver resampled it (issue #1438).
+			"channel_rate_hz", math.Round(symbolHz*10) / 10,
+			"dibits", dibitsSeen.Load(),
+			"first_burst_ms", p25p2FirstBurstMs(firstBurst.Load()),
+			"last_burst_ms", p25p2FirstBurstMs(lastBurst.Load()),
+		}
+		if d := rx.DemodRateHz(); d != symbolHz {
+			attrs = append(attrs, "demod_rate_hz", math.Round(d*10)/10)
+		}
+		// The receiver's carrier measurement (issue #1438): the coarse
+		// seed, measured once a window held a carrier, and the total offset
+		// it tracked to. carrier_seed=none means no window ever held one
+		// (the transmitter never keyed up here, or it was too weak) and the
+		// receiver fell back to the fine loop's ±750 Hz pull-in alone.
+		seedHz, measured, decided := rx.CarrierSeed()
+		switch {
+		case measured:
+			attrs = append(attrs, "carrier_seed", "measured",
+				"carrier_seed_hz", int(math.Round(seedHz)),
+				"carrier_seed_ms", rx.CarrierSeedAtSample()*1000/int64(math.Round(symbolHz)),
+				"carrier_offset_hz", int(math.Round(rx.CarrierOffsetHz())))
+		case decided:
+			attrs = append(attrs, "carrier_seed", "none")
+		default:
+			attrs = append(attrs, "carrier_seed", "measuring")
 		}
 		for d := range duidHist {
 			if cnt := duidHist[d].Load(); cnt > 0 {
-				attrs = append(attrs, "duid_"+p25p2.DUID(d).String(), cnt)
+				attrs = append(attrs, p25p2CensusDUIDKey(p25p2.DUID(d)), cnt)
 			}
 		}
 		c.log.Info("composer: p25p2 call census", attrs...)
+		bt.recordDecode(attrs)
 	}
 
 	for {
@@ -322,33 +503,154 @@ func (c *Composer) runP25Phase2VoiceChain(ctx context.Context, serial string, sy
 				return
 			}
 			bt.observe(iq)
+			iqSamples.Add(uint64(len(iq)))
 			rx.Process(fe.Process(nil, iq))
+			// Once the receiver has measured the carrier (not while it is
+			// still waiting for the key-up, nor after giving up on one),
+			// publish how far off frequency it sits (issue #1438). After
+			// the first framed burst, only while the framer's last packet
+			// carried a recognised ISCH: when the transmitter unkeys, the
+			// carrier loop runs on noise and its estimate walks (measured
+			// on the MMR carrier: up to 430 Hz in 4 s), and the call's
+			// last reading has to be the carrier's. A carrier that never
+			// frames keeps publishing, since its offset is then the first
+			// thing to look at.
+			onGrid := airFramer.OnGrid()
+			if seedHz, measured, _ := rx.CarrierSeed(); measured && (onGrid || airBursts.Load() == 0) {
+				// The coarse seed, and where the fine loop sits on top of
+				// it: a call whose seed found nothing and whose loop sits
+				// near its ±750 Hz reach was decoded on luck.
+				bt.noteCarrierParts(seedHz, rx.CarrierOffsetHz()-seedHz)
+			}
+			// The symbol rate, off the timing loop, while the framer is on
+			// its grid (the loop runs on noise otherwise). A feed-forward
+			// timing seed sets the loop's phase from outside and starts the
+			// measurement over.
+			if seeds := rx.TimingSeeds(); seeds != timingSeeds {
+				timingSeeds = seeds
+				symClock.reseeded()
+			}
+			// A grid the framer had to lay down again means the symbol
+			// stream is not continuous (a hole in the IQ re-anchors it
+			// within one call, and it is back on a grid by now).
+			symClock.discontinuity(airFramer.GridChanges())
+			symClock.observe(onGrid)
 		}
 	}
+}
+
+// p25p2CensusDUIDKey names a DUID's bucket in the call census. The defined
+// DUIDs use DUID.String(); the seven reserved values all print "reserved", so
+// they carry their number (duid_reserved_5): with one shared name the census
+// line repeated the key six times on real air (issue #1364), and a reader
+// could not tell which bucket was which. A reserved DUID on a locked carrier
+// is a misread burst, so the count is the useful part.
+func p25p2CensusDUIDKey(d p25p2.DUID) string {
+	name := d.String()
+	if name == "reserved" {
+		return "duid_reserved_" + strconv.Itoa(int(d))
+	}
+	return "duid_" + name
+}
+
+// p25p2CensusCounts renders a row of counters as "a/b/c".
+func p25p2CensusCounts(c []atomic.Uint64) string {
+	var sb strings.Builder
+	for i := range c {
+		if i > 0 {
+			sb.WriteByte('/')
+		}
+		sb.WriteString(strconv.FormatUint(c[i].Load(), 10))
+	}
+	return sb.String()
+}
+
+// p25p2FirstBurstMs is the stream time of a burst the framer cut (the first
+// or the last), from its dibit index at 6000 symbols a second; -1 when it cut
+// none.
+func p25p2FirstBurstMs(startDibit int64) int64 {
+	if startDibit < 0 {
+		return -1
+	}
+	return startDibit * 1000 / p25p2rx.SymbolRate
+}
+
+// callEncryptionFilter passes a call's encryption sync only when its
+// algorithm or key differs from the last one passed. The sync arrives at
+// every key-up (MAC_PTT) and, from the voice bursts' ESS, every 360 ms; its
+// message indicator changes each time, but the engine keeps only the
+// algorithm and key. Not safe for concurrent use; one per voice chain.
+type callEncryptionFilter struct {
+	alg  uint8
+	key  uint16
+	have bool
+}
+
+func (f *callEncryptionFilter) admit(es p25p2.EncryptionSync) bool {
+	if f.have && f.alg == es.AlgorithmID && f.key == es.KeyID {
+		return false
+	}
+	f.alg, f.key, f.have = es.AlgorithmID, es.KeyID, true
+	return true
+}
+
+// callSourceFilter passes a call's in-call source update only when it tells
+// the engine something the last one it passed did not. A Phase 2 traffic
+// channel repeats GROUP_VOICE_CHANNEL_USER on every FACCH / SACCH burst of a
+// talk spurt, roughly every 60 ms, and each one used to go to the bus: the
+// first on-air Phase 2 log had 79 "call source update" lines in four seconds
+// across three calls, and the same flood reached every event subscriber (the
+// web activity feed, alerts, the affiliation tracker). The engine's backfill
+// is additive, so a repeat carries nothing. Not safe for concurrent use; one
+// per voice chain, called from the chain's own goroutine.
+type callSourceFilter struct {
+	last trunking.CallSourceUpdate
+	have bool
+}
+
+// admit reports whether upd (with At unset) is news. A hang-time update names
+// no radio (source 0), and the engine keeps the source it has, so such an
+// update is compared as if it named the last one: it passes only when its
+// encryption / emergency / priority differ.
+func (f *callSourceFilter) admit(upd trunking.CallSourceUpdate) bool {
+	if upd.SourceID == 0 && f.have {
+		upd.SourceID = f.last.SourceID
+	}
+	if f.have && upd == f.last {
+		return false
+	}
+	f.last, f.have = upd, true
+	return true
 }
 
 // publishP25Phase2CallSource publishes a KindCallSourceUpdate event so
 // the trunking engine can backfill the bound ActiveCall's SourceID +
 // Encrypted from an in-call GROUP_VOICE_CHANNEL_USER PDU. The engine
 // fills in System / Protocol / GroupID from the bound Grant on
-// republish — leave them blank here.
-func (c *Composer) publishP25Phase2CallSource(serial string, u p25p2.GroupVoiceChannelUser) {
+// republish — leave them blank here. Repeats are dropped by filter.
+func (c *Composer) publishP25Phase2CallSource(serial string, u p25p2.GroupVoiceChannelUser, filter *callSourceFilter) {
 	so := p25p2.ServiceOptions(u.ServiceOptions)
-	c.publishCallSource(trunking.CallSourceUpdate{
+	upd := trunking.CallSourceUpdate{
 		DeviceSerial: serial,
 		SourceID:     u.SourceID,
 		Encrypted:    so.Encrypted(),
 		Emergency:    so.Emergency(),
 		Priority:     so.Priority(),
-		At:           time.Now().UTC(),
-	})
+	}
+	if filter != nil && !filter.admit(upd) {
+		return
+	}
+	upd.At = time.Now().UTC()
+	c.publishCallSource(upd)
 }
 
 // publishP25Phase2CallEncryption mirrors the Phase 1 LDU2 in-call
-// encryption-sync path for Phase 2 traffic-channel EncryptionSync MAC
-// PDUs. The engine backfills ALGID/KID onto the bound ActiveCall's
-// Grant and republishes with the call's identity.
-func (c *Composer) publishP25Phase2CallEncryption(serial string, es p25p2.EncryptionSync) {
+// encryption-sync path for the Phase 2 traffic channel's two copies of the
+// sync: MAC_PTT at key-up and the voice bursts' ESS. The engine backfills
+// ALGID/KID onto the bound ActiveCall's Grant and republishes with the
+// call's identity. Repeats of the same algorithm and key are dropped by
+// filter (nil publishes every one).
+func (c *Composer) publishP25Phase2CallEncryption(serial string, es p25p2.EncryptionSync, filter *callEncryptionFilter) {
 	if c.bus == nil {
 		return
 	}
@@ -359,6 +661,9 @@ func (c *Composer) publishP25Phase2CallEncryption(serial string, es p25p2.Encryp
 	if !p25.AlgorithmKnown(es.AlgorithmID) {
 		c.log.Debug("composer: p25p2 dropping out-of-set encryption sync",
 			"serial", serial, "alg", p25.FormatAlgorithm(es.AlgorithmID), "key", es.KeyID)
+		return
+	}
+	if filter != nil && !filter.admit(es) {
 		return
 	}
 	c.bus.Publish(events.Event{

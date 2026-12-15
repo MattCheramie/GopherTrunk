@@ -289,6 +289,12 @@ type AirBurst struct {
 	DUID DUID
 	// Packet is the 180-dibit packet, de-rotated, NOT descrambled.
 	Packet []uint8
+	// Rel is each packet dibit's reliability (larger is surer; the
+	// receiver's distance of the decision from its nearest boundary),
+	// parallel to Packet, when the framer was fed by ProcessSoft; nil
+	// otherwise. DecodeAirMAC uses it to erase the least reliable symbols
+	// of a signalling burst its hard decode cannot correct (issue #1364).
+	Rel []float32
 }
 
 // Body returns the 160-dibit burst body.
@@ -299,28 +305,42 @@ func (b AirBurst) Body() []uint8 { return b.Packet[AirISCHDibits:] }
 // 72-bit codeword layout is DMR's, which OP25's p25p2_vf extract_vcw
 // matches bit for bit). totalErrs sums the Golay corrections.
 func ExtractAirVoiceFrames(b AirBurst, masks *AirMasks) (frames [][]byte, totalErrs int) {
+	frames, errs := ExtractAirVoiceFramesDetail(b, masks)
+	for _, e := range errs {
+		totalErrs += e
+	}
+	return frames, totalErrs
+}
+
+// ExtractAirVoiceFramesDetail is ExtractAirVoiceFrames with the Golay
+// corrections of each frame apart: errs[i] belongs to the burst's i-th voice
+// frame. Corrections that pile up in one frame position or one timeslot
+// point at the layout or the descramble mask; corrections spread evenly are
+// the signal.
+func ExtractAirVoiceFramesDetail(b AirBurst, masks *AirMasks) (frames [][]byte, errs []int) {
 	n := b.DUID.VoiceFrames()
 	if n == 0 || masks == nil || len(b.Packet) != AirPacketDibits {
-		return nil, 0
+		return nil, nil
 	}
 	body := b.Body()
 	mask := masks.Slot(b.Slot)
 	frames = make([][]byte, n)
+	errs = make([]int, n)
 	cw := make([]uint8, airVoiceFrameDibits)
 	for i := 0; i < n; i++ {
 		off := airVoiceFrameBody[i]
 		for k := range cw {
 			cw[k] = body[off+k] ^ mask[off+k]
 		}
-		info, errs, err := dmrvoice.DecodeAMBEFrame(framing.DibitsToBits(cw))
-		totalErrs += errs
+		info, e, err := dmrvoice.DecodeAMBEFrame(framing.DibitsToBits(cw))
+		errs[i] = e
 		if err != nil {
 			frames[i] = make([]byte, VoiceFrameBytes)
 			continue
 		}
 		frames[i] = framing.PackBitsMSB(info)
 	}
-	return frames, totalErrs
+	return frames, errs
 }
 
 func packetDUID(packet []uint8) DUID {
@@ -344,6 +364,21 @@ const (
 // recognised ISCH.
 const airLockLossDibits = 2 * AirSlotsPerSuperframe * AirPacketDibits
 
+// airReanchorMisses is how many consecutive packets without a recognised
+// ISCH make the framer look ahead for an S-ISCH off its grid (issue #1364).
+// On a clean carrier every packet's ISCH is recognised, so a miss is the
+// first mark of a grid that moved: a hole in the IQ the dibit counter does
+// not see (dropped USB buffers, a lagging subscriber). Without the look-ahead
+// the framer kept cutting on the stale grid until airLockLossDibits passed,
+// ~20 packets with random DUIDs; on the real MMR hole it lost 24 of 33. One
+// miss, not two: the new grid's first S-ISCH can sit inside the packet after
+// the first miss, and waiting for a second miss skips past it to the next
+// S-ISCH pair (four garbage packets instead of one, measured). A fade that
+// leaves the grid where it was finds no off-grid S-ISCH and keeps the
+// flywheel, as before; a false off-grid match (about 2e-5 per search) is
+// undone at the next real S-ISCH.
+const airReanchorMisses = 1
+
 // AirFramer frames a Phase 2 outbound dibit stream into timeslot bursts.
 // It hunts the S-ISCH under all four constant dibit rotations (a residual
 // carrier offset near ±1500 Hz rotates the differentially decoded stream,
@@ -354,13 +389,16 @@ const airLockLossDibits = 2 * AirSlotsPerSuperframe * AirPacketDibits
 // safe for concurrent use.
 type AirFramer struct {
 	buf      []uint8
-	bufStart int // absolute index of buf[0]
+	rel      []float32 // parallel to buf when fed by ProcessSoft, else nil
+	bufStart int       // absolute index of buf[0]
 
 	locked   bool
 	rot      uint8
 	next     int // absolute index of the next packet to cut
 	slot     int // timeslot of the next packet; -1 = not yet named
 	lastGood int // absolute index of the last packet with a recognised ISCH
+	misses   int // consecutive packets without a recognised ISCH
+	grids    int // how many times a grid was laid down (GridChanges)
 
 	sisch [4]uint64 // S-ISCH under each rotation
 }
@@ -382,16 +420,51 @@ func NewAirFramer() *AirFramer {
 // Locked reports whether the framer is on a timeslot grid.
 func (f *AirFramer) Locked() bool { return f.locked }
 
+// OnGrid reports whether the last packet the framer cut carried an ISCH it
+// recognised: the carrier is there now. Locked stays true for two
+// superframes after a carrier drops (the flywheel that rides out a fade),
+// and the packets cut in that time are noise.
+func (f *AirFramer) OnGrid() bool { return f.locked && f.misses == 0 }
+
+// GridChanges counts the times the framer laid its timeslot grid down: the
+// first lock, every lock after a loss, and every re-anchor on an S-ISCH the
+// old grid would not have cut. A change after the first lock means the
+// symbol stream is not continuous across it (samples went missing upstream,
+// or the carrier went away and came back). OnGrid cannot say that: a
+// re-anchor happens inside one Process call, and the framer is back on a
+// grid when the caller looks.
+func (f *AirFramer) GridChanges() int { return f.grids }
+
 // Process consumes dibits whose first one has absolute index baseIdx
 // (monotonic across calls) and returns the bursts completed by them, in
 // stream order.
 func (f *AirFramer) Process(dibits []uint8, baseIdx int) []AirBurst {
+	return f.process(dibits, nil, baseIdx)
+}
+
+// ProcessSoft is Process with each dibit's reliability (rel, parallel to
+// dibits): the bursts it returns carry Rel. A framer should be fed one way
+// for its whole life; a hard Process call after soft ones drops the
+// reliabilities buffered so far.
+func (f *AirFramer) ProcessSoft(dibits []uint8, rel []float32, baseIdx int) []AirBurst {
+	if len(rel) != len(dibits) {
+		return f.process(dibits, nil, baseIdx)
+	}
+	return f.process(dibits, rel, baseIdx)
+}
+
+func (f *AirFramer) process(dibits []uint8, rel []float32, baseIdx int) []AirBurst {
 	if len(f.buf) == 0 {
 		f.bufStart = baseIdx
 	} else if gap := baseIdx - (f.bufStart + len(f.buf)); gap != 0 {
 		// A discontinuity (dropped IQ): the grid is no longer valid.
-		f.buf, f.bufStart = f.buf[:0], baseIdx
+		f.buf, f.rel, f.bufStart = f.buf[:0], f.rel[:0], baseIdx
 		f.unlock()
+	}
+	if rel != nil && len(f.rel) == len(f.buf) {
+		f.rel = append(f.rel, rel...)
+	} else {
+		f.rel = f.rel[:0]
 	}
 	f.buf = append(f.buf, dibits...)
 	var out []AirBurst
@@ -399,11 +472,17 @@ func (f *AirFramer) Process(dibits []uint8, baseIdx int) []AirBurst {
 		if !f.locked && !f.hunt() {
 			break
 		}
+		if f.misses >= airReanchorMisses {
+			f.reanchor()
+		}
 		off := f.next - f.bufStart
 		if off+AirPacketDibits > len(f.buf) {
 			break
 		}
 		if b, ok := f.cut(f.buf[off : off+AirPacketDibits]); ok {
+			if len(f.rel) == len(f.buf) {
+				b.Rel = append([]float32(nil), f.rel[off:off+AirPacketDibits]...)
+			}
 			out = append(out, b)
 		}
 		f.next += AirPacketDibits
@@ -416,7 +495,37 @@ func (f *AirFramer) Process(dibits []uint8, baseIdx int) []AirBurst {
 }
 
 func (f *AirFramer) unlock() {
-	f.locked, f.slot = false, -1
+	f.locked, f.slot, f.misses = false, -1, 0
+}
+
+// reanchor looks through the buffered dibits for an S-ISCH that the current
+// grid and rotation would not cut, and moves the grid there. The search
+// starts inside the packet that just missed its ISCH, not after it: a hole
+// shortens the stream, so the new grid's first S-ISCH can sit inside that
+// packet (on the real MMR hole it did, 155 dibits in). Starting one dibit
+// past that packet's start keeps the bursts in stream order. The timeslot is
+// unknown until the next I-ISCH names it (at most two packets on).
+func (f *AirFramer) reanchor() {
+	next := f.next - f.bufStart
+	for i := max(next-AirPacketDibits+1, 0); i+AirISCHDibits <= len(f.buf); i++ {
+		onGrid := ((i-next)%AirPacketDibits+AirPacketDibits)%AirPacketDibits == 0
+		w := ischWordAt(f.buf[i:])
+		for r := 0; r < 4; r++ {
+			if onGrid && uint8(r) == f.rot {
+				continue // the current grid's own S-ISCH: cut will see it
+			}
+			limit := sischMaxErrs
+			if r != 0 {
+				limit = sischMaxErrsRotated
+			}
+			if bits.OnesCount64(w^f.sisch[r]) <= limit {
+				f.rot = uint8(r)
+				f.next, f.lastGood, f.slot, f.misses = f.bufStart+i, f.bufStart+i, -1, 0
+				f.grids++
+				return
+			}
+		}
+	}
 }
 
 // hunt searches the buffer for an S-ISCH and locks the grid on it.
@@ -443,6 +552,7 @@ func (f *AirFramer) hunt() bool {
 				}
 				f.locked, f.rot = true, uint8(r)
 				f.next, f.lastGood, f.slot = f.bufStart+back, f.bufStart+i, -1
+				f.grids++
 				return true
 			}
 		}
@@ -475,9 +585,11 @@ func (f *AirFramer) cut(raw []uint8) (AirBurst, bool) {
 	w := ischWordAt(pkt)
 	if ii, _, ok := DecodeIISCH(w); ok {
 		slot = ii.Slot()
-		f.lastGood = start
+		f.lastGood, f.misses = start, 0
 	} else if bits.OnesCount64(w^SISCHSync) <= sischMaxErrs {
-		f.lastGood = start
+		f.lastGood, f.misses = start, 0
+	} else {
+		f.misses++
 	}
 	if slot < 0 {
 		return AirBurst{}, false
@@ -492,9 +604,10 @@ func (f *AirFramer) cut(raw []uint8) (AirBurst, bool) {
 	}, true
 }
 
-// trim drops buffered dibits no longer needed.
+// trim drops buffered dibits no longer needed. While locked it keeps the
+// last cut packet, which reanchor searches.
 func (f *AirFramer) trim() {
-	keep := f.next - f.bufStart
+	keep := f.next - f.bufStart - AirPacketDibits
 	if !f.locked {
 		// Keep two packets of history for hunt's look-back.
 		keep = len(f.buf) - (2*AirPacketDibits + AirISCHDibits - 1)
@@ -504,5 +617,8 @@ func (f *AirFramer) trim() {
 	}
 	keep = min(keep, len(f.buf))
 	f.buf = append(f.buf[:0], f.buf[keep:]...)
+	if len(f.rel) >= keep {
+		f.rel = append(f.rel[:0], f.rel[keep:]...)
+	}
 	f.bufStart += keep
 }

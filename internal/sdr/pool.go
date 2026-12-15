@@ -58,6 +58,11 @@ type PoolEntry struct {
 	Info   Info
 	Role   Role
 	Hint   Hint
+	// rateHz is the sample rate the pool programmed on Device at open /
+	// reacquire (its own Hint.SampleRateHz, else the pool's shared rate).
+	// Reported in the status snapshot so an operator can confirm each SDR's
+	// rate (#1411); zero for entries built outside OpenWith.
+	rateHz uint32
 }
 
 // Snapshot returns the wire-format status payload for this entry. Used
@@ -76,6 +81,7 @@ func (e *PoolEntry) Snapshot(attached bool) SDRStatus {
 		TunerName:    e.Info.TunerName,
 		Role:         e.Role.String(),
 		Attached:     attached,
+		SampleRateHz: e.rateHz,
 		PPM:          e.Hint.PPM,
 		BiasTee:      e.Hint.BiasTee,
 		Gains:        append([]int(nil), e.Info.Gains...),
@@ -165,6 +171,11 @@ type Hint struct {
 	// 912 kS/s, so it cannot share the RTL-SDRs' 2.4 MS/s). Honoured by
 	// OpenWith and Reacquire alike.
 	SampleRateHz uint32
+	// GainElements overrides named gain stages after Gain is applied
+	// (sdr.devices[].gain_elements, issue #1431), e.g. {"VGA": 5} on an
+	// Airspy. Applied only to a device implementing GainElementSetter;
+	// others log a warning and open normally. Nil = no override.
+	GainElements map[string]int
 	// gainSet distinguishes "Gain not configured" (apply auto) from
 	// the explicit "auto" choice. The daemon sets this when it parses
 	// the YAML; tests that don't care can leave Hint zero-valued and
@@ -391,7 +402,7 @@ func (p *Pool) OpenWith(opts PoolOpenOptions) error {
 		if hinted {
 			p.applyHintSettings(dev, d.info, hint)
 		}
-		entry := &PoolEntry{Driver: d.drv, Device: dev, Info: d.info, Role: role, Hint: hint}
+		entry := &PoolEntry{Driver: d.drv, Device: dev, Info: d.info, Role: role, Hint: hint, rateHz: devRate}
 		p.entries = append(p.entries, entry)
 		if hinted {
 			hintUsed[hi] = true
@@ -633,6 +644,28 @@ func (p *Pool) applyHintSettings(dev Device, info Info, h Hint) {
 		p.log.Info("sdr: no explicit gain hint; relying on the driver's AGC default — set a specific tenth-dB `gain:` (e.g. \"496\" = 49.6 dB) if reception is weak",
 			"serial", info.Serial, "role", h.Role.String())
 	}
+	// Out-of-range fixed gain (#1431): applied as asked, but say why it may
+	// leave the receiver deaf. Skipped when gain_elements names the stages,
+	// since those are explicit.
+	if h.gainSet && h.Gain >= 0 && len(h.GainElements) == 0 {
+		if gw, ok := dev.(GainWarner); ok {
+			if msg, warn := gw.GainWarning(h.Gain); warn {
+				p.log.Warn("sdr: fixed gain is outside the documented usable range; applied as configured",
+					"serial", info.Serial, "driver", info.Driver, "gain", h.Gain, "detail", msg)
+			}
+		}
+	}
+	if len(h.GainElements) > 0 {
+		if gs, ok := dev.(GainElementSetter); !ok {
+			p.log.Warn("sdr: gain_elements set but this driver has no per-stage gain control; ignoring it",
+				"serial", info.Serial, "driver", info.Driver)
+		} else if err := gs.SetGainElements(h.GainElements); err != nil {
+			p.log.Warn("sdr: set gain_elements failed", "serial", info.Serial, "err", err)
+		} else {
+			p.log.Info("sdr: per-stage gain set",
+				"serial", info.Serial, "role", h.Role.String(), "elements", h.GainElements)
+		}
+	}
 	if h.BiasTee {
 		if err := dev.SetBiasTee(true); err != nil {
 			p.log.Warn("set bias_tee failed", "serial", info.Serial, "err", err)
@@ -844,6 +877,7 @@ func (p *Pool) Reacquire(serial string, sampleRateHz uint32) (*PoolEntry, error)
 	p.mu.Lock()
 	entry.Device = dev
 	entry.Info = mergedInfo
+	entry.rateHz = rate
 	p.mu.Unlock()
 
 	p.publish(events.KindSDRAttached, entry.Snapshot(true))

@@ -53,6 +53,7 @@ import (
 	"time"
 
 	"github.com/MattCheramie/GopherTrunk/internal/autotune"
+	dsync "github.com/MattCheramie/GopherTrunk/internal/dsp/sync"
 	"github.com/MattCheramie/GopherTrunk/internal/events"
 	"github.com/MattCheramie/GopherTrunk/internal/sdr/rtlsdr"
 	"github.com/MattCheramie/GopherTrunk/internal/trunking"
@@ -334,6 +335,12 @@ type Options struct {
 	// (issue #815). Zero selects defaultCarrierOffsetWarnHz. Raise it for a
 	// high-drift dongle to avoid benign warnings.
 	CarrierOffsetWarnHz int
+	// UpstreamIQLoss, when set, reads the cumulative IQ chunks lost before
+	// they reached this decoder (the control SDR's driver drops). The
+	// symbol-rate measurement ends its stretch when the count moves: a lost
+	// chunk puts a step in the timing loop's phase (issue #1438). The
+	// chunks the decoder sheds at its own queue are counted without it.
+	UpstreamIQLoss func() uint64
 	// DDCRecordDir, when non-empty, records the post-DDC narrowband IQ (the
 	// channelized stream the active pipeline decodes, at the pipeline rate) to
 	// two-channel 16-bit baseband WAVs in this directory. This is the "record
@@ -436,6 +443,10 @@ type Decoder struct {
 	// subscribers (see voicetap.go). Independent lock; nil-safe via newVoiceFanout
 	// in New. A no-op on the hot path when nothing is subscribed.
 	voiceFan *voiceFanout
+	// decodeDrops counts the chunks forwardIQ shed at the decode queue. They
+	// never reach the voice fan-out, so a same-carrier call's IQ loss
+	// includes them (issue #1363).
+	decodeDrops atomic.Uint64
 
 	// dmoColour is the DM traffic colour code the active TETRA DMO pipeline
 	// has recovered (or was configured with), encoded colour<<1|1 so an
@@ -444,6 +455,13 @@ type Decoder struct {
 	// decode goroutine, cleared in clearActiveLocked, read lock-free by voice
 	// chains via Decoder.TETRADMOColour (voicetap.go).
 	dmoColour atomic.Uint64
+
+	// quietLossWindow / quiet back the issue #1487 rule that a locked
+	// control channel which decodes nothing for a window of signal is
+	// declared lost (quietloss.go). quietLossWindow is defaulted in New; a
+	// field so tests can shorten it. quiet is guarded by mu.
+	quietLossWindow time.Duration
+	quiet           quietWatch
 
 	// sub is the bus subscription the Decoder uses to learn about
 	// KindHuntProgress retunes. Subscribed in New so the
@@ -461,6 +479,16 @@ type Decoder struct {
 	// mu (issue #402). Written under mu wherever activeAt is; read lock-free
 	// by the forwarder. Never nil after New.
 	activeSystem atomic.Pointer[string]
+	// symClock fits the active pipeline's recovered symbol rate while the
+	// control channel is locked (sampleSymbolClockLocked; issue #1438).
+	// symSeeds / symEvidence are its bookkeeping. Guarded by mu; dropped
+	// with the pipeline.
+	symClock    *dsync.ClockRateTracker
+	symBreaks   int
+	symLost     uint64
+	symEvidence *dsync.FrameEvidence
+	// upstreamLoss is Options.UpstreamIQLoss.
+	upstreamLoss func() uint64
 	// activeFreqHz is the frequency the active pipeline is tuned to. A
 	// HuntProgress that repeats the same (system, frequency) — e.g. the
 	// supervisor re-hunting a single-candidate system every dwell —
@@ -590,12 +618,14 @@ func New(opts Options) (*Decoder, error) {
 		d.iqCorrector = rtlsdr.NewIQImbalanceCorrector()
 	}
 	d.conjugate = opts.Conjugate
+	d.upstreamLoss = opts.UpstreamIQLoss
 	d.carrierOffsetWarnHz = opts.CarrierOffsetWarnHz
 	if d.carrierOffsetWarnHz <= 0 {
 		d.carrierOffsetWarnHz = defaultCarrierOffsetWarnHz
 	}
 	d.carrierOffsetWarnPersist = carrierOffsetWarnPersist
 	d.zeroIFHealthWindow = zeroIFHealthWindow
+	d.quietLossWindow = defaultQuietLossWindow
 	d.ddcRec = newDDCRecorder(opts.DDCRecordDir, opts.DDCRecordFormat, log)
 	for _, s := range opts.Systems {
 		d.systems[s.Name] = s
@@ -737,6 +767,7 @@ func (d *Decoder) forwardIQ(ctx context.Context, in <-chan []complex64, out chan
 		// iq_underruns_total, so "CPU can't keep up" is attributable rather than
 		// looking like an RF fault.
 		dropped++
+		d.decodeDrops.Add(1)
 		if d.metrics != nil {
 			d.metrics.RecordDecodeOverrun()
 		}
@@ -863,6 +894,8 @@ func (d *Decoder) handleProgress(p trunking.HuntProgress) {
 	d.mu.Lock()
 	d.active = p2
 	d.activeAt = sys.Name
+	d.quiet = quietWatch{}
+	d.symClock, d.symBreaks, d.symEvidence = nil, 0, nil
 	name := sys.Name
 	d.activeSystem.Store(&name) // gauge label for the forwarder goroutine
 	d.activeFreqHz = p.AttemptedFreqHz
@@ -917,6 +950,8 @@ func (d *Decoder) clearActiveLocked() {
 	// A torn-down/retuned system's recovered DM colour must not leak into the
 	// next acquisition (a different DMO network may use a different colour).
 	d.dmoColour.Store(0)
+	// The next pipeline counts its own frames (issue #1487).
+	d.quiet = quietWatch{}
 	// Drop the issue #402 zero-IF health window so the next pipeline
 	// re-baselines against its own fresh TSBK counters instead of
 	// diffing against the torn-down pipeline's totals.
@@ -935,6 +970,7 @@ func (d *Decoder) clearActiveLocked() {
 	empty := ""
 	d.activeSystem.Store(&empty)
 	d.activeFreqHz = 0
+	d.symClock, d.symBreaks, d.symEvidence = nil, 0, nil
 	// The pw* window accumulators are owned by the forwarder's
 	// observeIQPower, which re-zeros them when it next sees the system
 	// label change — touching them here would race that goroutine.
@@ -1021,6 +1057,8 @@ func (d *Decoder) pump(iq []complex64) {
 	// control pipeline consumes it (a no-op with no subscribers). See voicetap.go.
 	d.voiceFan.broadcast(d.ddcOut)
 	d.active.Process(d.ddcOut)
+	d.checkQuietLockLocked(len(iq))
+	d.sampleSymbolClockLocked()
 	d.sampleAutotuneLocked()
 	d.checkCarrierOffsetLocked()
 	d.checkZeroIFHealthLocked()
@@ -1032,6 +1070,145 @@ func (d *Decoder) pump(iq []complex64) {
 // average. Pipelines without an AFC stage simply don't implement it.
 type afcReporter interface {
 	AFCOffsetHz() float64
+}
+
+// carrierResidualReporter is the optional capability of a pipeline whose
+// tracked carrier residual is more than its AFCOffsetHz (P25 Phase 1 in
+// CQPSK mode, whose carrier loop is not the AFC). ControlCarrier prefers it.
+type carrierResidualReporter interface {
+	CarrierResidualHz() float64
+}
+
+// symbolClockReporter is the optional capability of a pipeline whose
+// receiver's timing loop can be read for a symbol-rate measurement
+// (dsync.ClockRate; issue #1438).
+type symbolClockReporter interface {
+	SymbolClock() (symbols int64, pos float64, ok bool)
+	SamplesPerSymbol() float64
+}
+
+// symbolClockBreakReporter: the pipeline counts the events that put a step
+// in its timing loop's phase (a feed-forward timing seed, a slot grid its
+// framer had to lay down again). A change in the count ends the stretch
+// being fitted.
+type symbolClockBreakReporter interface {
+	SymbolClockBreaks() int
+}
+
+// symbolClockCarrierReporter: the pipeline can say, block by block, whether
+// its timing loop is on the carrier.
+type symbolClockCarrierReporter interface {
+	SymbolClockOnCarrier() bool
+}
+
+// controlSymbolWindowSeconds is the stretch a locked control channel's
+// symbol rate is fitted over. Long enough to read a fraction of a ppm,
+// short enough that the reading follows an SDR that is still warming up.
+const controlSymbolWindowSeconds = 30
+
+// ControlCarrier is a locked control channel's carrier measurement.
+type ControlCarrier struct {
+	System      string
+	FrequencyHz uint32
+	// OffsetHz is the carrier's offset from FrequencyHz as received:
+	// the autotune correction already mixed out plus what the receiver
+	// tracks on top of it. Positive: the carrier sits above.
+	OffsetHz float64
+	// SymbolTimingPPM is the received symbol rate against the nominal one
+	// (positive: symbols arrive faster than the sample clock says they
+	// should) over the latest SymbolTimingSpanS seconds of lock, and
+	// SymbolTimingErrPPM that reading's own error estimate
+	// (dsync.ClockReading.ErrPPM). HaveSymbolTiming is false until a
+	// stretch long enough has been fitted, and for receivers that do not
+	// expose their timing loop.
+	SymbolTimingPPM    float64
+	SymbolTimingSpanS  float64
+	SymbolTimingErrPPM float64
+	HaveSymbolTiming   bool
+}
+
+// ControlCarrier reports the carrier measurement of the control channel
+// this decoder is locked to; ok is false when it is not locked, or its
+// pipeline does not measure a carrier.
+func (d *Decoder) ControlCarrier() (ControlCarrier, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.active == nil || !d.locked.Load() {
+		return ControlCarrier{}, false
+	}
+	rep, isAFC := d.active.(afcReporter)
+	if !isAFC {
+		return ControlCarrier{}, false
+	}
+	residual := rep.AFCOffsetHz()
+	if cr, ok := d.active.(carrierResidualReporter); ok {
+		residual = cr.CarrierResidualHz()
+	}
+	cc := ControlCarrier{System: d.activeAt, FrequencyHz: d.activeFreqHz,
+		OffsetHz: float64(d.autotuneApplied.Load()) + residual}
+	if d.symClock != nil {
+		if r, ok := d.symClock.Reading(); ok {
+			cc.SymbolTimingPPM, cc.SymbolTimingSpanS, cc.SymbolTimingErrPPM, cc.HaveSymbolTiming = r.PPM, r.SpanSeconds, r.ErrPPM, true
+		}
+	}
+	return cc, true
+}
+
+// sampleSymbolClockLocked hands the active pipeline's timing-loop
+// bookkeeping to the symbol-rate tracker after a block. Caller holds d.mu.
+func (d *Decoder) sampleSymbolClockLocked() {
+	rep, ok := d.active.(symbolClockReporter)
+	if !ok {
+		return
+	}
+	if d.symClock == nil {
+		sps := rep.SamplesPerSymbol()
+		if sps <= 0 || d.pipelineRateHz <= 0 {
+			return
+		}
+		d.symClock = dsync.NewClockRateTracker(d.pipelineRateHz, sps, controlSymbolWindowSeconds)
+		d.symEvidence = dsync.NewFrameEvidence(d.pipelineRateHz)
+	}
+	if !d.locked.Load() {
+		// A reading from before the lock was lost says nothing about the
+		// next one (a hunt may land on another site).
+		d.symClock.Reset()
+		return
+	}
+	n, pos, ok := rep.SymbolClock()
+	if !ok {
+		return
+	}
+	if br, ok := d.active.(symbolClockBreakReporter); ok {
+		if n := br.SymbolClockBreaks(); n != d.symBreaks {
+			d.symBreaks = n
+			d.symClock.Break()
+		}
+	}
+	// Chunks lost on the way here (shed at the decode queue, or dropped by
+	// the SDR's driver) shorten the stream by no whole number of symbols,
+	// which puts a step in the line being fitted. The hole is at most a
+	// queue ahead of this block; the new stretch's settling time covers it.
+	lost := d.decodeDrops.Load()
+	if d.upstreamLoss != nil {
+		lost += d.upstreamLoss()
+	}
+	if lost != d.symLost {
+		d.symLost = lost
+		d.symClock.Break()
+	}
+	// The lock outlives its carrier by seconds, and the loop coasts on
+	// noise meanwhile. Ask the pipeline where it can say; else take a
+	// freshly decoded frame as the evidence.
+	onCarrier := true
+	switch h := d.active.(type) {
+	case symbolClockCarrierReporter:
+		onCarrier = h.SymbolClockOnCarrier()
+	case ccHealthReporter:
+		decoded, _ := h.TSBKCounts()
+		onCarrier = d.symEvidence.OnCarrier(decoded, pos)
+	}
+	d.symClock.Observe(n, pos, onCarrier)
 }
 
 // autotuneApplier marks the pipelines whose measured carrier error is actually
@@ -1252,8 +1429,14 @@ func (d *Decoder) checkCarrierOffsetLocked() {
 // points a suffering operator straight at that switch instead of leaving it to
 // be rediscovered. Advisory only — it never changes tuning, and it stays silent
 // once dc_avoid is in effect (loOffsetHz != 0). Caller holds d.mu.
+//
+// With an LO offset already applied, the same high failure rate gets the
+// general impaired-control-channel WARN instead (#1242): before it, a CC
+// failing most of its TSBKs with dc_avoid on — or on any front end that is
+// not at zero-IF — logged nothing, and the operator had to infer "weak
+// signal" from event_log percentages and a dBFS figure.
 func (d *Decoder) checkZeroIFHealthLocked() {
-	if d.zeroIFWarned || d.loOffsetHz != 0 || !d.locked.Load() {
+	if d.zeroIFWarned || !d.locked.Load() {
 		return
 	}
 	rep, ok := d.active.(ccHealthReporter)
@@ -1284,6 +1467,10 @@ func (d *Decoder) checkZeroIFHealthLocked() {
 		return
 	}
 	d.zeroIFWarned = true
+	if d.loOffsetHz != 0 {
+		d.warnImpairedControlChannelLocked(dDecoded, dFailed)
+		return
+	}
 	d.log.Warn("ccdecoder: control channel locked but TSBK blocks are failing at a high rate "+
 		"while tuned at zero-IF — the issue #402 signature (front-end DC spur / I/Q image "+
 		"degrading the on-DC channel). Set dc_avoid: true on this device to tune the LO "+
@@ -1292,6 +1479,40 @@ func (d *Decoder) checkZeroIFHealthLocked() {
 		"tsbk_attempts", attempts,
 		"freq_hz", d.activeFreqHz,
 		"system", d.activeAt)
+}
+
+// warnImpairedControlChannelLocked is the general form of the zero-IF nudge
+// above: a locked control channel losing more than zeroIFHealthErrPct of its
+// TSBKs over a window, when the front-end DC spur is already ruled out. The
+// usual causes are on the receive side (too little gain, too much gain
+// overloading the front end, the antenna, IQ lost before the decoder), and
+// every grant on a CC this impaired is at risk, so calls go missing and
+// voice decodes badly. Once per lock session, like the zero-IF nudge. The
+// level and clip figures are context for the report, never a gate: an
+// absolute dBFS threshold is a gain-staging trap (CLAUDE.md). Caller holds
+// d.mu.
+func (d *Decoder) warnImpairedControlChannelLocked(dDecoded, dFailed int64) {
+	attempts := dDecoded + dFailed
+	args := []any{
+		"tsbk_err_pct", int(dFailed * 100 / attempts),
+		"tsbk_attempts", attempts,
+		"freq_hz", d.activeFreqHz,
+		"system", d.activeAt,
+	}
+	d.healthMu.Lock()
+	if d.lastHealthSystem == d.activeAt && !d.lastHealthAt.IsZero() {
+		args = append(args,
+			"iq_dbfs", math.Round(d.lastDbfs*10)/10,
+			"clip_pct", math.Round(d.lastClipRatio*1000)/10)
+	}
+	d.healthMu.Unlock()
+	d.log.Warn("ccdecoder: control channel locked but TSBK blocks are failing at a high rate — "+
+		"the signal reaching the decoder is impaired, so grants will be missed and voice will "+
+		"decode badly. Check, one at a time while watching tsbk_err_pct: gain in both "+
+		"directions (too little buries the channel in noise, too much overloads the front end — "+
+		"look for a clipping/overload WARN), the antenna, and IQ loss (\"dropping live IQ\" or "+
+		"host_drops lines). A clean control channel fails a few percent or less.",
+		args...)
 }
 
 // observeIQPower folds one raw IQ chunk into the per-second power / DC /

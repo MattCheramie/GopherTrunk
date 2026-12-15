@@ -203,7 +203,11 @@ type HuntSignalDTO struct {
 // when the underlying subsystem isn't wired (e.g. no CC hunter →
 // empty Systems list).
 type ScannerStatusDTO struct {
-	ScanMode            string                `json:"scan_mode"`
+	ScanMode string `json:"scan_mode"`
+	// SystemScanModes lists the systems that set their own scan mode in
+	// the config (trunking.systems[].scan_mode), name -> "all" / "list".
+	// A flip of the global ScanMode does not change them.
+	SystemScanModes     map[string]string     `json:"system_scan_modes,omitempty"`
 	Systems             []SystemHuntStatusDTO `json:"systems"`
 	Conventional        ConvScannerStatusDTO  `json:"conventional"`
 	TalkgroupScanCount  int                   `json:"tg_scan_count"`
@@ -242,6 +246,11 @@ type SystemHuntStatusDTO struct {
 	LastFailedAt    time.Time `json:"last_failed_at,omitempty"`
 	BackoffMs       int       `json:"backoff_ms,omitempty"`
 	LastGrantAt     time.Time `json:"last_grant_at,omitempty"`
+	// WidebandSerial is set on a system a role: wideband dongle decodes:
+	// it is never hunted, so the hold / retune keys skip it.
+	WidebandSerial string `json:"wideband_serial,omitempty"`
+	// WidebandGroup is the sdr.groups entry that dongle belongs to.
+	WidebandGroup string `json:"wideband_group,omitempty"`
 }
 
 // ConvScannerStatusDTO mirrors api.ConvScannerStatusDTO.
@@ -277,6 +286,7 @@ type WidebandConvChannelDTO struct {
 // ConvChannelStatusDTO mirrors api.ConvChannelStatusDTO.
 type ConvChannelStatusDTO struct {
 	Index       int       `json:"index"`
+	TalkgroupID uint32    `json:"talkgroup_id,omitempty"` // absent from a daemon older than #1479
 	Label       string    `json:"label"`
 	FrequencyHz uint32    `json:"frequency_hz"`
 	Mode        string    `json:"mode"`
@@ -296,6 +306,7 @@ type SDRStatus struct {
 	TunerName    string `json:"tuner_name,omitempty"`
 	Role         string `json:"role"`
 	Attached     bool   `json:"attached"`
+	SampleRateHz uint32 `json:"sample_rate_hz,omitempty"`
 	GainTenthDB  int    `json:"gain_tenth_db"`
 	GainAuto     bool   `json:"gain_auto"`
 	PPM          int    `json:"ppm"`

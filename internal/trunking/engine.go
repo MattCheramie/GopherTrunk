@@ -47,6 +47,12 @@ type Engine struct {
 	// the read lock to avoid blocking the bus loop.
 	modeMu   sync.RWMutex
 	scanMode ScanMode
+	// scanModes holds the systems that set their own scan mode
+	// (trunking.systems[].scan_mode, issue #1476), by system name. A
+	// system that is absent uses scanMode above. Guarded by modeMu: a
+	// config reload replaces the whole map (SetSystemScanModes), and
+	// SetScanMode never touches it.
+	scanModes map[string]ScanMode
 
 	// encModes / encFollows map a system name to its encrypted-call policy
 	// (trunking.systems[].encrypted_calls). Per-system so an operator can
@@ -56,6 +62,19 @@ type Engine struct {
 	// #711.
 	encModes   map[string]EncryptedMode
 	encFollows map[string]time.Duration
+	// encRechecks is the per-system encrypted_calls.recheck_ms, read-only
+	// after NewEngine like encModes. encSeen remembers the transmissions
+	// the encrypted-call policy has turned away in the last few seconds,
+	// so the control channel's repeats of their grants are not followed
+	// again (encrypted_memory.go, issue #1475); guarded by mu.
+	encRechecks map[string]time.Duration
+	encSeen     map[encryptedCallKey]encryptedCallMemory
+	// dataModes is the per-system data_calls policy (issue #1429),
+	// read-only after NewEngine like encModes. dataSeen remembers the data
+	// grants metadata mode logged in the last dataGrantLogWindow, so a
+	// repeating grant logs once; guarded by mu.
+	dataModes map[string]DataMode
+	dataSeen  map[dataGrantKey]time.Time
 
 	// configuredKeys maps a system name to the set of encryption key IDs
 	// the operator supplied for it (trunking.systems[].encryption_keys).
@@ -182,6 +201,12 @@ type EngineOptions struct {
 	// Scan flag. Default ScanModeAll keeps every non-locked-out grant
 	// flowing through; ScanModeList enforces the talkgroup scan list.
 	ScanMode ScanMode
+	// ScanModes maps system name -> that system's own scan mode
+	// (trunking.systems[].scan_mode, issue #1476). A system absent from
+	// the map uses ScanMode above, and follows it when SetScanMode changes
+	// it at runtime; a system in the map keeps its own mode until
+	// SetSystemScanModes replaces the map. The engine copies the map.
+	ScanModes map[string]ScanMode
 	// EncryptedModes maps system name -> how encrypted calls on that
 	// system are handled. EncryptedFollow (the default for a system absent
 	// from the map) holds a voice SDR for the full call (legacy
@@ -189,12 +214,23 @@ type EngineOptions struct {
 	// EncryptedIgnore never allocates a voice SDR to an encrypted call.
 	// Per-system (trunking.systems[].encrypted_calls). Issue #711.
 	EncryptedModes map[string]EncryptedMode
+	// DataModes maps system name -> how data (non-voice) grants on that
+	// system are handled (trunking.systems[].data_calls.mode, issue
+	// #1429). An absent system is DataFollow.
+	DataModes map[string]DataMode
 	// EncryptedFollows maps system name -> how long an encrypted call on
 	// that system is followed under EncryptedMetadata before its voice SDR
 	// is released, measured from when the call is first known to be
 	// encrypted. A system absent from the map (or mapped to <= 0) uses
 	// defaultEncryptedMetadataFollow (1.5 s). Issue #711.
 	EncryptedFollows map[string]time.Duration
+	// EncryptedRechecks maps system name -> how long a P25 transmission the
+	// encrypted-call policy turned away is remembered, so that the control
+	// channel's repeats of its grant are not followed again
+	// (trunking.systems[].encrypted_calls.recheck_ms). A system absent from
+	// the map (or mapped to 0) uses defaultEncryptedRecheck (4 s); a
+	// negative value turns the memory off for that system. Issue #1475.
+	EncryptedRechecks map[string]time.Duration
 	// ConfiguredKeys maps system name -> set of configured encryption key
 	// IDs. Calls whose KeyID matches are exempt from the encrypted-call
 	// policy (always followed). nil disables the exemption. Issue #711.
@@ -258,8 +294,11 @@ func NewEngine(opts EngineOptions) (*Engine, error) {
 		timeout:        opts.CallTimeout,
 		now:            opts.Now,
 		scanMode:       opts.ScanMode,
+		scanModes:      copyScanModes(opts.ScanModes),
 		encModes:       opts.EncryptedModes,
+		dataModes:      opts.DataModes,
 		encFollows:     opts.EncryptedFollows,
+		encRechecks:    opts.EncryptedRechecks,
 		configuredKeys: opts.ConfiguredKeys,
 		calls:          make(map[string]*ActiveCall),
 		synthetic:      make(map[string]*ActiveCall),
@@ -348,16 +387,17 @@ func (e *Engine) Run(ctx context.Context) error {
 // from live traffic instead of requiring a hand-maintained CSV. The record
 // inherits the loaders' Stream/Record defaults and is tagged "Discovered" so
 // operator UIs can tell auto-learned entries from catalogued ones. Scan tracks
-// the engine's scan mode: in ScanModeList a discovered TG is catalogued but not
-// auto-scanned, so learning a new TG never silently widens a curated scan list
-// — the operator opts it in from the UI. The record lives in memory only (it is
-// gone on restart, like the rest of the in-memory TalkgroupDB).
+// the scan mode of the grant's system (scanModeFor): in ScanModeList a
+// discovered TG is catalogued but not auto-scanned, so learning a new TG never
+// silently widens a curated scan list — the operator opts it in from the UI.
+// The record lives in memory only (it is gone on restart, like the rest of the
+// in-memory TalkgroupDB).
 func (e *Engine) discoverTalkgroup(g Grant) *TalkGroup {
 	tg := &TalkGroup{
 		ID:     g.GroupID,
 		Tag:    discoveredTag,
 		Mode:   discoveredMode(g),
-		Scan:   e.ScanMode() != ScanModeList,
+		Scan:   e.scanModeFor(g.System) != ScanModeList,
 		Stream: true,
 		Record: true,
 	}
@@ -720,8 +760,10 @@ func (e *Engine) HandleGrant(g Grant) {
 	// emergency exception above). A patched super-group passes if the
 	// super-group OR any member talkgroup is scanned. In ScanModeAll
 	// the gate is a no-op. A HELD talkgroup bypasses the list too — an
-	// operator who pinned the scanner to it wants it regardless.
-	if e.ScanMode() == ScanModeList && !g.Emergency && !held {
+	// operator who pinned the scanner to it wants it regardless. The mode
+	// is the grant's system's own (trunking.systems[].scan_mode) when it
+	// has one, otherwise the global one (issue #1476).
+	if e.scanModeFor(g.System) == ScanModeList && !g.Emergency && !held {
 		scanned := tg != nil && tg.Scan
 		for _, m := range g.PatchedGroups {
 			if mt := e.talkgroups.Lookup(m); mt != nil && mt.Scan {
@@ -748,6 +790,25 @@ func (e *Engine) HandleGrant(g Grant) {
 		!e.keyConfigured(g.System, g.KeyID) && !e.systemHasKeys(g.System) {
 		e.log.Debug("dropping encrypted grant (encrypted_calls mode: ignore)",
 			"grant", g.String())
+		// The control channel will go on repeating this call in the update
+		// form, which carries no service options and so looks clear.
+		e.rememberEncrypted(g, false)
+		return
+	}
+	// A grant that only repeats a transmission already found to be
+	// encrypted is not followed again (issue #1475; the rules are in
+	// encrypted_memory.go).
+	if repeat, left := e.encryptedRepeat(g); repeat {
+		e.log.Debug("grant repeats a transmission already found encrypted; not followed again",
+			"grant", g.String(), "recheck_in", left)
+		return
+	}
+
+	// Data-call policy (issue #1429): a data grant carries no voice, so under
+	// data_calls mode metadata / ignore it never takes a voice SDR. The grant
+	// is already on the bus (SSE, grant webhook). Emergency grants bypass the
+	// policy, as they bypass lockout, the scan list and encrypted ignore.
+	if g.DataCall && !g.Emergency && e.applyDataPolicy(g) {
 		return
 	}
 
@@ -770,6 +831,14 @@ func (e *Engine) HandleGrant(g Grant) {
 		// unlike the Talkgroups catalogue, which persists, so only discovery above
 		// skips notifications.)
 		e.observeCall(g, tg)
+	}
+
+	// Motorola Type II (#1408): the control channel, not the voice channel,
+	// says whether a call is still up. End a call whose channel has just been
+	// granted to another talkgroup, and a call of this talkgroup whose grant
+	// went stale, before the dedup/follow logic below can keep it alive.
+	if grantDrivenLiveness(g.Protocol) && g.GroupID != 0 {
+		e.endCallsSupersededBy(g)
 	}
 
 	// Suppress duplicate grants. The Phase 1 CC repeats voice-grant
@@ -805,8 +874,9 @@ func (e *Engine) HandleGrant(g Grant) {
 			}
 			if g.FrequencyHz == ac.Grant.FrequencyHz {
 				// Same channel: the CC is repeating the grant while the call
-				// runs (issue #356). Refresh LastHeardAt and we're done.
-				e.pool.Touch(ac.Device.Serial, e.now())
+				// runs (issue #356). Refresh LastHeardAt (and LastGrantAt, which
+				// keeps a Motorola call alive, #1408) and we're done.
+				e.pool.TouchGrant(ac.Device.Serial, e.now())
 				// Backfill a source RID that only surfaced on this later grant
 				// (#915): the call may have been bound from a source-less
 				// compressed / update grant, with the initiating
@@ -1027,14 +1097,21 @@ func (e *Engine) handleCallEncryption(c CallEncryption) {
 	if c.System != "" {
 		return
 	}
+	// A P25 Phase 2 traffic channel publishes its sync for a clear call
+	// too (ALGID 0x80), so the algorithm decides, once, for the grant and
+	// for the policy below.
+	encrypted := c.AlgorithmID != algorithmClear
 	// Trunked calls are bound through the voice pool; synthetic calls
 	// (conventional FM scanner) live on the engine. Try both, pool first.
-	g, ok := e.pool.UpdateEncryption(c.DeviceSerial, c.AlgorithmID, c.KeyID)
+	g, ok := e.pool.UpdateEncryption(c.DeviceSerial, c.AlgorithmID, c.KeyID, encrypted)
 	if !ok {
 		e.mu.Lock()
 		if ac, sok := e.synthetic[c.DeviceSerial]; sok {
 			ac.Grant.AlgorithmID = c.AlgorithmID
 			ac.Grant.KeyID = c.KeyID
+			if encrypted {
+				ac.Grant.Encrypted = true
+			}
 			g = ac.Grant
 			ok = true
 		}
@@ -1064,7 +1141,7 @@ func (e *Engine) handleCallEncryption(c CallEncryption) {
 		"system", enriched.System,
 		"tg", enriched.GroupID,
 		"alg", c.AlgorithmID, "key", c.KeyID)
-	e.applyEncryptedPolicy(c.DeviceSerial, g, c.AlgorithmID != algorithmClear)
+	e.applyEncryptedPolicy(c.DeviceSerial, g, encrypted)
 }
 
 // handleCallSourceUpdate backfills SourceID + Encrypted on the bound
@@ -1281,7 +1358,7 @@ func (e *Engine) Touch(deviceSerial string) {
 func (e *Engine) UpdateSignal(deviceSerial string, dbfs float64) {
 	e.pool.UpdateSignal(deviceSerial, dbfs)
 	e.mu.Lock()
-	if ac, ok := e.synthetic[deviceSerial]; ok {
+	if ac, ok := e.synthetic[deviceSerial]; ok && finiteMetric(dbfs) {
 		v := dbfs
 		ac.SignalDbFS = &v
 	}
@@ -1296,9 +1373,7 @@ func (e *Engine) UpdateDemod(deviceSerial string, evmPct, snrDB float64) {
 	e.pool.UpdateDemod(deviceSerial, evmPct, snrDB)
 	e.mu.Lock()
 	if ac, ok := e.synthetic[deviceSerial]; ok {
-		evm, snr := evmPct, snrDB
-		ac.EVMPct = &evm
-		ac.SNRDb = &snr
+		stampDemod(ac, evmPct, snrDB)
 	}
 	e.mu.Unlock()
 }
@@ -1398,6 +1473,9 @@ func (e *Engine) startCall(d *VoiceDevice, g Grant, tg *TalkGroup) {
 	e.mu.Lock()
 	e.calls[d.Serial] = ac
 	e.mu.Unlock()
+	// Whatever this call shows replaces what was remembered about an
+	// earlier transmission of the talkgroup (issue #1475).
+	e.forgetEncrypted(g)
 	// A tuner is following the call now — clear any stale unfollowed-reason
 	// stamped by an earlier drop of the same call's repeat grants, so the
 	// diagnostic never outlives the condition it described. Issue #356.
@@ -1481,10 +1559,29 @@ func (e *Engine) endCall(ac *ActiveCall, reason EndReason) {
 	e.mu.Lock()
 	delete(e.calls, ac.Device.Serial)
 	e.mu.Unlock()
+	// EndReasonEncrypted is used only by the encrypted-call policy, on a
+	// call it knows to be encrypted. The grant can have lost that since:
+	// a grant that moves the call to another channel replaces it with the
+	// control channel's (Retune). The call log stores this grant, and a
+	// row ended as encrypted but marked clear is wrong (issue #1475).
+	g := released.Grant
+	if reason == EndReasonEncrypted {
+		g.Encrypted = true
+		// Remember the transmission, so that the control channel's repeats
+		// of its grant do not start it again as a new call (issue #1475).
+		// Not on a system the operator holds keys for while the voice
+		// channel has not yet named the call's algorithm and key: the
+		// engine does not know that this call cannot be decrypted, and
+		// skipping its repeats could skip a call the operator has the key
+		// for.
+		if g.AlgorithmID != 0 || !e.systemHasKeys(g.System) {
+			e.rememberEncrypted(g, released.GrantSaidClear)
+		}
+	}
 	e.bus.Publish(events.Event{
 		Kind: events.KindCallEnd,
 		Payload: CallEnd{
-			Grant:        released.Grant,
+			Grant:        g,
 			Talkgroup:    released.Talkgroup,
 			DeviceSerial: ac.Device.Serial,
 			StartedAt:    released.StartedAt,
@@ -1497,7 +1594,7 @@ func (e *Engine) endCall(ac *ActiveCall, reason EndReason) {
 	})
 	e.log.Info("call ended",
 		"device", ac.Device.Serial,
-		"grant", released.Grant.String(),
+		"grant", g.String(),
 		"reason", reason.String())
 }
 
@@ -1511,6 +1608,20 @@ func (e *Engine) runWatchdog() {
 		e.log.Debug("watchdog: releasing encrypted call after metadata window",
 			"device", ac.Device.Serial, "grant", ac.Grant.String())
 		e.endCall(ac, EndReasonEncrypted)
+	}
+	// Motorola Type II (#1408): end a call whose grant the control channel
+	// has stopped repeating, whatever the voice chain says. Its analog voice
+	// channel keeps carrying audio after the call, because the system hands
+	// it to the next talkgroup, and that audio keeps LastHeardAt fresh.
+	for _, ac := range e.pool.Active() {
+		if e.grantStale(ac, now) {
+			e.log.Info("call's grant is no longer repeated on the control channel; ending it",
+				"device", ac.Device.Serial,
+				"grant", ac.Grant.String(),
+				"last_grant_ago", now.Sub(ac.LastGrantAt),
+				"grant_timeout", grantLivenessTimeout)
+			e.endCall(ac, endReasonFor(ac))
+		}
 	}
 	cutoff := now.Add(-e.timeout)
 	for _, ac := range e.pool.Active() {
@@ -1670,16 +1781,62 @@ func (e *Engine) ScanMode() ScanMode {
 	return e.scanMode
 }
 
-// SetScanMode swaps the engine's scan mode at runtime — the API
+// SetScanMode swaps the engine's global scan mode at runtime — the API
 // cockpit calls this when the operator flips the global scan_mode
 // from the TUI. Returns the previous mode so the caller can log /
-// audit the change.
+// audit the change. A system with its own scan mode
+// (trunking.systems[].scan_mode) keeps it: this changes the mode only of
+// the systems that have none.
 func (e *Engine) SetScanMode(m ScanMode) ScanMode {
 	e.modeMu.Lock()
 	defer e.modeMu.Unlock()
 	prev := e.scanMode
 	e.scanMode = m
 	return prev
+}
+
+// scanModeFor is the scan mode a grant on system is gated by: the system's
+// own (trunking.systems[].scan_mode) when it has one, otherwise the global
+// mode. Issue #1476.
+func (e *Engine) scanModeFor(system string) ScanMode {
+	e.modeMu.RLock()
+	defer e.modeMu.RUnlock()
+	if m, ok := e.scanModes[system]; ok {
+		return m
+	}
+	return e.scanMode
+}
+
+// SystemScanModes returns a copy of the systems that have their own scan
+// mode, by system name; nil when none has. Safe to call from any goroutine.
+func (e *Engine) SystemScanModes() map[string]ScanMode {
+	e.modeMu.RLock()
+	defer e.modeMu.RUnlock()
+	return copyScanModes(e.scanModes)
+}
+
+// SetSystemScanModes replaces the per-system scan modes — the daemon calls
+// it when a config reload changed a trunking.systems[].scan_mode. A system
+// absent from modes goes back to the global mode. The next grant is gated by
+// the new map; a call already in progress is not ended. The engine copies
+// the map.
+func (e *Engine) SetSystemScanModes(modes map[string]ScanMode) {
+	c := copyScanModes(modes)
+	e.modeMu.Lock()
+	defer e.modeMu.Unlock()
+	e.scanModes = c
+}
+
+// copyScanModes returns a copy of m, nil for an empty map.
+func copyScanModes(m map[string]ScanMode) map[string]ScanMode {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make(map[string]ScanMode, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
 }
 
 // encModeFor returns the encrypted-call handling mode configured for
@@ -1716,4 +1873,94 @@ func (e *Engine) keyConfigured(system string, keyID uint16) bool {
 // in-call handlers where the KeyID is known. Issue #711.
 func (e *Engine) systemHasKeys(system string) bool {
 	return len(e.configuredKeys[system]) > 0
+}
+
+// grantLivenessTimeout is how long a call of a grant-driven protocol (see
+// grantDrivenLiveness) stays up after the control channel last granted it.
+// It is trunk-recorder's default callTimeout ("a call will stop recording and
+// save if it has not received anything on the control channel after this many
+// seconds"), the rule it uses on SmartNet / SmartZone. A SmartNet control
+// channel repeats a single-OSW group voice update for every active channel
+// many times a second, so 3 s is several hundred OSWs; a call it cuts on a
+// control channel that weak re-grants as a new call on its next update.
+const grantLivenessTimeout = 3 * time.Second
+
+// grantDrivenLiveness reports whether a protocol's calls are kept alive by the
+// control channel's repeated grants rather than by decoded voice. Motorola
+// Type II analog voice (#1408) is the case that needs it: an analog voice
+// chain cannot tell this call's audio from the next talkgroup's on a
+// reassigned channel, so its Touch would hold the call (and the voice SDR)
+// for as long as the channel is busy.
+//
+// Not P25: its grants legitimately reuse a channel under several talkgroups
+// (#915), and its digital chains end a call on its own terminator / talkgroup.
+func grantDrivenLiveness(protocol string) bool {
+	return protocol == "motorola"
+}
+
+// grantStale reports whether ac is a grant-driven call whose last grant is
+// older than grantLivenessTimeout.
+func (e *Engine) grantStale(ac *ActiveCall, now time.Time) bool {
+	return grantDrivenLiveness(ac.Grant.Protocol) && !ac.LastGrantAt.IsZero() &&
+		now.Sub(ac.LastGrantAt) > grantLivenessTimeout
+}
+
+// endReasonFor classifies a call ended for inactivity like the watchdog does:
+// normal if it ever heard voice, timeout if it never did.
+func endReasonFor(ac *ActiveCall) EndReason {
+	if ac.LastHeardAt.After(ac.StartedAt) {
+		return EndReasonNormal
+	}
+	return EndReasonTimeout
+}
+
+// endCallsSupersededBy ends the active calls a grant-driven grant g proves
+// over (#1408):
+//
+//   - a call of ANOTHER talkgroup on g's frequency: the system has handed its
+//     voice channel to g's talkgroup, so the call it carried is over (what
+//     trunk-recorder does when a grant names a frequency already in use);
+//   - a call of g's OWN talkgroup whose grant went stale: g starts a new call
+//     rather than extending one the control channel stopped granting.
+//
+// A patch relation between the two grants keeps the old call (a patched call
+// is one call under several talkgroups).
+func (e *Engine) endCallsSupersededBy(g Grant) {
+	now := e.now()
+	for _, ac := range e.pool.Active() {
+		if ac.Grant.System != g.System || !grantDrivenLiveness(ac.Grant.Protocol) {
+			continue
+		}
+		if ac.Grant.GroupID == g.GroupID {
+			if e.grantStale(ac, now) {
+				e.log.Info("grant after its call's grants had stopped; starting a new call",
+					"device", ac.Device.Serial, "old", ac.Grant.String(), "grant", g.String(),
+					"last_grant_ago", now.Sub(ac.LastGrantAt))
+				e.endCall(ac, endReasonFor(ac))
+			}
+			continue
+		}
+		if ac.Grant.FrequencyHz != g.FrequencyHz || patchRelated(ac.Grant, g) {
+			continue
+		}
+		e.log.Info("voice channel granted to another talkgroup; ending the call it carried",
+			"device", ac.Device.Serial, "old", ac.Grant.String(), "grant", g.String())
+		e.endCall(ac, EndReasonNormal)
+	}
+}
+
+// patchRelated reports whether two grants belong to one patched call: either
+// names the other's talkgroup as a patch member.
+func patchRelated(a, b Grant) bool {
+	for _, m := range a.PatchedGroups {
+		if m == b.GroupID {
+			return true
+		}
+	}
+	for _, m := range b.PatchedGroups {
+		if m == a.GroupID {
+			return true
+		}
+	}
+	return false
 }

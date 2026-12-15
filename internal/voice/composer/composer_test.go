@@ -26,12 +26,20 @@ type fakeSource struct {
 	// the fractional-rate path the digital voice chains clock from.
 	baseHz  uint32
 	exactHz float64
+	// chBuf sizes each stream's channel (default 8): SendIQ drops a chunk
+	// when it is full, so a test that sends a burst of chunks at once and
+	// counts them raises it.
+	chBuf int
 }
 
 func newFakeSource() *fakeSource { return &fakeSource{} }
 
 func (f *fakeSource) StreamIQ(ctx context.Context) (<-chan []complex64, error) {
-	ch := make(chan []complex64, 8)
+	n := 8
+	if f.chBuf > 0 {
+		n = f.chBuf
+	}
+	ch := make(chan []complex64, n)
 	f.mu.Lock()
 	f.chs = append(f.chs, ch)
 	f.mu.Unlock()
@@ -617,10 +625,11 @@ func TestComposerFMChainMutesSquelchClosedTail(t *testing.T) {
 }
 
 // TestComposerFMChainIgnoresSquelchWithoutDecision pins the ok=false
-// contract: a provider with no live decision for the serial (any
-// non-conventional analog chain — Motorola/LTR/MPT 1327 voice — or a
-// scanner between dwells) must leave the chain ungated and the audio
-// flowing.
+// contract: a provider with no live decision for the serial (a scanner
+// between dwells, or a chain on another SDR) must not be read as
+// "closed"; a scan-list chain then runs ungated and the audio flows.
+// (A trunked analog call has its own carrier squelch for that case:
+// fm_trunk_squelch_test.go.)
 func TestComposerFMChainIgnoresSquelchWithoutDecision(t *testing.T) {
 	src := newFakeSource()
 	sq := &stubSquelch{open: false, ok: false} // closed-looking, but no decision

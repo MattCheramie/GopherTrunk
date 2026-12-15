@@ -109,12 +109,14 @@ var fixtures = map[trunking.Protocol]fixture{
 		},
 	},
 	trunking.ProtocolDPMR: {
-		build:      func() []uint8 { return buildDPMRSiteBroadcastDibits(30, 0x123456) },
-		modulate:   func(d []uint8, sr float64) []complex64 { return demod.ModulateC4FM(d, 20, 8, 0.20, sr, 900.0) },
+		build: func() []uint8 { return buildDPMRBeaconDibits(30, 0x0C55) },
+		// clause 14.2.2.1: +-1050 Hz at the outer symbols, 2400 symbols/s.
+		modulate:   func(d []uint8, sr float64) []complex64 { return demod.ModulateC4FM(d, 20, 8, 0.20, sr, 1050.0) },
 		sampleRate: 48_000,
 		expected: Acceptance{
 			Lock:       boolPtr(true),
-			LockFields: map[string]any{"system_id": "0x123456"},
+			LockFields: map[string]any{"system_id": "0xC55"},
+			MinGrants:  1,
 		},
 	},
 	trunking.ProtocolYSF: {
@@ -359,31 +361,37 @@ func buildNXDNAirControlDibits(repeats int, loc nxdn.LocationID) []uint8 {
 	return append(out, noise(100)...)
 }
 
-// buildDPMRSiteBroadcastDibits builds a dPMR control-channel stream (FS3 +
-// CSBK standing-service-status). Lifted from integration_cc_dpmr_test.go.
-func buildDPMRSiteBroadcastDibits(repeats int, systemID uint32) []uint8 {
-	csbk := dpmr.CSBK{Type: dpmr.MsgStandingServiceStatus, DestID: systemID, Extra: 0x42}
-	csbkBits := dpmr.CSBKBits(csbk)
-	csbkDibits := framing.BitsToDibits(csbkBits)
-
-	frame := make([]uint8, 0, 24+len(csbkDibits))
-	frame = append(frame, dpmr.FS3Dibits()...)
-	frame = append(frame, csbkDibits...)
-
-	out := make([]uint8, 0, 400+repeats*(len(frame)+16)+100)
-	for i := 0; i < 400; i++ {
-		out = append(out, uint8(i&3))
-	}
-	for r := 0; r < repeats; r++ {
-		out = append(out, frame...)
-		for i := 0; i < 16; i++ {
-			out = append(out, uint8(i&3))
+// buildDPMRBeaconDibits builds a dPMR Mode 3 beacon downlink in the air
+// format (ETSI TS 102 658 clause 4.2.3.7): framesets of an Aloha with the
+// System Identity Code, and every fourth a Goto Channel sending talkgroup
+// 012345* to 446.00625 MHz with its calling party in the SYScasts.
+func buildDPMRBeaconDibits(framesets int, sys uint16) []uint8 {
+	rng := uint32(7)
+	noise := func(n int) []uint8 {
+		out := make([]uint8, n)
+		for i := range out {
+			rng = rng*1664525 + 1013904223
+			out[i] = uint8(rng >> 30)
 		}
+		return out
 	}
-	for i := 0; i < 100; i++ {
-		out = append(out, uint8(i&3))
+	out := noise(400)
+	out = append(out, dpmr.AirFS1Dibits()...)
+	sy1 := dpmr.EncodeSYScast1(dpmr.SYScast1{SystemCode: sys})
+	band, sep, field, _ := dpmr.FrequencyFields(446_006_250)
+	for i := 0; i < framesets; i++ {
+		if i%4 == 3 {
+			g := dpmr.EncodeGotoChannel(dpmr.GotoChannel{Called: 0x02C00A, RxField: field, TxField: field,
+				Band: band, Sep5k: sep, Mode: dpmr.AirModeVoice})
+			a, b := dpmr.EncodeCallingParty(0x1B91FD)
+			out = append(out, dpmr.EncodeBeaconFrameset(g, dpmr.BeaconChannelCode0, [3]uint32{sy1, a, b})...)
+			continue
+		}
+		cfc := dpmr.EncodeSYScast2(dpmr.SYTypeFrameCounter, uint16(i))
+		out = append(out, dpmr.EncodeBeaconFrameset(dpmr.EncodeAloha(dpmr.Aloha{MSID: 0xFFFFFF, SystemCode: sys}),
+			dpmr.BeaconChannelCode0, [3]uint32{sy1, cfc, cfc})...)
 	}
-	return out
+	return append(out, noise(100)...)
 }
 
 // buildYSFFSWStream builds a YSF stream of FSW-bearing frames. Lifted from
@@ -582,48 +590,21 @@ func buildMPT1327AlohaStream(repeats int, prefix uint8) []byte {
 	return out
 }
 
-// buildDStarHeaderStream builds a D-STAR header stream (frame sync + 41-byte
-// header with CRC, FEC-off). Lifted from integration_cc_dstar_test.go.
+// buildDStarHeaderStream builds repeats short D-STAR transmissions in the
+// on-air format (#1261): bit-sync preamble, frame sync + FEC-encoded header,
+// 21 DV frames of the null AMBE frame, and the end pattern.
 func buildDStarHeaderStream(repeats int, ur, my1, rpt2, rpt1 string) []byte {
-	hdr := dstar.Header{
-		Flag1: 0,
-		Flag2: 0,
-		Flag3: 0,
-		RPT2:  rpt2,
-		RPT1:  rpt1,
-		UR:    ur,
-		MY1:   my1,
-		MY2:   "SUFX",
-	}
-	asm := dstar.AssembleHeader(hdr)
-	hdr.CRC = dstar.ComputeCRC(asm[:39])
-	asm = dstar.AssembleHeader(hdr)
-
-	headerBits := make([]byte, 0, 328)
-	for _, b := range asm {
-		for i := 0; i < 8; i++ {
-			headerBits = append(headerBits, (b>>uint(7-i))&1)
-		}
-	}
-
-	frame := make([]byte, 0, 32+328)
-	frame = append(frame, dstar.FrameSyncBitsSlice()...)
-	frame = append(frame, headerBits...)
-
-	out := make([]byte, 0, 256+repeats*(len(frame)+32)+100)
-	for i := 0; i < 256; i++ {
-		out = append(out, 1)
-	}
+	hdr := dstar.SealHeader(dstar.Header{RPT2: rpt2, RPT1: rpt1, UR: ur, MY1: my1, MY2: "SUFX"})
+	out := make([]byte, 0, repeats*3000)
 	for r := 0; r < repeats; r++ {
-		out = append(out, frame...)
-		for i := 0; i < 32; i++ {
-			out = append(out, 1)
+		out = append(out, dstar.BitSyncBits(256)...)
+		out = append(out, dstar.EncodeHeaderBurst(hdr)...)
+		for n := 0; n < dstar.DVFramesPerSyncCycle; n++ {
+			out = append(out, dstar.EncodeDVFrame(dstar.NullAMBEFrame(), n, [3]byte{'f', 'f', 'f'})...)
 		}
+		out = append(out, dstar.EndSyncBitsSlice()...)
 	}
-	for i := 0; i < 100; i++ {
-		out = append(out, 1)
-	}
-	return out
+	return append(out, dstar.BitSyncBits(100)...)
 }
 
 // buildDMRTier3CSBKDibits builds a DMR Tier III control-channel dibit stream

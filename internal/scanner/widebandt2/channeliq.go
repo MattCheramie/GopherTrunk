@@ -263,6 +263,8 @@ func (f *channelFanout) broadcast(chunk []complex64) {
 // fully built in New and append-only, so the scan is lock-free (the same
 // assumption Channels / DMRTier3ControlChannel make).
 func (e *Engine) channel(freqHz uint32) *engineChannel {
+	e.chanMu.RLock()
+	defer e.chanMu.RUnlock()
 	for _, c := range e.channels {
 		if c.freqHz == freqHz {
 			return c

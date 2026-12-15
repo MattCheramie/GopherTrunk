@@ -2,6 +2,7 @@ package siglab
 
 import (
 	"github.com/MattCheramie/GopherTrunk/internal/radio/dmr"
+	"github.com/MattCheramie/GopherTrunk/internal/radio/dpmr"
 	"github.com/MattCheramie/GopherTrunk/internal/radio/dstar"
 	"github.com/MattCheramie/GopherTrunk/internal/radio/framing"
 	"github.com/MattCheramie/GopherTrunk/internal/radio/motorola"
@@ -169,33 +170,25 @@ func motorolaOSWFEC(stream []uint8, land *SyncLandscape, _ trunking.System) []FE
 	return []FECStat{st}
 }
 
-// dstarCRCFEC tallies the D-STAR header CRC-16 over the 41-byte (FEC-off)
-// header that follows each clean frame-sync hit. Bytes are packed MSB-first;
-// the CRC sits in bytes 39..40 (big-endian) over bytes 0..38.
+// dstarCRCFEC tallies the D-STAR header CRC over the 660-bit FEC section
+// that follows each clean frame-sync hit (framing.DecodeDStarHeaderFEC, then
+// dstar.ComputeCRC, carried low byte first), in either polarity.
 func dstarCRCFEC(stream []uint8, land *SyncLandscape, _ trunking.System) []FECStat {
-	st := FECStat{Stage: "header CRC-16"}
-	const hdrBits = 328
+	st := FECStat{Stage: "header Viterbi(K=3)+CRC-16"}
 	syncLen := land.SyncLen
+	fec := make([]byte, framing.DStarHeaderChannelBits)
 	for _, pos := range land.positions {
 		start := pos + syncLen
-		if start+hdrBits > len(stream) {
+		if start+len(fec) > len(stream) {
 			continue
 		}
 		pass := false
-		for rot := uint8(0); rot < 2; rot++ {
-			var b [41]byte
-			for i := 0; i < 41; i++ {
-				var v byte
-				for j := 0; j < 8; j++ {
-					v = (v << 1) | ((stream[start+i*8+j] + rot) & 1)
-				}
-				b[i] = v
+		for rot := uint8(0); rot < 2 && !pass; rot++ {
+			for i := range fec {
+				fec[i] = (stream[start+i] ^ rot) & 1
 			}
-			got := uint16(b[39])<<8 | uint16(b[40])
-			if dstar.ComputeCRC(b[:39]) == got {
-				pass = true
-				break
-			}
+			b, _ := framing.DecodeDStarHeaderFEC(fec)
+			pass = dstar.ComputeCRC(b[:39]) == uint16(b[39])|uint16(b[40])<<8
 		}
 		st.Frames++
 		if pass {
@@ -290,17 +283,20 @@ func tetraFEC(stream []uint8, land *SyncLandscape, sys trunking.System) []FECSta
 // (40,9,16) I-ISCH that names timeslots 0,1,4,5,8,9, and the RS(63,35) + CRC
 // decode of every signalling burst (SACCH / FACCH / LCCH). The air framer
 // finds the timeslot grid itself (any dibit rotation), so land is unused.
-// Scrambled bursts decode only with the site's PN44 seed; with no identity
-// configured only the clear ones can, and the scrambled ones are counted
-// uncorrectable.
-func p25p2FEC(stream []uint8, _ *SyncLandscape, sys trunking.System) []FECStat {
+// Scrambled bursts decode only with the site's PN44 seed (WACN, System ID,
+// Color Code), which a clear LCCH's Network Status Broadcast names, as the
+// control channel learns it: the bursts are framed first and the seed taken
+// from the first such broadcast in the capture. With none, only the clear
+// bursts can decode and the scrambled ones are counted uncorrectable. (The
+// seed used to be built from the system's Site, which is not the Color Code
+// and was never set, so a capture's scrambled bursts always failed: issue
+// #1364.)
+func p25p2FEC(stream []uint8, _ *SyncLandscape, _ trunking.System) []FECStat {
 	isch := FECStat{Stage: "I-ISCH (40,9,16)"}
 	mac := FECStat{Stage: "MAC RS(63,35)+CRC"}
-	var masks *p25phase2.AirMasks
-	if sys.WACN != 0 || sys.SystemID != 0 {
-		masks = p25phase2.NewAirMasks(framing.PN44SeedFromIdentity(sys.WACN, sys.SystemID, uint16(sys.Site)))
-	}
-	for _, b := range p25phase2.NewAirFramer().Process(stream, 0) {
+	bursts := p25phase2.NewAirFramer().Process(stream, 0)
+	masks := p25p2CaptureMasks(bursts)
+	for _, b := range bursts {
 		if b.Slot%4 < 2 {
 			var w uint64
 			for _, d := range b.Packet[:p25phase2.AirISCHDibits] {
@@ -325,4 +321,75 @@ func p25p2FEC(stream []uint8, _ *SyncLandscape, sys trunking.System) []FECStat {
 		tallyErrs(&mac, errs)
 	}
 	return []FECStat{isch, mac}
+}
+
+// p25p2CaptureMasks returns the descramble masks named by the first Network
+// Status Broadcast on a clear LCCH among bursts, or nil when there is none.
+func p25p2CaptureMasks(bursts []p25phase2.AirBurst) *p25phase2.AirMasks {
+	for _, b := range bursts {
+		if b.DUID != p25phase2.DUIDLCCHClear {
+			continue
+		}
+		m, ok := p25phase2.DecodeAirMAC(b, nil)
+		if !ok {
+			continue
+		}
+		for _, pdu := range m.Messages() {
+			if nsb, ok := pdu.AsNetworkStatusBroadcast(); ok {
+				return p25phase2.NewAirMasks(framing.PN44SeedFromIdentity(nsb.WACN, nsb.SystemID, nsb.ColorCode))
+			}
+		}
+	}
+	return nil
+}
+
+// dpmrFEC tallies the Mode 3 beacon frameset behind each FS1 hit: the
+// message field (Hamming (12,8) + CRC8, either copy) and the three SYScast
+// fields (Hamming + CRC7). A traffic channel's FS1 opens a header frame,
+// which decodes as a message too; its SYScast stage then fails, which is how
+// the tally tells a beacon from a traffic channel. Both polarities are tried.
+func dpmrFEC(stream []uint8, land *SyncLandscape, _ trunking.System) []FECStat {
+	msg := FECStat{Stage: "beacon message Hamming(12,8)+CRC8"}
+	sy := FECStat{Stage: "beacon SYScast Hamming(12,8)+CRC7"}
+	if land.SyncLen != dpmr.BeaconFS1Dibits {
+		return nil
+	}
+	frame := make([]uint8, dpmr.BeaconFramesetDibits)
+	for _, pos := range land.positions {
+		start := pos + land.SyncLen
+		if start+len(frame) > len(stream) {
+			continue
+		}
+		best, bestSY := -1, 0
+		for _, inverted := range []bool{false, true} {
+			copy(frame, stream[start:start+len(frame)])
+			if inverted {
+				for i := range frame {
+					frame[i] ^= 2
+				}
+			}
+			errs := -1
+			if _, c, ok := dpmr.DecodeBeaconMI(frame[:dpmr.BeaconMIDibits]); ok {
+				errs = c
+			} else if _, c, ok := dpmr.DecodeBeaconMI(frame[dpmr.BeaconMIDibits+dpmr.AirSyncDibits : dpmr.BeaconSlotDibits]); ok {
+				errs = c
+			}
+			n := 0
+			for _, f := range dpmr.DecodeBeaconSYScast(frame[dpmr.BeaconSlotDibits : dpmr.BeaconSlotDibits+dpmr.BeaconSYScastDibits]) {
+				if f.OK {
+					n++
+				}
+			}
+			// Keep the polarity that decodes more: a valid message first,
+			// then more SYScast fields.
+			if (errs >= 0) != (best >= 0) && errs >= 0 || (errs >= 0) == (best >= 0) && n > bestSY {
+				best, bestSY = errs, n
+			}
+		}
+		tallyErrs(&msg, best)
+		sy.Frames += 3
+		sy.CRCPass += bestSY
+		sy.CRCFail += 3 - bestSY
+	}
+	return []FECStat{msg, sy}
 }

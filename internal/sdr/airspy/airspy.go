@@ -87,6 +87,11 @@ type Driver struct {
 
 	mu     sync.Mutex
 	cached []usb.Descriptor
+	// models caches each device's board label by serial once the firmware
+	// banner or rate table settled it; openKeys counts the devices this
+	// process holds open, which Enumerate must not open again (model.go).
+	models   map[string]string
+	openKeys map[string]int
 }
 
 // New returns a Driver backed by enum (nil → platform default).
@@ -119,19 +124,18 @@ func (d *Driver) Enumerate() ([]sdr.Info, error) {
 			Serial:       d.fallbackSerial(desc.Serial, i),
 			Manufacturer: desc.Manufacturer,
 			Product:      desc.Product,
-			TunerName:    d.tunerName(desc.Product),
+			TunerName:    d.enumeratedTunerName(desc),
 			Gains:        gainPresetsTenthDB,
 		}
 	}
 	return out, nil
 }
 
-// tunerNameFor distinguishes Airspy R2 from Airspy Mini for the
-// TunerName surface. Both share VID:PID 0x1d50:0x60a1 and the same
-// R820T tuner — the USB descriptor's Product string is the only
-// observable difference at enumeration time. A missing Product
-// falls back to the R2 label since R2 is the older, more common
-// variant.
+// tunerNameFor is the label from the USB Product string alone: the fallback
+// when neither the firmware banner nor the rate table could be read
+// (model.go). Real boards all say "AIRSPY" there (#1428), so it can only
+// recognise a descriptor that names the Mini; anything else reads as the R2,
+// the older and more common board.
 func tunerNameFor(product string) string {
 	if strings.Contains(strings.ToUpper(product), "MINI") {
 		return "R820T (Airspy Mini)"
@@ -234,6 +238,12 @@ func (d *Driver) openDevice(desc usb.Descriptor, idx int, serial string) (*Devic
 		// defaults apply without them).
 		dev.hydraOpenInit()
 	}
+	// The descriptor cannot tell an R2 from a Mini (#1428): settle the
+	// label from the firmware banner and the rate table just read.
+	dev.info.TunerName = d.openedTunerName(desc, t, dev.rates)
+	key := modelKey(desc)
+	d.markOpen(key, 1)
+	dev.onClose = func() { d.markOpen(key, -1) }
 	return dev, nil
 }
 
@@ -272,6 +282,8 @@ type Device struct {
 	info sdr.Info
 	// hydra marks a HydraSDR RFOne (see hydrasdr.go for what differs).
 	hydra bool
+	// onClose tells the driver the device is no longer held (model.go).
+	onClose func()
 	// rateADCBits holds the ADC width the firmware reports per entry of
 	// rates (HydraSDR extended sample-rate info; nil = 12-bit for every
 	// rate). adcBits is the width for the rate last programmed, which
@@ -508,6 +520,80 @@ func (d *Device) SetGain(tenthDB int) error {
 		return err
 	}
 	return d.setVGAGain(vga)
+}
+
+// Documented usable range of a fixed Airspy gain (docs/hardware.md, #1321):
+// below it the mixer and VGA sit at or near 0 and the IF can starve.
+const (
+	gainDocumentedMin = 1200
+	gainDocumentedMax = 1350
+)
+
+// SetGainElements writes named tuner stages, the per-stage control
+// SoapyAirspy offers (issue #1431). Names are LNA, MIX (or MIXER) and VGA,
+// any case; each value clamps to 0-15 (the HydraSDR's LNA to 14). Stages
+// not named keep what SetGain wrote. It does not touch the AGC switches,
+// so `gain: auto` plus a VGA value is AGC on the LNA / mixer with that VGA
+// (a mid value under plain auto), and a numeric gain keeps manual mode. An
+// unknown name fails before anything is written.
+func (d *Device) SetGainElements(elements map[string]int) error {
+	if d.isClosed() {
+		return usb.ErrClosed
+	}
+	lna, mix, vga := -1, -1, -1
+	for name, value := range elements {
+		switch strings.ToUpper(strings.TrimSpace(name)) {
+		case "LNA":
+			lna = clamp15(value)
+		case "MIX", "MIXER":
+			mix = clamp15(value)
+		case "VGA":
+			vga = clamp15(value)
+		default:
+			return fmt.Errorf("airspy: unknown gain element %q (want LNA, MIX or VGA)", name)
+		}
+	}
+	if d.hydra && lna > hydraLNAMaxGain {
+		lna = hydraLNAMaxGain
+	}
+	if lna >= 0 {
+		if err := d.setLNAGain(lna); err != nil {
+			return err
+		}
+	}
+	if mix >= 0 {
+		if err := d.setMixerGain(mix); err != nil {
+			return err
+		}
+	}
+	if vga >= 0 {
+		return d.setVGAGain(vga)
+	}
+	return nil
+}
+
+// GainWarning names a fixed gain outside the documented 1200-1350 range,
+// with the stage split it produces (issue #1431). The value is still
+// applied; this is the startup diagnostic for a receiver that opens,
+// accepts its gain and never locks.
+func (d *Device) GainWarning(tenthDB int) (string, bool) {
+	if tenthDB < 0 {
+		return "", false
+	}
+	lna, mixer, vga := splitAirspyGain(tenthDB)
+	if d.hydra && lna > hydraLNAMaxGain {
+		lna = hydraLNAMaxGain
+	}
+	switch {
+	case tenthDB < gainDocumentedMin:
+		return fmt.Sprintf("fixed gain %d is below the documented %d-%d range: it sets LNA %d / MIX %d / VGA %d, "+
+			"which can starve the mixer and IF so nothing locks. Raise gain toward %d-%d, or set gain_elements for per-stage control",
+			tenthDB, gainDocumentedMin, gainDocumentedMax, lna, mixer, vga, gainDocumentedMin, gainDocumentedMax), true
+	case tenthDB > gainDocumentedMax:
+		return fmt.Sprintf("fixed gain %d is above the maximum %d: it is clamped to LNA %d / MIX %d / VGA %d",
+			tenthDB, gainDocumentedMax, lna, mixer, vga), true
+	}
+	return "", false
 }
 
 // splitAirspyGain distributes a tenth-dB target across the three R820T
@@ -805,6 +891,9 @@ func (d *Device) Close() error {
 	}
 	d.closed = true
 	d.mu.Unlock()
+	if d.onClose != nil {
+		d.onClose()
+	}
 	if d.streaming {
 		_ = d.t.StopBulkIn()
 		_ = d.setReceiver(receiverModeOff)

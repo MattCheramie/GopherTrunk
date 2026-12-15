@@ -22,6 +22,7 @@ transport (USBDEVFS on Linux, IOKit on macOS, WinUSB on Windows).
 | **HydraSDR RFOne** | `hydrasdr` | `0x38af:0x0001` · `0x1d50:0x60a1` (older units, told apart from an Airspy by the USB Product string) | Wire-protocol-complete against the vendor's `hydrasdr-host` library (#1325); shares the Airspy driver's stream path and real-to-IQ converter. Not yet run against attached hardware. |
 | **Airspy HF+ Discovery / HF+ Dual Port / legacy HF+** | `airspyhf` | `0x03eb:0x800c` | Wire-protocol-complete; HF (9 kHz – 31 MHz) + VHF (60 – 260 MHz). A hardware-gated harness now exists (`internal/sdr/airspyhf/airspyhf_real_test.go`, `GOPHERTRUNK_AIRSPYHF_REAL`); on-air validation against attached hardware is still pending. |
 | **rtl_tcp remote** (any librtlsdr-shipped server) | `rtltcp` | TCP | Remote RTL-SDR mounted over the network. See [Remote rtl_tcp SDRs](#remote-rtl_tcp-sdrs). |
+| **ADALM-Pluto / PlutoSky** (Pluto-firmware AD936x boards) | `iio` | TCP | Talks to iiod, the libiio daemon on the board itself (port 30431); no SoapySDR or libiio on the host. 12-bit RX, 260.4 kS/s–61.44 MS/s. Probe and sample read confirmed on a PlutoSky; decode not yet confirmed on air. See [ADALM-Pluto, PlutoSky and other AD936x boards](#adalm-pluto-plutosky-and-other-ad936x-boards). |
 | **SoapySDRServer remote** (USRP / LimeSDR / bladeRF / ADALM-Pluto & PlutoSky / HackRF / Airspy / RTL-SDR / SDRplay …) | `soapyremote` | TCP | Any SoapySDR-supported radio mounted over the network with 16/32-bit IQ + control. Field-tested on air against USRP X310 and B210 rigs (single-branch; MRC diversity combining is still experimental). See [Remote SoapySDRServer SDRs](#remote-soapysdrserver-sdrs). |
 
 The HackRF and Airspy / Airspy HF+ drivers speak the documented
@@ -36,8 +37,11 @@ vendor C libraries and are out of scope for the zero-CGO build.
 At enumeration time each driver reports the canonical model name
 rather than echoing whatever the USB descriptor happens to carry:
 HackRF maps the PID to `HackRF One` / `HackRF Jawbreaker` / `Rad1o`,
-Airspy R2/Mini detects the `MINI` substring in the descriptor to
-emit `R820T (Airspy R2)` or `R820T (Airspy Mini)`, and the HF+
+Airspy R2/Mini reads the firmware banner (VERSION_STRING_READ:
+`AirSpy MINI …` / `AirSpy NOS …`, once per board, and never from a board
+this process already has open) to emit `R820T (Airspy Mini)` or
+`R820T (Airspy R2)`, since both boards' descriptors say `AIRSPY`; on Open
+the rate table settles it (6 / 3 MS/s Mini, 10 / 2.5 MS/s R2). The HF+
 driver distinguishes Discovery / Dual Port / legacy units the same
 way. On Open, the HackRF driver also reads the firmware's
 BOARD_ID_READ + VERSION_STRING_READ control transfers, so the
@@ -140,11 +144,65 @@ sdr:
 | Device | PID | Coverage | Max sample rate | Gain chain | Bias-tee | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
 | **Airspy R2** | `0x60a1` (`airspy`) | 24 – 1700 MHz | 10 MSPS | R820T LNA + Mixer + VGA (each 0–15) with per-stage AGC | +4.5 V on SMA | Most common variant. Identified by the USB Product string `Airspy R2`. |
-| **Airspy Mini** | `0x60a1` (`airspy`) | 24 – 1700 MHz | 6 MSPS | Same as R2 | +4.5 V on SMA | Identified by the `MINI` substring in the USB Product string. Same R820T tuner; smaller form factor and lower max rate. |
+| **Airspy Mini** | `0x60a1` (`airspy`) | 24 – 1700 MHz | 6 MSPS | Same as R2 | +4.5 V on SMA | Identified by its firmware banner (`AirSpy MINI …`) or its 6 / 3 MS/s rate table; the USB Product string reads `AIRSPY` on both boards. Same R820T tuner; smaller form factor and lower max rate. |
 | **HydraSDR RFOne** | `0x38af:0x0001` or `0x1d50:0x60a1` (`hydrasdr`) | 24 – 1800 MHz | 10 MSPS | R828D LNA (0–14) + Mixer + VGA (each 0–15) with LNA / mixer AGC | +4.5 V on the ANT port | Airspy R2 successor with the same 12-bit real-sampling design. A `0x1d50:0x60a1` unit is listed under `hydrasdr` when its USB Product string names HydraSDR, under `airspy` otherwise. Frequency is sent as a 64-bit value and the bias tee uses the RFOne's own command, so it is not driven as an Airspy. Firmware that reports per-rate ADC widths (8–16 bit) is honoured; older firmware is 12-bit at every rate. Sample packing is switched off on every open (the firmware remembers it while powered, so an app that left it on would otherwise hand GopherTrunk a packed stream), and on firmware with selectable IF bandwidths the narrowest one covering the sample rate is set when streaming starts, as the vendor library does. The ANT port is used (CABLE1/CABLE2 selection is not exposed). On macOS no driver install is needed. |
 | **Airspy HF+ Discovery** | `0x800c` (`airspyhf`) | 9 kHz – 31 MHz HF + 60 – 260 MHz VHF | 768 kSPS | HF AGC (firmware-managed) + HF attenuator 0–48 dB (6 dB steps) + +6 dB LNA preamp | +4.5 V on HF SMA | Most popular HF receiver. `gain: "auto"` enables firmware HF AGC; numeric values map to attenuator step + LNA preamp. |
 | Airspy HF+ Dual Port | `0x800c` (`airspyhf`) | Same as Discovery | 768 kSPS | Same as Discovery | +4.5 V on the HF SMA only | Identified by the `DUAL` substring. The VHF SMA does not carry bias voltage. |
 | Legacy Airspy HF+ | `0x800c` (`airspyhf`) | Same as Discovery | 768 kSPS | Same as Discovery | Hardware-revision dependent | Pre-Discovery hardware; uncommon. |
+
+**Airspy R2 / Mini / HydraSDR `gain` values.** The number is not a true dB
+figure. GopherTrunk divides it into steps of 30 (one stage step, nominally 3 dB)
+and fills the three tuner stages **in order**: LNA first, then mixer, then VGA,
+each 0–15. So `gain: 1350` is the maximum (15/15/15), `1320` is 15/15/14, and
+`400` is LNA 13 with the mixer **and** the VGA at 0. A low value starves the
+mixer and IF amplifier entirely, and the signal can fall to the ADC's noise floor
+(a flat spectrum, no control-channel lock) even though the LNA is nearly at full
+gain (#1321). Start near the top (`1200`–`1350`) and step down by 30–90 while the
+decode holds, rather than starting low. `gain: auto` turns on the LNA and mixer
+AGC with the VGA at a fixed mid value. The HydraSDR's LNA tops out at 14.
+A fixed gain outside `1200`–`1350` is still applied as written, but logs a
+startup WARN naming the LNA / MIX / VGA split it produces (#1431), so a
+receiver that opens and never locks says why.
+
+**Frequency correction (Airspy R2 / Mini, Airspy HF+, HackRF).** These
+drivers ignore `ppm`: the frequency error has to be corrected in the radio.
+An Airspy R2 or Mini keeps a correction in its own flash, written with
+`airspy_calibrate` from the Airspy host tools (power-cycle afterwards). A
+board whose correction was never written can sit several ppm off: in issue
+#1438 two Minis were +4.4 and +4.5 ppm off (+3.4 kHz at 770 MHz): the
+control channel locked, and P25 Phase 2 voice decoded nothing until the
+receiver was changed to measure the carrier after the key-up. It now copes
+with that much, but not with 4 kHz. The daemon now warns by itself when an
+SDR's voice calls all sit the same ppm off, 1 kHz or more, and names the
+remedy for its driver: see
+[The SDR clock warning](voice-diagnostics.md#the-sdr-clock-warning). To see
+how far off a radio is before that, turn on
+[`log.voice_diagnostics`](voice-diagnostics.md): each call's record gives
+the carrier offset in Hz and ppm, and the P25 `control channel locked`
+line gives the control channel's.
+
+**Per-stage gain (Airspy R2 / Mini / HydraSDR).** `gain_elements` sets the
+tuner stages by name after `gain` is applied, as SoapyAirspy does: `LNA`, `MIX`
+and `VGA`, each 0–15 (the HydraSDR's LNA is capped at 14). A stage left out
+keeps what `gain` set, and `gain` still chooses the mode: with `gain: auto` the
+LNA and mixer stay on AGC and a `VGA` value replaces the fixed mid value; with a
+number the radio stays manual. The range WARN above is skipped when
+`gain_elements` is set. Other SDRs ignore the key with a startup warning, so a
+config shared between radios still opens.
+
+```yaml
+sdr:
+  devices:
+    - serial: "AIRSPY SN:..."
+      role: wideband
+      gain: "auto"            # LNA + mixer AGC
+      gain_elements:
+        VGA: 5                # instead of auto's fixed VGA 10
+```
+
+SoapyAirspy's own "auto" does not write the VGA at all, so it keeps whatever
+VGA a previous manual setting left. When comparing GopherTrunk with a
+SoapyAirspy run, set the VGA explicitly on both sides.
 
 **Mixing an Airspy HF+ with RTL-SDRs (scanner only).** `sdr.sample_rate` is
 shared by every SDR, and an HF+ cannot run an RTL-SDR's 2.4 MS/s. Give the HF+
@@ -155,6 +213,32 @@ with `device:`. This works only for a `role: voice` SDR that
 outright. The rate must be one the radio's firmware offers; otherwise the
 radio is not used, and the log names the rate it would have run at. (Issue
 #1260.)
+
+**A narrow control SDR beside a wide voice SDR.** `sample_rate` on an
+`sdr.devices` entry also works on a `role: control` SDR and on a `role:
+wideband` SDR (#1411). An Airspy Mini tops out at 6 MS/s, an R2 runs 10 MS/s,
+and a control channel decodes best at a moderate rate (see "Choosing a sample
+rate" below). So run the Mini as the control SDR at 2.5 MS/s and the R2 as a
+**voice-only** wideband SDR at 10 MS/s: `voice_taps` and no `channels:`, so it
+records the grants the Mini decodes anywhere in its 10 MHz window. Every
+reader of each radio's IQ is built from that radio's own rate, and
+`GET /api/v1/devices` reports it as `sample_rate_hz`. Not on an `sdr.groups`
+member (the group planner tiles every member at `sdr.sample_rate`), a shared
+voice SDR or `role: auto`, and not with `sdr.input_sample_rate`.
+
+```yaml
+sdr:
+  sample_rate: 2_400_000           # default for SDRs without their own rate
+  devices:
+    - serial: "MINI-SERIAL"
+      role: control
+      sample_rate: 2_500_000
+    - serial: "R2-SERIAL"
+      role: wideband
+      sample_rate: 10_000_000
+      center_freq_hz: 855_368_750  # every grant must fall within ±4.75 MHz
+      voice_taps: 3                # no channels: the Mini supplies the grants
+```
 
 The R2 / Mini driver pins the device to `INT16_IQ` sample mode at
 open-time and reads the firmware's advertised sample-rate table —
@@ -588,6 +672,16 @@ polyphase resampler at the SDR rate during its call's lifetime;
 between calls the tap consumes no CPU. The validator caps the value
 at 8 to keep one wideband dongle bounded.
 
+**An SDR whose clock is off.** The control channel and the voice taps share
+the wideband SDR's one reference, and the control channel measures how far
+off it is. Once a P25 control channel on the SDR shows its carrier and its
+symbol rate off by the same ppm, the voice taps are moved by each channel's
+frequency times that error, so voice arrives centred instead of a few kHz
+off (P25 Phase 2 voice stops decoding about 3.4 kHz off, 4.4 ppm at
+770 MHz). It is on by default; `sdr.clock_correction: false` switches it
+off. Calibrating the SDR is still the real fix. See
+[voice taps that follow the clock error](voice-diagnostics.md#voice-taps-that-follow-the-clock-error).
+
 ### Picking a centre frequency and bandwidth
 
 The usable IQ band is `center_freq_hz ± sample_rate/2` with a 5 %
@@ -745,6 +839,53 @@ sdr:
 Each entry becomes a pool device alongside any local USB dongles and
 `rtl_tcp` endpoints, roled through the same hint matcher, with the same
 broker / fan-out path.
+
+#### Wideband, DC-avoid and the rest of `sdr.devices` on a network SDR
+
+A network entry (`sdr.soapy_remote`, `sdr.rtl_tcp`, `sdr.iio`,
+`sdr.ka9q_radio`, `sdr.sidecar`) says how to reach a radio. What the radio
+*does* is said by an `sdr.devices` entry with the **same serial**, which then
+becomes that radio's plan (#1404). The plan takes everything `sdr.devices`
+supports: `role: wideband` with `center_freq_hz`, `channels:`,
+`conventional:`, `voice_taps`, `tuner_strategy`, `control_hunt` and
+`control_hunts`; an
+`sdr.groups` membership; `sample_rate`; and `dc_avoid`, `iq_correct` and
+`iq_invert` on a control SDR. A LimeSDR Mini covering a P25 site's
+2.35 MHz with two voice taps:
+
+```yaml
+sdr:
+  sample_rate: 3_200_000
+  soapy_remote:
+    - addr: "127.0.0.1:55132"
+      driver: "lime"
+      serial: "lime-mini"
+      format: "CS16"
+      gain: "450"
+      antenna: ["LNAW"]
+  devices:
+    - serial: "lime-mini"           # the same radio: this is its plan
+      role: wideband
+      center_freq_hz: 770_781_250
+      voice_taps: 2
+      tuner_strategy: ddc
+      channels:
+        - { frequency_hz: 769_606_250, system: "King George County" }
+        - { frequency_hz: 770_806_250, system: "King George County" }
+```
+
+Or the minimum fix for a zero-IF control channel on a network radio:
+`{ serial: "lime-mini", role: control, dc_avoid: true }` under `devices:`.
+
+The two entries are one radio. Put `role` on the plan only, and set `gain` /
+`ppm` on either entry (the plan's wins if it sets one; set both only if they
+agree). USB-only keys (`blog_v4`, `narrowband_filter`, `fpga_dc_block`) are
+refused on a plan. Like any `sdr.devices` entry, a plan makes the list an
+allowlist for local USB SDRs: an attached dongle that no entry names is left
+closed (it may belong to another program). Network SDRs in their own sections
+open either way. Serials are matched the way the pool matches them (case and
+surrounding spaces ignored), so two entries that would bind the same radio
+cannot pass as different ones.
 
 ### USRP B210 (UHD) — local setup
 
@@ -1133,10 +1274,126 @@ opens but never streams, or when the server crashes on a client connect.
 
 PlutoSDR-class radios (Analog Devices' ADALM-Pluto, and Zynq + AD9361/AD9363
 boards running Pluto-compatible firmware, such as OpenSourceSDRLab's PlutoSky,
-issue #1329) are reached through libiio, which the **SoapyPlutoSDR** module
-wraps. There is no native GopherTrunk driver for them: run `SoapySDRServer`
-with that module on a host that can see the board, and point `soapy_remote`
-at the server.
+issue #1329) can be reached two ways.
+
+#### Native: `sdr.iio` (no SoapySDR, no libiio)
+
+The board runs **iiod**, libiio's network daemon, on TCP port 30431, over
+Ethernet or its USB-network link (`192.168.2.1` by default). GopherTrunk
+speaks iiod's text protocol directly, so nothing has to be installed or built
+on the host:
+
+```yaml
+sdr:
+  sample_rate: 2_400_000
+  iio:
+    - addr: "192.168.2.1"     # or a hostname, host:port, or "ip:192.168.2.1"
+      serial: "plutosky"
+      role: control
+      gain: "400"             # 40 dB (RX range about 0-73 dB); "auto" = AD9361 AGC (slow_attack)
+      # rf_bandwidth_hz: 0    # 0 = follow sample_rate
+      # rf_port: "A_BALANCED"
+```
+
+Check the board before starting the daemon. This changes no setting on it:
+
+```sh
+gophertrunk iio probe -addr 192.168.2.1 -out board.xml
+```
+
+It prints the iiod version, board model and firmware, the IIO devices with
+their sample formats, whether `sdr.iio` can use the board (and if not, why),
+the current RX LO, sample rate, bandwidth and gain, and the level of one
+buffer of samples (RMS, peak, and the share at the ADC rail). `-out` saves the
+board's device list (iiod's `PRINT` XML), which is what to attach to a bug
+report. `-samples 0` skips the sample read. It exits non-zero when the board
+can't be reached or `sdr.iio` would refuse it. Without GopherTrunk at hand,
+`nc 192.168.2.1 30431` and typing `VERSION` also shows whether iiod answers.
+
+What the driver does, all pinned to libiio v0.25 and SoapyPlutoSDR's source:
+
+- **Devices.** It reads the board's context (`PRINT`) and needs the standard
+  `ad9361-phy` and `cf-ad9361-lpc` IIO devices. A board without them, or whose
+  RX sample format is not 16-bit little-endian signed (`le:S12/16>>0` on a
+  Pluto), is refused at open with the reason.
+- **Tuning** writes the RX LO (`altvoltage0` `frequency`); the range comes
+  from the board's own `frequency_available`.
+- **Sample rate** writes `ad9361-phy` and `cf-ad9361-lpc` `sampling_frequency`.
+  Below 25 MHz/12 (≈2.083 MS/s) the PHY runs at 8× and the RX core decimates,
+  as SoapyPlutoSDR does. Without a FIR filter the floor is 25 MHz/96
+  (≈260.4 kS/s); config validation rejects a lower `sdr.sample_rate`. The RX
+  analog bandwidth (`rf_bandwidth`) follows the sample rate unless
+  `rf_bandwidth_hz` pins it.
+- **Gain**: `auto` selects `slow_attack`; otherwise `manual` plus
+  `hardwaregain` in whole dB. Under `auto` the AD9361 raises whatever it
+  receives, noise included, to its own target level, so an absolute
+  threshold such as a scan-list channel's `squelch_dbfs` screens nothing
+  there. FM scan-list channels also need a carrier (their noise squelch),
+  AM channels use carrier-to-noise and the digital modes their own frames,
+  so a scan list works under either setting; a fixed gain is still the
+  better choice for reading levels.
+- **12-bit samples**, full scale 2048. Levels in dBFS, `squelch_dbfs` and the
+  overload checks read like any other SDR.
+- **No ppm trim.** A `ppm` hint is logged and ignored; the decoder's measured
+  carrier offset is the correction to read.
+- Samples stream on a second TCP connection, so a retune never waits behind
+  sample data.
+- **Stopping a stream hands the buffer back.** The consumer's stream ends at
+  once. Behind it the driver reads the transfer in flight to its end, sends
+  the board `CLOSE` and waits for the answer, then closes the connection.
+  It waits for as long as the board is still sending, so a slow link is not
+  cut off in the middle of a buffer; a board that sends nothing for 300 ms,
+  or is still sending after 2 s, is dropped.
+  Closing the device waits for this, so `power`, `capture` and the daemon
+  leave the board with no client. Before, the connection was dropped in the
+  middle of a transfer, and a board that missed that one reset went on
+  sending to the dead connection.
+- **`open RX buffer: … i/o timeout` with a board that answers ping** means
+  the board's iiod is still sending samples to another client that has
+  stopped taking them, and it cannot answer a new `OPEN` until that client
+  is gone. The other client is a paused or hung program with the receiver
+  open, or an earlier session whose connection was cut without the board
+  hearing of it (a cable or link-speed change, a host that was suspended or
+  lost power). The board drops a dead client by itself, after anything from
+  a few seconds to about 15 minutes, so try again; to clear it at once,
+  close the other program or power-cycle the board. A second program that
+  is reading normally does not cause this. `EBUSY` means another program
+  holds the receiver in a mode that shuts others out.
+- **The link to the board limits the rate.** iiod sends 32 bits per sample,
+  so 2.4 MS/s needs about 77 Mbit/s and 4.8 MS/s about 154 Mbit/s. Samples
+  the link cannot carry are lost on the board between buffers, so the IQ has
+  holes and decodes suffer. Nothing on the host is dropped, so no drop
+  counter sees it. The stream measures what arrives, and when it stays under
+  90 % of the rate it logs once `iio …: the board delivers X MS/s of the
+  Y MS/s configured`, with the rate that fits. In #1230 a PlutoSky on the LAN
+  delivered about 2.3 MS/s of 4.8. Use wired gigabit Ethernet for high
+  rates, or lower `sample_rate`.
+
+The `iio: connected` log line prints the iiod version, `hw_model`,
+`fw_version`, the RX device, its sample format and the full scale.
+
+The one-shot tools take the board on the command line, since they read no
+config file: `gophertrunk power -iio 192.168.2.1 …` sweeps it
+([power sweep](power-sweep.html)) and `gophertrunk capture -iio 192.168.2.1
+-freq …` records IQ from it. An `sdr.iio` entry in `config.yaml` is for the
+daemon only.
+
+What is confirmed on a real board (#1329, a PlutoSky on Pluto v0.38 and on
+tezuka-v0.3.24 firmware): the probe connects, reads the device list, the
+current settings and one buffer of samples at the right level, over the USB
+link and over the LAN, from Linux with and without libiio and from Termux
+over WLAN. The board's own device list is the driver's test fixture
+(`internal/sdr/iio/testdata/plutosky_rev_c_context.xml`), and every
+attribute the driver writes is checked against it. The daemon's decode path
+(tune, stream, lock a control channel) is not yet confirmed on air
+(#764/#771); reports are welcome on #1329. Design notes:
+`docs/design/native-pluto-driver.md`.
+
+#### Through SoapySDR: `sdr.soapy_remote`
+
+If you already run SoapySDR, the **SoapyPlutoSDR** module wraps libiio: run
+`SoapySDRServer` with that module on a host that can see the board, and point
+`soapy_remote` at the server.
 
 ```sh
 # On the host the board is plugged into (or that can reach it on the network):
@@ -1230,27 +1487,76 @@ A dongle that physically disconnects from the USB bus mid-run (flaky
 cable, marginal hub power, EMI burst, a brief brown-out on a laptop
 running on battery) no longer takes the daemon down: the disconnect is
 recoverable in-process when the device re-enumerates under the same
-serial. Three independent paths cover the three states a device can
-be in when the disconnect lands.
+serial. Four independent paths cover the states a device can be in when
+the disconnect lands.
 
 ### 1. Control SDR — in-stream IQ death
 
 The ccdecoder's `Decoder.Run` surfaces the stream death as
 `ErrIQStreamClosed`. The retry loop backs off, calls `Pool.Reacquire`,
-swaps the fresh `Device` into `ccDecoderOpts.IQ`/`Tuner`, and tells
-the cchunt supervisor to swap its tuner via `SwapTuner` so the next
-hunt round picks up the new handle:
+swaps the fresh `Device` into `ccDecoderOpts.IQ`/`Tuner`, rebuilds the
+decoder, and hands the cchunt supervisor the new tuner via `SwapTuner`.
+A reopened SDR is tuned to nothing and the rebuilt decoder has no
+protocol pipeline, so the swap starts the hunt again: a system that was
+locked is announced lost (`cc.lost`) and hunted first, and a lock on the
+reopened SDR follows within a dwell when the control channel is still
+there:
 
 ```text
 WARN  daemon: ccdecoder: IQ stream died; retrying attempt=1 max_attempts=4 backoff=1s
        err="ccdecoder: IQ stream closed unexpectedly: rtl2832u: write block=1 ... usb: device disconnected"
-INFO  daemon: ccdecoder: control SDR reacquired serial=76361606
 INFO  sdr: reacquired driver=rtlsdr serial=76361606 role=control old_index=0 new_index=1
-INFO  cchunt: control tuner swapped (reacquired)
+INFO  daemon: ccdecoder: control SDR reacquired serial=76361606
+INFO  cchunt: control tuner swapped (reacquired); hunting again on the reopened SDR was_locked=[Metro]
+INFO  cc-hunt: trying system=Metro freq_hz=859237500
+INFO  cc-hunt: locked system=Metro freq_hz=859237500
 ```
 
 Bounded by the existing 1 s / 2 s / 5 s / 10 s retry budget and the
 60 s "healthy run" window that resets the attempt counter.
+
+If a system was locked when the SDR dropped and no control channel
+locks within two minutes of the reopen, the daemon exits like an
+exhausted retry budget, so a process supervisor starts a clean one:
+
+```text
+ERROR daemon: ccdecoder: the control SDR was reopened and no control channel has locked since; escalating to fatal
+       serial=76361606 was_locked=[Metro] waited=2m0s
+```
+
+Up to v1.4.9 the swap did not restart the hunt for a locked system:
+the log ended at `control tuner swapped (reacquired)` and nothing was
+decoded until the daemon was restarted (#1487).
+
+### 1b. Wideband SDR — in-stream IQ death
+
+A `role: wideband` SDR runs the same loop around its engine. A reopen
+that does not find the dongle yet (it has left the bus and not
+re-enumerated) is waited out and tried again on the same budget, and
+the engine is started again only on a handle that opened:
+
+```text
+WARN  daemon: widebandt2: IQ stream died; retrying serial=20918818 attempt=1 max_attempts=4 backoff=1s
+       err="widebandt2: IQ stream closed unexpectedly: ... usb: device disconnected"
+WARN  daemon: widebandt2: SDR reacquire failed; will retry serial=20918818 attempt=1 max_attempts=4 next_backoff=2s
+       err="sdr: Reacquire: serial \"20918818\" not present after rtlsdr re-enumerate"
+INFO  sdr: reacquired driver=rtlsdr serial=20918818 role=wideband old_index=1 new_index=1
+INFO  daemon: widebandt2: SDR reacquired serial=20918818
+```
+
+An SDR that stays away for the whole budget (about 18 s) ends the
+daemon with a fatal, as on the control path. Up to v1.4.9 one failed
+reopen ended the wideband engine and the daemon ran on with no voice
+path: the control channel kept granting, and every call was started
+and ended with no audio (#1487).
+
+Up to v1.5.0 a wideband SDR with two or more channels (16 or more with
+`tuner_strategy: polyphase`), on a host with at least four CPUs, was
+reopened and streamed again but decoded nothing after that: the
+restarted engine waited forever on worker threads it had stopped on its
+way out, and a shutdown waited on it in turn (#1487). If a wideband SDR
+logs `SDR reacquired` and its channels stay silent on an older build,
+restart the daemon.
 
 ### 2. Voice SDR — stale at next call
 
@@ -1326,6 +1632,61 @@ re-discovers the SDR by serial on next `pool.Open()`. The watchdog
 keeps logging "missing from USB enumerate" until the device returns
 but never escalates on its own — it's the safety net, not the
 authority.
+
+### Voice calls that receive no samples
+
+One warning covers the case where a voice path's stream is not running
+for a reason the paths above did not catch (for example a wideband SDR
+that was not connected when the daemon started, so its engine never
+ran, while the control SDR decodes grants):
+
+```text
+WARN  composer: voice calls on this SDR are receiving no IQ samples at all, so they are started and
+       nothing can be decoded or recorded. The SDR's sample stream is not running: ...
+       sdr=20918818 device=wb:20918818:tap-0 calls_without_iq=3 since=2026-12-09T10:50:41Z
+```
+
+It is logged after three calls in a row on one SDR ended without a
+single sample reaching the voice chain, repeats every ten minutes
+while that goes on, and is followed by one `receiving IQ again` line
+when samples return. It counts samples, not signal: an empty channel
+still delivers noise, so a weak or absent transmission never sets it
+off.
+
+### A control channel that goes quiet with the SDR streaming
+
+Everything above is about an SDR that stops delivering samples. A
+control channel that leaves the air, or moves to another frequency,
+while the SDR keeps streaming is a different case. A control decoder
+on a `role: control` SDR notices it from its own decoding: once a
+locked control channel has gone 10 s of received signal without a
+single frame passing its checks, the lock is declared lost and the
+hunt runs again, so a site that moved its control channel is found on
+its next frequency.
+
+```text
+WARN  ccdecoder: control channel is locked but has decoded nothing; declaring it lost so the hunt can
+       find it again (the carrier left the air or moved to another control channel frequency)
+       system=County freq_hz=859237500 silent_s=10.0 frames_decoded=48211
+```
+
+- This covers P25 (Phase 1 and Phase 2), Motorola, EDACS, MPT 1327,
+  NXDN, DMR Tier III and dPMR, whose control channels transmit
+  without pause. TETRA has its own rule (5 s without a decode).
+- It does not apply to channels that are silent between
+  transmissions: conventional DMR (Tier I and II), YSF, D-STAR,
+  TETRA DMO and LTR.
+- The 10 s are counted in signal the decoder processed, not on the
+  clock. A host too busy to keep up, or an SDR that stops delivering,
+  never ends a lock this way; the second is the reacquire path above.
+- A system with one control channel is hunted again on the same
+  frequency, and locks again as soon as the carrier is back.
+
+A `role: wideband` SDR with `control_hunt` / `control_hunts` follows a
+P25 control channel the same way (it judges loss on decoded frames).
+The **Retune** button beside a system on the Scanner page, or
+`POST /api/v1/scanner/hunt/{system}/retune`, still restarts a hunt by
+hand.
 
 ### Operator note
 

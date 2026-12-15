@@ -103,7 +103,14 @@ func TestValidate(t *testing.T) {
 		{"encrypted_calls metadata ok", Config{Trunking: TrunkingConfig{Systems: []SystemConfig{{Name: "x", Protocol: "p25", EncryptedCalls: EncryptedCallsConfig{Mode: "metadata", MetadataFollowMs: 1000}}}}}, false},
 		{"encrypted_calls ignore ok", Config{Trunking: TrunkingConfig{Systems: []SystemConfig{{Name: "x", Protocol: "p25", EncryptedCalls: EncryptedCallsConfig{Mode: "ignore"}}}}}, false},
 		{"encrypted_calls bad mode", Config{Trunking: TrunkingConfig{Systems: []SystemConfig{{Name: "x", Protocol: "p25", EncryptedCalls: EncryptedCallsConfig{Mode: "drop"}}}}}, true},
+		{"data_calls empty ok", Config{Trunking: TrunkingConfig{Systems: []SystemConfig{{Name: "x", Protocol: "p25"}}}}, false},
+		{"data_calls metadata ok", Config{Trunking: TrunkingConfig{Systems: []SystemConfig{{Name: "x", Protocol: "p25", DataCalls: DataCallsConfig{Mode: "metadata"}}}}}, false},
+		{"data_calls ignore ok", Config{Trunking: TrunkingConfig{Systems: []SystemConfig{{Name: "x", Protocol: "p25", DataCalls: DataCallsConfig{Mode: "ignore"}}}}}, false},
+		{"data_calls bad mode", Config{Trunking: TrunkingConfig{Systems: []SystemConfig{{Name: "x", Protocol: "p25", DataCalls: DataCallsConfig{Mode: "drop"}}}}}, true},
 		{"encrypted_calls negative follow", Config{Trunking: TrunkingConfig{Systems: []SystemConfig{{Name: "x", Protocol: "p25", EncryptedCalls: EncryptedCallsConfig{Mode: "metadata", MetadataFollowMs: -1}}}}}, true},
+		{"encrypted_calls recheck ok", Config{Trunking: TrunkingConfig{Systems: []SystemConfig{{Name: "x", Protocol: "p25", EncryptedCalls: EncryptedCallsConfig{Mode: "ignore", RecheckMs: 10000}}}}}, false},
+		{"encrypted_calls recheck off", Config{Trunking: TrunkingConfig{Systems: []SystemConfig{{Name: "x", Protocol: "p25", EncryptedCalls: EncryptedCallsConfig{Mode: "ignore", RecheckMs: -1}}}}}, false},
+		{"encrypted_calls recheck below -1", Config{Trunking: TrunkingConfig{Systems: []SystemConfig{{Name: "x", Protocol: "p25", EncryptedCalls: EncryptedCallsConfig{Mode: "ignore", RecheckMs: -2}}}}}, true},
 		{"rc4 key ok", Config{Trunking: TrunkingConfig{Systems: []SystemConfig{{Name: "x", Protocol: "dmr", EncryptionKeys: []EncryptionKeyConfig{{KeyID: 1, Algorithm: "rc4", Key: "0123456789"}}}}}}, false},
 		{"arc4 alias ok", Config{Trunking: TrunkingConfig{Systems: []SystemConfig{{Name: "x", Protocol: "dmr", EncryptionKeys: []EncryptionKeyConfig{{KeyID: 1, Algorithm: "ARC4", Key: "0x AB CD EF"}}}}}}, false},
 		{"missing algorithm", Config{Trunking: TrunkingConfig{Systems: []SystemConfig{{Name: "x", Protocol: "dmr", EncryptionKeys: []EncryptionKeyConfig{{KeyID: 1, Key: "abcd"}}}}}}, true},
@@ -432,10 +439,17 @@ func TestValidate(t *testing.T) {
 		{"sidecar bad format rejected", Config{SDR: SDRConfig{Sidecar: []SidecarConfig{{DataAddr: "h:1", Format: "u8", SampleRateHz: 1}}}}, true},
 		{"sidecar bad role rejected", Config{SDR: SDRConfig{Sidecar: []SidecarConfig{{DataAddr: "h:1", Role: "listener", SampleRateHz: 1}}}}, true},
 		{"sidecar inverted freq range rejected", Config{SDR: SDRConfig{Sidecar: []SidecarConfig{{DataAddr: "h:1", SampleRateHz: 1, FreqMinHz: 900_000_000, FreqMaxHz: 100_000_000}}}}, true},
-		{"sidecar serial collides with devices", Config{SDR: SDRConfig{
-			Devices: []DeviceConfig{{Serial: "dup"}},
+		// A network source sharing a serial with another network source
+		// collides; sharing it with an sdr.devices entry makes that entry
+		// the source's plan (#1404, remote_plan_test.go).
+		{"sidecar serial collides with rtl_tcp", Config{SDR: SDRConfig{
+			RTLTCP:  []RTLTCPConfig{{Addr: "h:2", Serial: "dup"}},
 			Sidecar: []SidecarConfig{{DataAddr: "h:1", SampleRateHz: 1, Serial: "dup"}},
 		}}, true},
+		{"sidecar planned by sdr.devices", Config{SDR: SDRConfig{
+			Devices: []DeviceConfig{{Serial: "dup"}},
+			Sidecar: []SidecarConfig{{DataAddr: "h:1", SampleRateHz: 1, Serial: "dup"}},
+		}}, false},
 		// soapy_remote args: SoapySDR make() kwargs as "k=v,k=v" (issue #542).
 		{"soapy args ok", Config{SDR: SDRConfig{SoapyRemote: []SoapyRemoteConfig{{Addr: "h:1", Args: "rx_subdev_spec=A:0"}}}}, false},
 		// antenna= in args reaches make() only and never sets the per-RX-channel
@@ -514,7 +528,16 @@ func TestValidate(t *testing.T) {
 		{"ka9q bad role", Config{SDR: SDRConfig{Ka9qRadio: []Ka9qRadioConfig{{Addr: "hf.local", SSRC: 1, Role: "nope"}}}}, true},
 		{"ka9q bad encoding", Config{SDR: SDRConfig{Ka9qRadio: []Ka9qRadioConfig{{Addr: "hf.local", SSRC: 1, Encoding: "opus"}}}}, true},
 		{"ka9q bad channels", Config{SDR: SDRConfig{Ka9qRadio: []Ka9qRadioConfig{{Addr: "hf.local", SSRC: 1, Channels: 3}}}}, true},
-		{"ka9q serial collides", Config{SDR: SDRConfig{Devices: []DeviceConfig{{Serial: "x"}}, Ka9qRadio: []Ka9qRadioConfig{{Addr: "hf.local", SSRC: 1, Serial: "x"}}}}, true},
+		// iio (Pluto over iiod): addr required; rate floor; bandwidth range; serial collisions.
+		{"iio ok", Config{SDR: SDRConfig{IIO: []IIOConfig{{Addr: "192.168.2.1"}}}}, false},
+		{"iio ok full", Config{SDR: SDRConfig{SampleRate: 2_400_000, IIO: []IIOConfig{{Addr: "ip:192.168.2.1", Serial: "plutosky", Role: "control", Gain: "400", RFBandwidthHz: 2_000_000, RFPort: "A_BALANCED"}}}}, false},
+		{"iio missing addr", Config{SDR: SDRConfig{IIO: []IIOConfig{{Serial: "p"}}}}, true},
+		{"iio bad role", Config{SDR: SDRConfig{IIO: []IIOConfig{{Addr: "192.168.2.1", Role: "wideband-ish"}}}}, true},
+		{"iio rate below AD9361 floor", Config{SDR: SDRConfig{SampleRate: 250_000, IIO: []IIOConfig{{Addr: "192.168.2.1"}}}}, true},
+		{"iio bad bandwidth", Config{SDR: SDRConfig{IIO: []IIOConfig{{Addr: "192.168.2.1", RFBandwidthHz: 100_000}}}}, true},
+		{"iio serial collides", Config{SDR: SDRConfig{RTLTCP: []RTLTCPConfig{{Addr: "h:2", Serial: "x"}}, IIO: []IIOConfig{{Addr: "192.168.2.1", Serial: "x"}}}}, true},
+		{"ka9q serial collides", Config{SDR: SDRConfig{RTLTCP: []RTLTCPConfig{{Addr: "h:2", Serial: "x"}}, Ka9qRadio: []Ka9qRadioConfig{{Addr: "hf.local", SSRC: 1, Serial: "x"}}}}, true},
+		{"iio planned by sdr.devices", Config{SDR: SDRConfig{Devices: []DeviceConfig{{Serial: "x"}}, IIO: []IIOConfig{{Addr: "192.168.2.1", Serial: "x"}}}}, false},
 		// baseband.auto_record: event-triggered raw-IQ capture.
 		{"auto_record disabled ignores fields", Config{Baseband: BasebandConfig{AutoRecord: BasebandAutoRecordConfig{Format: "bogus"}}}, false},
 		{"auto_record concurrent ok", Config{Baseband: BasebandConfig{AutoRecord: BasebandAutoRecordConfig{Enabled: true, Dir: "iq", Seconds: 8, OnConcurrentCalls: 2}}}, false},
@@ -540,12 +563,28 @@ func TestValidate(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			withControlChannel(&tc.cfg)
 			err := tc.cfg.Validate()
 			if (err != nil) != tc.wantErr {
 				t.Errorf("err = %v, wantErr = %v", err, tc.wantErr)
 			}
 		})
 	}
+}
+
+// withControlChannel gives every system that has no control channel (none
+// listed, none derivable from wideband channels) one, so a fixture written
+// to test some other field is a config the daemon could start. The
+// control-channel rule itself is pinned by
+// system_control_channels_validate_test.go.
+func withControlChannel(cfg *Config) {
+	systems := append([]SystemConfig(nil), cfg.Trunking.Systems...)
+	for i := range systems {
+		if len(systems[i].EffectiveControlChannels(cfg.SDR.Devices)) == 0 {
+			systems[i].ControlChannels = []uint32{851_012_500}
+		}
+	}
+	cfg.Trunking.Systems = systems
 }
 
 // TestSoapyRemoteDeviceArgs covers the device-args config block (issue #542):
@@ -848,7 +887,7 @@ func TestEncryptionKeyScrambler(t *testing.T) {
 // system and on a scan-list channel, and the field round-trips from YAML.
 func TestEncryptionKeysTalkgroupScope(t *testing.T) {
 	sys := func(keys ...EncryptionKeyConfig) Config {
-		return Config{Trunking: TrunkingConfig{Systems: []SystemConfig{{Name: "x", Protocol: "nxdn", EncryptionKeys: keys}}}}
+		return Config{Trunking: TrunkingConfig{Systems: []SystemConfig{{Name: "x", Protocol: "nxdn", ControlChannels: []uint32{453_775_000}, EncryptionKeys: keys}}}}
 	}
 	tg21 := EncryptionKeyConfig{KeyID: 0, Talkgroup: 21, Algorithm: "scrambler", Key: "12345"}
 	tg10 := EncryptionKeyConfig{KeyID: 0, Talkgroup: 10, Algorithm: "scrambler", Key: "22122"}
@@ -872,5 +911,31 @@ func TestEncryptionKeysTalkgroupScope(t *testing.T) {
 	}
 	if k.Talkgroup != 21 || k.Scope() != (EncryptionKeyScope{KeyID: 0, Talkgroup: 21}) {
 		t.Fatalf("parsed %+v", k)
+	}
+}
+
+func TestValidateGainElements(t *testing.T) {
+	for _, c := range []struct {
+		elements map[string]int
+		wantErr  bool
+	}{
+		{nil, false},
+		{map[string]int{"LNA": 15, "MIX": 0, "VGA": 5}, false},
+		{map[string]int{"VGA": -1}, true},
+		{map[string]int{"VGA": 16}, true},
+		{map[string]int{" ": 3}, true},
+	} {
+		err := validateGainElements(0, c.elements)
+		if (err != nil) != c.wantErr {
+			t.Errorf("validateGainElements(%v) = %v, wantErr %v", c.elements, err, c.wantErr)
+		}
+	}
+	cfg := Config{SDR: SDRConfig{Devices: []DeviceConfig{{Serial: "A", Role: "control", GainElements: map[string]int{"VGA": 99}}}}}
+	found := false
+	for _, err := range cfg.validateSDR() {
+		found = found || strings.Contains(err.Error(), "gain_elements")
+	}
+	if !found {
+		t.Error("validateSDR accepted gain_elements VGA 99")
 	}
 }

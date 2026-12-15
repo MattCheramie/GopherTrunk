@@ -126,6 +126,21 @@ func (s *streamIQSource) Tune(centerHz uint32) error {
 	}
 }
 
+// flush discards what is queued and what arrives for d, without retuning:
+// the samples a mid-stream setting change (a gain hold) straddled.
+func (s *streamIQSource) flush(d time.Duration) {
+	s.pending = nil
+	deadline := time.NewTimer(d)
+	defer deadline.Stop()
+	for {
+		select {
+		case <-s.bufCh:
+		case <-deadline.C:
+			return
+		}
+	}
+}
+
 func (s *streamIQSource) Capture(ctx context.Context, n int) ([]complex64, error) {
 	for len(s.pending) < n {
 		select {

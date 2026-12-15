@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MattCheramie/GopherTrunk/internal/events"
@@ -38,6 +39,10 @@ func (s LockState) LockedNAC() uint16         { return s.SystemID }
 // payload with `Protocol = "mpt1327"`. Same shape as the Motorola /
 // EDACS / LTR control channels.
 type ControlChannel struct {
+	// decoded counts codewords handed to Ingest (DecodedFrames). Atomic:
+	// the control decoder reads it from its own goroutine.
+	decoded atomic.Uint64
+
 	bus        *events.Bus
 	log        *slog.Logger
 	systemName string
@@ -294,6 +299,7 @@ func codewordKindIsRecognised(w Codeword) bool {
 // captures arrive via an upstream FFSK demod + BCH decoder; tests
 // publish codewords directly.
 func (c *ControlChannel) Ingest(w Codeword) {
+	c.decoded.Add(1)
 	c.mu.Lock()
 	strict := c.strictValidation
 	c.mu.Unlock()
@@ -385,6 +391,11 @@ func (c *ControlChannel) maybeLock(s LockState) {
 		"freq", s.FrequencyHz, "sys", s.SystemID, "prefix", s.Prefix,
 		"system", c.systemName)
 }
+
+// DecodedFrames counts the codewords this channel has decoded. The control
+// decoder reads it to notice a locked control channel that has stopped
+// decoding (issue #1487).
+func (c *ControlChannel) DecodedFrames() uint64 { return c.decoded.Load() }
 
 // MarkLost publishes cc.lost and resets the locked flag. The trunking
 // engine's hunter calls this when the control channel goes silent.

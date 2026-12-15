@@ -232,6 +232,7 @@ GET /api/v1/recordings?after=<id>&limit=<n>      (limit default 100, max 1000)
       "ended_at": "2026-10-25T14:02:15.880Z",
       "format": "wav",
       "partial": false,
+      "source_id": 3200460,
       "audio_url": "/api/v1/recordings/4182/audio",
       "call": { "id": 90311, "system": "scanner", "protocol": "fm-conv", "frequency_hz": 460100000,
                 "device_serial": "wb:00000008:conv:460100000", "talkgroup_alpha": "Fire Dispatch",
@@ -251,7 +252,20 @@ GET /api/v1/recordings?after=<id>&limit=<n>      (limit default 100, max 1000)
   value for the next request. Re-reading from an older `id` returns the same
   entries with the same ids, so duplicates are recognisable: key on `id`.
 - A call recorded in per-transmission grouping has one entry per file
-  (`segment` 0, 1, …), all with the same `call_id`.
+  (`segment` 0, 1, …), all with the same `call_id`. Segment numbers count
+  the call's transmissions, not its files, so they **can have gaps**: a
+  transmission whose file was discarded (shorter than
+  `recordings.min_duration_ms`, or with no decoded audio) keeps its number
+  and has no entry. Order a call's files by `segment`, but don't expect
+  the numbers to run 0, 1, 2 without gaps.
+- `source_id` is the radio heard in **that file**; it is omitted when the
+  radio never resolved. Use it, not `call.source_id`, to say who is speaking:
+  the call row's source is the call's **last** talker, so when a second radio
+  answers inside the hangtime, both files share a call row that names the
+  second one. `call.talkers` lists every radio of such a call in the order
+  each first spoke. A recording made before the field existed has no `source_id`. If an
+  over's own radio ID never decodes, its file keeps the previous over's
+  radio, as its file name and sidecar do.
 - `audio_url` serves the **original file** as recorded (WAV, FLAC or MP3,
   with range support); `/api/v1/calls/{id}/audio` instead joins a call's
   segments into one WAV for playback.
@@ -261,8 +275,9 @@ GET /api/v1/recordings?after=<id>&limit=<n>      (limit default 100, max 1000)
   playable, but it is not a complete capture: an archive or a transcription
   pipeline should keep that distinction. The same count is on the
   `call.complete` event (`IQLostChunks`) and in the recording's `.json` sidecar
-  (`iq_lost_chunks`, omitted when nothing was lost). It covers the whole call
-  and is reported on the call's final file.
+  (`iq_lost_chunks`, omitted when nothing was lost). It counts the IQ lost
+  while that file was being written, so with `transmission` grouping each
+  over of a call is marked on its own.
 - Retention deletes old recordings; an entry whose call row was removed
   comes back without `call`, and its audio returns 404.
 

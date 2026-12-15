@@ -26,6 +26,14 @@ type parsedSystem struct {
 	Sites      []parsedSite      `json:"sites"`
 	Talkgroups []parsedTalkgroup `json:"talkgroups"`
 	SourcePath string            `json:"-"`
+
+	// rrCSV / rrSID are set for a RadioReference native CSV export, which
+	// is half a system: see pairRRNativeCSVs.
+	rrCSV rrCSVKind
+	rrSID string
+	// noIdentity marks a system whose name is only a file name and which
+	// names no System ID: a RadioReference CSV export (see mergeSameSystem).
+	noIdentity bool
 }
 
 type parsedSite struct {

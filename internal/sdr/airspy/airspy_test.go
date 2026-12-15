@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"math"
 	"math/cmplx"
+	"strings"
 	"testing"
 	"time"
 
@@ -88,8 +89,15 @@ func TestDriverOpenRetriesTransientDeviceGoneOnOpen(t *testing.T) {
 			openCalls++
 			switch openCalls {
 			case 1:
-				return nil, usb.ErrDeviceGone
+				// Enumerate's one-off firmware-banner read (#1428).
+				mt := usb.NewMockTransport()
+				mt.Script = []usb.CtrlExchange{
+					{In: true, BRequest: reqVersionStringRead, Reply: []byte("AirSpy NOS v1.0.0-rc10\x00")},
+				}
+				return mt, nil
 			case 2:
+				return nil, usb.ErrDeviceGone
+			case 3:
 				mt := usb.NewMockTransport()
 				count := make([]byte, 4)
 				binary.LittleEndian.PutUint32(count, 1)
@@ -119,8 +127,8 @@ func TestDriverOpenRetriesTransientDeviceGoneOnOpen(t *testing.T) {
 	}
 	defer dev.Close()
 
-	if openCalls < 2 {
-		t.Fatalf("OpenFunc calls = %d, want at least 2", openCalls)
+	if openCalls != 3 {
+		t.Fatalf("OpenFunc calls = %d, want 3 (banner probe, transient failure, retry)", openCalls)
 	}
 	if second == nil {
 		t.Fatalf("second transport not captured")
@@ -376,6 +384,11 @@ func TestSplitAirspyGain(t *testing.T) {
 		{90, 3, 0, 0},
 		{600, 15, 5, 0},    // saturates LNA; remainder rolls to mixer
 		{1500, 15, 15, 15}, // fully saturated
+		// The values in docs/hardware.md (#1321): 1350 is the real maximum,
+		// 1320 is not clamped, and 400 leaves the mixer and VGA at 0.
+		{1350, 15, 15, 15},
+		{1320, 15, 15, 14},
+		{400, 13, 0, 0},
 	}
 	for _, c := range cases {
 		l, m, v := splitAirspyGain(c.tenthDB)
@@ -575,5 +588,80 @@ func TestStreamIQReopenAfterCancelWaitsForTeardown(t *testing.T) {
 	}
 	if mt.Err != nil {
 		t.Fatalf("transport: %v", mt.Err)
+	}
+}
+
+// TestSetGainElementsWritesNamedStagesOnly pins the per-stage gain of
+// #1431: named stages are written (clamped, names case-insensitive, MIXER an
+// alias), unnamed ones and both AGC switches are left alone.
+func TestSetGainElementsWritesNamedStagesOnly(t *testing.T) {
+	dev, mt := withDevice(t)
+	mt.Script = []usb.CtrlExchange{
+		{In: true, BRequest: reqSetMixerGain, WIndex: 0, Reply: []byte{0}, N: 1},
+		{In: true, BRequest: reqSetVGAGain, WIndex: 15, Reply: []byte{0}, N: 1},
+	}
+	if err := dev.SetGainElements(map[string]int{"mixer": -3, "Vga": 20}); err != nil {
+		t.Fatalf("SetGainElements: %v", err)
+	}
+	if mt.Err != nil {
+		t.Fatalf("transport: %v", mt.Err)
+	}
+
+	dev, mt = withDevice(t)
+	mt.Script = []usb.CtrlExchange{
+		{In: true, BRequest: reqSetLNAGain, WIndex: 15, Reply: []byte{0}, N: 1},
+		{In: true, BRequest: reqSetMixerGain, WIndex: 15, Reply: []byte{0}, N: 1},
+		{In: true, BRequest: reqSetVGAGain, WIndex: 5, Reply: []byte{0}, N: 1},
+	}
+	if err := dev.SetGainElements(map[string]int{"LNA": 15, "MIX": 15, "VGA": 5}); err != nil {
+		t.Fatalf("SetGainElements: %v", err)
+	}
+	if mt.Err != nil {
+		t.Fatalf("transport: %v", mt.Err)
+	}
+}
+
+func TestSetGainElementsHydraLNAMax(t *testing.T) {
+	dev, mt := withDevice(t)
+	dev.hydra = true
+	mt.Script = []usb.CtrlExchange{
+		{In: true, BRequest: reqSetLNAGain, WIndex: hydraLNAMaxGain, Reply: []byte{0}, N: 1},
+	}
+	if err := dev.SetGainElements(map[string]int{"LNA": 15}); err != nil {
+		t.Fatalf("SetGainElements: %v", err)
+	}
+	if mt.Err != nil {
+		t.Fatalf("transport: %v", mt.Err)
+	}
+}
+
+// An unknown stage name fails before any USB write (the empty mock script
+// would record an unexpected exchange otherwise).
+func TestSetGainElementsRejectsUnknownNameFirst(t *testing.T) {
+	dev, mt := withDevice(t)
+	if err := dev.SetGainElements(map[string]int{"VGA": 5, "AMP": 1}); err == nil {
+		t.Fatal("SetGainElements with AMP: nil error, want unknown-element error")
+	}
+	if mt.Err != nil {
+		t.Fatalf("transport: %v", mt.Err)
+	}
+}
+
+// TestGainWarningOutsideDocumentedRange: the reporter's `gain: "500"`
+// (LNA 15 / MIX 1 / VGA 0, never locks) warns with that split; the
+// documented 1200-1350 and AGC do not.
+func TestGainWarningOutsideDocumentedRange(t *testing.T) {
+	dev, _ := withDevice(t)
+	msg, ok := dev.GainWarning(500)
+	if !ok || !strings.Contains(msg, "LNA 15 / MIX 1 / VGA 0") || !strings.Contains(msg, "1200-1350") {
+		t.Errorf("GainWarning(500) = %q, %v", msg, ok)
+	}
+	for _, g := range []int{-1, 1200, 1320, 1350} {
+		if msg, ok := dev.GainWarning(g); ok {
+			t.Errorf("GainWarning(%d) = %q, want no warning", g, msg)
+		}
+	}
+	if msg, ok := dev.GainWarning(1500); !ok || !strings.Contains(msg, "clamped to LNA 15 / MIX 15 / VGA 15") {
+		t.Errorf("GainWarning(1500) = %q, %v", msg, ok)
 	}
 }

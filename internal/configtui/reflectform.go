@@ -23,6 +23,7 @@ const (
 	kindStruct      // nested struct → drill into a sub-form
 	kindPtr         // *struct → enable/clear + drill
 	kindMap         // map[string]bool → drill into a toggle list
+	kindIntMap      // map[string]int (gain_elements) → "NAME=value, …" inline
 	kindUnsupported // a kind the engine can't edit (guarded by a test)
 )
 
@@ -98,6 +99,14 @@ func structRows(structName string, v reflect.Value) []formRow {
 	return append(normal, adv...)
 }
 
+func isUnsignedInt(k reflect.Kind) bool {
+	switch k {
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return true
+	}
+	return false
+}
+
 func kindOf(f reflect.StructField, m fieldMeta) rowKind {
 	ft := f.Type
 	switch ft.Kind() {
@@ -111,7 +120,12 @@ func kindOf(f reflect.StructField, m fieldMeta) rowKind {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
 		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
 		reflect.Float32, reflect.Float64:
-		if m.Hz {
+		// The frequency widget shows and parses a carrier frequency in MHz
+		// and reads the field as an unsigned integer. A signed or fractional
+		// field the metadata marks Hz is an offset or an audio corner
+		// (dc_avoid_offset_hz, enhance.hpf_hz): a plain number in Hz, which
+		// may be negative or 300.
+		if m.Hz && isUnsignedInt(ft.Kind()) {
 			return kindHz
 		}
 		if len(m.Options) > 0 {
@@ -158,6 +172,9 @@ func kindOf(f reflect.StructField, m fieldMeta) rowKind {
 		// Only map[string]bool (web.tabs) has a real editor today.
 		if ft.Key().Kind() == reflect.String && ft.Elem().Kind() == reflect.Bool {
 			return kindMap
+		}
+		if ft.Key().Kind() == reflect.String && ft.Elem().Kind() == reflect.Int {
+			return kindIntMap
 		}
 		return kindUnsupported
 	}

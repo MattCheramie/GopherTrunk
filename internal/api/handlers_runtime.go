@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"net/http"
 	"time"
 )
@@ -68,7 +67,7 @@ type RuntimeDTO struct {
 	ToneProfiles []ToneProfileDTO `json:"tone_profiles,omitempty"`
 
 	// Vocoder map by protocol — operator-facing names like
-	// "p25-phase2" → "ambe2".
+	// "p25-phase2" → "ambe2-dmr".
 	VocoderMap map[string]string `json:"vocoder_map"`
 
 	// MetricsEnabled mirrors metrics.enabled config.
@@ -145,6 +144,5 @@ func (s *Server) handleRuntime(w http.ResponseWriter, _ *http.Request) {
 	dto.SiglabConsole = s.siglabConsole
 	dto.RFScopeConsole = s.rfscopeConsole
 	dto.Bundle = true // the bundle endpoints are part of the standard build
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(dto)
+	writeJSON(w, http.StatusOK, dto)
 }
