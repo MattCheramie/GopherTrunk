@@ -8,6 +8,17 @@ for tagged releases.
 ## [Unreleased]
 
 ### Fixed
+- **Airspy R2 / Mini: sample packing is switched off on open (#1518).** The firmware
+  keeps packing on while powered, so after another program left it on,
+  GopherTrunk read the packed 12-bit samples as 16-bit words: every sample
+  near full scale (+14.5 dBFS, 94 % at the rail on an R2 here), a
+  "wideband front end overloaded" warning that no gain setting cleared, and
+  nothing decoded until the radio was power-cycled or another program
+  turned packing off. The HydraSDR path already did this.
+
+## [v1.5.1] — 2026-12-15
+
+### Fixed
 - **`wmbus -s1` no longer reports chance matches as S1 telegrams (#1256).**
   S1's access code is 24 chips with one allowed wrong, which noise matches
   about once in 10 s. On the reporter's 14 Dec walk all 78 S1 "telegrams"

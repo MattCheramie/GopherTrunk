@@ -1606,6 +1606,12 @@ confirmation before any close-as-completed.
   receiver's channel + matched filters run `filter.FIR.EnableFolded` (symmetric taps, opt-in so the shared FIR stays
   bit-exact). Folding is worth only ~1.2x in scalar Go: a float32 multiply costs what an add does, so a tap PAIR is 10
   ops vs 12 — don't expect 2x from it. What remains: the folded channel FIR (~33 %) and the DDC resamplers (~37 %).
+- **An Airspy reading near full scale on EVERY sample, whatever the gain, is sample PACKING left on, not
+  overload (#1518).** The firmware keeps `SET_PACKING` (request 26, value in wIndex, as libairspy sends it) while
+  powered; a program that left it on (`airspy_rx -p 1`) made the driver read the packed 12-bit stream as uint16
+  words: +14.5 dBFS, 94 % at the rail, the wideband overload WARN every 5 s, VGA 10 → 0 changing nothing, and it
+  survived daemon restarts until a power cycle. Open sent packing off only on the HydraSDR; it now does on every
+  board (`TestAirspyOpenTurnsPackingOff`). Triage signature: a rail fraction that does not move with gain.
 - **A TETRA lock's location area comes from D-MLE-SYSINFO, never from the sync burst (#1321).** On
   real air the BSCH names MCC/MNC only and the sync burst's BNCH does not parse as the byte-aligned
   broadcast the fixtures use, so `LockState.LocationArea` (the lock line, cc.locked / cc.lost, `Topology()`,
