@@ -1228,6 +1228,22 @@ confirmation before any close-as-completed.
   matcher elsewhere in the panel's tests; match the whole value. Found, NOT fixed: the per-call
   SNR in History uses the Go estimator, so a CQPSK call measured on an empty channel can record
   the maximum. Synthetic only (#764/#771).
+- **The CQPSK receiver's output on NOISE is not reproducible across machines, and its equalizer
+  overshoots on noise by design of CMA; both measured, the receiver left alone (#1518).** Nothing
+  holds the loops on an empty channel, so a last-digit float difference grows into different points
+  after ~2,000 symbols: arm64 fuses multiply-adds, amd64 does not by default, and `GOAMD64=v3` does
+  (the way to see an arm64-only failure on an amd64 box). About once per 4 s of noise (38 in 160 s;
+  never on a signal at 4-20 dB Es/N0) the FSE's CMA step passes its stability bound
+  (μ·(|y|² − R²)·Σ|x|² > 2 at |y| ≈ 2.2-2.7), the outputs grow over a few symbols (4.6, 6.7, 14)
+  and the #1492 guard re-seeds; AGC, Gardner and Costas play no part. It only makes noise read as
+  noise more firmly, and the constellation autoscales on the 95th percentile. Rejected on
+  measurement: an NLMS-style bound on that step removes it and is bit-exact on signals ≥ 10 dB, but
+  with 3-sample impulses over a 20 dB signal (0.6 echo) dibit errors went 0.26 % → 15 % (20x) and
+  5 % → 20 % (100x): a bounded update spends symbols undoing a tap set the guard simply throws away.
+  A guard at 30·R² caps noise points near 4.6 at no cost, but is cosmetic. Test rule: never hold
+  one window of the receiver's noise to a fixture; `TestCQPSKPointFixtureMatchesTheEngine` judges
+  its noise case against the median of a 30,000-symbol run (no point over 20x the window's mean
+  power, reads no signal, within 0.25).
 - **`GET /api/v1/scanner` `systems` came ONLY from the cchunt supervisor, so a wideband-only rig
   (no `role: control` SDR ⇒ no hunter) listed `systems: []` and every decode chip read
   `decode: —` beside a cleanly decoding CC (PR #1384's notes).** `widebandt2.Engine.ChannelHealth`

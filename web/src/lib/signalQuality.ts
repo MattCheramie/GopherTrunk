@@ -51,10 +51,11 @@ export interface ConstellationPoints {
 //
 // It needs no decisions, so wrong dibits do not flatter it. What it cannot do
 // is tell noise from a perfect signal by its formula alone: Gaussian noise has
-// M4 = 2·M2², which makes 2·M2² − M4 zero or negative. That case is an empty
-// channel, not a clean one. Through the daemon's CQPSK receiver, noise lands
-// there in every 4000-symbol window measured, and it is reported as noSignal,
-// never as a number.
+// M4 = 2·M2², which puts 2·M2² − M4 at zero, and a window of it on either side.
+// Zero or below is an empty channel, not a clean one, and it is reported as
+// noSignal, never as a number. Through the daemon's CQPSK receiver about 24 in
+// 25 windows of 4000 noise symbols land there; the rest read −5 dB or lower,
+// which grades poor all the same (measured for issue #1518).
 //
 // Measured through that receiver on a synthetic π/4-DQPSK signal in white
 // noise (Es/N0 → reading, dibit errors): 30 dB → 25.1; 25 → 22.2; 20 → 18.1,
