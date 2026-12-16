@@ -2336,6 +2336,15 @@ confirmation before any close-as-completed.
 - **`cmd/gophertrunk/integration_test.go` used to give `Run` 3 s and then move on silently**,
   which is why a 30 s shutdown stall never failed CI. A cleanup that swallows a timeout is not a
   test. It asserts now.
+- **No `cmd/gophertrunk` test may open the host's audio output (#1518).** Its `TestMain`
+  (`main_test.go`) swaps the player's backend factory (`player.SetBackendFactory`) for one that
+  plays nothing, so a daemon built from a config with `audio.enabled: true` cannot reach ALSA
+  (Linux) or oto (macOS / Windows). Two reload tests did, and on macOS oto v3.3.3 started its
+  CoreAudio output with a data race that failed `make integration` under `-race`. Linux CI never
+  saw it (ALSA there), which is why `TestDaemonTestsDoNotOpenHostAudio` counts the guard's opens
+  instead. oto is v3.4.1 now, which fixed that race; it also dropped oto's macOS sleep / wake
+  pause and made `Player.Close` a no-op (the backend pauses the player instead). Neither change
+  has been tried on a Mac.
 - **`http.Server.Shutdown` waits up to 5 s for a connection that never sent a request (#1501),
   and nothing in our code is involved.** The standard library counts a connection in `StateNew`
   as busy until it is 5 s old (Go issue 22682), so a browser's preconnect or a client's spare
