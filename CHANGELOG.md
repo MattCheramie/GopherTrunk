@@ -44,6 +44,24 @@ for tagged releases.
   about once every 4 s of noise the receiver's equalizer overshoots for a
   few symbols. The noise case is now checked against a longer run. Test
   only; the receiver is unchanged.
+- **macOS and Windows live audio: oto v3.3.3 → v3.4.1 (reported on #1518).**
+  On macOS, oto v3.3.3 starts its audio output with a data race (`-race`
+  reports it, inside oto): the code that opens the output and the code
+  that tells it the output is ready both use one variable. If the
+  scheduler ran them in the wrong order, opening the audio output would
+  wait for good and the daemon would hang at start-up with
+  `audio.enabled: true`. Nobody has reported that hang. v3.4.0 fixed the
+  race. The bump changes two other things that were not tried on a Mac or
+  a Windows PC: oto no longer pauses the audio output on macOS sleep and
+  resumes it on wake, and oto's player `Close` does nothing now, so the
+  player is paused when live audio is closed. Linux plays through ALSA
+  and does not use oto.
+- **`cmd/gophertrunk` tests no longer open the computer's audio output
+  (#1518).** Two reload tests built a daemon from a config with
+  `audio.enabled: true`, which opened the real output device (ALSA on
+  Linux, oto elsewhere). On macOS that is where `make integration` failed
+  under `-race`. A guard in the package's `TestMain` gives every test an
+  output that takes its samples and plays nothing.
 - **`wmbus`: a frame that is only the sender (L = 9) prints its sender
   (#1256).** ista heat cost allocators send frames that end after the data
   link header, with no CI field. The parser needed the CI byte, so they

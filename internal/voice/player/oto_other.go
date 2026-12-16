@@ -105,7 +105,6 @@ type otoBackend struct {
 	reader *pcmReader
 
 	closeOnce sync.Once
-	closeErr  error
 }
 
 func (b *otoBackend) Write(samples []int16) error {
@@ -115,9 +114,12 @@ func (b *otoBackend) Write(samples []int16) error {
 func (b *otoBackend) Close() error {
 	b.closeOnce.Do(func() {
 		b.reader.close()
-		b.closeErr = b.player.Close()
+		// oto v3.4 made Player.Close a no-op: a runtime cleanup frees
+		// the player once nothing holds it. Pause takes it off the
+		// mixer now, as Close used to.
+		b.player.Pause()
 	})
-	return b.closeErr
+	return nil
 }
 
 // pcmReader is the io.Reader oto pulls from. PCM is queued from the

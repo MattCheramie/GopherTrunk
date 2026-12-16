@@ -106,6 +106,22 @@ type Player struct {
 // no backend has been linked in.
 var defaultBackendFactory func(cfg Config) (Backend, error)
 
+// SetBackendFactory replaces the constructor New uses to open the
+// host's audio output, and returns a function that puts the previous
+// one back. A nil factory makes New build the no-op player even when
+// audio is enabled.
+//
+// It is for test binaries and must be called before any New, from
+// TestMain: a test that builds a daemon from a config with
+// audio.enabled would otherwise open the computer's real output device.
+// On macOS that starts oto's process-wide CoreAudio context, which
+// oto v3.3.3 started with a data race that `-race` reports (#1518).
+func SetBackendFactory(f func(Config) (Backend, error)) (restore func()) {
+	prev := defaultBackendFactory
+	defaultBackendFactory = f
+	return func() { defaultBackendFactory = prev }
+}
+
 // New constructs a Player. When cfg.Enabled is false, the device
 // is "null", or the backend factory fails, the returned Player is
 // a no-op (writes are accepted and dropped) so the daemon keeps
