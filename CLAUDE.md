@@ -296,7 +296,16 @@ confirmation before any close-as-completed.
   all with `dropped_chunks=0`; missing counts whole multiples of 36 symbols, mostly 432 / 216 /
   540). PDUs and TSDUs are now skipped after their NID, and an undecodable-NID unit followed by
   a sync within the first half of an LDU is a terminator. A count that is a multiple of 36
-  symbols with no dropped chunks on a build without the fix is this, not IQ loss.
+  symbols with no dropped chunks on a build without the fix is this, not IQ loss. Follow-up on
+  the same replay: of the 81 undecodable-NID units still sent to the voice path, 77 were LDUs
+  (next sync at 864, or 1728 when the next unit was lost too) and 3 were noise right after the
+  TDULC train as the carrier dropped, written to the recording (up to 180 ms; one call's whole
+  0.18 s recording). After a TDU / TDULC such a unit now needs a frame sync exactly 864 dibits
+  on (`confirmedAfterTerminator`); mid-over the old rule stands. Not replayed through the code:
+  his count did not say whether any of the five LDUs with the next sync at 1728 came right after
+  a terminator (those would now be dropped). Trap that cost a round: the
+  hunt only matches the NEWEST 24 dibits as each arrives, so any check that buffers past the
+  next sync must re-scan (`rehunt`), not consume, or that sync and its LDU are lost.
 - **P25 discovery: a PDU (DUID 0xC) on the control channel is Multi-Block
   Trunking, not noise — GT now decodes AMBT (`mbt.go`).** The operator's "only 1
   neighbor site, no WACN" report was this: their system broadcasts Network

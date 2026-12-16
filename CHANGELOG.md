@@ -62,6 +62,15 @@ for tagged releases.
   with an undecodable NID as a terminator when the next frame sync arrives
   in the first half of an LDU's length. On 360 calls captured off the air
   the warning went from 18 calls to 1 with the same voice frames decoded.
+- **P25 Phase 1 voice: a call's recording no longer ends with noise after
+  its terminators (#1522).** When the carrier dropped after the train of
+  TDULCs at the end of an over, the noise that followed could match the
+  frame sync with an NID that did not decode, and went to the recording as
+  voice: up to 180 ms at the end of a call, or a short recording of its own
+  holding nothing else. After a terminator, such a unit is now taken for an
+  LDU only when the next frame sync follows exactly one LDU later, as it
+  does for a real one. An LDU right after a terminator whose NID did not
+  decode AND whose next unit was lost is now dropped too.
 
 ## [v1.5.1] — 2026-12-15
 

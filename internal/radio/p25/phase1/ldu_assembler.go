@@ -70,6 +70,11 @@ type LDUAssembler struct {
 	// tail is how many dibits at the start of buf are the end of the LDU
 	// just consumed, kept so a sync straddling that LDU's end is still found.
 	tail int
+	// afterTerminator is set once a TDU or TDULC has gone by, and cleared by
+	// the next HDU or LDU. A unit whose NID does not decode there is taken
+	// for an LDU only when the next frame sync confirms it (see
+	// confirmedAfterTerminator).
+	afterTerminator bool
 }
 
 // On-air dibit lengths of the non-LDU data units a voice channel carries
@@ -110,7 +115,8 @@ func ParseFrameNID(prefix []uint8) (NID, error) {
 const (
 	// unitNIDError: the NID did not decode. The unit is taken for an LDU
 	// unless the next frame sync arrives too soon for one (see
-	// earlyNonLDUSync).
+	// earlyNonLDUSync), or, after a terminator, unless it arrives where
+	// an LDU's would (see confirmedAfterTerminator).
 	unitNIDError = -1
 	// unitNonVoice: a DUID that carries no voice and has no fixed length
 	// here, a data PDU or a TSDU. It is skipped.
@@ -202,6 +208,7 @@ func (a *LDUAssembler) Process(dibits []uint8) {
 		// LDU1 that follows. Handing it to the sink would decode header
 		// bits as IMBE frames.
 		if a.frameLen == hduDibitCount && have >= hduDibitCount {
+			a.afterTerminator = false
 			a.consume(a.pending + hduDibitCount)
 			continue
 		}
@@ -209,8 +216,14 @@ func (a *LDUAssembler) Process(dibits []uint8) {
 		// the FSW start. Terminators are emitted in the same window (the
 		// sink's contract is a 1728-bit buffer and it reads only their
 		// NID/LC), but only their own length is consumed, and the dibits
-		// after them are hunted again for the next frame sync.
-		if have >= LDUDibitCount {
+		// after them are hunted again for the next frame sync. After a
+		// terminator, a unit whose NID did not decode waits for the dibits
+		// where the next LDU's frame sync would be.
+		need := LDUDibitCount
+		if a.frameLen == unitNIDError && a.afterTerminator {
+			need = LDUDibitCount + len(FrameSyncWord)
+		}
+		if have >= need {
 			lduStart := a.pending
 			if a.frameLen == unitNIDError {
 				if d := a.earlyNonLDUSync(lduStart); d > 0 {
@@ -218,9 +231,24 @@ func (a *LDUAssembler) Process(dibits []uint8) {
 					// be an LDU: it is a terminator (most often one of the
 					// TDULC train after an over) whose NID did not decode.
 					// No voice in it, and no IQ lost.
+					a.afterTerminator = true
 					a.rehunt(lduStart + d)
 					continue
 				}
+				if a.afterTerminator && !a.confirmedAfterTerminator(lduStart) {
+					// After the TDULC train at the end of an over: a last
+					// terminator with nothing after it as the carrier
+					// drops, or noise that matched the frame sync (#1522).
+					// Not voice. Hunt again just past its sync, so a frame
+					// sync inside the window is still found.
+					a.rehunt(lduStart + len(FrameSyncWord))
+					continue
+				}
+			}
+			if a.frameLen == unitNIDError || a.frameLen == LDUDibitCount {
+				a.afterTerminator = false
+			} else {
+				a.afterTerminator = true // a TDU or TDULC
 			}
 			ldu := framing.DibitsToBits(a.buf[lduStart : lduStart+LDUDibitCount])
 			a.sink(ldu)
@@ -241,6 +269,13 @@ func (a *LDUAssembler) Process(dibits []uint8) {
 					a.pending = -1
 					a.frameLen = 0
 					a.Process(rest)
+					continue
+				}
+				if need > LDUDibitCount {
+					// The next frame sync is already buffered (it confirmed
+					// this LDU), and the hunt only looks at arriving
+					// dibits: hunt the buffered ones again.
+					a.rehunt(lduStart + LDUDibitCount)
 					continue
 				}
 				a.consumeKeepTail(lduStart + LDUDibitCount)
@@ -274,6 +309,20 @@ func (a *LDUAssembler) earlyNonLDUSync(start int) int {
 		}
 	}
 	return 0
+}
+
+// confirmedAfterTerminator reports whether a unit whose NID did not decode,
+// arriving after a terminator, is followed by a frame sync exactly one LDU
+// later, as an LDU is on the air. The caller has buffered those dibits. On
+// the reporter's replay of 360 calls from four VHF P25 sites (#1522), 3 such
+// units were noise after the TDULC train at the end of a call, as the carrier
+// dropped, with no frame sync an LDU's length on. They went to the voice
+// path: up to 180 ms of noise ended the call's recording, or made a recording
+// of its own. The price: an LDU right after a terminator whose own NID and
+// the next unit were both lost is dropped too.
+func (a *LDUAssembler) confirmedAfterTerminator(start int) bool {
+	at := start + LDUDibitCount
+	return a.fswMismatch(a.buf[at:at+len(FrameSyncWord)]) <= a.tolerance
 }
 
 // earlySync looks for the NEXT data unit's frame sync inside the LDU window
@@ -334,6 +383,7 @@ func (a *LDUAssembler) Reset() {
 	a.pending = -1
 	a.frameLen = 0
 	a.tail = 0
+	a.afterTerminator = false
 }
 
 // Buffered returns the number of dibits currently held in the
