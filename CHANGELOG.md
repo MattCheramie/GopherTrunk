@@ -7,6 +7,8 @@ for tagged releases.
 
 ## [Unreleased]
 
+## [v1.5.2] — 2026-12-16
+
 ### Added
 - **`tuner_strategy: ols` (overlap-save) for wideband SDRs** (#1509). One
   shared FFT of the wide IQ per 20 ms block, and each channel a small
