@@ -142,10 +142,10 @@ against SDRTrunk's field positions and reason tables):
 | `unit.status` | STS_UPDT 0x18 | `system`, `protocol`, `source_id`, `target_id`, `unit_status`, `user_status`, `at` |
 | `unit.message` | MSG_UPDT 0x1C | `system`, `protocol`, `source_id`, `group_id`, `message` (16-bit), `at` |
 | `call.alert` | CALL_ALRT 0x1F | `system`, `protocol`, `source_id`, `target_id`, `at` — a page from one radio to another |
-| `unit.ack` | ACK_RSP_FNE 0x20 | `response: "ack"`, `target_id`, `service_type`, `service_name`, `source_id` or `wacn` + `system_id` (extended form) |
-| `unit.queued` | QUE_RSP 0x21 | `response: "queued"`, `target_id`, `service_type`, `service_name`, `reason`, `reason_name`, `additional_info_hex` |
+| `unit.ack` | ACK_RSP_FNE 0x20, Motorola MOT_ACK_RSP_FNE (MFID 0x90 0x08) | `response: "ack"`, `target_id`, `service_type`, `service_name`, `source_id` or `wacn` + `system_id` (extended form) |
+| `unit.queued` | QUE_RSP 0x21, Motorola MOT_QUE_RSP (MFID 0x90 0x06) | `response: "queued"`, `target_id`, `service_type`, `service_name`, `reason`, `reason_name`, `additional_info_hex` |
 | `unit.deny` | DENY_RSP 0x27 | `response: "deny"`, same fields as queued; `reason_name` from the TIA deny-reason table |
-| `unit.function` | EXT_FNCT_CMD 0x24 | `function`, `function_name` (radio check / inhibit / uninhibit / detach + acks, regroup create / cancel), `arguments`, `source_id` (commanding unit), `target_id` |
+| `unit.function` | EXT_FNCT_CMD 0x24, Motorola MOT_EXT_FNCT_CMD (MFID 0x90 0x04) | `function`, `function_name` (radio check / inhibit / uninhibit / detach + acks, individual regroup command / cancel + acks), `arguments`, `source_id` (commanding unit), `group_id` (an individual regroup's dynamic talkgroup), `target_id` |
 | `unit.monitor` | RAD_MON_CMD 0x1D | `source_id`, `target_id`, `tx_multiplier` |
 
 All eight are also watchable by `alerts:` rules (`on: [unit.deny]`,

@@ -62,8 +62,9 @@ type UnitResponse struct {
 	At           time.Time `json:"at"`
 }
 
-// UnitFunction is the events.KindUnitFunction payload (P25 EXT_FNCT_CMD):
-// radio check / inhibit / uninhibit / detach and their acks.
+// UnitFunction is the events.KindUnitFunction payload (P25 EXT_FNCT_CMD,
+// and Motorola MOT_EXT_FNCT_CMD): radio check / inhibit / uninhibit /
+// detach, individual regroup command / cancel, and their acks.
 type UnitFunction struct {
 	System       string    `json:"system"`
 	Protocol     string    `json:"protocol"`
@@ -71,6 +72,7 @@ type UnitFunction struct {
 	FunctionName string    `json:"function_name"`
 	Arguments    uint32    `json:"arguments"`
 	SourceID     uint32    `json:"source_id,omitempty"` // the commanding unit (arguments) for radio-control functions
+	GroupID      uint32    `json:"group_id,omitempty"`  // the dynamic talkgroup of an individual regroup command / ack
 	TargetID     uint32    `json:"target_id"`
 	At           time.Time `json:"at"`
 }

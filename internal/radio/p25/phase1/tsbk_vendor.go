@@ -55,6 +55,13 @@ const (
 	// (no trustworthy layout exists). See docs/specs/p25-motorola-opcodes.md.
 	OpMotorolaTrafficChannelID Opcode = 0x05
 	OpMotorolaSystemLoading    Opcode = 0x09
+	// OpMotorolaExtendedFunctionCommand (MOT_EXT_FNCT_CMD),
+	// OpMotorolaQueuedResponse (MOT_QUE_RSP) and OpMotorolaAcknowledgeResponse
+	// (MOT_ACK_RSP_FNE) are the MFID 0x90 unit-signalling OSPs of
+	// TIA-102.AABH §4.4.5, §4.4.6 and §4.4.8; see tsbk_vendor_unit.go.
+	OpMotorolaExtendedFunctionCommand Opcode = 0x04
+	OpMotorolaQueuedResponse          Opcode = 0x06
+	OpMotorolaAcknowledgeResponse     Opcode = 0x08
 )
 
 // IsVendorMFID reports whether the TSBK's MFID is a recognised
