@@ -1,6 +1,9 @@
 package tetra
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // bl builds an LLC basic-link header as a one-bit-per-byte slice: the 4-bit PDU
 // type followed by hdrExtra sequence bits (N(R)/N(S)), matching Tables
@@ -38,7 +41,9 @@ func TestParseLLCStripsBasicLinkHeaders(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pdu := append(bl(tc.pduType, tc.extra), payload...)
 			if tc.fcs {
-				pdu = append(pdu, make([]byte, llcFCSBits)...) // 32-bit FCS trailer
+				w := &cmceBitWriter{}
+				w.u(uint64(llcFCS(payload)), llcFCSBits) // 32-bit FCS trailer
+				pdu = append(pdu, w.bits...)
 			}
 			tl, ok := ParseLLC(pdu)
 			if !ok {
@@ -125,5 +130,75 @@ func TestLLCRealignsCMCE(t *testing.T) {
 	}
 	if !msg.Emergency {
 		t.Error("Emergency = false, want true")
+	}
+}
+
+// TestLLCFCSAnnexCVectors pins llcFCS to literal values from an independent
+// implementation of EN 300 392-2 annex C (Python integer polynomial long
+// division written from the annex text). "123456789" also equals the published
+// CRC-32/BZIP2 check value, the annex's procedure for frames of 32 bits or
+// more. The short frames pin rule 1's exception: fewer than 32 bits are
+// complemented, which is not an all-ones register preset.
+func TestLLCFCSAnnexCVectors(t *testing.T) {
+	bitsOf := func(s string) []byte {
+		b := make([]byte, len(s))
+		for i := range s {
+			b[i] = s[i] - '0'
+		}
+		return b
+	}
+	var digits strings.Builder
+	for _, c := range []byte("123456789") {
+		for j := 7; j >= 0; j-- {
+			digits.WriteByte('0' + (c>>j)&1)
+		}
+	}
+	for _, tc := range []struct {
+		bits string
+		want uint32
+	}{
+		{digits.String(), 0xFC891918},
+		{"1", 0xFFFFFFFF},
+		{"0", 0xFB3EE248},
+		{"101", 0xF67DC491},
+		{"1011001", 0x7D5A04AD},
+		{strings.Repeat("0", 31), 0x9E1D1F99},
+		{strings.Repeat("0", 32), 0x38FB2284},
+		{"010001100100100011010001101", releaseTLSDUFCS}, // releaseTLSDU()
+	} {
+		if got := llcFCS(bitsOf(tc.bits)); got != tc.want {
+			t.Errorf("llcFCS(%d bits %.16s...) = %#08x, want %#08x", len(tc.bits), tc.bits, got, tc.want)
+		}
+	}
+}
+
+// TestParseLLCChecksFCS: every with-FCS basic-link type is rejected with
+// llcFCSFail on a single flipped bit in the TL-SDU or the FCS, the FCS is
+// computed over the TL-SDU only (§22.3.1.5), and without-FCS types report
+// llcFCSAbsent.
+func TestParseLLCChecksFCS(t *testing.T) {
+	tl := releaseTLSDU()
+	for _, tc := range []struct {
+		pduType llcPDUType
+		extra   int
+	}{
+		{llcBLADATAFCS, 2}, {llcBLDATAFCS, 1}, {llcBLUDATAFCS, 0}, {llcBLACKFCS, 1},
+	} {
+		w := &cmceBitWriter{}
+		w.u(releaseTLSDUFCS, llcFCSBits)
+		pdu := append(append(bl(tc.pduType, tc.extra), tl...), w.bits...)
+		if got, fcs, ok := parseLLC(pdu); !ok || fcs != llcFCSPass || len(got) != len(tl) {
+			t.Fatalf("type %#x: ok=%v fcs=%v len=%d, want pass with %d-bit TL-SDU", tc.pduType, ok, fcs, len(got), len(tl))
+		}
+		for i := 4 + tc.extra; i < len(pdu); i++ {
+			bad := append([]byte(nil), pdu...)
+			bad[i] ^= 1
+			if _, fcs, ok := parseLLC(bad); ok || fcs != llcFCSFail {
+				t.Fatalf("type %#x: bit %d flipped: ok=%v fcs=%v, want rejected", tc.pduType, i, ok, fcs)
+			}
+		}
+	}
+	if _, fcs, ok := parseLLC(append(bl(llcBLUDATA, 0), tl...)); !ok || fcs != llcFCSAbsent {
+		t.Fatalf("BL-UDATA without FCS: ok=%v fcs=%v, want ok with no FCS", ok, fcs)
 	}
 }

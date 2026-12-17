@@ -32,6 +32,12 @@ for tagged releases.
   Phase 1 on an Airspy R2).
 
 ### Fixed
+- **TETRA: an LLC basic-link PDU with an FCS is now checked against it.**
+  The 32-bit FCS on BL-DATA / BL-ADATA / BL-UDATA / BL-ACK "with FCS"
+  was stripped and never checked, so a corrupt or spliced PDU still
+  reached call control: a garbled D-RELEASE could end a live call. A PDU
+  whose FCS fails is now dropped (EN 300 392-2 §22.3.1.5, annex C), and
+  the debug decode-status line counts `llc_fcs_pass` / `llc_fcs_fail`.
 - **Airspy R2 / Mini: sample packing is switched off on open (#1518).** The firmware
   keeps packing on while powered, so after another program left it on,
   GopherTrunk read the packed 12-bit samples as 16-bit words: every sample

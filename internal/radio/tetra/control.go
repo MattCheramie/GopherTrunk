@@ -751,6 +751,10 @@ type Stats struct {
 	// the encryption mode element says they are air-interface encrypted
 	// (EN 300 392-7 §6.5.1): ciphertext, never handed to the L3 parsers.
 	EncryptedTMSDUs int64
+	// LLCFCSPass / LLCFCSFail count basic-link "with FCS" PDUs whose annex C
+	// FCS matched / did not match. A failed TL-SDU is discarded (§22.3.1.5).
+	LLCFCSPass int64
+	LLCFCSFail int64
 }
 
 // addStat adds n to a decode-health counter when debug telemetry is on. A
