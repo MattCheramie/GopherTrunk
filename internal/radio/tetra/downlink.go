@@ -418,11 +418,10 @@ func associatedPDUOffset(m MACResource, blockBits int) int {
 //   - MAC-FRAG / MAC-END and broadcast PDUs. A fragment continuing a
 //     reassembly by association is the boundary class the D-NWRK-BROADCAST
 //     splice fixes were tuned on; a MAC-FRAG has no length indication, so it
-//     is always the last PDU of its block anyway. Nothing is walked after a
-//     MAC-END either, even at the start of a block: macFragmentPayload reads
-//     its length indication at bit 4, while Table 21.59 puts the 1-bit
-//     position of grant there and the length at bits 5..10, so the boundary
-//     it gives is not trusted until a capture settles the header.
+//     is always the last PDU of its block anyway. A MAC-END at the START of
+//     a block is walked past (ingestMACPDU, macEndAssociatedOffset): its
+//     length indication is read where Table 21.59 puts it, after the
+//     position-of-grant bit.
 //
 // A start-of-fragmentation MAC-RESOURCE is the last PDU of its block (its
 // first fragment fills the rest) and is handled like one opening a block.
@@ -489,10 +488,12 @@ func (c *ControlChannel) ingestMACPDU(recovered []byte) int {
 		// Continuation of a start-fragment TM-SDU (§21.4.3.3/.4). MAC-FRAG appends;
 		// MAC-END completes the reassembly and runs the same L3 handling as a
 		// single-block MAC-RESOURCE, keyed by the stashed start-fragment context.
-		// No associated PDU is walked after either (see ingestAssociatedPDU).
 		// A MAC-END may carry the chain's channel allocation (§23.5.4.1); it
 		// is followed for the start fragment's addressee, gated in
-		// ingestResourceTMSDU.
+		// ingestResourceTMSDU. A MAC-FRAG fills the rest of its block, so
+		// nothing follows it; the walk continues after a MAC-END at its
+		// length indication (macEndAssociatedOffset), whether or not it
+		// completed a chain.
 		sub, ok := macFragmentSubtype(recovered)
 		if !ok {
 			return 0
@@ -504,6 +505,7 @@ func (c *ControlChannel) ingestMACPDU(recovered []byte) int {
 			if m, sdu, alloc, ok := c.takeFragment(recovered); ok {
 				c.ingestResourceTMSDU(m, sdu, alloc)
 			}
+			return macEndAssociatedOffset(recovered)
 		}
 	case MACPDUBroadcast:
 		// Learn the cell's full SYSINFO frequency parameters (main carrier +

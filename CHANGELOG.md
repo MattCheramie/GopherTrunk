@@ -46,6 +46,11 @@ for tagged releases.
   start of the last fragment were read one bit early, and every TM-SDU
   completed by a MAC-END was rebuilt wrong from that seam on. Not seen on
   air: none of the available captures has a MAC-END.
+- **TETRA: a MAC PDU after a MAC-END in the same block is read (#1530,
+  #1531).** The walk over a block's PDUs stopped at a MAC-END because its
+  length was read one bit early; with the header read as Table 21.59 lays
+  it out, a MAC-RESOURCE that follows a MAC-END (a grant or a release) is
+  handled like one that follows another MAC-RESOURCE. Not seen on air.
 - **TETRA: an LLC basic-link PDU with an FCS is now checked against it (#1530).**
   The 32-bit FCS on BL-DATA / BL-ADATA / BL-UDATA / BL-ACK "with FCS"
   was stripped and never checked, so a corrupt or spliced PDU still

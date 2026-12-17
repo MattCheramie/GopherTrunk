@@ -413,6 +413,35 @@ func macFragmentPayload(bits []byte) []byte {
 	return payload
 }
 
+// macEndAssociatedOffset returns the bit offset, from the start of a downlink
+// MAC-END at the start of a blockBits-long remainder of a MAC block, at which
+// an associated PDU starts (§23.4.2.3), or 0 when none can follow. It is
+// associatedPDUOffset for a MAC-END: the length indication (Table 21.59, the
+// whole PDU, header included) must be a real length, cover the header that
+// is in the clear, and leave room for at least a downlink Null PDU. The clear
+// header ends at the channel allocation flag: on an encrypted chain the
+// element after it is ciphertext (EN 300 392-7 §6.7.1.2), and a MAC-END does
+// not say whether its chain is encrypted.
+func macEndAssociatedOffset(bits []byte) int {
+	sub, ok := macFragmentSubtype(bits)
+	if !ok || sub != macEnd {
+		return 0
+	}
+	r := &bitReader{bits: bits}
+	r.u(3)  // MAC PDU type + subtype
+	r.bit() // fill-bit indication
+	r.bit() // position of grant
+	n := macPDULengthBits(uint8(r.u(6)))
+	if r.bit() == 1 {
+		r.u(8) // basic slot granting element
+	}
+	r.bit() // channel allocation flag
+	if n == 0 || n < r.pos || len(bits)-n < macNullPDUBits {
+		return 0
+	}
+	return n
+}
+
 // parseMACFragment is macFragmentPayload that also returns a MAC-END's
 // channel allocation element (nil when absent, for a MAC-FRAG, or when it
 // cannot be read). encrypted is the encryption state of the MAC-RESOURCE that
