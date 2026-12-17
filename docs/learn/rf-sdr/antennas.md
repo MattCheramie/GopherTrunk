@@ -25,6 +25,10 @@ gophertrunk_links:
   - title: Tuning (receiver meters)
     url: /tuning.html
     note: compare antennas by watching live signal level and SNR.
+gear_guides:
+  - title: Best SDR antenna
+    url: /best-sdr-antenna/
+    note: which antenna type suits which band, with mounting and coax advice.
 ---
 
 # Antennas 101

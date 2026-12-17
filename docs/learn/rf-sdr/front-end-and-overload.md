@@ -24,6 +24,13 @@ gophertrunk_links:
   - title: Tuning (receiver meters)
     url: /tuning.html
     note: watch level and SNR as you add a filter or attenuator — a good change lifts SNR.
+gear_guides:
+  - title: SDR filters
+    url: /sdr-filters/
+    note: the filters that fix overload, and how to tell which one you need.
+  - title: Best LNA for SDR
+    url: /best-sdr-lna/
+    note: when an amplifier helps, and when it makes overload worse.
 ---
 
 # Front-end filters, LNAs & overload

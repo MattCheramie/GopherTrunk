@@ -15,6 +15,13 @@ faq:
     a: Less than you'd think. A low-power computer like a Raspberry Pi or a small mini-PC, one or more SDR receivers, a good fixed antenna, and reliable power and network. The priorities shift from raw speed to running cool, quiet, and continuously — heat and power blips are the enemies of uptime, not CPU cycles.
   - q: How do I make it recover on its own?
     a: Run the software as a managed service that restarts on failure and starts on boot, so a crash or a power cut heals itself without you. On Linux that's typically a systemd unit. The goal is that after any hiccup — crash, reboot, network drop — the post comes back to full operation with no keyboard involved.
+gear_guides:
+  - title: GopherTrunk SBC build
+    url: /gophertrunk-sbc-build/
+    note: the parts list for an always-on Raspberry Pi post.
+  - title: Outdoor base station build
+    url: /gophertrunk-outdoor-base-build/
+    note: the rooftop antenna, mast, and feedline for a fixed post.
 ---
 
 # Building an always-on monitoring post

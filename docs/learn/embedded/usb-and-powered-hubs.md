@@ -7,6 +7,10 @@ level: beginner
 status: full
 prereq:
   - power-supplies
+gear_guides:
+  - title: Multi-dongle build list
+    url: /gophertrunk-multi-dongle-build/
+    note: a powered hub and the other parts for running several dongles.
 ---
 
 # USB & powered hubs

@@ -24,6 +24,10 @@ gophertrunk_links:
   - title: Symbol scope
     url: /symbol-scope.html
     note: inspect the narrow 4FSK symbols of an NXDN channel.
+gear_guides:
+  - title: Best NXDN scanner
+    url: /nxdn-scanner/
+    note: hardware scanners that decode NXDN, and the SDR alternative.
 ---
 
 # NXDN

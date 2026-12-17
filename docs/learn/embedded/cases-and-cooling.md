@@ -7,6 +7,10 @@ level: beginner
 status: full
 prereq:
   - picking-a-board
+gear_guides:
+  - title: GopherTrunk SBC build
+    url: /gophertrunk-sbc-build/
+    note: the cooler, case, and the other parts picked for a 24/7 build.
 ---
 
 # Cases & cooling

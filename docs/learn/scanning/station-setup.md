@@ -14,6 +14,13 @@ faq:
     a: As close as practical, to keep the feedline short and its loss low. For an SDR that often means mounting the dongle near the antenna and running USB or network to the computer, rather than a long coax run down to the desk. For a hardware scanner, a short good-quality coax to a well-placed antenna is the goal. Short feedline, well-placed antenna is the recurring theme.
   - q: Can I run a scanning station unattended?
     a: Yes, and an SDR running GopherTrunk is well suited to it — it can decode, log, and record around the clock on a small always-on computer. A basic always-on post needs reliable power, stable software, and somewhere to store recordings. This lesson gets the pieces working together; building a hardened 24/7 post is its own later topic.
+gear_guides:
+  - title: GopherTrunk build lists
+    url: /gophertrunk-build-lists/
+    note: a complete parts list for each kind of station.
+  - title: GopherTrunk PC build
+    url: /gophertrunk-pc-build/
+    note: the desk setup with a computer you already own, part by part.
 ---
 
 # Setting up your station

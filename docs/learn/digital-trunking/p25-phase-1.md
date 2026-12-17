@@ -27,6 +27,10 @@ gophertrunk_links:
   - title: Vocoders
     url: /vocoders.html
     note: see how GopherTrunk renders IMBE voice frames to audio.
+gear_guides:
+  - title: Best SDR for P25 trunking
+    url: /best-sdr-for-p25-trunking/
+    note: which SDR to pair with GopherTrunk for a P25 system.
 ---
 
 # P25 Phase 1

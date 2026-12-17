@@ -14,6 +14,10 @@ faq:
     a: "Because the SDR dongle is a **USB device that must be physically plugged into the machine doing the capture**, and you can't plug hardware into a server in someone else's data center. The capture tier has to be a machine you physically touch — a [Raspberry Pi](/learn/intro-hardware/raspberry-pi-and-family/) at the antenna or a local PC. The cloud can store and serve recordings, but it can never capture."
   - q: "Is a repurposed mini-PC a good home server?"
     a: "Often, yes. For a media-and-backup [home server](/learn/intro-hardware/home-servers/), a [Raspberry Pi](/learn/intro-hardware/raspberry-pi-and-family/) handles light duty cheaply, while a repurposed mini-PC or NAS gives you more storage, transcoding muscle, and headroom. The choice turns on how much you store and how heavy the workload is."
+gear_guides:
+  - title: GopherTrunk build lists
+    url: /gophertrunk-build-lists/
+    note: parts lists for the GopherTrunk scanner example.
 ---
 # Worked examples: picking hardware for real projects
 

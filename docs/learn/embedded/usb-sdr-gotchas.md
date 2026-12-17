@@ -12,6 +12,10 @@ gophertrunk_links:
   - title: Hardware guide
     url: /hardware.html
     note: dongles, cables, and accessories that avoid these failure modes.
+gear_guides:
+  - title: Multi-dongle & wideband SDR setup
+    url: /multi-dongle-sdr-setup/
+    note: hubs, power budgets, and spacing when you run more than one dongle.
 ---
 
 # USB SDR gotchas

@@ -27,6 +27,13 @@ gophertrunk_links:
   - title: Get started
     url: /getting-started-setup.html
     note: go from dongle to first decoded call.
+gear_guides:
+  - title: Best SDR for GopherTrunk
+    url: /best-sdr-for-gophertrunk/
+    note: the radios in this lesson ranked by need and budget.
+  - title: Airspy vs RTL-SDR vs HackRF
+    url: /airspy-vs-rtl-sdr-vs-hackrf/
+    note: when stepping up from an RTL-SDR is worth the money.
 ---
 
 # SDR hardware — RTL-SDR, HackRF, Airspy
@@ -136,7 +143,9 @@ decode on a beefier machine elsewhere. GopherTrunk treats these like any other r
    limit.
 
 The [Hardware guide](/hardware.html) is the authoritative, GopherTrunk-specific list of
-supported radios and gotchas.
+supported radios and gotchas. When you are ready to buy,
+[Best SDR for GopherTrunk](/best-sdr-for-gophertrunk/) ranks the same radios by need and
+budget.
 
 <div class="knowledge-check" data-quiz data-correct-msg="Right — an RTL-SDR covers VHF/UHF and is the ideal starting radio." markdown="0">
   <p class="knowledge-check__q">Quick check: you want to follow a local 800 MHz P25 system on a budget. Best first radio?</p>

@@ -14,6 +14,13 @@ faq:
     a: Yes. An SDR is only the receiver front end — it digitizes radio and hands the samples to software running on a computer (or a small board like a Raspberry Pi), where the tuning, decoding, and trunk-tracking happen. A dedicated scanner needs no computer because all of that is built into the box.
   - q: Can GopherTrunk replace a hardware scanner?
     a: For many purposes, yes. GopherTrunk drives an SDR to follow trunked systems, decode digital voice, and log calls — the core jobs of a trunk-tracking scanner — and adds things a fixed scanner cannot do, like watching a whole band and recording everything. What it asks in return is a computer and a willingness to set it up, which is the essence of the SDR trade-off.
+gear_guides:
+  - title: Best police scanners
+    url: /best-police-scanners/
+    note: the hardware-scanner side of this comparison, model by model.
+  - title: Best SDR for GopherTrunk
+    url: /best-sdr-for-gophertrunk/
+    note: the SDR side, ranked by need and budget.
 ---
 
 # Hardware scanners vs. SDR

@@ -7,6 +7,10 @@ level: beginner
 status: full
 prereq:
   - picking-a-board
+gear_guides:
+  - title: GopherTrunk PC build
+    url: /gophertrunk-pc-build/
+    note: the parts list for running GopherTrunk on a PC instead.
 ---
 
 # When you need more than a Pi

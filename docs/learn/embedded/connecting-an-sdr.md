@@ -12,6 +12,10 @@ gophertrunk_links:
   - title: Hardware guide
     url: /hardware.html
     note: which SDR dongles work well, and what to look for when buying.
+gear_guides:
+  - title: Best RTL-SDR for scanning
+    url: /best-rtl-sdr/
+    note: which RTL-SDR to buy for scanning.
 ---
 
 # Connecting an SDR

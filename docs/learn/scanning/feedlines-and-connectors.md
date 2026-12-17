@@ -14,6 +14,13 @@ faq:
     a: Every connector and every adapter introduces a small loss and a small impedance discontinuity, and stacking several adapters multiplies the effect. A tower of SMA-to-BNC-to-N adapters can quietly eat a meaningful fraction of a decibel and add failure points. Use the right single connector where you can, keep adapter stacks short, and make sure each connection is clean and tight.
   - q: Do I need to ground an outdoor antenna?
     a: If your antenna is outdoors, especially up high, grounding is a safety matter, not an optional upgrade. A proper ground and a lightning arrestor bleed off static build-up and give a nearby strike a path to earth other than through your equipment and home. Follow local electrical codes and, if unsure, have it done properly — this is the one part of the hobby where getting it wrong is dangerous.
+gear_guides:
+  - title: SDR cables & connectors
+    url: /sdr-cables-and-connectors/
+    note: connector types, adapters, and which coax to run.
+  - title: Antenna mast & mounting guide
+    url: /antenna-mast-and-mounting-guide/
+    note: masts, mounts, grounding, and lightning protection.
 ---
 
 # Feedlines, connectors & grounding
