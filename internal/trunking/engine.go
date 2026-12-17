@@ -289,7 +289,7 @@ func NewEngine(opts EngineOptions) (*Engine, error) {
 		log:            opts.Log,
 		pool:           opts.VoicePool,
 		talkgroups:     opts.Talkgroups,
-		patches:        NewPatchRegistry(),
+		patches:        NewPatchRegistryClock(opts.Now),
 		holdAvoid:      newHoldAvoid(nil),
 		timeout:        opts.CallTimeout,
 		now:            opts.Now,
@@ -309,6 +309,11 @@ func NewEngine(opts EngineOptions) (*Engine, error) {
 		heldFlush:           make(chan channelKey, 64),
 		afterFunc:           time.AfterFunc,
 		tetraIndividualHold: defaultTETRAIndividualHold,
+	}
+	e.patches.OnExpire = func(x PatchExpiry) {
+		e.log.Info("patch group expired: the system stopped announcing it",
+			"system", x.Group.System, "super", x.Group.SuperGroup, "members", x.Group.Members,
+			"vendor", x.Group.Vendor, "silent_for", x.Silent.Round(time.Second))
 	}
 	// Subscribe at construction time so callers can publish grants
 	// before Run starts without losing them.
@@ -1307,7 +1312,9 @@ func (e *Engine) republishCallSource(serial string, g Grant) {
 
 // handlePatch applies a patch announcement to the registry: an Add
 // records the super-group → members mapping so later grants on the
-// super-group are attributed to its members; a cancel drops it.
+// super-group are attributed to its members; a cancel drops it. An add
+// merges its members into a known patch, and a patch whose adds stop
+// repeating expires (patch.go).
 func (e *Engine) handlePatch(p Patch) {
 	if p.Add {
 		e.patches.Apply(PatchGroup{
