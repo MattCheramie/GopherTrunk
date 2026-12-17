@@ -314,6 +314,17 @@ for tagged releases.
 ## [v1.5.0] — 2026-12-12
 
 ### Added
+- **P25 Phase 2: the frame sync now corrects the carrier** (#1438). An SDR
+  1.5, 3 or 4.5 kHz off a Phase 2 voice channel, with no carrier measurement
+  passing the receiver's start-up check (a weak signal, or a transmitter that
+  keyed up late), locked its fine carrier loop a quarter turn off and decoded
+  nothing. The receiver now steps its tuning back when the frame sync shows
+  that, and re-tunes from its running carrier estimate while it has no frame
+  sync. The voice chain, the signaling follow and both control-channel paths
+  use it. The call census line adds `carrier_steps` and `carrier_reseeds`. On
+  the nine Phase 2 call captures attached to #1438 with noise added, no call
+  loses more than one CRC-valid signaling burst, and at the weakest level
+  tested those bursts go from 2479 to 4170.
 - **VHF/UHF SmartNet / SmartZone band plans.** The Motorola decoder knew
   only the fixed 800/900 MHz channel→frequency formulas; VHF (136–174 MHz)
   and UHF (380–512 MHz) SmartNet systems each define their own, so an
@@ -595,6 +606,24 @@ for tagged releases.
   [Per-call voice diagnostics](docs/voice-diagnostics.md).
 
 ### Fixed
+- **P25 Phase 2 framer and Phase 1 CQPSK sync find a carrier a quarter turn off**
+  (#1438, #915). A carrier error of a multiple of 1500 Hz (the symbol rate
+  / 4) turns every differential symbol by whole quarter turns, which the
+  fine carrier loop cannot see, so the framer searches its sync word under
+  four rotations. Its table was (d + r) mod 4, but the receiver hands it
+  canonical TIA dibits, where a quarter turn is the cycle 0 → 1 → 3 → 2 → 0
+  and a half turn is 3 − d. A carrier 1500 Hz from the loop's lock was
+  never framed; at 3000 Hz the sync word (dibits 1 and 3 only) matched
+  under the wrong rotation and every packet was de-rotated into garbage
+  while the framer reported itself on grid. On the real MMR Phase 2 carrier
+  with the coarse seed held off and the carrier moved ±1500 Hz: 0 of 33
+  bursts framed before, 33 of 33 now, with all 6 signaling bursts
+  CRC-valid. The P25 Phase 1 control channel's sync search on the CQPSK /
+  LSM path had the same table (there a quarter turn is 1200 Hz): on a
+  synthetic LSM control channel through the real receiver with its coarse
+  seed held off and the carrier ±1200 Hz off, 0 of 40 TSBKs decoded before,
+  40 of 40 now. The C4FM path's rotations (identity and the discriminator
+  polarity flip) are unchanged.
 - **The History page no longer fails with a JSON parse error** (#1492,
   reported by @mmiller7). `GET /api/v1/calls/history` answered `200` with an
   empty body as soon as one call in the result had an infinite EVM, SNR or

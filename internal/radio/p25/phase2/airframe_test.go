@@ -2,6 +2,7 @@ package phase2
 
 import (
 	"bytes"
+	"fmt"
 	"math/rand"
 	"testing"
 
@@ -196,9 +197,53 @@ func testFrame(n, i int) []byte {
 	return framing.PackBitsMSB(info)
 }
 
-// The framer locks on the S-ISCH under a constant rotation, names every
-// timeslot from the I-ISCH, and the voice frames come back exactly.
+// quarterTurn is what one quarter turn of every differential symbol (a
+// carrier error of SymbolRate/4 = 1500 Hz) does to a canonical TIA dibit:
+// +π/4 (0) → +3π/4 (1) → −3π/4 (3) → −π/4 (2) → +π/4. Written as the cycle
+// itself, independent of the framer's table.
+var quarterTurn = [4]uint8{0: 1, 1: 3, 3: 2, 2: 0}
+
+func turnDibit(d uint8, quarters int) uint8 {
+	for k := 0; k < quarters; k++ {
+		d = quarterTurn[d&3]
+	}
+	return d
+}
+
+// The S-ISCH as the framer must look for it under each rotation, worked out
+// by hand from 0x575D57F7FF (dibits 1,1,1,3 1,1,3,1 1,1,1,3 3,3,1,3 3,3,3,3).
+// Two quarter turns are 3−d, the bitwise complement.
+func TestAirFramerRotatedSISCHWords(t *testing.T) {
+	want := [4]uint64{0x575D57F7FF, 0xFEFBFEAEAA, 0xA8A2A80800, 0x0104015155}
+	f := NewAirFramer()
+	for r := range want {
+		if f.sisch[r] != want[r] {
+			t.Errorf("rotation %d: S-ISCH %#010x, want %#010x", r, f.sisch[r], want[r])
+		}
+		var w uint64
+		for i := 0; i < AirISCHDibits; i++ {
+			w = w<<2 | uint64(turnDibit(uint8(SISCHSync>>(2*(AirISCHDibits-1-i)))&3, r))
+		}
+		if w != want[r] {
+			t.Errorf("rotation %d: quarterTurn gives %#010x, want %#010x", r, w, want[r])
+		}
+	}
+}
+
+// The framer locks on the S-ISCH under each constant quarter-turn rotation,
+// names every timeslot from the I-ISCH, and the voice frames come back
+// exactly. The rotation is applied as the carrier applies it (quarterTurn),
+// not with the framer's own table: the test used (d+2) mod 4, which matched
+// the framer's old, wrong table and so could not catch it (issue #1438).
 func TestAirFramerRecoversVoiceOnItsChannel(t *testing.T) {
+	for quarters := 0; quarters < 4; quarters++ {
+		t.Run(fmt.Sprintf("quarter_turns_%d", quarters), func(t *testing.T) {
+			testAirFramerRecoversVoice(t, quarters)
+		})
+	}
+}
+
+func testAirFramerRecoversVoice(t *testing.T, quarters int) {
 	seed := framing.PN44SeedFromIdentity(0xBEE00, 0x164, 0x161)
 	masks := NewAirMasks(seed)
 	frames := func(burst int) [][]byte {
@@ -212,7 +257,7 @@ func TestAirFramerRecoversVoiceOnItsChannel(t *testing.T) {
 	}
 	stream = append(lead, stream...)
 	for i := range stream {
-		stream[i] = (stream[i] + 2) & 3 // constant rotation by 2
+		stream[i] = turnDibit(stream[i], quarters)
 	}
 
 	f := NewAirFramer()
