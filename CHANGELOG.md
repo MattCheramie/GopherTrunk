@@ -6,6 +6,27 @@ The project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 for tagged releases.
 
 ## [Unreleased]
+### Added
+- **P25 Phase 1: Motorola extended function, queued and acknowledge TSBKs
+  are decoded (#1532).** MFID 0x90 opcodes 0x04, 0x06 and 0x08 were logged
+  as unhandled and published nothing; they now publish `unit.function`,
+  `unit.queued` and `unit.ack` like the standard 0x24 / 0x21 / 0x20, with
+  the target and source radios. Function class 2 of both extended function
+  commands is named "individual regroup command / cancel" (it was "group
+  regroup create / cancel supergroup"), and `unit.function` carries the
+  regroup's talkgroup as `group_id`. Per TIA-102.AABH it regroups one radio,
+  so it does not add or remove patches. Not verified on air.
+
+### Changed
+- **P25: a vendor TSBK no longer logs a standard opcode name (#1532).** The
+  `p25: unhandled tsbk` line named every opcode from the standard list, so a
+  Motorola (MFID 0x90) opcode 0x04 read `name=UU_V_CH_GRANT`, 0x06
+  `UU_V_CH_GRANT_UPDT` and 0x08 `TELE_INT_CH_GRANT`, which look like
+  unit-to-unit or telephone grants GopherTrunk failed to decode. The name is
+  now logged only under a standard MFID. Signal Lab's PDU inspector labels a
+  vendor opcode by its MFID (`MFID90(0x0A)`), and the three Motorola opcodes
+  decoded above by their TIA-102.AABH names (`MOT_EXT_FNCT_CMD`,
+  `MOT_QUE_RSP`, `MOT_ACK_RSP_FNE`).
 
 ## [v1.5.2] — 2026-12-16
 
@@ -39,24 +60,6 @@ for tagged releases.
   "wideband front end overloaded" warning that no gain setting cleared, and
   nothing decoded until the radio was power-cycled or another program
   turned packing off. The HydraSDR path already did this.
-- **P25 Phase 1: Motorola extended function, queued and acknowledge TSBKs
-  are decoded (#1532).** MFID 0x90 opcodes 0x04, 0x06 and 0x08 were logged
-  as unhandled and published nothing; they now publish `unit.function`,
-  `unit.queued` and `unit.ack` like the standard 0x24 / 0x21 / 0x20, with
-  the target and source radios. Function class 2 of both extended function
-  commands is named "individual regroup command / cancel" (it was "group
-  regroup create / cancel supergroup"), and `unit.function` carries the
-  regroup's talkgroup as `group_id`. Per TIA-102.AABH it regroups one radio,
-  so it does not add or remove patches. Not verified on air.
-- **P25: a vendor TSBK no longer logs a standard opcode name (#1532).** The
-  `p25: unhandled tsbk` line named every opcode from the standard list, so a
-  Motorola (MFID 0x90) opcode 0x04 read `name=UU_V_CH_GRANT`, 0x06
-  `UU_V_CH_GRANT_UPDT` and 0x08 `TELE_INT_CH_GRANT`, which look like
-  unit-to-unit or telephone grants GopherTrunk failed to decode. The name is
-  now logged only under a standard MFID. Signal Lab's PDU inspector labels a
-  vendor opcode by its MFID (`MFID90(0x0A)`), and the three Motorola opcodes
-  decoded above by their TIA-102.AABH names (`MOT_EXT_FNCT_CMD`,
-  `MOT_QUE_RSP`, `MOT_ACK_RSP_FNE`).
 - **`make test` no longer fails `TestCQPSKPointFixtureMatchesTheEngine` on
   arm64 (reported on #1518).** It held one 800-symbol window of the CQPSK
   receiver's empty-channel output to the web fixture's, but that output is
