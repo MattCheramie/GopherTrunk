@@ -30,6 +30,12 @@ for tagged releases.
   Phase 1 on an Airspy R2).
 
 ### Fixed
+- **TETRA: the downlink MAC-END header is read with its "position of grant"
+  bit (#1531).** The bit (EN 300 392-2 Table 21.59) was missing, so the
+  length indication, the slot-granting and channel-allocation flags and the
+  start of the last fragment were read one bit early, and every TM-SDU
+  completed by a MAC-END was rebuilt wrong from that seam on. Not seen on
+  air: none of the available captures has a MAC-END.
 - **Airspy R2 / Mini: sample packing is switched off on open (#1518).** The firmware
   keeps packing on while powered, so after another program left it on,
   GopherTrunk read the packed 12-bit samples as 16-bit words: every sample
