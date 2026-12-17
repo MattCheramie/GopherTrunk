@@ -13,6 +13,12 @@ GopherTrunk on macOS is a single static binary that talks to RTL-SDR
 dongles through IOKit — no kext, no `librtlsdr`, no Homebrew formula
 to chase.
 
+> **Still need the radio?** The
+> [hardware checklist]({{ '/what-do-i-need-for-gophertrunk/' | relative_url }})
+> lists the dongle, antenna, and adapters for a first rig, and the
+> [PC build list]({{ '/gophertrunk-pc-build/' | relative_url }}) is the
+> full parts list for a desktop or laptop.
+
 > **Requirements:** macOS **13 (Ventura) or later**, on Apple Silicon
 > or Intel. The binaries are built with Go 1.27, which supports macOS 13
 > and later (Go 1.26 was the last release for macOS 12), so macOS 12 is

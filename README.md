@@ -61,6 +61,11 @@ WinUSB driver setup; macOS users get notarised tarballs for Apple
 Silicon and Intel. Full per-OS recipes at
 **[gophertrunk.org/downloads.html](https://gophertrunk.org/downloads.html)**.
 
+> **No radio yet?** The **[hardware checklist](https://gophertrunk.org/what-do-i-need-for-gophertrunk/)**
+> lists the dongle, antenna, and cables for a first rig, and the
+> **[build lists](https://gophertrunk.org/gophertrunk-build-lists/)** are complete parts lists
+> for a PC, a Raspberry Pi, a rooftop station, a portable kit, and a multi-dongle setup.
+
 ## Features
 
 - **Trunked control-channel decoders** — P25 Phase 1 + Phase 2 (full

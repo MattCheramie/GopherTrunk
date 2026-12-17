@@ -24,6 +24,12 @@ the easiest and cheapest place to start. Connect an antenna suited to the band
 you want to listen to. Device-by-device advice is in the
 [Hardware guide](hardware.html).
 
+Nothing to plug in yet? The
+[hardware checklist](/what-do-i-need-for-gophertrunk/) lists the dongle,
+antenna, and adapters for a first rig, and the
+[build lists](/gophertrunk-build-lists/) give a complete parts list for each
+kind of setup.
+
 ## 2. Download GopherTrunk
 
 Go to the **[Downloads page](downloads.html)** and click the button for your

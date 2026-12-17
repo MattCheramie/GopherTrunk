@@ -11,6 +11,12 @@ hide_ctas: true
 This is the path the prebuilt installer lays down for you. Five
 minutes from a fresh download to a working `gophertrunk sdr list`.
 
+> **Still need the radio?** The
+> [hardware checklist]({{ '/what-do-i-need-for-gophertrunk/' | relative_url }})
+> lists the dongle, antenna, and adapters for a first rig, and the
+> [PC build list]({{ '/gophertrunk-pc-build/' | relative_url }}) is the
+> full parts list for a desktop or laptop.
+
 ## 1. Download the installer
 
 Go to the **[GopherTrunk releases page]** and download the

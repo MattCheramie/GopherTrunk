@@ -29,7 +29,10 @@ GopherTrunk drives a *pool* of SDR dongles — one engine, many radios:
   another host.
 
 Full device matrix, antenna notes, and gain tips are in the
-[Hardware guide](hardware.html).
+[Hardware guide](hardware.html). If you are buying a radio,
+[What hardware do I need?](/what-do-i-need-for-gophertrunk/) is the short
+shopping checklist and [Best SDR for GopherTrunk](/best-sdr-for-gophertrunk/)
+compares the dongles.
 
 ## What it decodes
 

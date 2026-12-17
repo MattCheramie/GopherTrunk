@@ -25,6 +25,14 @@ reach the bus — a native PPM DSP frontend on the operator's own
 running dump1090 / readsb — plus what's persisted, queryable, and
 rendered on the web panel.
 
+**What you'll need** for the native receiver: one SDR that tunes
+1090 MHz and samples at 2 Msps or more (an RTL-SDR does both) and an
+antenna for 1090 MHz. The
+[hardware checklist](/what-do-i-need-for-gophertrunk/) covers the dongle,
+adapters, and computer; the
+[aviation scanner guide](/best-aviation-scanner/) covers listening to
+airband voice alongside it.
+
 ## What's wired
 
 ### Events bus

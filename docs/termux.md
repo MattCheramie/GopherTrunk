@@ -57,6 +57,12 @@ F-Droid. Plug in the dongle through a USB OTG adapter, start the driver's
 rtl_tcp server, and grant it USB access. By default it listens on
 `127.0.0.1:1234`. Check the app for the address and port it uses.
 
+For the radio side of a phone kit, the
+[hardware checklist](/what-do-i-need-for-gophertrunk/) covers the dongle and
+adapters, and the [portable build list](/gophertrunk-portable-build/) covers
+a compact antenna and battery power. Neither lists the USB OTG adapter, which
+depends on your phone's port.
+
 ### Rooted phones: no driver app needed
 
 As root, GopherTrunk can open the dongle itself over USB with its built-in

@@ -12,6 +12,13 @@ GopherTrunk ships with pure-Go drivers for three SDR families — no
 the build host. All three drivers share the same pure-Go USB
 transport (USBDEVFS on Linux, IOKit on macOS, WinUSB on Windows).
 
+This page is about making a radio work: drivers, permissions, and
+settings. If you are choosing one to buy, start with
+[Best SDR for GopherTrunk](/best-sdr-for-gophertrunk/) and the
+[hardware checklist](/what-do-i-need-for-gophertrunk/); the
+[build lists](/gophertrunk-build-lists/) are complete parts lists by
+setup.
+
 ## Supported devices
 
 | Family | Driver | USB IDs | Status |

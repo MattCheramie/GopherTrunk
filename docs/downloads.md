@@ -65,6 +65,10 @@ variables persist into this page's scope after the include.
   The daemon serves the browser console itself — open its address from a laptop, tablet, or phone on the LAN. For a standalone copy to open from disk or host elsewhere, the Linux and macOS archives include it at <code>gophertrunk-web/</code>, and <code>gophertrunk-&lt;version&gt;-web-consoles.zip</code> on the releases page holds it on its own (the Windows portable ZIP leaves it out, <a href="{{ '/install-windows.html#the-web-consoles-in-the-portable-zip' | relative_url }}">why</a>). Setup walkthrough: <a href="{{ '/web.html' | relative_url }}">Web console quick start</a>.
 </p>
 
+<p class="downloads-jump">
+  No radio yet? The <a href="{{ '/what-do-i-need-for-gophertrunk/' | relative_url }}">hardware checklist</a> lists the dongle, antenna, and cables for a first rig, and the <a href="{{ '/gophertrunk-build-lists/' | relative_url }}">build lists</a> have a complete parts list for each kind of setup.
+</p>
+
 [releases]: https://github.com/MattCheramie/GopherTrunk/releases
 [latest]: https://github.com/MattCheramie/GopherTrunk/releases/latest
 

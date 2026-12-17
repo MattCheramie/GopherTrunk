@@ -13,6 +13,13 @@ use on 131.550, 131.525, 130.025, 129.125, 131.125 MHz and friends. It runs
 off a **`scanner.conventional` AM channel**, the same way MDC1200 and
 FleetSync hang off an FM channel: no SDR has to be dedicated to it.
 
+**What you'll need:** the SDR and antenna you already scan the VHF air
+band with. If you are starting from nothing, the
+[hardware checklist](/what-do-i-need-for-gophertrunk/) covers the dongle,
+adapters, and computer, and the
+[aviation scanner guide](/best-aviation-scanner/) compares air-band
+receivers.
+
 Added in response to [#1231](https://github.com/MattCheramie/GopherTrunk/issues/1231).
 
 ## Configuration
