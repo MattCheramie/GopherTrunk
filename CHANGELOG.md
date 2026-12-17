@@ -46,6 +46,14 @@ for tagged releases.
   talkgroup: only the D-CONNECT was published. The walk follows a PDU only
   across a valid length indication and stops at a Null PDU, fill bits, a
   reserved or overlong length, or a MAC-FRAG / MAC-END.
+- **TETRA: fragmented messages on two control timeslots no longer get mixed
+  up (#1530).** GT kept one reassembly for the whole carrier, so a start
+  fragment on a common SCCH discarded the MCCH's half-built message, and the
+  MCCH's MAC-END then completed the SCCH's message under the wrong group and
+  timeslot. Each timeslot now has its own chain (EN 300 392-2 §23.4.3.1.1
+  reassembles "on this control channel"). A failed slot on another timeslot
+  no longer abandons a chain, and a continuation on another timeslot no
+  longer completes one.
 - **TETRA: a missed control-channel burst now discards a partial TM-SDU
   (#1530).** A burst whose training sequence was not detected produced no
   slot, so nothing abandoned the fragment chain and a MAC-END one frame
