@@ -69,8 +69,8 @@ a taller mast pushes it toward the top of the range.
 <span class="pick-card__badge">The antenna</span>
 <h3>Wideband discone antenna</h3>
 <p class="pick-card__price">around $70</p>
-<p>Covers roughly 25–3000 MHz — one outdoor antenna that hears VHF, UHF, and the 700/800 MHz trunked bands. Mounted high on a mast, it is the single biggest upgrade you can make to reception.</p>
-<a class="btn btn--buy" href="https://www.amazon.com/dp/B0CL5ZBN94?tag=gophertrunk-20" rel="nofollow sponsored noopener">Discone on Amazon &rarr;</a>
+<p>Covers 25–1,300 MHz — one outdoor antenna that hears VHF, UHF, and the 700/800 MHz trunked bands. Mounted high on a mast, it is the single biggest upgrade you can make to reception.</p>
+<a class="btn btn--buy" href="https://www.amazon.com/dp/B07BCCVBLZ?tag=gophertrunk-20" rel="nofollow sponsored noopener">Discone on Amazon &rarr;</a>
 <p class="pick-card__note"><a href="/reference/discone-antenna/">discone details</a> · <a href="/best-scanner-antenna/">antenna guide</a></p>
 </div>
 <div class="pick-card">
@@ -103,11 +103,11 @@ are things no receiver can fix downstream.
   [mast and mounting guide](/antenna-mast-and-mounting-guide/).
 - **Run low-loss feedline.** [Coax loss climbs with frequency](/sdr-cables-and-connectors/),
   and trunked systems sit right where thin cable bleeds worst. Use
-  [LMR-400](https://www.amazon.com/dp/B008B49B9I?tag=gophertrunk-20) for the run from roof to
+  [LMR-400](https://www.amazon.com/dp/B008B49B9I?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} for the run from roof to
   receiver, keep it as short as the layout allows, and weatherproof every outdoor junction with
   self-amalgamating tape.
 - **Amplify at the antenna, not the desk.** A mast-mounted
-  [LNA](https://www.amazon.com/dp/B07G14Q6XX?tag=gophertrunk-20) recovers feedline loss because
+  [LNA](https://www.amazon.com/dp/B07G14Q6XX?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} recovers feedline loss because
   it lifts the signal *before* the coax attenuates it. Power it up the coax with the dongle's
   [bias tee](/reference/bias-tee/) — the [RTL-SDR Blog V4](/reference/rtl-sdr/) has one built in.
   Do not add gain if strong local signals already threaten [overload](/sdr-filters/).
@@ -133,12 +133,12 @@ antenna? Split it into a [multi-dongle pool](/gophertrunk-multi-dongle-build/) �
 
 ## Where to buy
 
-The heart of the build is the [**discone antenna**](https://www.amazon.com/dp/B0CL5ZBN94?tag=gophertrunk-20)
-(~$70) and a run of [**LMR-400 feedline**](https://www.amazon.com/dp/B008B49B9I?tag=gophertrunk-20)
+The heart of the build is the [**discone antenna**](https://www.amazon.com/dp/B07BCCVBLZ?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}
+(~$70) and a run of [**LMR-400 feedline**](https://www.amazon.com/dp/B008B49B9I?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}
 (~$70), with a mast, bracket, grounding kit, arrestor, and a mast-mounted
-[**LNA**](https://www.amazon.com/dp/B07G14Q6XX?tag=gophertrunk-20) completing the front end.
+[**LNA**](https://www.amazon.com/dp/B07G14Q6XX?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} completing the front end.
 
-<a class="btn btn--buy" href="https://www.amazon.com/dp/B0CL5ZBN94?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a>
+<a class="btn btn--buy" href="https://www.amazon.com/dp/B07BCCVBLZ?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a>
 
 *As an Amazon Associate, GopherTrunk earns from qualifying purchases — at no extra cost to
 you. It never changes what we recommend.*

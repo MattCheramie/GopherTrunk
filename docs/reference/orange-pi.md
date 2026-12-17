@@ -7,19 +7,19 @@ description: Orange Pi is a family of low-cost single-board computers from China
 keywords: Orange Pi, Allwinner, Rockchip, Raspberry Pi alternative, low-cost SBC, ARM single-board computer, value SBC, vendor image
 affiliate: true
 product:
-  name: "Orange Pi 5 (RK3588S)"
+  name: "Orange Pi 5 (RK3588S, 4GB)"
   brand: Orange Pi
   category: Single-board computer
-  lowPrice: "80"
-  highPrice: "100"
-  url: https://www.amazon.com/dp/B0BN15SS83?tag=gophertrunk-20
+  lowPrice: "130"
+  highPrice: "150"
+  url: https://www.amazon.com/dp/B0BN16F3XC?tag=gophertrunk-20
 infobox:
   - { label: Type, value: Single-board computer }
   - { label: Maker, value: Shenzhen Xunlong (China) }
   - { label: CPU, value: ARM (Allwinner / Rockchip) }
   - { label: Runs, value: Linux / Android }
-  - { label: Typical price, value: ~$15 – $90 }
-  - { label: Buy, value: "<a class=\"btn btn--buy\" href=\"https://www.amazon.com/dp/B0BN15SS83?tag=gophertrunk-20\" rel=\"nofollow sponsored noopener\">View on Amazon &rarr;</a>" }
+  - { label: Typical price, value: ~$15 – $140 }
+  - { label: Buy, value: "<a class=\"btn btn--buy\" href=\"https://www.amazon.com/dp/B0BN16F3XC?tag=gophertrunk-20\" rel=\"nofollow sponsored noopener\">View on Amazon &rarr;</a>" }
 see_also: [raspberry-pi, single-board-computer, banana-pi, rock-pi, libre-computer, gpio]
 related_lessons:
   - { title: "Raspberry Pi and family", url: /learn/intro-hardware/raspberry-pi-and-family/ }
@@ -60,7 +60,7 @@ faq:
 
 <div class="tldr" markdown="1">
 <span class="tldr__label">Key takeaways</span>
-**Powerful, good for multi-SDR — less turnkey OS.** The Orange Pi 5 (RK3588S, ~$90) packs
+**Powerful, good for multi-SDR — less turnkey OS.** The Orange Pi 5 (RK3588S, ~$140 for the 4GB board) packs
 plenty of horsepower for a multi-SDR pool or wideband channelizing, and GopherTrunk runs on
 it fine as a pure-Go ARM64 binary. The trade-off is software: **Orange Pi's OS images are
 less turnkey than Raspberry Pi OS**, so expect extra setup. For a simple one- or two-system
@@ -114,7 +114,7 @@ or wideband GopherTrunk node and don't mind a less polished OS setup. If you'd r
 recommendation — see
 [best single-board computer for GopherTrunk](/best-single-board-computer-for-gophertrunk/).
 
-<a class="btn btn--buy" href="https://www.amazon.com/dp/B0BN15SS83?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a>
+<a class="btn btn--buy" href="https://www.amazon.com/dp/B0BN16F3XC?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a>
 
 *As an Amazon Associate, GopherTrunk earns from qualifying purchases — at no extra cost
 to you. It never changes what we recommend.*

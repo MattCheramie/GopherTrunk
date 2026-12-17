@@ -62,9 +62,9 @@ scanner. **No host decodes [AES encryption](/police-scanner-encryption/).**
 <div class="pick-card">
 <span class="pick-card__badge">Most power</span>
 <h3>Orange Pi 5 / Radxa Rock 5B</h3>
-<p class="pick-card__price">around $90–150</p>
+<p class="pick-card__price">around $140–150</p>
 <p>RK3588-class boards for a multi-SDR pool or wideband channelizing. Less turnkey OS than Raspberry Pi OS, but a lot of horsepower.</p>
-<a class="btn btn--buy" href="https://www.amazon.com/dp/B0BN15SS83?tag=gophertrunk-20" rel="nofollow sponsored noopener">Orange Pi 5 on Amazon &rarr;</a>
+<a class="btn btn--buy" href="https://www.amazon.com/dp/B0BN16F3XC?tag=gophertrunk-20" rel="nofollow sponsored noopener">Orange Pi 5 on Amazon &rarr;</a>
 <p class="pick-card__note"><a href="/reference/orange-pi/">Orange Pi</a> · <a href="/reference/rock-pi/">Rock 5B</a></p>
 </div>
 <div class="pick-card">
@@ -84,7 +84,7 @@ scanner. **No host decodes [AES encryption](/police-scanner-encryption/).**
 | [Raspberry Pi 5](/reference/raspberry-pi/) | Quad A76 / up to 8GB | Low | Best all-round; multi-SDR | ~$80 |
 | [Raspberry Pi 4](/reference/raspberry-pi/) | Quad A72 / up to 8GB | Low | Value; 1–2 SDRs | ~$55 |
 | [Pi Zero 2 W](/reference/raspberry-pi/) | Quad A53 / 512MB | Tiny | One control channel | ~$18 |
-| [Orange Pi 5](/reference/orange-pi/) | RK3588S / up to 16GB | Med | Multi-SDR / wideband | ~$90 |
+| [Orange Pi 5](/reference/orange-pi/) | RK3588S / up to 16GB | Med | Multi-SDR / wideband | ~$140 (4GB) |
 | [Radxa Rock 5B](/reference/rock-pi/) | RK3588 / up to 16GB | Med | Fastest; PCIe/NVMe | ~$150 |
 | [ODROID-N2+](/reference/odroid/) | A73+A53 / up to 4GB | Low | Well-supported Pi alt | ~$110 |
 | [Banana Pi BPI-M7](/reference/banana-pi/) | RK3588 / up to 16GB | Med | Capable RK3588 | ~$180 |

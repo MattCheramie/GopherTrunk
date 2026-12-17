@@ -117,9 +117,9 @@ dispatches on. For that, one resource does the job.
   and clear vs. [encrypted](/police-scanner-encryption/). Those decide what
   hardware you need.
 - **Match the scanner to the plan.** If everything local is analog VHF/UHF, a
-  ~$110 [Uniden BC125AT](https://www.amazon.com/dp/B00772MR0K?tag=gophertrunk-20)
+  ~$110 [Uniden BC125AT](https://www.amazon.com/dp/B00772MR0K?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}
   covers it. If it's P25 trunked, you need a digital trunk-tracker like the
-  [BCD436HP](https://www.amazon.com/dp/B00I33XDAK?tag=gophertrunk-20) — or an SDR
+  [BCD436HP](https://www.amazon.com/dp/B00I33XDAK?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} — or an SDR
   running [GopherTrunk](/police-scanner-vs-sdr/). See the full
   [best police scanners](/best-police-scanners/) guide.
 

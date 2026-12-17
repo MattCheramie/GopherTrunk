@@ -9,24 +9,24 @@ aka: [discone, disc-cone antenna]
 autolink: true
 affiliate: true
 product:
-  name: "Discone D3000 wideband antenna (25–3000 MHz)"
-  brand: Tram / generic
+  name: "Tram 1410 wideband discone antenna (25–1300 MHz)"
+  brand: Tram
   category: Wideband scanner antenna
-  lowPrice: "34"
-  highPrice: "46"
-  url: https://www.amazon.com/dp/B0CL5ZBN94?tag=gophertrunk-20
+  lowPrice: "60"
+  highPrice: "80"
+  url: https://www.amazon.com/dp/B07BCCVBLZ?tag=gophertrunk-20
 infobox:
   - { label: Type, value: Wideband vertical }
   - { label: Bandwidth, value: Up to ~10:1 (a decade) }
   - { label: Pattern, value: Omnidirectional, vertical }
-  - { label: Buy, value: "<a class=\"btn btn--buy\" href=\"https://www.amazon.com/dp/B0CL5ZBN94?tag=gophertrunk-20\" rel=\"nofollow sponsored noopener\">View on Amazon &rarr;</a>" }
+  - { label: Buy, value: "<a class=\"btn btn--buy\" href=\"https://www.amazon.com/dp/B07BCCVBLZ?tag=gophertrunk-20\" rel=\"nofollow sponsored noopener\">View on Amazon &rarr;</a>" }
 see_also: [biconical-antenna, monopole-antenna, ground-plane-antenna, bandwidth, radiation-pattern]
 cite_urls:
   - https://en.wikipedia.org/wiki/Discone_antenna
   - https://en.wikipedia.org/wiki/Biconical_antenna
 faq:
   - q: "Which discone should I buy for SDR scanning?"
-    a: "A wideband discone like the D3000 (25–3000 MHz, around $40) is the classic all-round scanner and SDR antenna: one feedline covers VHF, UHF, and beyond, so you can sweep aviation, marine, public-safety trunking, and business bands without swapping hardware. Mount it high with a clear horizon for the best results."
+    a: "A wideband discone like the Tram 1410 (25–1,300 MHz receive, around $70) is the classic all-round scanner and SDR antenna: one feedline covers VHF, UHF, and beyond, so you can sweep aviation, marine, public-safety trunking, and business bands without swapping hardware. Mount it high with a clear horizon for the best results."
   - q: "Is a discone good for trunked P25/DMR scanning?"
     a: "Yes, as a do-everything antenna. Its omnidirectional pattern hears every trunking site at once and its vertical polarization matches land-mobile traffic, which suits GopherTrunk's multi-protocol, multi-band nature. For a single weak, distant site a directional Yagi or a band-cut antenna will hear better, but for 'one antenna, everything,' the discone is hard to beat."
   - q: "How high should I mount a discone?"
@@ -98,12 +98,12 @@ band-optimized [ground-plane](/reference/ground-plane-antenna/) will hear better
 
 ## Where to buy
 
-For general SDR and scanner use, a wideband **Discone D3000** (25–3000 MHz, around
-$40) is the classic single-antenna answer: one feedline covers VHF, UHF, and beyond,
+For general SDR and scanner use, a wideband **Tram 1410** discone (25–1,300 MHz receive,
+around $70) is the classic single-antenna answer: one feedline covers VHF, UHF, and beyond,
 so you can leave it connected while GopherTrunk monitors different systems across the
 spectrum. Mount it high with a clear horizon.
 
-<a class="btn btn--buy" href="https://www.amazon.com/dp/B0CL5ZBN94?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a>
+<a class="btn btn--buy" href="https://www.amazon.com/dp/B07BCCVBLZ?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a>
 
 For dipoles, band-cut antennas, and how the discone compares, see the
 [best SDR antenna guide](/best-sdr-antenna/).

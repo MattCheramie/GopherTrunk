@@ -14,7 +14,7 @@ product:
   category: Emergency crank/solar weather radio
   lowPrice: "50"
   highPrice: "70"
-  url: https://www.amazon.com/dp/B00OJZOOLI?tag=gophertrunk-20
+  url: "https://www.amazon.com/s?k=Sangean+MMR-88&tag=gophertrunk-20"
 infobox:
   - { label: Type, value: "Emergency crank/solar radio (DSP tuner)" }
   - { label: Bands, value: "AM / FM / 7 NOAA WX, 19 presets — no shortwave" }
@@ -22,7 +22,7 @@ infobox:
   - { label: Power, value: "Crank, small solar, 850 mAh Li-ion, Micro-USB — no AA option" }
   - { label: License, value: "None — receiver" }
   - { label: Price, value: "around $50" }
-  - { label: Buy, value: "<a class=\"btn btn--buy\" href=\"https://www.amazon.com/dp/B00OJZOOLI?tag=gophertrunk-20\" rel=\"nofollow sponsored noopener\">View on Amazon &rarr;</a>" }
+  - { label: Buy, value: "<a class=\"btn btn--buy\" href=\"https://www.amazon.com/s?k=Sangean+MMR-88&tag=gophertrunk-20\" rel=\"nofollow sponsored noopener\">View on Amazon &rarr;</a>" }
 see_also: [midland-er310, midland-er210, eton-frx3-plus, kaito-ka500, eton-scorpion-ii, fospower-a1]
 related_reading:
   - { title: "Best emergency radios", url: /best-emergency-radios/ }
@@ -48,7 +48,7 @@ price around $50.[^sangean] The trades are real — a small 850 mAh battery, no
 AA option — and like every crank radio here it's **tone alert only, not SAME**,
 with **no shortwave**.
 
-<a class="btn btn--buy" href="https://www.amazon.com/dp/B00OJZOOLI?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a>
+<a class="btn btn--buy" href="https://www.amazon.com/s?k=Sangean+MMR-88&tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a>
 
 <div class="tldr" markdown="1">
 <span class="tldr__label">Key takeaways</span>
@@ -118,7 +118,7 @@ fallback.
 
 - **Buy the MMR-88** if you want the best-sounding, best-built radio in the
   crank class and your power plan is "keep it charged."
-  <a class="btn btn--buy" href="https://www.amazon.com/dp/B00OJZOOLI?tag=gophertrunk-20" rel="nofollow sponsored noopener">View on Amazon &rarr;</a>
+  <a class="btn btn--buy" href="https://www.amazon.com/s?k=Sangean+MMR-88&tag=gophertrunk-20" rel="nofollow sponsored noopener">View on Amazon &rarr;</a>
 - **Buy the [Midland ER310](/reference/midland-er310/)** instead if runtime and
   the AA fallback outrank receiver refinement — that's why it's our overall
   pick.

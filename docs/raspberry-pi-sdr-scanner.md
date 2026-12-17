@@ -23,7 +23,7 @@ faq:
 
 # Run GopherTrunk 24/7 on a Raspberry Pi
 
-**A [Raspberry Pi 5](https://www.amazon.com/dp/B0CK2FCG1K?tag=gophertrunk-20) plus a
+**A [Raspberry Pi 5](https://www.amazon.com/dp/B0CK2FCG1K?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} plus a
 ~$35 [RTL-SDR](/reference/rtl-sdr/) is the ideal always-on GopherTrunk scanner** — low
 power, silent, headless, and reachable from any browser on your network through
 GopherTrunk's [built-in web console](/web.html). Leave it next to the antenna and it
@@ -31,10 +31,10 @@ logs every call, day and night, while you check in from your phone or laptop.
 
 <div class="tldr" markdown="1">
 <span class="tldr__label">Key takeaways</span>
-**Host:** [Raspberry Pi 5, 8GB](https://www.amazon.com/dp/B0CK2FCG1K?tag=gophertrunk-20)
+**Host:** [Raspberry Pi 5, 8GB](https://www.amazon.com/dp/B0CK2FCG1K?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}
 (~$80). **Receiver:** any good [RTL-SDR](/reference/rtl-sdr/) (~$35). **Connect the
 dongle** through an
-[active USB extension](https://www.amazon.com/dp/B00BWK9VZ2?tag=gophertrunk-20) (~$15) —
+[active USB extension](https://www.amazon.com/dp/B00BWK9VZ2?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} (~$15) —
 better power, moves the warm dongle off the board. **Control it** from any browser via
 the [web console](/web.html) — no monitor on the Pi. **Use a solid power supply** — the
 top cause of 24/7 dropouts is under-powering the Pi.
@@ -43,7 +43,7 @@ top cause of 24/7 dropouts is under-powering the Pi.
 ## Why a Pi for always-on scanning
 
 A desktop PC works, but it is overkill for a job that runs forever. A
-[Raspberry Pi](https://www.amazon.com/dp/B0CK2FCG1K?tag=gophertrunk-20) is the natural
+[Raspberry Pi](https://www.amazon.com/dp/B0CK2FCG1K?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} is the natural
 home for a permanent GopherTrunk decoder because it is:
 
 - **Low power and silent.** A Pi 5 sips a few watts — cheap to leave on 24/7, with no
@@ -60,10 +60,10 @@ home for a permanent GopherTrunk decoder because it is:
 
 | Part | Why | Pick | Approx $ |
 |---|---|---|---|
-| **Raspberry Pi 5 (8GB)** | The always-on host | [Pi 5 8GB](https://www.amazon.com/dp/B0CK2FCG1K?tag=gophertrunk-20) | ~$80 |
+| **Raspberry Pi 5 (8GB)** | The always-on host | [Pi 5 8GB](https://www.amazon.com/dp/B0CK2FCG1K?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} | ~$80 |
 | **SDR dongle** | Receives the radio | [RTL-SDR Blog V4](/reference/rtl-sdr/) / [NESDR](/reference/nesdr/) | ~$35–40 |
-| **Active USB extension** | Stable power, moves the warm dongle away | [Shielded active repeater cable](https://www.amazon.com/dp/B00BWK9VZ2?tag=gophertrunk-20) | ~$15 |
-| **Antenna + adapter** | Actually hears signals | [Dipole](/reference/dipole-antenna/) / [discone](/reference/discone-antenna/) | ~$25–40 |
+| **Active USB extension** | Stable power, moves the warm dongle away | [Shielded active repeater cable](https://www.amazon.com/dp/B00BWK9VZ2?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} | ~$15 |
+| **Antenna + adapter** | Actually hears signals | [Dipole](/reference/dipole-antenna/) / [discone](/reference/discone-antenna/) | ~$25–70 |
 | **Official power supply + cooling** | Reliability | Official USB-C PSU, active cooler | ~$20 |
 
 Full shopping context is in the
@@ -80,7 +80,7 @@ not software. Two rules:
 > brown out and throw USB errors. Adequate, stable power is the single biggest
 > reliability factor.
 
-An **[active (powered) USB extension cable](https://www.amazon.com/dp/B00BWK9VZ2?tag=gophertrunk-20)**
+An **[active (powered) USB extension cable](https://www.amazon.com/dp/B00BWK9VZ2?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}**
 does double duty: it provides a cleaner power path to the dongle *and* moves the hot
 dongle away from the Pi's board and away from RF-noisy USB 3 ports. If you run several
 dongles, use a **powered USB hub** instead so the Pi is not asked to source all that
@@ -101,7 +101,7 @@ phone. This is what turns a Pi in a closet into a genuinely convenient scanner.
 2. [Download the GopherTrunk binary](/downloads.html) for ARM64 and follow the
    [hardware setup guide](/hardware.html).
 3. Plug the [RTL-SDR](/reference/rtl-sdr/) in through the
-   [active extension](https://www.amazon.com/dp/B00BWK9VZ2?tag=gophertrunk-20); attach
+   [active extension](https://www.amazon.com/dp/B00BWK9VZ2?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}; attach
    the antenna.
 4. Enter your system's control channel (look it up on
    [RadioReference](https://www.radioreference.com/)), start GopherTrunk, and open the
@@ -111,9 +111,9 @@ phone. This is what turns a Pi in a closet into a genuinely convenient scanner.
 ## Bottom line
 
 For a scanner that just *runs*, a
-**[Raspberry Pi 5](https://www.amazon.com/dp/B0CK2FCG1K?tag=gophertrunk-20) + a
+**[Raspberry Pi 5](https://www.amazon.com/dp/B0CK2FCG1K?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} + a
 [RTL-SDR](/reference/rtl-sdr/) + an
-[active USB extension](https://www.amazon.com/dp/B00BWK9VZ2?tag=gophertrunk-20)** is the
+[active USB extension](https://www.amazon.com/dp/B00BWK9VZ2?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}** is the
 sweet spot: cheap, silent, always on, and controlled entirely through GopherTrunk's
 [web console](/web.html). Get the power supply right, place it near the antenna, and you
 have a purpose-built digital scanner logging every call around the clock. Start from the

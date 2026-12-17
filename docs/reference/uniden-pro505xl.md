@@ -14,7 +14,7 @@ product:
   category: CB radio (compact mobile)
   lowPrice: "50"
   highPrice: "65"
-  url: https://www.amazon.com/dp/B005ZLB0E4?tag=gophertrunk-20
+  url: "https://www.amazon.com/s?k=Uniden+PRO505XL&tag=gophertrunk-20"
 infobox:
   - { label: Type, value: Compact mobile CB }
   - { label: Service, value: "CB — 40 channels, 26.965–27.405 MHz" }
@@ -23,7 +23,7 @@ infobox:
   - { label: Extras, value: "Instant Ch 9, PA, S/RF meter, external-speaker jack — no weather, no SWR meter" }
   - { label: License, value: "None (CB) — licensed by rule, Part 95D" }
   - { label: Price, value: around $50–65 (while stock lasts) }
-  - { label: Buy, value: "<a class=\"btn btn--buy\" href=\"https://www.amazon.com/dp/B005ZLB0E4?tag=gophertrunk-20\" rel=\"nofollow sponsored noopener\">View on Amazon &rarr;</a>" }
+  - { label: Buy, value: "<a class=\"btn btn--buy\" href=\"https://www.amazon.com/s?k=Uniden+PRO505XL&tag=gophertrunk-20\" rel=\"nofollow sponsored noopener\">View on Amazon &rarr;</a>" }
 see_also: [uniden-bearcat-880, midland-75-822, cobra-75-all-road, cobra-29-ltd-classic, standing-wave-ratio, rtl-sdr]
 related_reading:
   - { title: "The 10 best CB radios", url: /best-cb-radios/ }
@@ -49,7 +49,7 @@ front: it's **dealer-reported discontinued** — new stock remains at around
 $60 while it lasts, and it keeps our "most affordable" pick exactly that
 long.
 
-<a class="btn btn--buy" href="https://www.amazon.com/dp/B005ZLB0E4?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a>
+<a class="btn btn--buy" href="https://www.amazon.com/s?k=Uniden+PRO505XL&tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a>
 
 <div class="tldr" markdown="1">
 <span class="tldr__label">Key takeaways</span>
@@ -118,7 +118,7 @@ the trail, this radio *is* the budget answer.
 - **Buy the PRO505XL** if you want the cheapest real CB for a trail rig,
   work truck, or emergency kit — and buy soon, since stock is a question
   mark.
-  <a class="btn btn--buy" href="https://www.amazon.com/dp/B005ZLB0E4?tag=gophertrunk-20" rel="nofollow sponsored noopener">View on Amazon &rarr;</a>
+  <a class="btn btn--buy" href="https://www.amazon.com/s?k=Uniden+PRO505XL&tag=gophertrunk-20" rel="nofollow sponsored noopener">View on Amazon &rarr;</a>
 - **Buy the [Midland 75-822](/reference/midland-75-822/)** instead if you
   move between vehicles — it's a handheld that converts to a mobile — or the
   [Cobra 75 All Road](/reference/cobra-75-all-road/) if the problem is dash

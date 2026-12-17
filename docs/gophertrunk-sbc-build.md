@@ -91,7 +91,7 @@ that page walks the setup; this page is the shopping list.
 ## Why a Pi for always-on scanning
 
 A desktop PC works, but it is overkill for a job that runs forever. A
-[Raspberry Pi 5](https://www.amazon.com/dp/B0CK2FCG1K?tag=gophertrunk-20) is the natural home
+[Raspberry Pi 5](https://www.amazon.com/dp/B0CK2FCG1K?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} is the natural home
 for a permanent GopherTrunk decoder because it is **low-power and silent** (a few watts, cheap
 to leave on), **headless by design** (a single Go binary driven entirely through the
 [web console](/web.html) — no monitor needed), **small enough to live at the antenna** (mount
@@ -107,7 +107,7 @@ SD card**, not software.
 > **Feed the Pi properly.** Use the **official 27W USB-C supply**. A Pi 5 driving a warm,
 > power-hungry [RTL-SDR](/reference/rtl-sdr/) on a marginal charger will brown out and throw
 > USB errors. Adequate, stable power is the single biggest reliability factor. The
-> [active USB extension](https://www.amazon.com/dp/B00BWK9VZ2?tag=gophertrunk-20) helps here
+> [active USB extension](https://www.amazon.com/dp/B00BWK9VZ2?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} helps here
 > too by giving the dongle its own clean power path.
 
 - **Cool it.** Under continuous decode load a Pi 5 runs hot and throttles without cooling. The
@@ -133,7 +133,7 @@ right way to fight [feedline loss](/sdr-cables-and-connectors/).
 2. [Download the GopherTrunk binary](/downloads.html) for ARM64 and follow the
    [hardware setup guide](/hardware.html).
 3. Plug the [dongle](/reference/rtl-sdr/) in through the
-   [active extension](https://www.amazon.com/dp/B00BWK9VZ2?tag=gophertrunk-20); attach the
+   [active extension](https://www.amazon.com/dp/B00BWK9VZ2?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}; attach the
    antenna.
 4. Enter your control channel from [RadioReference](https://www.radioreference.com/), start
    GopherTrunk, and open the [web console](/web.html) from another device.
@@ -141,8 +141,8 @@ right way to fight [feedline loss](/sdr-cables-and-connectors/).
 
 ## Where to buy
 
-Start the build with the [**Raspberry Pi 5, 8GB**](https://www.amazon.com/dp/B0CK2FCG1K?tag=gophertrunk-20)
-(~$80) and the [**active USB extension**](https://www.amazon.com/dp/B00BWK9VZ2?tag=gophertrunk-20)
+Start the build with the [**Raspberry Pi 5, 8GB**](https://www.amazon.com/dp/B0CK2FCG1K?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}
+(~$80) and the [**active USB extension**](https://www.amazon.com/dp/B00BWK9VZ2?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}
 (~$15), then add a dongle, antenna, PSU, microSD, cooler, and case per the list.
 
 <a class="btn btn--buy" href="https://www.amazon.com/dp/B0CK2FCG1K?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a>

@@ -67,7 +67,7 @@ GPS-radio nothing replaced). **The license rule:** FRS is free; GMRS is $35,
 <h3>Baofeng GM-15 Pro</h3>
 <p class="pick-card__price">around $25–35 per radio</p>
 <p>The cheapest legitimately certified, repeater-capable 5 W GMRS radio — NOAA weather and USB-C included. Ignore the "8W" listings; the certified spec is 5 W.</p>
-<a class="btn btn--buy" href="https://www.amazon.com/dp/B0B3DRG9GC?tag=gophertrunk-20" rel="nofollow sponsored noopener">GM-15 Pro on Amazon &rarr;</a>
+<a class="btn btn--buy" href="https://www.amazon.com/s?k=Baofeng+GM-15+Pro&tag=gophertrunk-20" rel="nofollow sponsored noopener">GM-15 Pro on Amazon &rarr;</a>
 <p class="pick-card__note"><a href="/reference/baofeng-gm-15-pro/">GM-15 Pro details</a></p>
 </div>
 <div class="pick-card">
@@ -167,7 +167,7 @@ Absurd **Value**: ~$35 buys honest Part 95E certification, 5 W, repeater
 channels, ~999 memories, scanner receive, a 2500 mAh USB-C battery, and
 CHIRP support. Graded down on **RF performance** (the front end overloads
 in RF-dense areas) and the Baofeng QC lottery.
-<a class="btn btn--buy" href="https://www.amazon.com/dp/B0D2DJBD3L?tag=gophertrunk-20" rel="nofollow sponsored noopener">UV-5G Plus on Amazon &rarr;</a> · [UV-5G Plus review](/reference/baofeng-uv-5g-plus/)
+<a class="btn btn--buy" href="https://www.amazon.com/dp/B0HSHRQNTP?tag=gophertrunk-20" rel="nofollow sponsored noopener">UV-5G Plus on Amazon &rarr;</a> · [UV-5G Plus review](/reference/baofeng-uv-5g-plus/)
 
 ### 6. Baofeng GM-15 Pro — most affordable
 
@@ -175,7 +175,7 @@ The cheapest legal seat at the GMRS table: certified, repeater-capable,
 NOAA-equipped, USB-C, ~$25–35 (the certified spec is 5 W — ignore "8W"
 listings). Smaller battery, no IP rating, clunky menus; at this price,
 buy it anyway.
-<a class="btn btn--buy" href="https://www.amazon.com/dp/B0B3DRG9GC?tag=gophertrunk-20" rel="nofollow sponsored noopener">GM-15 Pro on Amazon &rarr;</a> · [GM-15 Pro review](/reference/baofeng-gm-15-pro/)
+<a class="btn btn--buy" href="https://www.amazon.com/s?k=Baofeng+GM-15+Pro&tag=gophertrunk-20" rel="nofollow sponsored noopener">GM-15 Pro on Amazon &rarr;</a> · [GM-15 Pro review](/reference/baofeng-gm-15-pro/)
 
 ### 7. Midland GXT1000VP4 — the family default
 

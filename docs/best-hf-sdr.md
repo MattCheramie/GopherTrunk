@@ -36,7 +36,7 @@ than anything else.
 dynamic range for weak shortwave/ham/utility. **Best value / one radio:**
 [RTL-SDR Blog V4](/reference/rtl-sdr/) (~$40), HF included via its internal upconverter.
 **Own a VHF-only dongle already?** Add a
-[Ham It Up upconverter](https://www.amazon.com/dp/B009LQT3G6?tag=gophertrunk-20) (~$50).
+[Ham It Up upconverter](https://www.amazon.com/dp/B009LQT3G6?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} (~$50).
 **Note:** GopherTrunk decodes VHF/UHF trunking, not HF — this page is for general HF
 listening.
 </div>
@@ -102,7 +102,7 @@ worth it.
 If you are buying fresh and want HF, **do not buy a bare VHF dongle plus an external
 upconverter** — the [RTL-SDR Blog V4](/reference/rtl-sdr/) already has an upconverter
 inside it for around the same total money and far less cabling. An external
-[Ham It Up](https://www.amazon.com/dp/B009LQT3G6?tag=gophertrunk-20) makes sense in one
+[Ham It Up](https://www.amazon.com/dp/B009LQT3G6?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} makes sense in one
 situation: **you already own a VHF-only dongle** (an older NESDR, a FlightAware stick)
 and want to add HF without replacing it. The direct-sampling V3 also reaches HF but
 requires more care with imaging and gain than the V4's cleaner upconverter path.
@@ -124,7 +124,7 @@ For dedicated HF — shortwave DX, ham weak-signal, utility monitoring — the
 to its dynamic range. For the best *value*, and for anyone who also wants to run
 GopherTrunk on VHF/UHF, the **[RTL-SDR Blog V4](/reference/rtl-sdr/)** covers HF with its
 built-in [upconverter](/reference/upconverter/) at a fraction of the price. Only reach
-for an external [Ham It Up](https://www.amazon.com/dp/B009LQT3G6?tag=gophertrunk-20) when
+for an external [Ham It Up](https://www.amazon.com/dp/B009LQT3G6?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} when
 you are adding HF to a dongle you already own. See the full lineup in
 [best SDR for GopherTrunk](/best-sdr-for-gophertrunk/) and the starter list in
 [what do I need](/what-do-i-need-for-gophertrunk/).

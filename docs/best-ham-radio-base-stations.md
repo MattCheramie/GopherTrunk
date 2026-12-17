@@ -51,7 +51,7 @@ still buyable new right now.
 <h3>Icom IC-7300</h3>
 <p class="pick-card__price">around $1,040 (~$940 after rebate)</p>
 <p>The direct-sampling SDR that redefined the entry-level base station: touchscreen waterfall, built-in tuner, one-cable FT8. In run-out as the MK2 arrives — new stock is real.</p>
-<a class="btn btn--buy" href="https://www.amazon.com/dp/B01M10HJXW?tag=gophertrunk-20" rel="nofollow sponsored noopener">IC-7300 on Amazon &rarr;</a>
+<a class="btn btn--buy" href="https://www.amazon.com/dp/B01C95F56M?tag=gophertrunk-20" rel="nofollow sponsored noopener">IC-7300 on Amazon &rarr;</a>
 <p class="pick-card__note"><a href="/reference/icom-ic-7300/">IC-7300 details</a></p>
 </div>
 <div class="pick-card">
@@ -104,7 +104,7 @@ Excellent **RF performance** from the direct-sampling receiver, the best
 unbeatable **Value** at ~$1,040 with a decade-deep **Ecosystem**. In run-out
 ahead of the IC-7300MK2 — the recommendation stands while new rebated stock is
 real.
-<a class="btn btn--buy" href="https://www.amazon.com/dp/B01M10HJXW?tag=gophertrunk-20" rel="nofollow sponsored noopener">IC-7300 on Amazon &rarr;</a> · [IC-7300 review](/reference/icom-ic-7300/)
+<a class="btn btn--buy" href="https://www.amazon.com/dp/B01C95F56M?tag=gophertrunk-20" rel="nofollow sponsored noopener">IC-7300 on Amazon &rarr;</a> · [IC-7300 review](/reference/icom-ic-7300/)
 
 ### 2. Yaesu FTDX10 — best receiver under $2,000
 

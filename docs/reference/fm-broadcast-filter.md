@@ -87,9 +87,9 @@ ahead of adding an [attenuator](/reference/attenuator/) or lowering gain.
 ## Where to buy
 
 Common, inexpensive options on Amazon: the
-**[RTL-SDR Blog Broadcast FM Block Filter](https://www.amazon.com/dp/B01LE9LRPM?tag=gophertrunk-20)**
+**[RTL-SDR Blog Broadcast FM Block Filter](https://www.amazon.com/dp/B01LE9LRPM?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}**
 (~$25, >50 dB rejection) and the
-**[Nooelec Flamingo+ FM](https://www.amazon.com/dp/B07XKY8YKB?tag=gophertrunk-20)** (higher
+**[Nooelec Flamingo+ FM](https://www.amazon.com/dp/B07XKY8YKB?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}** (higher
 rejection, low airband impact). Equivalent notch filters are also widely sold on eBay and
 AliExpress.
 

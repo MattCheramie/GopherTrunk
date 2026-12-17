@@ -70,7 +70,7 @@ than the radio.**
 <h3>Uniden PRO505XL</h3>
 <p class="pick-card__price">around $50–65</p>
 <p>The $60 trail beater: tiny, simple, legal 4 W AM. Dealer-reported discontinued — new stock remains, so it keeps this badge exactly as long as it lasts.</p>
-<a class="btn btn--buy" href="https://www.amazon.com/dp/B005ZLB0E4?tag=gophertrunk-20" rel="nofollow sponsored noopener">PRO505XL on Amazon &rarr;</a>
+<a class="btn btn--buy" href="https://www.amazon.com/s?k=Uniden+PRO505XL&tag=gophertrunk-20" rel="nofollow sponsored noopener">PRO505XL on Amazon &rarr;</a>
 <p class="pick-card__note"><a href="/reference/uniden-pro505xl/">PRO505XL details</a></p>
 </div>
 <div class="pick-card">
@@ -164,7 +164,7 @@ and it's AM-only.
 is basic (noisy receive at highway speed) and there's no weather or SWR
 metering — and it's dealer-reported discontinued, so this is a
 while-stock-lasts pick.
-<a class="btn btn--buy" href="https://www.amazon.com/dp/B005ZLB0E4?tag=gophertrunk-20" rel="nofollow sponsored noopener">PRO505XL on Amazon &rarr;</a> · [PRO505XL review](/reference/uniden-pro505xl/)
+<a class="btn btn--buy" href="https://www.amazon.com/s?k=Uniden+PRO505XL&tag=gophertrunk-20" rel="nofollow sponsored noopener">PRO505XL on Amazon &rarr;</a> · [PRO505XL review](/reference/uniden-pro505xl/)
 
 ### 9. Uniden Grant XL — best used/classic buy
 

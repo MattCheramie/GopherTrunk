@@ -14,7 +14,7 @@ product:
   category: Ham handheld transceiver
   lowPrice: "20"
   highPrice: "30"
-  url: https://www.amazon.com/dp/B007UYKG4E?tag=gophertrunk-20
+  url: https://www.amazon.com/dp/B0FKM99P6M?tag=gophertrunk-20
 infobox:
   - { label: Type, value: Dual-band handheld transceiver }
   - { label: Bands, value: "TX 136–174 / 400–480(520) MHz" }
@@ -22,7 +22,7 @@ infobox:
   - { label: Power, value: "4–5 W nominal (variants claim 8 W)" }
   - { label: Programming, value: "CHIRP (its flagship radio)" }
   - { label: Price, value: around $25 }
-  - { label: Buy, value: "<a class=\"btn btn--buy\" href=\"https://www.amazon.com/dp/B007UYKG4E?tag=gophertrunk-20\" rel=\"nofollow sponsored noopener\">View on Amazon &rarr;</a>" }
+  - { label: Buy, value: "<a class=\"btn btn--buy\" href=\"https://www.amazon.com/dp/B0FKM99P6M?tag=gophertrunk-20\" rel=\"nofollow sponsored noopener\">View on Amazon &rarr;</a>" }
 see_also: [baofeng-uv-5rm, baofeng-bf-f8hp, btech-uv-pro, yaesu-ft-60r, kenwood-th-f6a, rtl-sdr, fcc]
 related_lessons:
   - { title: "Analog vs. digital voice", url: /learn/rf-sdr/digital-voice/ }
@@ -51,7 +51,7 @@ story is messy enough that Baofeng itself sells a cleaned-up variant. Both
 halves of that sentence are true, and an honest review has to hold them
 together.
 
-<a class="btn btn--buy" href="https://www.amazon.com/dp/B007UYKG4E?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a>
+<a class="btn btn--buy" href="https://www.amazon.com/dp/B0FKM99P6M?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a>
 
 <div class="tldr" markdown="1">
 <span class="tldr__label">Key takeaways</span>
@@ -84,7 +84,7 @@ ship with no valid grant at all, and the [FCC](/reference/fcc/)'s 2018
 Enforcement Advisory took aim at precisely this class of import. Baofeng's
 answer was the **GT-5R** — an explicitly FCC-compliant UV-5R with cleaned-up
 emissions and TX locked to the amateur bands
-(<a href="https://www.amazon.com/dp/B08VNM1CX4?tag=gophertrunk-20" rel="nofollow sponsored noopener">GT-5R on Amazon</a>) —
+(<a href="https://www.amazon.com/dp/B0HT4FS8JS?tag=gophertrunk-20" rel="nofollow sponsored noopener">GT-5R on Amazon</a>) —
 and its existence is Baofeng conceding every point above. **Receiver**: the
 wide-open front end overloads next to any strong transmitter.
 
@@ -118,10 +118,10 @@ active, the UV-5R to talk on it once you're licensed. See
 ## Who it's for
 
 - **Buy a UV-5R** — ideally the
-  <a href="https://www.amazon.com/dp/B08VNM1CX4?tag=gophertrunk-20" rel="nofollow sponsored noopener">FCC-compliant GT-5R variant</a> —
+  <a href="https://www.amazon.com/dp/B0HT4FS8JS?tag=gophertrunk-20" rel="nofollow sponsored noopener">FCC-compliant GT-5R variant</a> —
   as a beater, go-bag spare, loaner or classroom radio, with the caveats above
   understood.
-  <a class="btn btn--buy" href="https://www.amazon.com/dp/B007UYKG4E?tag=gophertrunk-20" rel="nofollow sponsored noopener">UV-5R on Amazon &rarr;</a>
+  <a class="btn btn--buy" href="https://www.amazon.com/dp/B0FKM99P6M?tag=gophertrunk-20" rel="nofollow sponsored noopener">UV-5R on Amazon &rarr;</a>
 - **Spend $60** on the [BF-F8HP](/reference/baofeng-bf-f8hp/) for the sorted
   version of this platform, or **$180** on a
   [Yaesu FT-60R](/reference/yaesu-ft-60r/) for a radio that will outlive them
