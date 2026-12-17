@@ -180,15 +180,22 @@ func (c *ControlChannel) decodeDownlinkSlot(pos int, bkn1, aach1, aach2, bkn2 []
 	colour := c.colourCode
 	// Stamp the slot's stream position before any block decodes: the MAC
 	// fragment reassembly uses it to verify that successive pieces of one
-	// TM-SDU are stream-adjacent AND on the chain's 255-dibit slot grid (see
-	// fragMaxGapDibits / fragChainAdjacentLocked). chainDelta places THIS slot
-	// relative to the chain's last ingested piece, for the integrity checks at
-	// the end: only a slot on the chain's grid is a real slot whose loss can
-	// have eaten the chain's continuation — the NCDB detector also emits
-	// spurious off-grid correlator hits (e.g. at +92/+163 dibits on the 4 Sep
-	// field captures, tolerance-2 matches inside burst payloads), and those
-	// must not count as slot evidence of anything.
-	chainDelta, fragActive := pos-c.fragLastPos, c.fragActive
+	// TM-SDU are stream-adjacent AND on the chain's own timeslot (see
+	// fragMaxGapDibits / fragChainAtLocked). chainDelta places THIS slot
+	// relative to the last ingested piece of the chain on this slot's
+	// timeslot, for the integrity checks at the end: only a slot of the
+	// chain's own control channel is a real slot whose loss can have eaten the
+	// chain's continuation — a slot on another timeslot is another channel,
+	// and the NCDB detector also emits spurious off-grid correlator hits (e.g.
+	// at +92/+163 dibits on the 4 Sep field captures, tolerance-2 matches
+	// inside burst payloads), which must not count as slot evidence of
+	// anything.
+	var chainDelta int
+	chain := c.fragChainAtLocked(pos)
+	fragActive := chain != nil
+	if fragActive {
+		chainDelta = pos - chain.lastPos
+	}
 	c.curSlotPos = pos
 	c.noteSlotSeenLocked(pos)
 	c.mu.Unlock()
@@ -293,10 +300,13 @@ func (c *ControlChannel) decodeDownlinkSlot(pos int, bkn1, aach1, aach2, bkn2 []
 	// downstream, e.g. bogus D-NWRK-BROADCAST neighbour cells). Abandon the
 	// chain; the broadcast rebroadcasts within seconds.
 	//
-	// Only a slot ON THE CHAIN'S 255-dibit GRID counts as evidence: spurious
+	// Only a slot ON THE CHAIN'S OWN TIMESLOT counts as evidence: spurious
 	// off-grid correlator emits are not slots, and their garbage "decodes"
 	// prove nothing (gating on the grid is what lets the checks below stay
-	// aggressive without aborting every chain on a busy carrier).
+	// aggressive without aborting every chain on a busy carrier); a slot on
+	// another timeslot belongs to another channel, whose loss cannot have
+	// eaten this chain's continuation (§23.4.3.1.1 b) ii) counts failures "on
+	// this control channel").
 	//
 	// "Lost" is judged per BLOCK, not per slot: the 4-5 Sep field splices got
 	// past the old slot-level check (recovered == 0) through two holes it left
@@ -312,16 +322,16 @@ func (c *ControlChannel) decodeDownlinkSlot(pos int, bkn1, aach1, aach2, bkn2 []
 	// cost one broadcast cycle at worst; a spliced corrupt PDU costs a phantom
 	// neighbour site that repeats until restart.
 	slotFullyRecovered := fullOK || (half1OK && half2OK)
-	if fragActive && !slotFullyRecovered && chainDelta > 0 && onChainSlotGrid(chainDelta) {
+	if fragActive && !slotFullyRecovered && chainDelta > 0 {
 		switch {
 		case aachTrusted && aa.IsControlChannel():
 			if recovered == 0 {
-				c.abandonFragment("undecoded control slot mid-reassembly")
+				c.abandonFragment(pos, "undecoded control slot mid-reassembly")
 			} else {
-				c.abandonFragment("half-slot signalling block lost mid-reassembly")
+				c.abandonFragment(pos, "half-slot signalling block lost mid-reassembly")
 			}
 		case !aachTrusted:
-			c.abandonFragment("unclassifiable slot mid-reassembly")
+			c.abandonFragment(pos, "unclassifiable slot mid-reassembly")
 		}
 		// aachTrusted && !IsControlChannel(): a confirmed traffic slot carries no
 		// control signalling — nothing of the chain's can have been lost in it.
