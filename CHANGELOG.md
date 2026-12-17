@@ -30,6 +30,11 @@ for tagged releases.
   Phase 1 on an Airspy R2).
 
 ### Fixed
+- **NXDN: frames on a composite control channel (RTCH_C) are no longer
+  read as control-channel (CAC) messages.** They carry voice and SACCH /
+  FACCH1, like a traffic channel; a frame that passed the CAC check by
+  chance (about 1 in 65 536) could lock the control channel on a garbage
+  site or publish a garbage grant.
 - **Airspy R2 / Mini: sample packing is switched off on open (#1518).** The firmware
   keeps packing on while powered, so after another program left it on,
   GopherTrunk read the packed 12-bit samples as 16-bit words: every sample

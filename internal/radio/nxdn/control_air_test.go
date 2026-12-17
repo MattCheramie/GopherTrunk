@@ -231,3 +231,66 @@ func TestEncodeAirControlFrameMatchesIndependentEncoder(t *testing.T) {
 		t.Errorf("decoded ok=%v ran=%d message %x", ok, cac.RAN, cac.Message)
 	}
 }
+
+// TestControlChannelIgnoresCACOnCompositeControlChannel: a frame whose LICH
+// names RTCH_C (a composite control channel) carries SACCH + VCH / FACCH1
+// like an RTCH (TS 1-A Table 5.2-2: RTCH_C is "USC Type"; TS 1-C 16.3: "the
+// same frame structure as RTCH"), never a CAC. The control channel used to
+// decode its post-LICH bits as a CAC anyway, so a voice or FACCH1 frame that
+// happened to pass the CAC's CRC-16 locked on (or granted from) garbage. The
+// frame here is built so those bits ARE a valid SITE_INFO CAC; the same frame
+// with an RCCH LICH locks, with an RTCH_C LICH it must not.
+func TestControlChannelIgnoresCACOnCompositeControlChannel(t *testing.T) {
+	msg := make([]byte, 19)
+	copy(msg, []byte{0x18, 0x40, 0x0a, 0xa1, 0x49, 0x25, 0xbb, 0xc0, 0, 0, 0, 0, 0, 0, 0x01, 0x20, 0x04})
+	frame := nxdn.EncodeAirControlFrame(1, msg)
+
+	run := func(rfct uint8) (int, []events.Event) {
+		post := append([]uint8(nil), frame[nxdn.AirFSWDibits:]...)
+		nxdn.DescrambleAir(post)
+		lich := rfct<<6 | 1<<1 // FCT 0, option 0, outbound
+		lich |= (lich>>7 ^ lich>>6 ^ lich>>5 ^ lich>>4) & 1
+		for i := 0; i < nxdn.AirLICHDibits; i++ {
+			post[i] = post[i]&1 | (lich>>(7-i))&1<<1
+		}
+		if l := nxdn.ParseAirLICH(post); !l.ParityOK || l.RFCT != rfct {
+			t.Fatalf("built LICH %+v, want RFCT %d with good parity", l, rfct)
+		}
+		if _, ok := nxdn.DecodeAirCAC(post); !ok {
+			t.Fatal("the post-LICH bits are not a valid CAC: the test proves nothing")
+		}
+		nxdn.DescrambleAir(post)
+		var stream []uint8
+		for i := 0; i < 3; i++ {
+			stream = append(stream, nxdn.AirFSW[:]...)
+			stream = append(stream, post...)
+		}
+		bus := events.NewBus(16)
+		defer bus.Close()
+		sub := bus.Subscribe()
+		defer sub.Close()
+		cc := nxdn.NewControlChannel(bus, nil, 453_775_000, nxdn.Rate9600)
+		cc.SetViterbiMode(nxdn.ViterbiSpec)
+		cc.Process(stream, 0)
+		var evs []events.Event
+		for {
+			select {
+			case ev := <-sub.C:
+				evs = append(evs, ev)
+			case <-time.After(200 * time.Millisecond):
+				return int(cc.DecodedFrames()), evs
+			}
+		}
+	}
+
+	if n, evs := run(nxdn.AirRFCtRCCH); n == 0 || len(evs) == 0 || evs[0].Kind != events.KindCCLocked {
+		t.Fatalf("RCCH control: %d frames decoded, events %v; want a lock", n, evs)
+	}
+	if n, evs := run(nxdn.AirRFCtRTCHC); n != 0 || len(evs) != 0 {
+		kinds := make([]events.Kind, len(evs))
+		for i, ev := range evs {
+			kinds[i] = ev.Kind
+		}
+		t.Errorf("RTCH_C frames: %d decoded as CAC, events %v; want none", n, kinds)
+	}
+}
