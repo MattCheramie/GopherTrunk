@@ -995,6 +995,22 @@ confirmation before any close-as-completed.
   (#1530) now continues after a MAC-END at its length (`macEndAssociatedOffset`, clear header =
   up to the allocation flag). No capture here has a MAC-END at all: a fragmented D-SETUP on air is
   the gate (#764/#771).
+- **TETRA advanced-link LLC PDUs (types 8-15) are rebuilt, not dropped (#1531, `llc_advanced.go`).**
+  Layouts from EN 300 392-2 V3.8.1 Tables 21.1 / 21.3 / 21.17-21.20 / 21.24-21.27 (header after the
+  4-bit type): AL-DATA/FINAL `FINAL AR N(S)3 S(S)8`, AL-UDATA/UFINAL `FINAL N(S)8 S(S)8`, the
+  supplementary type 1101 + 2-bit subtype for AL-X-DATA (00: `FINAL AR link2 N(S)5 S(S)8`) and
+  AL-X-UDATA (01: `FINAL link2 N(S)8 S(S)8`), each extended FINAL adding a 1-bit FCS flag. The FCS is
+  annex C `llcFCS` over the WHOLE TL-SDU (§21.1.4.2) and can straddle two segments; the original
+  link always sends it. Segments are keyed (MAC address, link, N(S)) and joined by S(S); a TL-SDU
+  goes to L3 only when its FCS passes. An extended-link TL-SDU sent with no FCS is counted
+  (`al_tlsdu_unchecked`) and NOT decoded, although §22.3.4.2a (iv) has an MS deliver it unchecked:
+  an MS hears its own link, while segments a passive receiver rebuilt from many MAC PDUs with
+  nothing checking them are the #1530 splice class. A resent segment of a delivered TL-SDU is a duplicate; the same
+  N(S)/S(S) with other contents starts a new TL-SDU (N(S) wraps at 8 on the acknowledged link).
+  Limit: a segment addressed by event label instead of SSI keys differently and its TL-SDU never
+  completes (lost, never mis-joined). Decode-status line: `al_segments`, `al_link_pdus`,
+  `al_tlsdu_pass/fail/unchecked`, `macend_alloc_followed/refused`. Synthetic only; no capture here
+  holds an advanced-link PDU or a MAC-END (#764/#771).
 - **TETRA control-plane decode surface (the "advanced D-SYSINFO / D-ATTACH/DETACH / D-NEW-CELL /
   SCCH" request) — what's decoded vs deliberately raw.** `ParseSysInfoExtended` (`sysinfo_ext.go`)
   decodes the rest of the 124-bit SYSINFO: common-SCCH count (+ TS2..TS4 mapping),

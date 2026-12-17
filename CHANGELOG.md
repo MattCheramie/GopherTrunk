@@ -16,6 +16,16 @@ for tagged releases.
   regroup create / cancel supergroup"), and `unit.function` carries the
   regroup's talkgroup as `group_id`. Per TIA-102.AABH it regroups one radio,
   so it does not add or remove patches. Not verified on air.
+- **TETRA: a message sent over the advanced link is decoded (#1531).**
+  LLC PDU types 8 to 15 (EN 300 392-2 §21.2.3) were dropped. A TL-SDU the
+  advanced link split into segments is now put back together from their
+  numbers, its FCS is checked across the segments, and it goes to the same
+  call control, mobility management and MLE handling as a basic-link one.
+  Repeated segments are recognised. A TL-SDU that fails its FCS is dropped;
+  one an extended link sent without an FCS is counted but not decoded. The
+  debug decode-status line counts advanced-link segments, link PDUs and
+  rebuilt TL-SDUs, and the MAC-END channel allocations followed and turned
+  down. Not seen on air: no capture here holds an advanced-link PDU.
 
 ### Changed
 - **P25: a vendor TSBK no longer logs a standard opcode name (#1532).** The
