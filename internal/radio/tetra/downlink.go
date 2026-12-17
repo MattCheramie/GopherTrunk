@@ -415,6 +415,18 @@ func (c *ControlChannel) ingestResourceTMSDU(m MACResource, sdu []byte) {
 		msg      CMCEMessage
 		haveCMCE bool
 	)
+	if sdu != nil && m.Encrypted {
+		// Air-interface encrypted (class 2/3 cell, EN 300 392-7 §6.5.1): the
+		// TM-SDU, and everything after the channel allocation flag, is
+		// ciphertext (§6.4.0, §6.7.1.2). Only the MAC header ahead of it is
+		// clear. Random ciphertext parses as plausible CMCE / MM / MLE often
+		// enough to end real calls and invent identities, so it never reaches
+		// the L3 parsers. m.Encrypted is false for a payload ParseMACResource
+		// was told is already deciphered. A fragmented TM-SDU arrives here
+		// with its start fragment's MACResource, so the chain is covered.
+		c.addStat(&c.stats.EncryptedTMSDUs, 1)
+		sdu = nil
+	}
 	if sdu != nil {
 		// The MAC TM-SDU is an LLC PDU (§21.2): strip the basic-link header (and
 		// any FCS trailer) to reach the TL-SDU — the MLE PDU — before the 3-bit MLE
