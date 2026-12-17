@@ -276,12 +276,13 @@ func AssembleAcknowledgeResponse(a AcknowledgeResponse) [8]byte {
 }
 
 // ExtendedFunctionCommand (opcode 0x24, EXT_FNCT_CMD): radio check /
-// inhibit / uninhibit / detach and their acks, plus group-regroup
-// supergroup create / cancel.
+// inhibit / uninhibit / detach and their acks, plus individual regrouping
+// of one radio and its acks.
 //
-//	bytes 0-1 : function (bits 16-31)
+//	bytes 0-1 : function (bits 16-31): class (16-23) and operand (24-31)
 //	bytes 2-4 : arguments (bits 32-55) — the commanding unit's address for
-//	            the radio-control functions
+//	            the radio-control functions, a dynamic talkgroup for the
+//	            individual-regroup ones (DynamicTalkgroup)
 //	bytes 5-7 : target address (bits 56-79)
 type ExtendedFunctionCommand struct {
 	Function  uint16
@@ -301,6 +302,20 @@ func AssembleExtendedFunctionCommand(e ExtendedFunctionCommand) [8]byte {
 	return p
 }
 
+// DynamicTalkgroup returns the talkgroup an individual-regroup function
+// names: the dynamic talkgroup of an IR Command, the new one of an IR
+// Command ACK, the old one of an IR Cancellation ACK (TIA-102.AABC Table
+// 2.3.15-1). The arguments field is top justified (TIA-102.AABH §4.4.5:
+// "Data in this 24 bit field is top justified"), so the 16-bit talkgroup is
+// bits 32-47. An IR Cancellation carries Null and reports false.
+func (e ExtendedFunctionCommand) DynamicTalkgroup() (uint16, bool) {
+	switch e.Function {
+	case ExtFnIndividualRegroup, ExtFnIndividualRegroupAck, ExtFnIndividualRegroupCancelAck:
+		return uint16(e.Arguments >> 8), true
+	}
+	return 0, false
+}
+
 // Extended function codes (TIA-102.AABC; SDRTrunk ExtendedFunction).
 const (
 	ExtFnRadioCheck        uint16 = 0x0000
@@ -311,10 +326,14 @@ const (
 	ExtFnRadioDetachAck    uint16 = 0x00FD
 	ExtFnRadioUninhibitAck uint16 = 0x00FE
 	ExtFnRadioInhibitAck   uint16 = 0x00FF
-	ExtFnRegroupCreate     uint16 = 0x0200
-	ExtFnRegroupCancel     uint16 = 0x0201
-	ExtFnRegroupCreateAck  uint16 = 0x0280
-	ExtFnRegroupCancelAck  uint16 = 0x0281
+	// Class $02 is Individual Regrouping (IR) of one radio (TIA-102.AABC
+	// Table 2.3.15-1, TIA-102.AABH §3.5): it programs a dynamic talkgroup
+	// into the target radio. It is not a supergroup / patch; those are
+	// MOT_GRG_ADD_CMD / MOT_GRG_DEL_CMD (tsbk_vendor.go).
+	ExtFnIndividualRegroup          uint16 = 0x0200
+	ExtFnIndividualRegroupCancel    uint16 = 0x0201
+	ExtFnIndividualRegroupAck       uint16 = 0x0280
+	ExtFnIndividualRegroupCancelAck uint16 = 0x0281
 )
 
 // ExtendedFunctionName names an extended-function code.
@@ -336,14 +355,14 @@ func ExtendedFunctionName(fn uint16) string {
 		return "radio uninhibit ack"
 	case ExtFnRadioInhibitAck:
 		return "radio inhibit ack"
-	case ExtFnRegroupCreate:
-		return "group regroup create supergroup"
-	case ExtFnRegroupCancel:
-		return "group regroup cancel supergroup"
-	case ExtFnRegroupCreateAck:
-		return "group regroup create ack"
-	case ExtFnRegroupCancelAck:
-		return "group regroup cancel ack"
+	case ExtFnIndividualRegroup:
+		return "individual regroup command"
+	case ExtFnIndividualRegroupCancel:
+		return "individual regroup cancel"
+	case ExtFnIndividualRegroupAck:
+		return "individual regroup command ack"
+	case ExtFnIndividualRegroupCancelAck:
+		return "individual regroup cancel ack"
 	}
 	return fmt.Sprintf("function 0x%04X", fn)
 }

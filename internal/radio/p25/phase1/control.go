@@ -1048,7 +1048,7 @@ func (c *ControlChannel) emitSignalingBlock(t TSBK, nac uint16, metric int, crcO
 	}
 	c.pduSink(SignalingBlock{
 		Opcode:     uint8(t.Opcode),
-		OpcodeName: t.Opcode.String(),
+		OpcodeName: tsbkOpcodeLabel(t),
 		MFID:       t.MFID,
 		NAC:        nac,
 		LastBlock:  t.LB,
@@ -1799,7 +1799,7 @@ func (c *ControlChannel) dispatchTSBK(t TSBK, nac uint16, metric int) {
 		// uses; the bulk per-frame detail stays at Debug. Issue #376 (CBD).
 		c.logUnhandledTSBK(t, nac)
 		c.log.Debug("tsbk decoded",
-			"opcode", t.Opcode, "lb", t.LB, "metric", metric, "nac", nac)
+			"opcode", tsbkOpcodeLabel(t), "lb", t.LB, "metric", metric, "nac", nac)
 	}
 }
 
@@ -1860,6 +1860,22 @@ func (c *ControlChannel) dispatchVendorTSBK(t TSBK, nac uint16) {
 		if alias, src, done := c.aliasAsm.Add(f); done {
 			c.publishTalkerAlias(src, alias)
 		}
+		return
+	}
+	// Motorola unit signalling (TIA-102.AABH §4.4.5-4.4.8). The extended
+	// function is individual regrouping of one radio (class $02), not a
+	// supergroup: it publishes a unit-function event and never touches
+	// patch state, which only MOT_GRG_ADD_CMD / MOT_GRG_DEL_CMD change.
+	if e, ok := t.AsMotorolaExtendedFunction(); ok {
+		c.publishExtendedFunction(e, nac)
+		return
+	}
+	if sr, ok := t.AsMotorolaQueuedResponse(); ok {
+		c.publishServiceResponseNamed(events.KindUnitQueued, "queued", sr, MotorolaISPName(sr.ServiceType), nac)
+		return
+	}
+	if a, ok := t.AsMotorolaAcknowledgeResponse(); ok {
+		c.publishMotorolaAcknowledge(a, nac)
 		return
 	}
 	// Motorola (MFID 0x90) Traffic Channel ID (0x05) and System Loading (0x09)
@@ -1932,18 +1948,22 @@ func (c *ControlChannel) diagFirst(key uint32) bool {
 
 // logUnhandledTSBK emits the field diagnostics for a TSBK we don't
 // dispatch: one Info census line per distinct (MFID,opcode) — with the
-// numeric opcode, since Opcode.String() mislabels vendor opcodes with
-// standard names — plus up to maxUnhandledSamples raw-payload lines so a
-// field tester can capture the bytes of a candidate alias transport and
-// cross-check them against known RIDs / alias strings. Issue #376 (CBD).
+// numeric opcode, and the standard mnemonic only under a standard MFID,
+// since Opcode.String() mislabels vendor opcodes with standard names (MFID
+// 0x90 opcode 0x04 would read UU_V_CH_GRANT) — plus up to
+// maxUnhandledSamples raw-payload lines so a field tester can capture the
+// bytes of a candidate alias transport and cross-check them against known
+// RIDs / alias strings. Issue #376 (CBD).
 func (c *ControlChannel) logUnhandledTSBK(t TSBK, nac uint16) {
 	key := diagUnhandledTSBK | uint32(t.MFID)<<8 | uint32(t.Opcode)
 	n := c.diagSeen[key]
 	c.diagSeen[key] = n + 1
 	if n == 0 {
-		c.log.Info("p25: unhandled tsbk",
-			"mfid", t.MFID, "opcode", fmt.Sprintf("0x%02X", uint8(t.Opcode)),
-			"name", t.Opcode, "nac", nac)
+		attrs := []any{"mfid", t.MFID, "opcode", fmt.Sprintf("0x%02X", uint8(t.Opcode))}
+		if t.IsStandardMFID() {
+			attrs = append(attrs, "name", t.Opcode.String())
+		}
+		c.log.Info("p25: unhandled tsbk", append(attrs, "nac", nac)...)
 	}
 	if n < maxUnhandledSamples {
 		c.log.Info("p25: unhandled tsbk payload",
@@ -2502,11 +2522,32 @@ func (c *ControlChannel) publishAcknowledge(a AcknowledgeResponse, nac uint16) {
 		"target", a.TargetID, "service", a.ServiceType, "src", r.SourceID, "wacn", r.WACN, "sysid", r.SystemID)
 }
 
+// publishMotorolaAcknowledge publishes a Motorola MOT_ACK_RSP_FNE (MFID
+// 0x90 opcode 0x08) as the same ack event as the standard 0x20. Its service
+// type is an MFID 0x90 ISP opcode, named by MotorolaISPName.
+func (c *ControlChannel) publishMotorolaAcknowledge(a MotorolaAcknowledgeResponse, nac uint16) {
+	r := trunking.UnitResponse{
+		System: c.systemName, Protocol: "p25", Response: "ack", TargetID: a.TargetID,
+		SourceID: a.SourceID, ServiceType: uint8(a.ServiceType),
+		ServiceName: MotorolaISPName(a.ServiceType), At: c.now(),
+	}
+	c.bus.Publish(events.Event{Kind: events.KindUnitAck, Payload: r})
+	c.log.Debug("p25: motorola acknowledge response", "system", c.systemName, "nac", nac,
+		"target", a.TargetID, "service", r.ServiceName, "src", a.SourceID)
+}
+
 // publishServiceResponse publishes a queued (0x21) or deny (0x27) response.
 func (c *ControlChannel) publishServiceResponse(kind events.Kind, label string, sr ServiceResponse, nac uint16) {
+	c.publishServiceResponseNamed(kind, label, sr, sr.ServiceType.String(), nac)
+}
+
+// publishServiceResponseNamed is publishServiceResponse with the service
+// type's name given, for a vendor response whose service type is a vendor
+// ISP opcode the standard Opcode.String() map would mislabel.
+func (c *ControlChannel) publishServiceResponseNamed(kind events.Kind, label string, sr ServiceResponse, serviceName string, nac uint16) {
 	r := trunking.UnitResponse{
 		System: c.systemName, Protocol: "p25", Response: label, TargetID: sr.TargetID,
-		ServiceType: uint8(sr.ServiceType), ServiceName: sr.ServiceType.String(),
+		ServiceType: uint8(sr.ServiceType), ServiceName: serviceName,
 		Reason: sr.Reason, At: c.now(),
 	}
 	if label == "deny" {
@@ -2519,10 +2560,17 @@ func (c *ControlChannel) publishServiceResponse(kind events.Kind, label string, 
 	}
 	c.bus.Publish(events.Event{Kind: kind, Payload: r})
 	c.log.Debug("p25: "+label+" response", "system", c.systemName, "nac", nac,
-		"target", sr.TargetID, "service", sr.ServiceType, "reason", r.ReasonName)
+		"target", sr.TargetID, "service", serviceName, "reason", r.ReasonName)
 }
 
-// publishExtendedFunction publishes an extended-function command (0x24).
+// publishExtendedFunction publishes an extended-function command (0x24, or
+// Motorola MOT_EXT_FNCT_CMD 0x04 under MFID 0x90).
+//
+// An individual regroup command / cancel names one radio and its dynamic
+// talkgroup; it is published here only, never as a patch. A patch
+// (supergroup) gains and loses talkgroups through MOT_GRG_ADD_CMD /
+// MOT_GRG_DEL_CMD (TIA-102.AABH §3.2.1, §3.4.1), and an IR cancel's
+// arguments are Null (AABH Table 4-2), so it could not name one anyway.
 func (c *ControlChannel) publishExtendedFunction(e ExtendedFunctionCommand, nac uint16) {
 	f := trunking.UnitFunction{
 		System: c.systemName, Protocol: "p25", Function: e.Function, FunctionName: ExtendedFunctionName(e.Function),
@@ -2533,13 +2581,17 @@ func (c *ControlChannel) publishExtendedFunction(e ExtendedFunctionCommand, nac 
 	if e.Function < 0x0200 {
 		f.SourceID = e.Arguments
 	}
+	if tg, ok := e.DynamicTalkgroup(); ok {
+		f.GroupID = uint32(tg)
+	}
 	c.bus.Publish(events.Event{Kind: events.KindUnitFunction, Payload: f})
 	logf := c.log.Debug
 	if e.Function == ExtFnRadioInhibit || e.Function == ExtFnRadioUninhibit {
 		logf = c.log.Info // an inhibit is rare and operationally significant
 	}
 	logf("p25: extended function", "system", c.systemName, "nac", nac,
-		"function", f.FunctionName, "target", e.TargetID, "args", fmt.Sprintf("%06X", e.Arguments))
+		"function", f.FunctionName, "target", e.TargetID, "group", f.GroupID,
+		"args", fmt.Sprintf("%06X", e.Arguments))
 }
 
 // publishRadioMonitor publishes a radio-unit-monitor command (0x1D).

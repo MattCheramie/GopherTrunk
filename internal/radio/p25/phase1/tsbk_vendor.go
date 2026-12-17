@@ -1,6 +1,9 @@
 package phase1
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+	"fmt"
+)
 
 // Manufacturer-specific P25 Phase 1 TSBKs. SDRtrunk organises its P25
 // TSBK taxonomy into standard / Motorola / Harris / unknown namespaces;
@@ -52,12 +55,51 @@ const (
 	// (no trustworthy layout exists). See docs/specs/p25-motorola-opcodes.md.
 	OpMotorolaTrafficChannelID Opcode = 0x05
 	OpMotorolaSystemLoading    Opcode = 0x09
+	// OpMotorolaExtendedFunctionCommand (MOT_EXT_FNCT_CMD),
+	// OpMotorolaQueuedResponse (MOT_QUE_RSP) and OpMotorolaAcknowledgeResponse
+	// (MOT_ACK_RSP_FNE) are the MFID 0x90 unit-signalling OSPs of
+	// TIA-102.AABH §4.4.5, §4.4.6 and §4.4.8; see tsbk_vendor_unit.go.
+	OpMotorolaExtendedFunctionCommand Opcode = 0x04
+	OpMotorolaQueuedResponse          Opcode = 0x06
+	OpMotorolaAcknowledgeResponse     Opcode = 0x08
 )
 
 // IsVendorMFID reports whether the TSBK's MFID is a recognised
 // manufacturer-specific ID (Motorola or Harris) rather than standard.
 func (t TSBK) IsVendorMFID() bool {
 	return t.MFID == MFIDMotorola || t.MFID == MFIDHarris
+}
+
+// IsStandardMFID reports whether the TSBK's MFID is one of the standard
+// TIA-102 IDs (0x00, or 0x01 which some systems emit). Any other MFID —
+// Motorola, Harris or an unrecognised vendor — makes the opcode
+// manufacturer-specific, so the standard OSP mnemonics do not apply.
+func (t TSBK) IsStandardMFID() bool {
+	return t.MFID == MFIDStandard || t.MFID == MFIDStandardAlt
+}
+
+// tsbkOpcodeLabel names a TSBK's opcode for logs and the PDU inspector.
+// Opcode.String() is the STANDARD OSP map, so it is used only under a
+// standard MFID; a vendor opcode gets its vendor name where one is known and
+// otherwise renders numerically with its MFID (never a standard mnemonic —
+// MFID 0x90 opcode 0x04 is not UU_V_CH_GRANT).
+func tsbkOpcodeLabel(t TSBK) string {
+	if t.IsStandardMFID() {
+		return t.Opcode.String()
+	}
+	if t.MFID == MFIDMotorola {
+		switch t.Opcode {
+		case OpMotorolaTrafficChannelID, OpMotorolaSystemLoading:
+			return motorolaProbeLabel(t.Opcode)
+		case OpMotorolaExtendedFunctionCommand:
+			return "MOT_EXT_FNCT_CMD" // TIA-102.AABH §4.4.5
+		case OpMotorolaQueuedResponse:
+			return "MOT_QUE_RSP" // §4.4.6
+		case OpMotorolaAcknowledgeResponse:
+			return "MOT_ACK_RSP_FNE" // §4.4.8
+		}
+	}
+	return fmt.Sprintf("MFID%02X(0x%02X)", t.MFID, uint8(t.Opcode))
 }
 
 // MotorolaPatchGroup is a Motorola group-regroup ("patch") TSBK
