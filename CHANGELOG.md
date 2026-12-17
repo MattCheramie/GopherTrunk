@@ -32,7 +32,7 @@ for tagged releases.
   Phase 1 on an Airspy R2).
 
 ### Fixed
-- **TETRA: an LLC basic-link PDU with an FCS is now checked against it.**
+- **TETRA: an LLC basic-link PDU with an FCS is now checked against it (#1530).**
   The 32-bit FCS on BL-DATA / BL-ADATA / BL-UDATA / BL-ACK "with FCS"
   was stripped and never checked, so a corrupt or spliced PDU still
   reached call control: a garbled D-RELEASE could end a live call. A PDU
@@ -122,7 +122,7 @@ for tagged releases.
   does for a real one. An LDU right after a terminator whose NID did not
   decode AND whose next unit was lost is now dropped too.
 - **TETRA: encrypted control-channel messages are no longer read as clear
-  ones.** On an air-interface-encrypted cell (security class 2 or 3) the
+  ones (#1530).** On an air-interface-encrypted cell (security class 2 or 3) the
   control channel decoded the ciphertext as if it were plain signalling, so
   random bytes could end a real call, log a phantom talker, or lock onto an
   invented cell identity. Encrypted messages are now skipped (counted as
