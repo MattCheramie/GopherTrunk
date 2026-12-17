@@ -382,11 +382,19 @@ func macFragmentSubtype(bits []byte) (uint8, bool) {
 // rx_macfrag/rx_macend (the proven on-air reference):
 //
 //	MAC-FRAG: type (2) + subtype (1) + fill-bit indication (1), then the fragment.
-//	MAC-END:  type (2) + subtype (1) + fill-bit indication (1) + length
-//	          indication (6) + slot-granting flag (1, +8 when set) +
-//	          channel-allocation flag (1, +variable when set), then the fragment.
+//	MAC-END:  type (2) + subtype (1) + fill-bit indication (1) + position of
+//	          grant (1) + length indication (6) + slot-granting flag (1, +8
+//	          when set) + channel-allocation flag (1, +variable when set),
+//	          then the fragment.
 //
-// Both header shapes are verified against a real capture: the old reader
+// The MAC-END layout is Table 21.59 (§21.4.3.3, the downlink MAC-END; §21.4.3.4
+// is MAC-D-BLCK). It used to omit the "position of grant" bit, so the length
+// indication, both flags and the payload start were all read one bit early;
+// the synthetic encoder shared the omission. osmo-tetra's rx_macend reads the
+// bit too. π/4-DQPSK carries no immediate-napping flag and only the basic
+// (8-bit) slot-granting element (Table 21.59 notes 2-4).
+//
+// The MAC-FRAG header shape is verified against a real capture: the old reader
 // skipped MAC-FRAG's fill-bit indication (and MAC-END's two flags), so EVERY
 // reassembled multi-block TM-SDU carried one stray bit at each fragment seam —
 // invisible to the round-trip test (its encoder shared the same wrong layout,
@@ -410,6 +418,7 @@ func macFragmentPayload(bits []byte) []byte {
 	fill := r.bit() == 1 // fill-bit indication (present on MAC-FRAG and MAC-END alike)
 	end := len(bits)
 	if sub == macEnd {
+		r.bit() // position of grant (Table 21.59)
 		if n := macPDULengthBits(uint8(r.u(6))); n > 0 && n < end {
 			end = n
 		}

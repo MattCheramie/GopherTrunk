@@ -30,6 +30,12 @@ for tagged releases.
   Phase 1 on an Airspy R2).
 
 ### Fixed
+- **TETRA: the downlink MAC-END header is read with its "position of grant"
+  bit (#1531).** The bit (EN 300 392-2 Table 21.59) was missing, so the
+  length indication, the slot-granting and channel-allocation flags and the
+  start of the last fragment were read one bit early, and every TM-SDU
+  completed by a MAC-END was rebuilt wrong from that seam on. Not seen on
+  air: none of the available captures has a MAC-END.
 - **TETRA: an LLC basic-link PDU with an FCS is now checked against it.**
   The 32-bit FCS on BL-DATA / BL-ADATA / BL-UDATA / BL-ACK "with FCS"
   was stripped and never checked, so a corrupt or spliced PDU still
