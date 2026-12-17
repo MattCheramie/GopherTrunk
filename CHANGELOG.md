@@ -7,30 +7,6 @@ for tagged releases.
 
 ## [Unreleased]
 
-## [v1.5.2] — 2026-12-16
-
-### Added
-- **`tuner_strategy: ols` (overlap-save) for wideband SDRs** (#1509). One
-  shared FFT of the wide IQ per 20 ms block, and each channel a small
-  inverse FFT of the bins around it, so the cost grows little with the
-  number of channels. TETRA channels and control hunts (`control_hunt`,
-  `control_hunts`) can run on it; until now both forced `ddc`. Output comes in
-  20 ms blocks plus a 2.5 ms filter delay. Opt-in only (`auto` still picks
-  `ddc` up to 6 channels and `polyphase` above); `sample_rate`/40 must be a
-  whole number with only factors 2, 3 and 5, or the device warns and uses
-  `ddc`. On air so far for minutes only (P25 Phase 1 on an Airspy R2).
-- **Wideband voice taps on the overlap-save bank** (#1509). With
-  `tuner_strategy: ols`, a wideband voice tap or a P25 Phase 2 signalling
-  tap on the same SDR opens a tap on the engine's bank for the call (one
-  small inverse FFT per 20 ms block) instead of running its own
-  down-converter over the whole wide stream. The SDR clock correction
-  (#1438), the voice diagnostics record (`tap.converter: overlap-save`)
-  and the lost-IQ count (#1288) work as before; the stretch a hunt
-  borrows the SDR for counts as lost IQ. The 48 kHz filter is designed
-  when the taps are bound at start-up, not by the first call. With `ddc`
-  or `polyphase` nothing changes. On air so far for minutes only (P25
-  Phase 1 on an Airspy R2).
-
 ### Fixed
 - **TETRA: a channel allocation in a MAC-END is followed (#1531).** A
   message too long for one block carries its allocation only in the
@@ -81,6 +57,38 @@ for tagged releases.
   chain's control channel since its previous piece brought no burst (a
   decoded sync burst counts as one). Skipped under MCCH sharing, where slot 1
   is silent in other cells' frames.
+- **TETRA: encrypted control-channel messages are no longer read as clear
+  ones (#1530).** On an air-interface-encrypted cell (security class 2 or 3) the
+  control channel decoded the ciphertext as if it were plain signalling, so
+  random bytes could end a real call, log a phantom talker, or lock onto an
+  invented cell identity. Encrypted messages are now skipped (counted as
+  `encrypted_tmsdus` in the debug decode-status line).
+
+## [v1.5.2] — 2026-12-16
+
+### Added
+- **`tuner_strategy: ols` (overlap-save) for wideband SDRs** (#1509). One
+  shared FFT of the wide IQ per 20 ms block, and each channel a small
+  inverse FFT of the bins around it, so the cost grows little with the
+  number of channels. TETRA channels and control hunts (`control_hunt`,
+  `control_hunts`) can run on it; until now both forced `ddc`. Output comes in
+  20 ms blocks plus a 2.5 ms filter delay. Opt-in only (`auto` still picks
+  `ddc` up to 6 channels and `polyphase` above); `sample_rate`/40 must be a
+  whole number with only factors 2, 3 and 5, or the device warns and uses
+  `ddc`. On air so far for minutes only (P25 Phase 1 on an Airspy R2).
+- **Wideband voice taps on the overlap-save bank** (#1509). With
+  `tuner_strategy: ols`, a wideband voice tap or a P25 Phase 2 signalling
+  tap on the same SDR opens a tap on the engine's bank for the call (one
+  small inverse FFT per 20 ms block) instead of running its own
+  down-converter over the whole wide stream. The SDR clock correction
+  (#1438), the voice diagnostics record (`tap.converter: overlap-save`)
+  and the lost-IQ count (#1288) work as before; the stretch a hunt
+  borrows the SDR for counts as lost IQ. The 48 kHz filter is designed
+  when the taps are bound at start-up, not by the first call. With `ddc`
+  or `polyphase` nothing changes. On air so far for minutes only (P25
+  Phase 1 on an Airspy R2).
+
+### Fixed
 - **Airspy R2 / Mini: sample packing is switched off on open (#1518).** The firmware
   keeps packing on while powered, so after another program left it on,
   GopherTrunk read the packed 12-bit samples as 16-bit words: every sample
@@ -140,12 +148,6 @@ for tagged releases.
   LDU only when the next frame sync follows exactly one LDU later, as it
   does for a real one. An LDU right after a terminator whose NID did not
   decode AND whose next unit was lost is now dropped too.
-- **TETRA: encrypted control-channel messages are no longer read as clear
-  ones (#1530).** On an air-interface-encrypted cell (security class 2 or 3) the
-  control channel decoded the ciphertext as if it were plain signalling, so
-  random bytes could end a real call, log a phantom talker, or lock onto an
-  invented cell identity. Encrypted messages are now skipped (counted as
-  `encrypted_tmsdus` in the debug decode-status line).
 
 ## [v1.5.1] — 2026-12-15
 
