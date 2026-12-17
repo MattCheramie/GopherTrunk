@@ -254,6 +254,17 @@ type ControlChannel struct {
 	// see appendFragment. Guarded by mu.
 	curSlotPos  int
 	fragLastPos int
+	// seenSlots holds the NCDB-equivalent stream positions (see
+	// noteSlotSeenLocked) of the downlink bursts recently received — every
+	// NCDB the detector emitted and every sync burst whose BSCH decoded — so
+	// a continuation can check that no slot of the chain's control channel
+	// went by undetected since its previous piece (fragMissedSlotLocked).
+	// Only the last ~fragMaxGapDibits of stream are kept. mcchSharing is the
+	// last SYNC PDU's "MCCH sharing" mode, under which slot 1 is legitimately
+	// silent in other BSs' reserved frames (§23.3.2.2), so a missing burst
+	// proves nothing there. Guarded by mu.
+	seenSlots   []int
+	mcchSharing bool
 
 	// pendingSoft holds the per-symbol complex differential (soft
 	// information) for the next Process call, stashed by StashSoft
@@ -1543,6 +1554,88 @@ const aachClassifyMaxErrs = 2
 // field report's phantom pile-up).
 const neighbourExpiry = 30 * time.Minute
 
+// sbNCDBOffset maps a synchronisation burst's STS leading dibit onto the
+// position the NCDB path reports for a normal burst in the same slot: the
+// STS leads at slot dibit 107 of an SB, the normal training sequence at slot
+// dibit 122 of an NDB (tables 9.7 / 9.9; the discontinuous bursts of tables
+// 9.10 / 9.12 sit 15 dibits apart the same way). ndbBKN1Start and
+// sbBSCHDibits encode the same geometry.
+const sbNCDBOffset = 122 - 107
+
+// tdmaFrameDibits is one TDMA frame: four 255-dibit timeslots (§9.3.4). A
+// control channel occupies one timeslot, so its successive slots are a frame
+// apart.
+const tdmaFrameDibits = 4 * 255
+
+// seenSlotsWindow bounds how far back seenSlots remembers: a continuation is
+// never accepted further than fragMaxGapDibits from its chain's last piece,
+// so older entries can never be queried.
+const seenSlotsWindow = fragMaxGapDibits + 255
+
+// seenSlotsMax caps seenSlots against a pathological burst of correlator
+// emits (each real slot plus a few spurious hits is the normal load).
+const seenSlotsMax = 256
+
+// noteSlotSeenLocked records a received downlink burst at NCDB-equivalent
+// stream position pos and forgets entries no continuation can still query.
+// Callers hold mu.
+func (c *ControlChannel) noteSlotSeenLocked(pos int) {
+	c.seenSlots = append(c.seenSlots, pos)
+	newest := pos
+	for _, p := range c.seenSlots {
+		newest = max(newest, p)
+	}
+	kept := c.seenSlots[:0]
+	for _, p := range c.seenSlots {
+		if p >= newest-seenSlotsWindow {
+			kept = append(kept, p)
+		}
+	}
+	if len(kept) > seenSlotsMax {
+		kept = append(kept[:0], kept[len(kept)-seenSlotsMax:]...)
+	}
+	c.seenSlots = kept
+}
+
+// slotSeenLocked reports whether a burst was received within
+// fragGridJitterDibits of NCDB-equivalent position pos. Callers hold mu.
+func (c *ControlChannel) slotSeenLocked(pos int) bool {
+	for _, p := range c.seenSlots {
+		if d := p - pos; d >= -fragGridJitterDibits && d <= fragGridJitterDibits {
+			return true
+		}
+	}
+	return false
+}
+
+// fragMissedSlotLocked reports whether a slot of the chain's control channel
+// passed between the chain's last piece and the slot being decoded without a
+// burst being received at all. §23.4.3.1.1 b) ii) discards a partial TM-SDU
+// when the MS "fails to decode an SCH MAC block on this control channel";
+// decodeDownlinkSlot catches a slot that arrived and failed, but a burst
+// whose training sequence was not detected emits no slot, so without this a
+// MAC-END one frame later spliced straight across the lost continuation.
+// The chain's control channel is its last piece's timeslot, one TDMA frame
+// apart. A missing burst there is a miss, not silence: in continuous
+// transmission the BS sends a normal or sync burst in every unused slot of
+// the main carrier (§9.4.5.1), and under carrier sharing a common control
+// slot is sent in every frame (§23.3.2.1). Under MCCH sharing slot 1 is
+// silent in other BSs' reserved frames (§23.3.2.2; reconstruction then only
+// looks at this BS's reserved frames, §23.4.3.1.4), which GT does not track,
+// so the check is skipped there.
+// Callers hold mu.
+func (c *ControlChannel) fragMissedSlotLocked() bool {
+	if c.mcchSharing {
+		return false
+	}
+	for p := c.fragLastPos + tdmaFrameDibits; p < c.curSlotPos-fragGridJitterDibits; p += tdmaFrameDibits {
+		if !c.slotSeenLocked(p) {
+			return true
+		}
+	}
+	return false
+}
+
 // stashFragment records a start-fragment MAC-RESOURCE's partial TM-SDU and its
 // resource context so a following MAC-END can reassemble the complete L3 PDU. A
 // new start fragment replaces any incomplete one (single TM-SDU in flight).
@@ -1580,6 +1673,11 @@ func (c *ControlChannel) dropFragmentLocked() {
 func (c *ControlChannel) abandonFragment(reason string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.abandonFragmentLocked(reason)
+}
+
+// abandonFragmentLocked is abandonFragment for callers that hold mu.
+func (c *ControlChannel) abandonFragmentLocked(reason string) {
 	if !c.fragActive {
 		return
 	}
@@ -1593,6 +1691,10 @@ func (c *ControlChannel) abandonFragment(reason string) {
 		"reason", reason)
 }
 
+// fragMissedSlotReason is the abandon reason logged when fragMissedSlotLocked
+// fires.
+const fragMissedSlotReason = "control-channel slot missed mid-reassembly (no burst detected)"
+
 // appendFragment appends a MAC-FRAG continuation to the in-progress TM-SDU. A
 // no-op when no start fragment is in progress; a stream that would exceed
 // fragMaxBits, or a continuation that is not stream-adjacent to the chain's
@@ -1605,6 +1707,10 @@ func (c *ControlChannel) appendFragment(payload []byte) {
 	}
 	if !c.fragChainAdjacentLocked() || len(c.fragTMSDU)+len(payload) > fragMaxBits {
 		c.dropFragmentLocked()
+		return
+	}
+	if c.fragMissedSlotLocked() {
+		c.abandonFragmentLocked(fragMissedSlotReason)
 		return
 	}
 	c.fragTMSDU = append(c.fragTMSDU, payload...)
@@ -1622,6 +1728,10 @@ func (c *ControlChannel) takeFragment(payload []byte) (MACResource, []byte, bool
 	defer c.mu.Unlock()
 	defer c.dropFragmentLocked()
 	if !c.fragActive || !c.fragChainAdjacentLocked() || len(c.fragTMSDU)+len(payload) > fragMaxBits {
+		return MACResource{}, nil, false
+	}
+	if c.fragMissedSlotLocked() {
+		c.abandonFragmentLocked(fragMissedSlotReason)
 		return MACResource{}, nil, false
 	}
 	sdu := make([]byte, 0, len(c.fragTMSDU)+len(payload))
@@ -2117,4 +2227,5 @@ func (c *ControlChannel) ResyncReset() {
 	// belonged to the pre-resync bit index and must not splice onto a fragment
 	// decoded after the baseline jump.
 	c.dropFragmentLocked()
+	c.seenSlots = c.seenSlots[:0]
 }
