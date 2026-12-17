@@ -30,6 +30,14 @@ for tagged releases.
   Phase 1 on an Airspy R2).
 
 ### Fixed
+- **TETRA: every MAC-RESOURCE in a MAC block is read, not just the first (#1530).**
+  A block can carry several MAC PDUs back to back (EN 300 392-2 §23.4.2.3),
+  and the control channel stopped after the first, dropping any grant or
+  release in the PDUs after it. A real SCH/F block from the 467.913 MHz SCBS
+  capture is a D-CONNECT to the calling radio followed by the D-SETUP for its
+  talkgroup: only the D-CONNECT was published. The walk follows a PDU only
+  across a valid length indication and stops at a Null PDU, fill bits, a
+  reserved or overlong length, or a MAC-FRAG / MAC-END.
 - **Airspy R2 / Mini: sample packing is switched off on open (#1518).** The firmware
   keeps packing on while powered, so after another program left it on,
   GopherTrunk read the packed 12-bit samples as 16-bit words: every sample
