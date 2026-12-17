@@ -32,6 +32,23 @@ It keeps the lights on, the hardware up-to-date, and the roadmap moving.
 - **[Ko-fi](https://ko-fi.com/Mrcheramie)** — one-time tips or recurring
   membership. No account required for tips.
 
+## Affiliate links on this site
+
+The hardware pages on this site (the [build lists](/gophertrunk-build-lists/),
+the buyer's guides and the Field Guide product pages) link to Amazon with the
+Associates tag `gophertrunk-20`. As an Amazon Associate I earn from qualifying
+purchases: if you buy through one of those links, a small commission comes back
+to the project at no extra cost to you. Every page that carries such links says
+so at the top.
+
+- **The picks don't follow the commission.** The guides recommend the cheapest
+  thing that does the job, and say so when that is a $30 SDR dongle and free
+  software instead of a $600 scanner.
+- **Not every link earns.** Links to eBay searches for out-of-production gear,
+  and links to manufacturers and dealers, carry no affiliate tag.
+- **The software is free either way.** GopherTrunk is open source, and nothing
+  is held back from people who never click a link.
+
 ## Other ways to help
 
 You don't have to send money to make a real difference:
