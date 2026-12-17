@@ -1,5 +1,7 @@
 package tetra
 
+import "slices"
+
 // Downlink control-channel slot decode with correct Normal Continuous Downlink
 // Burst (NCDB) geometry + AACH-steered logical-channel selection + lower-MAC
 // demux. This is what lets voice-call grants decode on real air.
@@ -93,6 +95,14 @@ func (d *downlinkNCDB) process(dibits []uint8, diffs []complex64, baseIdx int) {
 		}
 	}
 
+	// Emit in stream order. The detectors run one after another over the
+	// whole window, so their hits arrive grouped by training sequence and
+	// rotation, not by position; the fragment reassembly judges each slot
+	// against the slots before it (fragMissedSlotLocked, the on-grid
+	// integrity checks in decodeDownlinkSlot), so a later slot decoded first
+	// would be judged against a gap that is not there yet.
+	slices.Sort(d.pending)
+
 	bufEnd := d.bufBase + len(d.buf)
 	kept := d.pending[:0:0]
 	for _, L := range d.pending {
@@ -170,16 +180,24 @@ func (c *ControlChannel) decodeDownlinkSlot(pos int, bkn1, aach1, aach2, bkn2 []
 	colour := c.colourCode
 	// Stamp the slot's stream position before any block decodes: the MAC
 	// fragment reassembly uses it to verify that successive pieces of one
-	// TM-SDU are stream-adjacent AND on the chain's 255-dibit slot grid (see
-	// fragMaxGapDibits / fragChainAdjacentLocked). chainDelta places THIS slot
-	// relative to the chain's last ingested piece, for the integrity checks at
-	// the end: only a slot on the chain's grid is a real slot whose loss can
-	// have eaten the chain's continuation — the NCDB detector also emits
-	// spurious off-grid correlator hits (e.g. at +92/+163 dibits on the 4 Sep
-	// field captures, tolerance-2 matches inside burst payloads), and those
-	// must not count as slot evidence of anything.
-	chainDelta, fragActive := pos-c.fragLastPos, c.fragActive
+	// TM-SDU are stream-adjacent AND on the chain's own timeslot (see
+	// fragMaxGapDibits / fragChainAtLocked). chainDelta places THIS slot
+	// relative to the last ingested piece of the chain on this slot's
+	// timeslot, for the integrity checks at the end: only a slot of the
+	// chain's own control channel is a real slot whose loss can have eaten the
+	// chain's continuation — a slot on another timeslot is another channel,
+	// and the NCDB detector also emits spurious off-grid correlator hits (e.g.
+	// at +92/+163 dibits on the 4 Sep field captures, tolerance-2 matches
+	// inside burst payloads), which must not count as slot evidence of
+	// anything.
+	var chainDelta int
+	chain := c.fragChainAtLocked(pos)
+	fragActive := chain != nil
+	if fragActive {
+		chainDelta = pos - chain.lastPos
+	}
 	c.curSlotPos = pos
+	c.noteSlotSeenLocked(pos)
 	c.mu.Unlock()
 
 	derot := func(d []uint8, rot uint8) []byte {
@@ -282,10 +300,13 @@ func (c *ControlChannel) decodeDownlinkSlot(pos int, bkn1, aach1, aach2, bkn2 []
 	// downstream, e.g. bogus D-NWRK-BROADCAST neighbour cells). Abandon the
 	// chain; the broadcast rebroadcasts within seconds.
 	//
-	// Only a slot ON THE CHAIN'S 255-dibit GRID counts as evidence: spurious
+	// Only a slot ON THE CHAIN'S OWN TIMESLOT counts as evidence: spurious
 	// off-grid correlator emits are not slots, and their garbage "decodes"
 	// prove nothing (gating on the grid is what lets the checks below stay
-	// aggressive without aborting every chain on a busy carrier).
+	// aggressive without aborting every chain on a busy carrier); a slot on
+	// another timeslot belongs to another channel, whose loss cannot have
+	// eaten this chain's continuation (§23.4.3.1.1 b) ii) counts failures "on
+	// this control channel").
 	//
 	// "Lost" is judged per BLOCK, not per slot: the 4-5 Sep field splices got
 	// past the old slot-level check (recovered == 0) through two holes it left
@@ -301,16 +322,16 @@ func (c *ControlChannel) decodeDownlinkSlot(pos int, bkn1, aach1, aach2, bkn2 []
 	// cost one broadcast cycle at worst; a spliced corrupt PDU costs a phantom
 	// neighbour site that repeats until restart.
 	slotFullyRecovered := fullOK || (half1OK && half2OK)
-	if fragActive && !slotFullyRecovered && chainDelta > 0 && onChainSlotGrid(chainDelta) {
+	if fragActive && !slotFullyRecovered && chainDelta > 0 {
 		switch {
 		case aachTrusted && aa.IsControlChannel():
 			if recovered == 0 {
-				c.abandonFragment("undecoded control slot mid-reassembly")
+				c.abandonFragment(pos, "undecoded control slot mid-reassembly")
 			} else {
-				c.abandonFragment("half-slot signalling block lost mid-reassembly")
+				c.abandonFragment(pos, "half-slot signalling block lost mid-reassembly")
 			}
 		case !aachTrusted:
-			c.abandonFragment("unclassifiable slot mid-reassembly")
+			c.abandonFragment(pos, "unclassifiable slot mid-reassembly")
 		}
 		// aachTrusted && !IsControlChannel(): a confirmed traffic slot carries no
 		// control signalling — nothing of the chain's can have been lost in it.
@@ -340,39 +361,138 @@ func (c *ControlChannel) decodeDownlinkHalf(bkn []uint8, diffs []complex64, r ui
 // block arrives as a start-fragment MAC-RESOURCE plus following MAC-FRAG /
 // MAC-END PDUs, reassembled here. Broadcast (SYSINFO) frequency parameters are
 // learned; SYSINFO identity already reaches Ingest via the sync-burst lock path.
+//
+// One MAC block may carry several MAC PDUs (PDU association, EN 300 392-2
+// §23.4.2.3): "The MAC header of the next PDU shall immediately follow the end
+// of the current PDU", the end being given by the length indication, and a
+// Null PDU or fill bits close the block. ingestMAC therefore walks the block
+// PDU by PDU — see associatedPDUOffset and ingestAssociatedPDU for when it
+// continues; every boundary not proven by a valid length indication ends the
+// walk.
 func (c *ControlChannel) ingestMAC(recovered []byte) {
+	next := c.ingestMACPDU(recovered)
+	for next > 0 {
+		recovered = recovered[next:]
+		next = c.ingestAssociatedPDU(recovered)
+	}
+}
+
+// macNullPDUBits is the size of the downlink Null PDU. A downlink MAC block
+// remainder shorter than it is fill, never another PDU (§23.4.2.3 b): "For the
+// downlink, the Null PDU size to be used for the comparison in b) shall be 16
+// bits", and "Association shall not be performed if the remainder of the MAC
+// block is less than the size of the appropriate Null PDU").
+const macNullPDUBits = 16
+
+// associatedPDUOffset returns the bit offset, from the start of a complete
+// (non-fragment) MAC-RESOURCE whose PDU occupies the first part of a
+// blockBits-long remainder of a MAC block, at which the next associated PDU
+// starts — or 0 when no further PDU can follow. The length indication covers
+// the whole PDU, header included (§23.4.2.3 NOTE 2), so the next header starts
+// right there; but only when it is a real length (1..0x3a — not reserved, not
+// the second-half-stolen or start-of-fragmentation markers of Table 21.55),
+// covers at least the header that was parsed (a shorter PDU means the header
+// is not what it claims to be), and leaves room for at least a Null PDU.
+func associatedPDUOffset(m MACResource, blockBits int) int {
+	n := macPDULengthBits(m.LengthInd)
+	if n == 0 || n < m.TMSDUBitOffset || blockBits-n < macNullPDUBits {
+		return 0
+	}
+	return n
+}
+
+// ingestAssociatedPDU handles a MAC PDU that follows another in the same MAC
+// block (§23.4.2.3) and returns the offset of the PDU after it, or 0 to end
+// the walk. It is stricter than the first PDU of a block, whose start the
+// burst itself proves: here the start is inferred, so a PDU is handled only
+// when it is a MAC-RESOURCE whose header fits the remainder and whose length
+// indication is consistent with it. Everything else ends the walk unhandled:
+//
+//   - a Null PDU (address type 000): "there shall be no subsequent PDUs in
+//     that block" (§21.4.3.1);
+//   - fill bits ('1' then '0's, §23.4.3.2) — they read as a broadcast /
+//     supplementary type or as a MAC-RESOURCE with the reserved length 0;
+//   - a reserved length indication, or one that runs a whole octet or more
+//     past the block (a last PDU's length may round up past the block end by
+//     less than an octet, §23.4.2.3 a);
+//   - MAC-FRAG / MAC-END and broadcast PDUs. A fragment continuing a
+//     reassembly by association is the boundary class the D-NWRK-BROADCAST
+//     splice fixes were tuned on; a MAC-FRAG has no length indication, so it
+//     is always the last PDU of its block anyway. Nothing is walked after a
+//     MAC-END either, even at the start of a block: macFragmentPayload reads
+//     its length indication at bit 4, while Table 21.59 puts the 1-bit
+//     position of grant there and the length at bits 5..10, so the boundary
+//     it gives is not trusted until a capture settles the header.
+//
+// A start-of-fragmentation MAC-RESOURCE is the last PDU of its block (its
+// first fragment fills the rest) and is handled like one opening a block.
+func (c *ControlChannel) ingestAssociatedPDU(bits []byte) int {
+	if len(bits) < macNullPDUBits || MACPDUType(bits[0]<<1|bits[1]) != MACPDUResource {
+		return 0
+	}
+	m, ok := ParseMACResource(bits, false)
+	if !ok || m.NullPDU || m.TMSDUBitOffset > len(bits) {
+		return 0
+	}
+	if !m.StartFragment {
+		n := macPDULengthBits(m.LengthInd)
+		if n == 0 || n < m.TMSDUBitOffset || n-len(bits) >= 8 {
+			return 0
+		}
+	}
+	c.log.Debug("tetra: associated mac-resource in the same mac block",
+		"system", c.systemName,
+		"address_type", m.Address.Type,
+		"ssi", m.Address.SSI,
+		"length_ind", m.LengthInd,
+		"chan_alloc", m.ChanAlloc != nil,
+		"remaining_bits", len(bits))
+	return c.ingestResource(m, bits)
+}
+
+// ingestResource handles a parsed MAC-RESOURCE (not a Null PDU) at the start
+// of bits and returns the offset of an associated PDU after it, or 0.
+func (c *ControlChannel) ingestResource(m MACResource, bits []byte) int {
+	if m.StartFragment {
+		// The TM-SDU is truncated here and continues in following
+		// MAC-FRAG/MAC-END PDUs. The physical resource (carrier/timeslot/GSSI)
+		// is fully known from this MAC header, so publish the grant now — no
+		// latency cost, and robust to a lost MAC-END — and stash the partial
+		// TM-SDU so the MAC-END can recover the complete L3 CMCE PDU (the
+		// call-id→group mapping / release / talker a single block can't carry).
+		if m.ChanAlloc != nil {
+			c.publishGrantFromMAC(m, CMCEMessage{}, false)
+		}
+		if sdu := m.tmSDU(bits); sdu != nil {
+			c.stashFragment(m, sdu)
+		}
+		return 0
+	}
+	c.ingestResourceTMSDU(m, m.tmSDU(bits))
+	return associatedPDUOffset(m, len(bits))
+}
+
+// ingestMACPDU handles the first MAC PDU of a block and returns the offset of
+// an associated PDU after it, or 0 when none can follow.
+func (c *ControlChannel) ingestMACPDU(recovered []byte) int {
 	if len(recovered) < 2 {
-		return
+		return 0
 	}
 	switch MACPDUType(recovered[0]<<1 | recovered[1]) {
 	case MACPDUResource:
 		m, ok := ParseMACResource(recovered, false)
 		if !ok || m.NullPDU {
-			return
+			return 0
 		}
-		if m.StartFragment {
-			// The TM-SDU is truncated here and continues in following
-			// MAC-FRAG/MAC-END PDUs. The physical resource (carrier/timeslot/GSSI)
-			// is fully known from this MAC header, so publish the grant now — no
-			// latency cost, and robust to a lost MAC-END — and stash the partial
-			// TM-SDU so the MAC-END can recover the complete L3 CMCE PDU (the
-			// call-id→group mapping / release / talker a single block can't carry).
-			if m.ChanAlloc != nil {
-				c.publishGrantFromMAC(m, CMCEMessage{}, false)
-			}
-			if sdu := m.tmSDU(recovered); sdu != nil {
-				c.stashFragment(m, sdu)
-			}
-			return
-		}
-		c.ingestResourceTMSDU(m, m.tmSDU(recovered))
+		return c.ingestResource(m, recovered)
 	case MACPDUFragEnd:
 		// Continuation of a start-fragment TM-SDU (§21.4.3.3/.4). MAC-FRAG appends;
 		// MAC-END completes the reassembly and runs the same L3 handling as a
 		// single-block MAC-RESOURCE, keyed by the stashed start-fragment context.
+		// No associated PDU is walked after either (see ingestAssociatedPDU).
 		sub, ok := macFragmentSubtype(recovered)
 		if !ok {
-			return
+			return 0
 		}
 		payload := macFragmentPayload(recovered)
 		switch sub {
@@ -400,6 +520,7 @@ func (c *ControlChannel) ingestMAC(recovered []byte) {
 			c.learnSysInfoExt(ext)
 		}
 	}
+	return 0
 }
 
 // ingestResourceTMSDU runs the L3 handling for a MAC-RESOURCE whose TM-SDU is
@@ -415,12 +536,36 @@ func (c *ControlChannel) ingestResourceTMSDU(m MACResource, sdu []byte) {
 		msg      CMCEMessage
 		haveCMCE bool
 	)
+	if sdu != nil && m.Encrypted {
+		// Air-interface encrypted (class 2/3 cell, EN 300 392-7 §6.5.1): the
+		// TM-SDU, and everything after the channel allocation flag, is
+		// ciphertext (§6.4.0, §6.7.1.2). Only the MAC header ahead of it is
+		// clear. Random ciphertext parses as plausible CMCE / MM / MLE often
+		// enough to end real calls and invent identities, so it never reaches
+		// the L3 parsers. m.Encrypted is false for a payload ParseMACResource
+		// was told is already deciphered. A fragmented TM-SDU arrives here
+		// with its start fragment's MACResource, so the chain is covered.
+		c.addStat(&c.stats.EncryptedTMSDUs, 1)
+		sdu = nil
+	}
 	if sdu != nil {
 		// The MAC TM-SDU is an LLC PDU (§21.2): strip the basic-link header (and
 		// any FCS trailer) to reach the TL-SDU — the MLE PDU — before the 3-bit MLE
 		// discriminator + CMCE fields line up. Feeding the raw TM-SDU into
-		// ParseCMCE misframes every L3 address (corrupts ISSI/GSSI).
-		if tl, ok := ParseLLC(sdu); ok {
+		// ParseCMCE misframes every L3 address (corrupts ISSI/GSSI). A TL-SDU
+		// that fails its FCS is discarded, never handed to CMCE/MM (§22.3.1.5).
+		tl, fcs, ok := parseLLC(sdu)
+		switch fcs {
+		case llcFCSPass:
+			c.addStat(&c.stats.LLCFCSPass, 1)
+		case llcFCSFail:
+			c.addStat(&c.stats.LLCFCSFail, 1)
+			c.log.Debug("tetra: llc fcs mismatch — tl-sdu discarded",
+				"system", c.systemName,
+				"llc_pdu_hex", packBitsHex(sdu),
+				"llc_pdu_bits", len(sdu))
+		}
+		if ok {
 			msg, haveCMCE = ParseCMCE(tl)
 			// MLE D-NWRK-BROADCAST: the serving cell's advertised neighbours
 			// (per-cell carrier, optionally band/offset/duplex + MCC/MNC/LA).

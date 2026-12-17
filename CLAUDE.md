@@ -953,6 +953,23 @@ confirmation before any close-as-completed.
   `TestParseDNwrkBroadcastRejectsSplicedFieldCapture` (a LITERAL field dump), half-slot /
   unclassifiable-AACH / on-grid tests in `frag_continuity_test.go`, expiry in `mle_parse_test.go`;
   no-harm: both 4 Sep captures replay 8/8 real cells through `TestTETRANeighbourReportReplay`.
+- **TETRA TM-SDU integrity (#1530, carried from atmatthewat's PRs): five holes between the MAC and
+  CMCE/MM, all from reading the code against EN 300 392-2 V3.8.1, none seen on air.** (1) The LLC
+  basic-link FCS was stripped and never checked; `parseLLC` now checks it over the TL-SDU only
+  (§22.3.1.5: "calculate over the TL-SDU") with annex C's CRC-32, whose first step complements the
+  first 32 bits, or ALL bits of a shorter frame (that is where it differs from ISO 13239). Checked
+  against osmo-tetra's `tetra_llc_compute_fcs` (ported, same values). A failing PDU is dropped and
+  counted (`llc_fcs_fail`). (2) An encrypted MAC-RESOURCE's TM-SDU was parsed as clear signalling
+  (392-7 6.7.1.2: everything after the channel allocation flag is ciphertext); it is now skipped
+  (`encrypted_tmsdus`). GT decrypts no TETRA MAC PDU. (3) Only the first MAC PDU in a block was
+  read; `ingestMAC` now walks the block by length indication. (4) One fragment chain served all four
+  timeslots; there is one per timeslot now (`fragChains`, same slot = delta mod 1020 within ±3).
+  (5) A burst whose training sequence was never detected emits no slot, so nothing abandoned a
+  chain across it; `fragMissedSlotLocked` refuses a continuation when a slot of the chain's
+  timeslot since its last piece brought no burst (skipped under MCCH sharing). The in-repo captures
+  (SCBS 467.913 MHz, the 2 s sync-loss cs16, `samples/tetra/TETRA IQ.wav`) give identical events
+  before and after, but none of them carries a fragmented TM-SDU or an FCS PDU: the 4 Sep MRC
+  captures the neighbour-list fixes were tuned on are the replay that would test (3)-(5) on air.
 - **TETRA control-plane decode surface (the "advanced D-SYSINFO / D-ATTACH/DETACH / D-NEW-CELL /
   SCCH" request) — what's decoded vs deliberately raw.** `ParseSysInfoExtended` (`sysinfo_ext.go`)
   decodes the rest of the 124-bit SYSINFO: common-SCCH count (+ TS2..TS4 mapping),

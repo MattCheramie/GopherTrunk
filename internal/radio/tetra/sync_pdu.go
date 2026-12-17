@@ -15,6 +15,7 @@ package tetra
 //	bits 10..11  timeslot number    (2)
 //	bits 12..16  frame number       (5)
 //	bits 17..22  multiframe number  (6)
+//	bits 23..24  sharing mode       (2)
 //	bits 31..40  mobile country code (10)
 //	bits 41..54  mobile network code (14)
 type SyncPDU struct {
@@ -22,9 +23,19 @@ type SyncPDU struct {
 	TN         uint8  // timeslot number (1..4 encoded 0..3)
 	FN         uint8  // frame number
 	MN         uint8  // multiframe number
+	Sharing    uint8  // sharing mode (SharingContinuous … SharingTrafficCarrier)
 	MCC        uint16 // mobile country code
 	MNC        uint16 // mobile network code
 }
+
+// SyncPDU.Sharing values: the BS's discontinuous-operation mode (§21.4.4.2
+// table 21.76, §23.3.2).
+const (
+	SharingContinuous     = 0 // continuous transmission
+	SharingCarrier        = 1 // carrier sharing: a common control slot is still sent in every frame (§23.3.2.1)
+	SharingMCCH           = 2 // MCCH sharing: slot 1 is silent in other BSs' reserved frames (§23.3.2.2)
+	SharingTrafficCarrier = 3 // traffic carrier sharing: the main carrier stays continuous (§23.3.2.3)
+)
 
 // bitsToUint reads n bits (MSB-first) starting at off from a slice of
 // 0/1 bytes. Returns 0 if the range exceeds the slice.
@@ -51,6 +62,7 @@ func ParseSyncPDU(bits []byte) (SyncPDU, bool) {
 		TN:         uint8(bitsToUint(bits, 10, 2)),
 		FN:         uint8(bitsToUint(bits, 12, 5)),
 		MN:         uint8(bitsToUint(bits, 17, 6)),
+		Sharing:    uint8(bitsToUint(bits, 23, 2)),
 		MCC:        uint16(bitsToUint(bits, 31, 10)),
 		MNC:        uint16(bitsToUint(bits, 41, 14)),
 	}, true

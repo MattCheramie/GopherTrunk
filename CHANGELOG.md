@@ -7,6 +7,46 @@ for tagged releases.
 
 ## [Unreleased]
 
+### Fixed
+- **TETRA: an LLC basic-link PDU with an FCS is now checked against it (#1530).**
+  The 32-bit FCS on BL-DATA / BL-ADATA / BL-UDATA / BL-ACK "with FCS"
+  was stripped and never checked, so a corrupt or spliced PDU still
+  reached call control: a garbled D-RELEASE could end a live call. A PDU
+  whose FCS fails is now dropped (EN 300 392-2 §22.3.1.5, annex C), and
+  the debug decode-status line counts `llc_fcs_pass` / `llc_fcs_fail`.
+- **TETRA: every MAC-RESOURCE in a MAC block is read, not just the first (#1530).**
+  A block can carry several MAC PDUs back to back (EN 300 392-2 §23.4.2.3),
+  and the control channel stopped after the first, dropping any grant or
+  release in the PDUs after it. A real SCH/F block from the 467.913 MHz SCBS
+  capture is a D-CONNECT to the calling radio followed by the D-SETUP for its
+  talkgroup: only the D-CONNECT was published. The walk follows a PDU only
+  across a valid length indication and stops at a Null PDU, fill bits, a
+  reserved or overlong length, or a MAC-FRAG / MAC-END.
+- **TETRA: fragmented messages on two control timeslots no longer get mixed
+  up (#1530).** GT kept one reassembly for the whole carrier, so a start
+  fragment on a common SCCH discarded the MCCH's half-built message, and the
+  MCCH's MAC-END then completed the SCCH's message under the wrong group and
+  timeslot. Each timeslot now has its own chain (EN 300 392-2 §23.4.3.1.1
+  reassembles "on this control channel"). A failed slot on another timeslot
+  no longer abandons a chain, and a continuation on another timeslot no
+  longer completes one.
+- **TETRA: a missed control-channel burst now discards a partial TM-SDU
+  (#1530).** A burst whose training sequence was not detected produced no
+  slot, so nothing abandoned the fragment chain and a MAC-END one frame
+  later completed it across the lost continuation (EN 300 392-2
+  §23.4.3.1.1 b) ii)). A continuation is now refused when any slot of the
+  chain's control channel since its previous piece brought no burst (a
+  decoded sync burst counts as one). Skipped under MCCH sharing, where slot 1
+  is silent in other cells' frames.
+- **TETRA: encrypted control-channel messages are no longer read as clear
+  ones (#1530).** On an air-interface-encrypted cell (security class 2 or 3) the
+  control channel decoded the ciphertext as if it were plain signalling, so
+  random bytes could end a real call, log a phantom talker, or lock onto an
+  invented cell identity. Encrypted messages are now skipped (counted as
+  `encrypted_tmsdus` in the debug decode-status line).
+
+## [v1.5.2] — 2026-12-16
+
 ### Added
 - **`tuner_strategy: ols` (overlap-save) for wideband SDRs** (#1509). One
   shared FFT of the wide IQ per 20 ms block, and each channel a small

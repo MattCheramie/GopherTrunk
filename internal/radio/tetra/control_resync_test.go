@@ -129,7 +129,10 @@ func TestResyncResetPreservesLearnedIndividuals(t *testing.T) {
 		t.Error("ResyncReset dropped a learned individual — classification would regress after every resync")
 	}
 	cc.mu.Lock()
-	fragActive := cc.fragActive
+	fragActive := false
+	for _, ch := range cc.fragChains {
+		fragActive = fragActive || ch.active
+	}
 	cc.mu.Unlock()
 	if fragActive {
 		t.Error("ResyncReset left a half-reassembled TM-SDU active; it must abandon the pre-resync fragment")
