@@ -51,21 +51,16 @@ func TestProcessDecodesGrantFromNCDB(t *testing.T) {
 
 	cc.Process(stream, 0)
 
-	var grant *trunking.Grant
-	for drained := false; !drained; {
-		select {
-		case ev := <-sub.C:
-			if g, ok := ev.Payload.(trunking.Grant); ok && ev.Kind == events.KindGrant {
-				gg := g
-				grant = &gg
-			}
-		default:
-			drained = true
-		}
-	}
-	if grant == nil {
+	// The block carries two associated MAC-RESOURCE PDUs (§23.4.2.3): a
+	// 14-octet D-CONNECT for call 8702 addressed to the calling radio
+	// (SSI 1005356), then a 19-octet D-SETUP for the same call addressed to
+	// group 1020545 with 1005356 as the calling party, both with the same
+	// channel allocation and usage marker, then 4 fill bits.
+	grants := collectGrants(sub)
+	if len(grants) == 0 {
 		t.Fatal("Process published no grant for a real MAC-RESOURCE grant in an NCDB")
 	}
+	grant := &grants[0]
 	if grant.ChannelNum != 2716 {
 		t.Errorf("grant carrier = %d, want 2716", grant.ChannelNum)
 	}
@@ -83,6 +78,21 @@ func TestProcessDecodesGrantFromNCDB(t *testing.T) {
 	// against each burst's AACH marker.
 	if grant.TETRAUsageMarker != 15 {
 		t.Errorf("grant usage marker = %d, want 15 (from the addrSSIUsage grant)", grant.TETRAUsageMarker)
+	}
+
+	// The associated D-SETUP names the call's real group. The single-PDU
+	// ingestMAC stopped after the D-CONNECT and never published it.
+	if len(grants) != 2 {
+		t.Fatalf("published %d grants, want 2 (D-CONNECT + associated D-SETUP)", len(grants))
+	}
+	setup := grants[1]
+	if setup.GroupID != 1020545 || setup.SourceID != 1005356 || setup.Individual {
+		t.Errorf("associated D-SETUP grant group=%d src=%d individual=%v, want group 1020545 from source 1005356",
+			setup.GroupID, setup.SourceID, setup.Individual)
+	}
+	if setup.ChannelNum != 2716 || setup.Timeslot != 2 || setup.TETRAUsageMarker != 15 {
+		t.Errorf("associated D-SETUP grant carrier=%d timeslot=%d usage=%d, want 2716 / 2 / 15",
+			setup.ChannelNum, setup.Timeslot, setup.TETRAUsageMarker)
 	}
 }
 
