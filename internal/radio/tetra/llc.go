@@ -31,16 +31,57 @@ const (
 )
 
 // llcFCSBits is the width of the Frame Check Sequence carried by the "with FCS"
-// basic-link PDUs (Tables 21.5/21.7/21.9/21.11), stripped from the tail of the
-// TL-SDU before it is handed up.
+// basic-link PDUs (Tables 21.5/21.7/21.9/21.11), checked and stripped from the
+// tail of the PDU before the TL-SDU is handed up.
 const llcFCSBits = 32
+
+// llcFCSPoly is the annex C generator polynomial (eq. C.1)
+//
+//	G(x) = 1 + x + x^2 + x^4 + x^5 + x^7 + x^8 + x^10 + x^11 + x^12 + x^16 + x^22 + x^23 + x^26 + x^32
+//
+// with the x^32 term implicit, highest power in the top bit.
+const llcFCSPoly uint32 = 0x04C11DB7
+
+// llcFCS computes the LLC Frame Check Sequence of EN 300 392-2 annex C over a
+// one-bit-per-byte frame, first-transmitted bit first. The annex's procedure,
+// step by step: (1) complement the first 32 bits of the frame, or all of them
+// when the frame is shorter (the annex notes this differs from ISO/IEC 13239
+// for short frames, so it is NOT a register preset); (2) the n bits are the
+// coefficients of M(x) of degree n-1, the first bit the highest power;
+// (3) R(x) = M(x)·x^32 mod G(x); (5) the FCS is R(x) complemented, sent
+// highest coefficient first. The shift register below computes step 3 directly:
+// each frame bit enters at the x^32 end.
+func llcFCS(bits []byte) uint32 {
+	var reg uint32
+	for i, b := range bits {
+		bit := uint32(b & 1)
+		if i < 32 {
+			bit ^= 1 // step 1
+		}
+		feedback := reg>>31 ^ bit
+		reg <<= 1
+		if feedback != 0 {
+			reg ^= llcFCSPoly
+		}
+	}
+	return ^reg // step 5
+}
+
+// llcFCSResult is the outcome of the basic-link FCS check.
+type llcFCSResult uint8
+
+const (
+	llcFCSAbsent llcFCSResult = iota // PDU type carries no FCS (or was not basic link)
+	llcFCSPass                       // FCS present and matches the TL-SDU
+	llcFCSFail                       // FCS present and does not match: TL-SDU discarded
+)
 
 // ParseLLC strips the basic-link LLC header (and any trailing FCS) from a MAC
 // TM-SDU and returns the TL-SDU (the MLE PDU) as a one-bit-per-byte slice, ready
 // for ParseCMCE / PDUFromBits. It reports ok=false when the PDU is not a
 // basic-link PDU (advanced link, supplementary, or layer-2 signalling — none of
-// which carry CMCE call control), or when the slice is too short to hold the
-// header.
+// which carry CMCE call control), when the slice is too short to hold the
+// header, or when a "with FCS" PDU fails its FCS (see parseLLC).
 //
 // Header widths (§21.2.2, Tables 21.4/21.6/21.8/21.10):
 //
@@ -52,8 +93,18 @@ const llcFCSBits = 32
 // The "with FCS" variants carry the same header and an extra 32-bit FCS at the
 // end of the PDU (after the TL-SDU), which is excluded from the returned slice.
 func ParseLLC(bits []byte) (tlSDU []byte, ok bool) {
+	tl, _, ok := parseLLC(bits)
+	return tl, ok
+}
+
+// parseLLC is ParseLLC that also reports the FCS outcome, so the control
+// channel can count rejected PDUs. A "with FCS" PDU is checked per §22.3.1.5:
+// the FCS is calculated "over the TL-SDU" (not the LLC header) and, when the
+// receiving LLC detects errors, it "shall not pass the erroneous TL-SDU to the
+// service user". A failure therefore returns ok=false with llcFCSFail.
+func parseLLC(bits []byte) (tlSDU []byte, fcs llcFCSResult, ok bool) {
 	if len(bits) < 4 {
-		return nil, false
+		return nil, llcFCSAbsent, false
 	}
 	r := &bitReader{bits: bits}
 	t := llcPDUType(r.u(4))
@@ -78,7 +129,7 @@ func ParseLLC(bits []byte) (tlSDU []byte, ok bool) {
 		hasFCS = true
 	default:
 		// Advanced-link / supplementary / L2-signalling PDU — not a CMCE carrier.
-		return nil, false
+		return nil, llcFCSAbsent, false
 	}
 
 	end := len(bits)
@@ -88,7 +139,15 @@ func ParseLLC(bits []byte) (tlSDU []byte, ok bool) {
 	if r.pos >= end {
 		// Header consumed everything (or the FCS overlaps the header): no TL-SDU.
 		// BL-ACK legitimately carries no TL-SDU; treat as an empty basic-link PDU.
-		return nil, false
+		return nil, llcFCSAbsent, false
 	}
-	return bits[r.pos:end], true
+	tl := bits[r.pos:end]
+	if !hasFCS {
+		return tl, llcFCSAbsent, true
+	}
+	fr := &bitReader{bits: bits, pos: end}
+	if fr.u(llcFCSBits) != llcFCS(tl) {
+		return nil, llcFCSFail, false
+	}
+	return tl, llcFCSPass, true
 }

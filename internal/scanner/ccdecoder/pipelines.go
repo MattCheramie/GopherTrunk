@@ -1098,6 +1098,8 @@ func (p *tetraPipeline) maybeLogStatus() {
 		"sch_pdus", st.SCHPDUs,
 		"sch_pdus_fail", st.SCHPDUsFail,
 		"frag_abandons", st.FragAbandons,
+		"llc_fcs_pass", st.LLCFCSPass,
+		"llc_fcs_fail", st.LLCFCSFail,
 		"grants", st.Grants,
 		"colour_code", p.cc.Topology().ColourCode&0x3F,
 	)

@@ -747,6 +747,10 @@ type Stats struct {
 	// repeats within seconds, so each abandon costs one cycle. A high rate
 	// simply tracks marginal RF.
 	FragAbandons int64
+	// LLCFCSPass / LLCFCSFail count basic-link "with FCS" PDUs whose annex C
+	// FCS matched / did not match. A failed TL-SDU is discarded (§22.3.1.5).
+	LLCFCSPass int64
+	LLCFCSFail int64
 }
 
 // addStat adds n to a decode-health counter when debug telemetry is on. A

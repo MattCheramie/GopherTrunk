@@ -419,8 +419,20 @@ func (c *ControlChannel) ingestResourceTMSDU(m MACResource, sdu []byte) {
 		// The MAC TM-SDU is an LLC PDU (§21.2): strip the basic-link header (and
 		// any FCS trailer) to reach the TL-SDU — the MLE PDU — before the 3-bit MLE
 		// discriminator + CMCE fields line up. Feeding the raw TM-SDU into
-		// ParseCMCE misframes every L3 address (corrupts ISSI/GSSI).
-		if tl, ok := ParseLLC(sdu); ok {
+		// ParseCMCE misframes every L3 address (corrupts ISSI/GSSI). A TL-SDU
+		// that fails its FCS is discarded, never handed to CMCE/MM (§22.3.1.5).
+		tl, fcs, ok := parseLLC(sdu)
+		switch fcs {
+		case llcFCSPass:
+			c.addStat(&c.stats.LLCFCSPass, 1)
+		case llcFCSFail:
+			c.addStat(&c.stats.LLCFCSFail, 1)
+			c.log.Debug("tetra: llc fcs mismatch — tl-sdu discarded",
+				"system", c.systemName,
+				"llc_pdu_hex", packBitsHex(sdu),
+				"llc_pdu_bits", len(sdu))
+		}
+		if ok {
 			msg, haveCMCE = ParseCMCE(tl)
 			// MLE D-NWRK-BROADCAST: the serving cell's advertised neighbours
 			// (per-cell carrier, optionally band/offset/duplex + MCC/MNC/LA).
