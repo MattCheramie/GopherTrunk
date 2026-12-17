@@ -52,6 +52,11 @@ job, and it is the same job an analog superheterodyne would hand to a pair of
 mixers and a phasing network: take a real signal, reject its mirror image, and
 land it at zero IF as `I + jQ`.
 
+(Whether an Airspy is worth its price over an RTL-SDR for scanning is a
+separate question; the
+[Airspy vs RTL-SDR vs HackRF guide]({{ '/airspy-vs-rtl-sdr-vs-hackrf/' | relative_url }})
+answers it.)
+
 That `2×` is not incidental. A real signal sampled at `Fs` carries usable
 bandwidth up to `Fs/2`; a complex signal at `Fs/2` carries the same bandwidth
 across `±Fs/4`. So `N` real input samples become `N/2` complex outputs at half

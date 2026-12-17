@@ -180,6 +180,8 @@ the [SDR Internals series index]({{ '/blog/series/sdr-internals/' | relative_url
 The dongle is only the digitizer. SDR is the idea that everything *after*
 sampling — tuning, filtering, demodulating, decoding — happens in software. The
 dongle produces IQ samples; the radio is the program that processes them.
+(Which dongle to buy, and what else a first rig needs, is in the
+[hardware checklist]({{ '/what-do-i-need-for-gophertrunk/' | relative_url }}).)
 
 **Why build an SDR stack in Go instead of C or C++?**
 Go gives you memory safety, first-class concurrency (goroutines and channels map

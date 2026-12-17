@@ -270,7 +270,9 @@ Even a 10 MS/s Airspy sees only 10 MHz; the 700/800 MHz trunking ranges are wide
 and VHF/UHF surveys span far more. Tiling is unavoidable above some bandwidth, so
 GopherTrunk does it well — overlapping steps, averaged frames, de-duplicated
 peaks — rather than pretending a single tune suffices. The engine is the same
-whether the band needs two tiles or two hundred.
+whether the band needs two tiles or two hundred. (What a wider radio does buy
+you day to day is in the
+[Airspy vs RTL-SDR vs HackRF guide]({{ '/airspy-vs-rtl-sdr-vs-hackrf/' | relative_url }}).)
 
 **Why average multiple FFT frames instead of taking a longer FFT?**
 A longer FFT narrows bins (better frequency resolution) but doesn't reduce the

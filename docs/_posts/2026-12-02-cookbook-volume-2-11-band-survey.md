@@ -159,6 +159,10 @@ sit in the middle of every line.
 | An antenna for the band surveyed | $0–$30 | a survey with the wrong antenna is a survey of the antenna |
 | Something to read a CSV | $0 | a spreadsheet, `awk`, or the rtl_power heatmap script |
 
+For a survey across several bands, the
+[SDR antenna guide]({{ '/best-sdr-antenna/' | relative_url }}) covers the wideband
+choices, a discone among them.
+
 Stop the daemon first: only one program can use a dongle.
 
 ## The config

@@ -214,6 +214,9 @@ R820T from an Airspy HF+ from a recorded capture. Reference entries:
 [RTL-SDR]({{ '/reference/rtl-sdr/' | relative_url }}),
 [HackRF]({{ '/reference/hackrf/' | relative_url }}),
 [Airspy]({{ '/reference/airspy/' | relative_url }}).
+If you are choosing one for a scanner rather than reading its driver,
+[Best SDR for GopherTrunk]({{ '/best-sdr-for-gophertrunk/' | relative_url }}) compares
+them on that.
 
 Beyond the three USB families there are two more `Device` implementations worth
 knowing exist, because they prove the abstraction holds. The `rtltcp` and

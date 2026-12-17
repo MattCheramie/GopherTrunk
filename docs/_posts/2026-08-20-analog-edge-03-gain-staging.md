@@ -258,7 +258,8 @@ your staging must never respond to a threshold.
 Yes, near a strong site — it means every higher rung was already degrading
 the decode through front-end compression or intermod, and it's a hint your
 system would benefit from attenuation or filtering rather than amplification
-(Part 9). Believe the decode; it has no incentive to lie.
+(Part 9; the [SDR filters guide]({{ '/sdr-filters/' | relative_url }}) lists the
+parts). Believe the decode; it has no incentive to lie.
 
 ## Series navigation
 

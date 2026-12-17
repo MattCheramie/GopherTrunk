@@ -78,7 +78,9 @@ broadcasts identity, position, course and speed. The
 — two 25 kHz channels at 161.975 and 162.025 MHz, 2250 slots per minute per
 channel, Class A reserving slots by SOTDMA, Class B by carrier sense — and
 [marine VHF]({{ '/reference/marine-vhf/' | relative_url }}) places it among
-the voice channels.
+the voice channels (the
+[marine scanner guide]({{ '/best-marine-scanner/' | relative_url }}) covers receivers for
+those).
 
 GopherTrunk does **no slot bookkeeping**: the self-organising
 [TDMA]({{ '/reference/tdma/' | relative_url }}) is the transmitters' problem,

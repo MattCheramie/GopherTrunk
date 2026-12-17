@@ -205,7 +205,9 @@ rates, 10 and 2.5 MS/s — and 2.5 is the FPGA's decimate-by-4 of the same 10 MS
 ADC, which averages down the clock phase noise. The deficit appeared at the R2's
 *top native rate*. That generalizes into a purchasing caution: the Airspy Mini
 shares the R820T2 tuner but samples on a different clock, and its 6 MS/s ceiling
-is the same untested top-rate regime — measure before you rely on it. The
+is the same untested top-rate regime — measure before you rely on it (the
+[Airspy vs RTL-SDR vs HackRF guide]({{ '/airspy-vs-rtl-sdr-vs-hackrf/' | relative_url }})
+covers when an Airspy is worth buying at all). The
 qualification recipe (capture the same channel at 2.4 MS/s and the rate under
 test, replay both with `-diag`, compare the EVM/SNR line) is now in
 [Airspy rate selection]({{ '/reference/airspy-rate-selection/' | relative_url }}).

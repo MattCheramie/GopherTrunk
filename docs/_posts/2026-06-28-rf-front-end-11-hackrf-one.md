@@ -43,6 +43,11 @@ was the Airspy R2/Mini in
 [Part 10]({{ '/blog/deep-dives/rf-front-end-10-airspy-real-to-complex/' | relative_url }}))
 and no 16-bit unpacking; just two signed bytes per complex sample.
 
+Friendly to drive is not the same as right to buy: for a receive-only
+scanner the
+[Airspy vs RTL-SDR vs HackRF guide]({{ '/airspy-vs-rtl-sdr-vs-hackrf/' | relative_url }})
+explains why a HackRF is rarely the pick.
+
 <figure class="lab-figure">
 <svg viewBox="0 0 660 140" width="660" height="140" role="img" aria-label="The HackRF receive sample path: the firmware delivers signed 8-bit interleaved I,Q bytes on bulk endpoint 0x81, decodeInt8IQ reinterprets each byte as int8 and divides by 128, producing normalised complex64 samples in the range minus one to one, which feed the DSP chain.">
   <rect x="8" y="46" width="160" height="48" rx="6" fill="none" stroke="currentColor"/>

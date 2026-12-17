@@ -73,7 +73,9 @@ about but not hear.*
 ## What you're building
 
 Hardware is unchanged from [Part 1]({{ '/blog/tutorials/operator-cookbook-01-forty-dollar-p25-rig/' | relative_url }}):
-one RTL-SDR, the whip, a computer. The target is different — a DMR Tier III
+one RTL-SDR, the whip, a computer (the
+[hardware checklist]({{ '/what-do-i-need-for-gophertrunk/' | relative_url }})
+lists the parts if you are starting here). The target is different — a DMR Tier III
 trunked network (Hytera and Motorola sell these as Capacity Max-class systems;
 utilities, transit and commercial fleets run them everywhere). Like P25, one
 control channel governs the system: radios affiliate, request calls, and get

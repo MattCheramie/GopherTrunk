@@ -147,6 +147,10 @@ designs.
 | Antenna for the band | $0–$30 | VHF high band or UHF, wherever the fleet is licensed |
 | The channel's tone or code | $0 | from the licence, the radio's programming, or a listening session |
 
+This is the starter rig again; the
+[hardware checklist]({{ '/what-do-i-need-for-gophertrunk/' | relative_url }})
+lists the dongle, antenna, and adapters.
+
 ## The config
 
 ```yaml

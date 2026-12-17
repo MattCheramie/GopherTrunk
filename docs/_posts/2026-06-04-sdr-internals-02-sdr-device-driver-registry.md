@@ -36,6 +36,8 @@ instead of linking `libusb`. Reference entries:
 [RTL-SDR]({{ '/reference/rtl-sdr/' | relative_url }}),
 [HackRF]({{ '/reference/hackrf/' | relative_url }}),
 [Airspy]({{ '/reference/airspy/' | relative_url }}).
+For which of them to buy for scanning, see
+[Best SDR for GopherTrunk]({{ '/best-sdr-for-gophertrunk/' | relative_url }}).
 
 ## How GopherTrunk implements it in Go
 

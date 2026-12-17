@@ -89,7 +89,9 @@ whose protocol picks the state machine — `p25` runs the Phase 1 TSBK chain
 ([Part 7]({{ '/blog/deep-dives/p25-end-to-end-07-phase2-tdma/' | relative_url }})),
 and DMR/NXDN mix freely on the same dongle. The per-channel receivers are
 the same ones the rest of this series met — the twin discipline starts
-with reusing them, not forking them.
+with reusing them, not forking them. When a system is wider than one
+dongle's window, the choice is a second dongle or a wider radio; the
+[multi-dongle setup guide]({{ '/multi-dongle-sdr-setup/' | relative_url }}) covers both.
 
 For **multi-site P25**, each site's control channel becomes its own
 `channels:` entry pointing at the same system. Every tap decodes in
