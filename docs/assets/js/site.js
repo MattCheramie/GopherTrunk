@@ -118,6 +118,18 @@
     }
   });
 
+  // Hardware buy links (Amazon Associates links and eBay buy buttons): report
+  // the click through the shared metrics module. 'auxclick' covers a
+  // middle-click that opens the link in a new tab, which 'click' never sees.
+  function onBuyLinkClick(e) {
+    if (e.type === 'auxclick' && e.button !== 1) return;
+    var a = e.target.closest && e.target.closest('a[href]');
+    if (!a || !window.GTMetrics || !window.GTMetrics.buyLink) return;
+    window.GTMetrics.buyLink(a);
+  }
+  document.addEventListener('click', onBuyLinkClick);
+  document.addEventListener('auxclick', onBuyLinkClick);
+
   // Mobile: tap a group label to expand its submenu (desktop uses :hover/:focus-within)
   var isCoarse = window.matchMedia('(max-width: 800px)').matches;
   if (isCoarse) {
