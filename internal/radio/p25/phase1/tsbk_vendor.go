@@ -87,8 +87,17 @@ func tsbkOpcodeLabel(t TSBK) string {
 	if t.IsStandardMFID() {
 		return t.Opcode.String()
 	}
-	if t.MFID == MFIDMotorola && (t.Opcode == OpMotorolaTrafficChannelID || t.Opcode == OpMotorolaSystemLoading) {
-		return motorolaProbeLabel(t.Opcode)
+	if t.MFID == MFIDMotorola {
+		switch t.Opcode {
+		case OpMotorolaTrafficChannelID, OpMotorolaSystemLoading:
+			return motorolaProbeLabel(t.Opcode)
+		case OpMotorolaExtendedFunctionCommand:
+			return "MOT_EXT_FNCT_CMD" // TIA-102.AABH §4.4.5
+		case OpMotorolaQueuedResponse:
+			return "MOT_QUE_RSP" // §4.4.6
+		case OpMotorolaAcknowledgeResponse:
+			return "MOT_ACK_RSP_FNE" // §4.4.8
+		}
 	}
 	return fmt.Sprintf("MFID%02X(0x%02X)", t.MFID, uint8(t.Opcode))
 }

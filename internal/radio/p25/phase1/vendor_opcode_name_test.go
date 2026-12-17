@@ -68,3 +68,30 @@ func TestVendorTSBKNeverRendersStandardMnemonic(t *testing.T) {
 		t.Errorf("standard PDU OpcodeName = %q, want SYS_SRV_BCST", got)
 	}
 }
+
+// TestDecodedMotorolaUnitOpcodesAreNamed: the PDU inspector names the
+// Motorola unit-signalling OSPs GT now decodes by their TIA-102.AABH
+// mnemonics, never by the standard map's names for the same opcode values.
+func TestDecodedMotorolaUnitOpcodesAreNamed(t *testing.T) {
+	cases := []struct {
+		op   Opcode
+		want string
+	}{
+		{OpMotorolaExtendedFunctionCommand, "MOT_EXT_FNCT_CMD"},
+		{OpMotorolaQueuedResponse, "MOT_QUE_RSP"},
+		{OpMotorolaAcknowledgeResponse, "MOT_ACK_RSP_FNE"},
+	}
+	for _, tc := range cases {
+		if got := tsbkOpcodeLabel(TSBK{MFID: MFIDMotorola, Opcode: tc.op}); got != tc.want {
+			t.Errorf("MFID 0x90 opcode 0x%02X: label %q, want %q", uint8(tc.op), got, tc.want)
+		}
+		// Under the standard MFID the same value keeps its standard name.
+		if got := tsbkOpcodeLabel(TSBK{MFID: MFIDStandard, Opcode: tc.op}); got != tc.op.String() {
+			t.Errorf("MFID 0x00 opcode 0x%02X: label %q, want %q", uint8(tc.op), got, tc.op.String())
+		}
+	}
+	// Harris has no such opcodes: the same values render numerically.
+	if got := tsbkOpcodeLabel(TSBK{MFID: MFIDHarris, Opcode: OpMotorolaQueuedResponse}); got != "MFIDA4(0x06)" {
+		t.Errorf("MFID 0xA4 opcode 0x06: label %q, want MFIDA4(0x06)", got)
+	}
+}

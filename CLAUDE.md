@@ -103,6 +103,19 @@ confirmation before any close-as-completed.
   band plan's BASE frequency (450.000 MHz) with a garbage TG/src — calls then timed out on an
   empty carrier. Signature to recognise: `frequency_hz` == an IDEN_UP `base_hz` exactly. It had
   no test at all; pinned by `opcodes_explicit_test.go` (literal bit positions via `tsbkBits`).
+- **Motorola (MFID 0x90) 0x04 / 0x06 / 0x08 are MOT_EXT_FNCT_CMD / MOT_QUE_RSP / MOT_ACK_RSP_FNE
+  (TIA-102.AABH §4.4.5-4.4.8), decoded since #1532; EFC class $02 is INDIVIDUAL regrouping of one
+  radio, not a patch.** The issue first asked for the EFC "supergroup cancel" to delete a patch; its
+  reporter corrected that (AABH Table 4-2: $02 $00 = dynamic talkgroup IR command, $02 $01 = IR
+  cancellation with Null arguments, §3.5.3), so an EFC never touches `PatchRegistry`, and the
+  standard EXT_FNCT_CMD 0x0200-0x0281 constants are now `ExtFnIndividualRegroup*`. The arguments
+  are top-justified (§4.4.5): the dynamic talkgroup is bits 32-47 (`DynamicTalkgroup`,
+  `unit.function` `group_id`). 0x04 / 0x06 reuse the standard EXT_FNCT_CMD / QUE_RSP parsers; 0x08
+  does NOT match ACK_RSP_FNE (bits 16-17 reserved, source always present) and has its own. The
+  0x06 / 0x08 service type is an MFID 0x90 ISP opcode (`MotorolaISPName`), never the standard OSP
+  map. Still open from that issue: a patch whose MOT_GRG_ADD_CMD stops repeating never expires
+  (AABH §3.2.1 has the RFSS repeat it more often than Tgrp_rgrp, which is the spec basis for an
+  expiry). Synthetic only (#764/#771).
 - **A P25 TDMA grant's channel number counts LOGICAL channels (#1273):** the IDEN_UP_TDMA
   (0x33) channel-type code carries slots per carrier (SDRTrunk `ChannelType` TYPE_0..5 =
   OP25 `slots_per_carrier [1,1,1,2,4,2]`; types 0-2 are FDMA), and the downlink is

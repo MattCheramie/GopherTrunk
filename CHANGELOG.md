@@ -32,14 +32,6 @@ for tagged releases.
   Phase 1 on an Airspy R2).
 
 ### Fixed
-- **P25: a vendor TSBK no longer logs a standard opcode name.** The
-  `p25: unhandled tsbk` line named every opcode from the standard list, so a
-  Motorola (MFID 0x90) opcode 0x04 read `name=UU_V_CH_GRANT`, 0x06
-  `UU_V_CH_GRANT_UPDT` and 0x08 `TELE_INT_CH_GRANT`, which look like
-  unit-to-unit or telephone grants GopherTrunk failed to decode. They are
-  Motorola messages it does not decode. The name is now logged only under a
-  standard MFID, and Signal Lab's PDU inspector labels a vendor opcode by its
-  MFID (`MFID90(0x04)`).
 - **Airspy R2 / Mini: sample packing is switched off on open (#1518).** The firmware
   keeps packing on while powered, so after another program left it on,
   GopherTrunk read the packed 12-bit samples as 16-bit words: every sample
@@ -56,6 +48,15 @@ for tagged releases.
   regroup create / cancel supergroup"), and `unit.function` carries the
   regroup's talkgroup as `group_id`. Per TIA-102.AABH it regroups one radio,
   so it does not add or remove patches. Not verified on air.
+- **P25: a vendor TSBK no longer logs a standard opcode name (#1532).** The
+  `p25: unhandled tsbk` line named every opcode from the standard list, so a
+  Motorola (MFID 0x90) opcode 0x04 read `name=UU_V_CH_GRANT`, 0x06
+  `UU_V_CH_GRANT_UPDT` and 0x08 `TELE_INT_CH_GRANT`, which look like
+  unit-to-unit or telephone grants GopherTrunk failed to decode. The name is
+  now logged only under a standard MFID. Signal Lab's PDU inspector labels a
+  vendor opcode by its MFID (`MFID90(0x0A)`), and the three Motorola opcodes
+  decoded above by their TIA-102.AABH names (`MOT_EXT_FNCT_CMD`,
+  `MOT_QUE_RSP`, `MOT_ACK_RSP_FNE`).
 - **`make test` no longer fails `TestCQPSKPointFixtureMatchesTheEngine` on
   arm64 (reported on #1518).** It held one 800-symbol window of the CQPSK
   receiver's empty-channel output to the web fixture's, but that output is
