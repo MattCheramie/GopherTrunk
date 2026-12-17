@@ -747,6 +747,10 @@ type Stats struct {
 	// repeats within seconds, so each abandon costs one cycle. A high rate
 	// simply tracks marginal RF.
 	FragAbandons int64
+	// EncryptedTMSDUs counts complete MAC-RESOURCE TM-SDUs skipped because
+	// the encryption mode element says they are air-interface encrypted
+	// (EN 300 392-7 §6.5.1): ciphertext, never handed to the L3 parsers.
+	EncryptedTMSDUs int64
 }
 
 // addStat adds n to a decode-health counter when debug telemetry is on. A

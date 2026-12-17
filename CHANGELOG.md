@@ -91,6 +91,12 @@ for tagged releases.
   LDU only when the next frame sync follows exactly one LDU later, as it
   does for a real one. An LDU right after a terminator whose NID did not
   decode AND whose next unit was lost is now dropped too.
+- **TETRA: encrypted control-channel messages are no longer read as clear
+  ones.** On an air-interface-encrypted cell (security class 2 or 3) the
+  control channel decoded the ciphertext as if it were plain signalling, so
+  random bytes could end a real call, log a phantom talker, or lock onto an
+  invented cell identity. Encrypted messages are now skipped (counted as
+  `encrypted_tmsdus` in the debug decode-status line).
 
 ## [v1.5.1] — 2026-12-15
 
