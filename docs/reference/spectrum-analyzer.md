@@ -7,6 +7,14 @@ description: "A spectrum analyzer is RF test gear that measures signal power ver
 keywords: spectrum analyzer, swept spectrum analyzer, FFT analyzer, real-time spectrum analyzer, RTSA, RBW, resolution bandwidth, signal power vs frequency, RF test equipment
 aka: [spectrum analyser, SA, RTSA]
 autolink: true
+affiliate: true
+product:
+  name: "AURSINC tinySA spectrum analyzer"
+  brand: AURSINC
+  category: Handheld spectrum analyzer
+  lowPrice: "58"
+  highPrice: "75"
+  url: https://www.amazon.com/dp/B08H1S2SYR?tag=gophertrunk-20
 infobox:
   - { label: Type, value: RF measurement instrument }
   - { label: Measures, value: "Power vs. frequency" }
@@ -14,10 +22,12 @@ infobox:
   - { label: Key spec, value: "Resolution bandwidth (RBW)" }
   - { label: TX, value: "No (receive-only)" }
   - { label: Typical price, value: "$100 – $50,000+" }
+  - { label: Buy, value: "<a class=\"btn btn--buy\" href=\"https://www.amazon.com/dp/B08H1S2SYR?tag=gophertrunk-20\" rel=\"nofollow sponsored noopener\">View on Amazon &rarr;</a>" }
 see_also: [tinysa, fast-fourier-transform, power-spectral-density, signal-generator, phase-noise, spectrogram]
 cite_urls:
   - https://en.wikipedia.org/wiki/Spectrum_analyzer
   - https://www.keysight.com/us/en/assets/7018-06714/application-notes/5952-0292.pdf
+  - https://tinysa.org/wiki/pmwiki.php?n=Main.Buying
 ---
 
 **A spectrum analyzer** is an instrument that displays signal power as a function of
@@ -105,6 +115,21 @@ floor. GopherTrunk does not drive external analyzers; it uses its internal FFT f
 tuning and diagnostics, and a bench or handheld analyzer remains a useful external aid
 for setting up antennas and filters.
 
+## Where to buy
+
+A bench analyzer is a four-figure purchase. For a hobby station the handheld
+[tinySA](/reference/tinysa/) is the usual step up from an SDR's own waterfall: a standalone
+instrument you can carry to the antenna. The basic unit (around $65) covers 100 kHz to
+960 MHz. It is widely cloned, so buy from a seller its designer lists; the AURSINC store is
+one of the two Amazon sellers named.[^buy] The [tinySA entry](/reference/tinysa/) also covers
+the wider-range Ultra+ model.
+
+<a class="btn btn--buy" href="https://www.amazon.com/dp/B08H1S2SYR?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a>
+
+*As an Amazon Associate, GopherTrunk earns from qualifying purchases — at no extra
+cost to you. It never changes what we recommend.*
+
 ## Sources
 
 [^wiki]: [Spectrum analyzer](https://en.wikipedia.org/wiki/Spectrum_analyzer) — Wikipedia, on swept-tuned, FFT, and real-time spectrum analyzer architectures and their measurements.
+[^buy]: [Buying the tinySA](https://tinysa.org/wiki/pmwiki.php?n=Main.Buying) — tinySA wiki, the designer's list of safe sellers (the AURSINC and SeeSii stores on Amazon among them) and its warning that clones cannot be recognised.

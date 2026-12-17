@@ -6,12 +6,21 @@ category: hw-storage
 description: An SD card is a small removable flash-memory card used for storage in cameras, phones, and single-board computers, available in SD, microSD, and high-capacity variants.
 keywords: SD card, microSD, SDHC, SDXC, flash card, memory card, speed class, removable storage, UHS, V30
 aka: [Secure Digital, microSD]
+affiliate: true
+product:
+  name: "SanDisk High Endurance microSDXC 128 GB"
+  brand: SanDisk
+  category: High-endurance microSD card
+  lowPrice: "30"
+  highPrice: "45"
+  url: https://www.amazon.com/dp/B07NY23WBG?tag=gophertrunk-20
 infobox:
   - { label: Type, value: Removable flash storage }
   - { label: Medium, value: NAND flash memory }
   - { label: Sizes, value: SD, miniSD, microSD }
   - { label: Capacity tiers, value: SD, SDHC, SDXC, SDUC }
   - { label: Common use, value: Cameras, phones, SBCs }
+  - { label: Buy, value: "<a class=\"btn btn--buy\" href=\"https://www.amazon.com/dp/B07NY23WBG?tag=gophertrunk-20\" rel=\"nofollow sponsored noopener\">View on Amazon &rarr;</a>" }
 see_also: [flash-memory, emmc, solid-state-drive, data-storage, raspberry-pi, file-system, single-board-computer]
 cite_urls:
   - https://en.wikipedia.org/wiki/SD_card
@@ -73,6 +82,24 @@ The class marking states the slowest write the card is allowed to sustain, so a 
 ## Where it fits
 
 The SD card is the default boot and storage medium for many [single-board computers](/reference/single-board-computer/), including the [Raspberry Pi](/reference/raspberry-pi/), which boots from a microSD card by default. It is cheap and removable, but cards vary widely in quality and endurance, and a low-end card can wear out under constant logging. A GopherTrunk capture node can run from an SD card — a well-rated card easily keeps up with decoded-call logs — though for heavy continuous IQ writes an [eMMC](/reference/emmc/) module or an [SSD](/reference/solid-state-drive/) lasts longer.
+
+## Where to buy
+
+For a board that runs GopherTrunk around the clock, buy a card made for continuous
+recording, not the cheapest card on the shelf. The **SanDisk High Endurance 128 GB** microSD
+(around $37) is a sound pick: a name-brand card built for dashcams and security cameras,
+which write all day the way a logging appliance does. Check that the offer is sold by Amazon
+or SanDisk; counterfeit cards with fake capacity are common from marketplace sellers.
+
+<a class="btn btn--buy" href="https://www.amazon.com/dp/B07NY23WBG?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a>
+
+[Storage and SD cards](/learn/embedded/storage-and-sd-cards/) explains the ratings and when
+to move to an SSD. The [single-board computer build list](/gophertrunk-sbc-build/) budgets
+for a smaller A2-class card, which is the minimum that lesson accepts; an endurance card is
+the upgrade it recommends for a recorder that runs all day.
+
+*As an Amazon Associate, GopherTrunk earns from qualifying purchases — at no extra
+cost to you. It never changes what we recommend.*
 
 ## Sources
 

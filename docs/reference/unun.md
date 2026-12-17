@@ -7,12 +7,21 @@ description: "An unun is a transformer that matches impedance between two unbala
 keywords: unun, unbalanced unbalanced transformer, impedance transformer, 9:1 unun, 49:1 unun, 4:1 unun, end-fed antenna, random wire, transmission line transformer, autotransformer, matching
 aka: [unun, "unbalanced-to-unbalanced transformer"]
 autolink: true
+affiliate: true
+product:
+  name: "NooElec Balun One Nine v2 (9:1, enclosure)"
+  brand: NooElec
+  category: 9:1 HF receive balun
+  lowPrice: "22"
+  highPrice: "32"
+  url: https://www.amazon.com/dp/B08HGSYB7R?tag=gophertrunk-20
 infobox:
   - { label: Type, value: "Unbalanced-to-unbalanced impedance transformer" }
   - { label: Common ratios, value: "4:1, 9:1, 49:1" }
   - { label: Key spec, value: "Impedance ratio, bandwidth, power" }
   - { label: TX, value: "Yes (power-rated types)" }
   - { label: Typical price, value: "$10–$90" }
+  - { label: Buy, value: "<a class=\"btn btn--buy\" href=\"https://www.amazon.com/dp/B08HGSYB7R?tag=gophertrunk-20\" rel=\"nofollow sponsored noopener\">View on Amazon &rarr;</a>" }
 see_also: [balun, impedance, feedpoint-impedance, antenna-tuner]
 cite_urls:
   - https://en.wikipedia.org/wiki/Balun
@@ -90,6 +99,23 @@ to a GopherTrunk user is indirect but real: on the HF and low-VHF wire antennas
 sometimes used for [POCSAG](/reference/pocsag/), utility, and other monitoring, a
 proper impedance match delivers a stronger, cleaner signal to the demodulator,
 improving the signal-to-noise ratio the decoder depends on.
+
+## Where to buy
+
+For a receive-only long wire the usual low-cost part is the **NooElec Balun One Nine v2**
+(around $27). NooElec sells it as a 9:1 balun for long-wire and dipole HF antennas; feeding a
+single wire, it makes the 9:1 impedance step this entry describes, with an SMA connector on
+the receiver side for an HF-capable SDR or an [upconverter](/reference/upconverter/). Its
+input limit is +24 dBm (a quarter of a watt), so it is for receiving only.
+
+<a class="btn btn--buy" href="https://www.amazon.com/dp/B08HGSYB7R?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a>
+
+A [ferrite choke](/reference/ferrite-choke/) on the coax keeps the feedline from collecting
+noise, as described above. [Best SDR for HF](/best-hf-sdr/) covers receivers that tune below
+30 MHz.
+
+*As an Amazon Associate, GopherTrunk earns from qualifying purchases — at no extra
+cost to you. It never changes what we recommend.*
 
 ## Sources
 

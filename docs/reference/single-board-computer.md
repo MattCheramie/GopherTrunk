@@ -71,6 +71,8 @@ Most are credit-card sized and draw only a few watts, so they can run continuous
 
 The category is broad: the [Raspberry Pi](/reference/raspberry-pi/) is the best-known general-purpose board, the [NVIDIA Jetson](/reference/nvidia-jetson/) adds a GPU for edge AI, and the [BeagleBone](/reference/beaglebone/) emphasises real-time I/O. Their low power and small size make them well suited to always-on, embedded, and field roles. For GopherTrunk this is a genuine fit rather than a stretch: a Raspberry Pi or similar board by the antenna can run the software as a small, low-power headless SDR capture-and-decode node, and several such nodes can be spread across sites to feed one collector.
 
+To choose one, [Best single-board computer for GopherTrunk](/best-single-board-computer-for-gophertrunk/) compares the boards, and the [single-board computer build list](/gophertrunk-sbc-build/) is a complete parts list.
+
 ## Sources
 
 [^wiki]: [Single-board computer](https://en.wikipedia.org/wiki/Single-board_computer) — Wikipedia, on the definition and scope of SBCs.
