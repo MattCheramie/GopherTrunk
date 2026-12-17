@@ -37,6 +37,15 @@ for tagged releases.
   "wideband front end overloaded" warning that no gain setting cleared, and
   nothing decoded until the radio was power-cycled or another program
   turned packing off. The HydraSDR path already did this.
+- **P25 Phase 1: Motorola extended function, queued and acknowledge TSBKs
+  are decoded (#1532).** MFID 0x90 opcodes 0x04, 0x06 and 0x08 were logged
+  as unhandled and published nothing; they now publish `unit.function`,
+  `unit.queued` and `unit.ack` like the standard 0x24 / 0x21 / 0x20, with
+  the target and source radios. Function class 2 of both extended function
+  commands is named "individual regroup command / cancel" (it was "group
+  regroup create / cancel supergroup"), and `unit.function` carries the
+  regroup's talkgroup as `group_id`. Per TIA-102.AABH it regroups one radio,
+  so it does not add or remove patches. Not verified on air.
 - **`make test` no longer fails `TestCQPSKPointFixtureMatchesTheEngine` on
   arm64 (reported on #1518).** It held one 800-symbol window of the CQPSK
   receiver's empty-channel output to the web fixture's, but that output is

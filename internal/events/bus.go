@@ -101,7 +101,7 @@ const (
 	//   KindUnitAck / KindUnitQueued / KindUnitDeny — the site's answer to a
 	//     radio's request (trunking.UnitResponse; deny / queued carry a reason)
 	//   KindUnitFunction EXT_FNCT_CMD — radio check / inhibit / uninhibit /
-	//     detach (+ acks), group regroup create / cancel
+	//     detach (+ acks), individual regroup command / cancel
 	//   KindUnitMonitor  RAD_MON_CMD — remote monitor (radio ordered to key)
 	KindUnitStatus   Kind = "unit.status"
 	KindUnitMessage  Kind = "unit.message"

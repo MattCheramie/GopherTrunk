@@ -79,7 +79,7 @@ func TestUnitSignallingLayoutsMatchSDRTrunk(t *testing.T) {
 	if ef != (ExtendedFunctionCommand{Function: ExtFnRadioInhibit, Arguments: 0x0DDDDD, TargetID: 0x0EEEEE}) {
 		t.Errorf("ExtendedFunction = %+v", ef)
 	}
-	if ExtendedFunctionName(ef.Function) != "radio inhibit" || ExtendedFunctionName(0x0280) != "group regroup create ack" || ExtendedFunctionName(0x4242) != "function 0x4242" {
+	if ExtendedFunctionName(ef.Function) != "radio inhibit" || ExtendedFunctionName(0x0280) != "individual regroup command ack" || ExtendedFunctionName(0x4242) != "function 0x4242" {
 		t.Errorf("function names wrong")
 	}
 	// RadioUnitMonitor: RESERVED 16-29, TX_MULTIPLIER 30-31, SOURCE 32-55, TARGET 56-79.
