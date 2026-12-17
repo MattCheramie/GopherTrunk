@@ -30,6 +30,14 @@ for tagged releases.
   Phase 1 on an Airspy R2).
 
 ### Fixed
+- **TETRA: a missed control-channel burst now discards a partial TM-SDU
+  (#1530).** A burst whose training sequence was not detected produced no
+  slot, so nothing abandoned the fragment chain and a MAC-END one frame
+  later completed it across the lost continuation (EN 300 392-2
+  §23.4.3.1.1 b) ii)). A continuation is now refused when any slot of the
+  chain's control channel since its previous piece brought no burst (a
+  decoded sync burst counts as one). Skipped under MCCH sharing, where slot 1
+  is silent in other cells' frames.
 - **Airspy R2 / Mini: sample packing is switched off on open (#1518).** The firmware
   keeps packing on while powered, so after another program left it on,
   GopherTrunk read the packed 12-bit samples as 16-bit words: every sample

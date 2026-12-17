@@ -1,5 +1,7 @@
 package tetra
 
+import "slices"
+
 // Downlink control-channel slot decode with correct Normal Continuous Downlink
 // Burst (NCDB) geometry + AACH-steered logical-channel selection + lower-MAC
 // demux. This is what lets voice-call grants decode on real air.
@@ -93,6 +95,14 @@ func (d *downlinkNCDB) process(dibits []uint8, diffs []complex64, baseIdx int) {
 		}
 	}
 
+	// Emit in stream order. The detectors run one after another over the
+	// whole window, so their hits arrive grouped by training sequence and
+	// rotation, not by position; the fragment reassembly judges each slot
+	// against the slots before it (fragMissedSlotLocked, the on-grid
+	// integrity checks in decodeDownlinkSlot), so a later slot decoded first
+	// would be judged against a gap that is not there yet.
+	slices.Sort(d.pending)
+
 	bufEnd := d.bufBase + len(d.buf)
 	kept := d.pending[:0:0]
 	for _, L := range d.pending {
@@ -180,6 +190,7 @@ func (c *ControlChannel) decodeDownlinkSlot(pos int, bkn1, aach1, aach2, bkn2 []
 	// must not count as slot evidence of anything.
 	chainDelta, fragActive := pos-c.fragLastPos, c.fragActive
 	c.curSlotPos = pos
+	c.noteSlotSeenLocked(pos)
 	c.mu.Unlock()
 
 	derot := func(d []uint8, rot uint8) []byte {

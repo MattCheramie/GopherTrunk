@@ -265,8 +265,12 @@ func TestFragmentReassemblyRequiresOnGridContinuation(t *testing.T) {
 		t.Error("a MAC-END three frames after the chain's last piece was spliced on")
 	}
 
+	// Frame-18 skip: legitimate. The skipped slot still carried a burst (a
+	// sync burst here); a slot with no burst at all is a missed burst and
+	// abandons the chain (TestFragmentReassemblyAbandonedOnMissedBurst).
 	cc3, sub3, full3, split3 := fragTestChain(t)
-	ingestMACAt(cc3, 2*1020, macEndPDU(full3[split3:])) // frame-18 skip: legitimate
+	feedSyncBurstAt(t, cc3, 1020, SharingContinuous)
+	ingestMACAt(cc3, 2*1020, macEndPDU(full3[split3:]))
 	if !enrichedGrantSeen(sub3, 0x0123AB) {
 		t.Error("a MAC-END two frames later (frame-18 skip) no longer reassembles")
 	}

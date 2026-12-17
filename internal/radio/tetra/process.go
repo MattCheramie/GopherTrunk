@@ -341,6 +341,14 @@ func (c *ControlChannel) decodeSB(p *processState, L int) {
 	}
 	c.addStat(&c.stats.BSCHOK, 1)
 	c.bschOKTotal.Add(1) // always-on quality counter (see BSCHCounts)
+	// A received sync burst is a received slot for the fragment reassembly's
+	// missed-slot check (frame 18 can put one on the MCCH between two
+	// fragments), and its SYNC PDU says whether slot 1 may legitimately be
+	// silent (MCCH sharing).
+	c.mu.Lock()
+	c.noteSlotSeenLocked(L + sbNCDBOffset)
+	c.mcchSharing = sync.Sharing == SharingMCCH
+	c.mu.Unlock()
 	// Heartbeat: a CRC-clean sync burst proves the carrier is still live,
 	// independent of voice traffic. Feeds CheckStale / NeedsResync.
 	c.noteActivity()
