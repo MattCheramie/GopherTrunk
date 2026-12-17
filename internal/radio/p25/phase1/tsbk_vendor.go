@@ -1,6 +1,9 @@
 package phase1
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+	"fmt"
+)
 
 // Manufacturer-specific P25 Phase 1 TSBKs. SDRtrunk organises its P25
 // TSBK taxonomy into standard / Motorola / Harris / unknown namespaces;
@@ -58,6 +61,29 @@ const (
 // manufacturer-specific ID (Motorola or Harris) rather than standard.
 func (t TSBK) IsVendorMFID() bool {
 	return t.MFID == MFIDMotorola || t.MFID == MFIDHarris
+}
+
+// IsStandardMFID reports whether the TSBK's MFID is one of the standard
+// TIA-102 IDs (0x00, or 0x01 which some systems emit). Any other MFID —
+// Motorola, Harris or an unrecognised vendor — makes the opcode
+// manufacturer-specific, so the standard OSP mnemonics do not apply.
+func (t TSBK) IsStandardMFID() bool {
+	return t.MFID == MFIDStandard || t.MFID == MFIDStandardAlt
+}
+
+// tsbkOpcodeLabel names a TSBK's opcode for logs and the PDU inspector.
+// Opcode.String() is the STANDARD OSP map, so it is used only under a
+// standard MFID; a vendor opcode gets its vendor name where one is known and
+// otherwise renders numerically with its MFID (never a standard mnemonic —
+// MFID 0x90 opcode 0x04 is not UU_V_CH_GRANT).
+func tsbkOpcodeLabel(t TSBK) string {
+	if t.IsStandardMFID() {
+		return t.Opcode.String()
+	}
+	if t.MFID == MFIDMotorola && (t.Opcode == OpMotorolaTrafficChannelID || t.Opcode == OpMotorolaSystemLoading) {
+		return motorolaProbeLabel(t.Opcode)
+	}
+	return fmt.Sprintf("MFID%02X(0x%02X)", t.MFID, uint8(t.Opcode))
 }
 
 // MotorolaPatchGroup is a Motorola group-regroup ("patch") TSBK

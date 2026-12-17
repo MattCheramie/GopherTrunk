@@ -1048,7 +1048,7 @@ func (c *ControlChannel) emitSignalingBlock(t TSBK, nac uint16, metric int, crcO
 	}
 	c.pduSink(SignalingBlock{
 		Opcode:     uint8(t.Opcode),
-		OpcodeName: t.Opcode.String(),
+		OpcodeName: tsbkOpcodeLabel(t),
 		MFID:       t.MFID,
 		NAC:        nac,
 		LastBlock:  t.LB,
@@ -1799,7 +1799,7 @@ func (c *ControlChannel) dispatchTSBK(t TSBK, nac uint16, metric int) {
 		// uses; the bulk per-frame detail stays at Debug. Issue #376 (CBD).
 		c.logUnhandledTSBK(t, nac)
 		c.log.Debug("tsbk decoded",
-			"opcode", t.Opcode, "lb", t.LB, "metric", metric, "nac", nac)
+			"opcode", tsbkOpcodeLabel(t), "lb", t.LB, "metric", metric, "nac", nac)
 	}
 }
 
@@ -1932,18 +1932,22 @@ func (c *ControlChannel) diagFirst(key uint32) bool {
 
 // logUnhandledTSBK emits the field diagnostics for a TSBK we don't
 // dispatch: one Info census line per distinct (MFID,opcode) — with the
-// numeric opcode, since Opcode.String() mislabels vendor opcodes with
-// standard names — plus up to maxUnhandledSamples raw-payload lines so a
-// field tester can capture the bytes of a candidate alias transport and
-// cross-check them against known RIDs / alias strings. Issue #376 (CBD).
+// numeric opcode, and the standard mnemonic only under a standard MFID,
+// since Opcode.String() mislabels vendor opcodes with standard names (MFID
+// 0x90 opcode 0x04 would read UU_V_CH_GRANT) — plus up to
+// maxUnhandledSamples raw-payload lines so a field tester can capture the
+// bytes of a candidate alias transport and cross-check them against known
+// RIDs / alias strings. Issue #376 (CBD).
 func (c *ControlChannel) logUnhandledTSBK(t TSBK, nac uint16) {
 	key := diagUnhandledTSBK | uint32(t.MFID)<<8 | uint32(t.Opcode)
 	n := c.diagSeen[key]
 	c.diagSeen[key] = n + 1
 	if n == 0 {
-		c.log.Info("p25: unhandled tsbk",
-			"mfid", t.MFID, "opcode", fmt.Sprintf("0x%02X", uint8(t.Opcode)),
-			"name", t.Opcode, "nac", nac)
+		attrs := []any{"mfid", t.MFID, "opcode", fmt.Sprintf("0x%02X", uint8(t.Opcode))}
+		if t.IsStandardMFID() {
+			attrs = append(attrs, "name", t.Opcode.String())
+		}
+		c.log.Info("p25: unhandled tsbk", append(attrs, "nac", nac)...)
 	}
 	if n < maxUnhandledSamples {
 		c.log.Info("p25: unhandled tsbk payload",

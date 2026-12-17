@@ -32,6 +32,14 @@ for tagged releases.
   Phase 1 on an Airspy R2).
 
 ### Fixed
+- **P25: a vendor TSBK no longer logs a standard opcode name.** The
+  `p25: unhandled tsbk` line named every opcode from the standard list, so a
+  Motorola (MFID 0x90) opcode 0x04 read `name=UU_V_CH_GRANT`, 0x06
+  `UU_V_CH_GRANT_UPDT` and 0x08 `TELE_INT_CH_GRANT`, which look like
+  unit-to-unit or telephone grants GopherTrunk failed to decode. They are
+  Motorola messages it does not decode. The name is now logged only under a
+  standard MFID, and Signal Lab's PDU inspector labels a vendor opcode by its
+  MFID (`MFID90(0x04)`).
 - **Airspy R2 / Mini: sample packing is switched off on open (#1518).** The firmware
   keeps packing on while powered, so after another program left it on,
   GopherTrunk read the packed 12-bit samples as 16-bit words: every sample
