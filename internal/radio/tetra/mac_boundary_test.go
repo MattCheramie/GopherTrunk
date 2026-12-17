@@ -84,7 +84,7 @@ func TestTMSDUHonoursLengthIndicationAndFill(t *testing.T) {
 // stop at the header's length indication and drop the flagged fill run.
 func TestMACEndPayloadHonoursLengthAndFill(t *testing.T) {
 	payload := []byte{1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1, 1, 1, 0, 0, 1, 0}
-	pdu := macEndPDU(payload) // 12-bit header + payload; li written as 0
+	pdu := macEndPDU(payload) // 13-bit header + payload; li written as 0
 	pad := ((len(pdu) + 7) / 8 * 8) - len(pdu)
 	if pad == 0 {
 		payload = append(payload, 0, 1, 1)
@@ -96,8 +96,8 @@ func TestMACEndPayloadHonoursLengthAndFill(t *testing.T) {
 	}
 	pdu[3] = 1 // fill-bit indication
 	octets := (len(pdu) + pad) / 8
-	for i := 0; i < 6; i++ { // length indication at bit offsets 4..9
-		pdu[4+i] = byte((octets >> (5 - i)) & 1)
+	for i := 0; i < 6; i++ { // length indication at bit offsets 5..10
+		pdu[5+i] = byte((octets >> (5 - i)) & 1)
 	}
 	pdu = append(pdu, 1)
 	pdu = append(pdu, bitsPattern(0, pad-1)...)

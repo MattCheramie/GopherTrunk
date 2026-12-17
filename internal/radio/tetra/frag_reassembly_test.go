@@ -36,10 +36,12 @@ func macResourceStartFragment(ssi uint32, carrier uint16, timeslot uint8, partia
 	return append(w.bits, partial...)
 }
 
-// macEndPDU wraps continuation bits in a MAC-END PDU (§21.4.3.4) with the
+// macEndPDU wraps continuation bits in a MAC-END PDU (§21.4.3.3) with the
 // on-air header layout (verified against osmo-tetra rx_macend and a real
-// capture): MAC PDU type, subtype, fill-bit indication, 6-bit length
-// indication, slot-granting flag, channel-allocation flag, then the fragment.
+// capture): MAC PDU type, subtype, fill-bit indication, position of grant,
+// 6-bit length indication, slot-granting flag, channel-allocation flag, then
+// the fragment (Table 21.59; the position-of-grant bit was missing here and in
+// macFragmentPayload alike).
 // The flags used to be missing here AND in macFragmentPayload — the encoder
 // and decoder drifted together (the #764/#771 self-consistent trap), so the
 // round-trip stayed green while every real reassembled TM-SDU carried stray
@@ -49,6 +51,7 @@ func macEndPDU(payload []byte) []byte {
 	w.u(uint64(MACPDUFragEnd), 2)
 	w.u(uint64(macEnd), 1)
 	w.u(0, 1) // fill-bit indication
+	w.u(0, 1) // position of grant
 	w.u(0, 6) // length indication
 	w.u(0, 1) // slot-granting flag (absent)
 	w.u(0, 1) // channel-allocation flag (absent)

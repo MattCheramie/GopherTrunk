@@ -418,11 +418,10 @@ func associatedPDUOffset(m MACResource, blockBits int) int {
 //   - MAC-FRAG / MAC-END and broadcast PDUs. A fragment continuing a
 //     reassembly by association is the boundary class the D-NWRK-BROADCAST
 //     splice fixes were tuned on; a MAC-FRAG has no length indication, so it
-//     is always the last PDU of its block anyway. Nothing is walked after a
-//     MAC-END either, even at the start of a block: macFragmentPayload reads
-//     its length indication at bit 4, while Table 21.59 puts the 1-bit
-//     position of grant there and the length at bits 5..10, so the boundary
-//     it gives is not trusted until a capture settles the header.
+//     is always the last PDU of its block anyway. A MAC-END at the START of
+//     a block is walked past (ingestMACPDU, macEndAssociatedOffset): its
+//     length indication is read where Table 21.59 puts it, after the
+//     position-of-grant bit.
 //
 // A start-of-fragmentation MAC-RESOURCE is the last PDU of its block (its
 // first fragment fills the rest) and is handled like one opening a block.
@@ -468,7 +467,7 @@ func (c *ControlChannel) ingestResource(m MACResource, bits []byte) int {
 		}
 		return 0
 	}
-	c.ingestResourceTMSDU(m, m.tmSDU(bits))
+	c.ingestResourceTMSDU(m, m.tmSDU(bits), nil)
 	return associatedPDUOffset(m, len(bits))
 }
 
@@ -489,19 +488,24 @@ func (c *ControlChannel) ingestMACPDU(recovered []byte) int {
 		// Continuation of a start-fragment TM-SDU (§21.4.3.3/.4). MAC-FRAG appends;
 		// MAC-END completes the reassembly and runs the same L3 handling as a
 		// single-block MAC-RESOURCE, keyed by the stashed start-fragment context.
-		// No associated PDU is walked after either (see ingestAssociatedPDU).
+		// A MAC-END may carry the chain's channel allocation (§23.5.4.1); it
+		// is followed for the start fragment's addressee, gated in
+		// ingestResourceTMSDU. A MAC-FRAG fills the rest of its block, so
+		// nothing follows it; the walk continues after a MAC-END at its
+		// length indication (macEndAssociatedOffset), whether or not it
+		// completed a chain.
 		sub, ok := macFragmentSubtype(recovered)
 		if !ok {
 			return 0
 		}
-		payload := macFragmentPayload(recovered)
 		switch sub {
 		case macFrag:
-			c.appendFragment(payload)
+			c.appendFragment(macFragmentPayload(recovered))
 		case macEnd:
-			if m, sdu, ok := c.takeFragment(payload); ok {
-				c.ingestResourceTMSDU(m, sdu)
+			if m, sdu, alloc, ok := c.takeFragment(recovered); ok {
+				c.ingestResourceTMSDU(m, sdu, alloc)
 			}
+			return macEndAssociatedOffset(recovered)
 		}
 	case MACPDUBroadcast:
 		// Learn the cell's full SYSINFO frequency parameters (main carrier +
@@ -531,10 +535,17 @@ func (c *ControlChannel) ingestMACPDU(recovered []byte) int {
 // grant for any channel allocation — unless the CMCE is a teardown (D-RELEASE /
 // D-DISCONNECT) whose allocation is the resource being reclaimed, which would
 // otherwise spawn a zero-byte ghost call — and acts on the call-control PDU.
-func (c *ControlChannel) ingestResourceTMSDU(m MACResource, sdu []byte) {
+//
+// endAlloc is the channel allocation of the MAC-END that completed a
+// fragmented chain (nil for a single block, or a MAC-END without one). It
+// refers to the MS or MSs "addressed in the MAC-RESOURCE PDU that contained
+// the first fragment" (§23.5.4.1), so it is followed as m's own allocation,
+// unless refuseMACEndAllocation turns it down.
+func (c *ControlChannel) ingestResourceTMSDU(m MACResource, sdu []byte, endAlloc *ChannelAllocation) {
 	var (
 		msg      CMCEMessage
 		haveCMCE bool
+		fcs      llcFCSResult
 	)
 	if sdu != nil && m.Encrypted {
 		// Air-interface encrypted (class 2/3 cell, EN 300 392-7 §6.5.1): the
@@ -554,7 +565,11 @@ func (c *ControlChannel) ingestResourceTMSDU(m MACResource, sdu []byte) {
 		// discriminator + CMCE fields line up. Feeding the raw TM-SDU into
 		// ParseCMCE misframes every L3 address (corrupts ISSI/GSSI). A TL-SDU
 		// that fails its FCS is discarded, never handed to CMCE/MM (§22.3.1.5).
-		tl, fcs, ok := parseLLC(sdu)
+		var (
+			tl []byte
+			ok bool
+		)
+		tl, fcs, ok = parseLLC(sdu)
 		switch fcs {
 		case llcFCSPass:
 			c.addStat(&c.stats.LLCFCSPass, 1)
@@ -604,12 +619,75 @@ func (c *ControlChannel) ingestResourceTMSDU(m MACResource, sdu []byte) {
 			}
 		}
 	}
+	if endAlloc != nil {
+		if reason := refuseMACEndAllocation(m, fcs, msg, haveCMCE); reason == "" {
+			// A conforming BS sent no allocation in the start fragment; if a
+			// non-conforming one sent both, the MAC-END's is the one that
+			// stands for the completed message.
+			m.ChanAlloc = endAlloc
+		} else {
+			c.log.Debug("tetra: mac-end channel allocation not followed",
+				"system", c.systemName,
+				"reason", reason,
+				"dst", m.Address.SSI,
+				"carrier", endAlloc.CarrierNumber,
+				"timeslot", endAlloc.Timeslot,
+				"cmce_type", msg.Type,
+				"have_cmce", haveCMCE)
+		}
+	}
 	if m.ChanAlloc != nil && !(haveCMCE && isCMCETeardown(msg.Type)) {
 		c.publishGrantFromMAC(m, msg, haveCMCE)
 	}
 	if haveCMCE {
 		c.handleCMCE(m, msg)
 	}
+}
+
+// refuseMACEndAllocation decides whether a MAC-END's channel allocation is
+// followed for the chain's MAC-RESOURCE addressee, returning "" to follow it
+// or the reason not to.
+//
+// A single-block MAC-RESOURCE allocation is protected by the block's own CRC
+// and carries its own address. A MAC-END allocation is protected by the
+// MAC-END block's CRC, but its addressee comes from a different block, the
+// start fragment, so a MAC-END spliced onto the wrong chain would send a call
+// to another group's channel. sdrtrunk (#3014) follows it unless the TM-SDU's
+// LLC FCS fails. The FCS (§22.3.1.5, annex C) is the strongest evidence the
+// chain is one message, but GT's real captures carry no "with FCS" LLC PDU
+// at all, so an FCS-only rule would follow nothing in practice. The rule:
+//
+//   - encrypted chain: never. The allocation is ciphertext (EN 300 392-7
+//     §6.7.1.2) and parseMACFragment does not read it; this is the second
+//     guard.
+//   - FCS present and failing: never (the TL-SDU is discarded anyway).
+//   - CMCE teardown (D-RELEASE / D-DISCONNECT): never, the same ghost-call
+//     exception as a single block (the allocation is the reclaimed resource).
+//   - FCS present and passing: follow, as a single block would.
+//   - no FCS: follow only when the reassembled TM-SDU decodes as a CMCE
+//     call-control PDU that is not a teardown (D-SETUP, D-CONNECT,
+//     D-TX GRANTED, D-TX CEASED, or one restored by D-RESTORE-ACK). By then
+//     the chain has already passed GT's continuity checks (every piece
+//     stream-adjacent and on the chain's slot grid, no lost control block in
+//     between; fragChainAdjacentLocked / decodeDownlinkSlot), and the CMCE
+//     PDU ties the allocation to a call. A TM-SDU that is not call control
+//     (MM, MLE, SNDCP, or a misframed PDU) does not get its allocation
+//     followed, although a single block's would be: the MAC-END path is the
+//     one with a splice risk, so it asks for more.
+func refuseMACEndAllocation(m MACResource, fcs llcFCSResult, msg CMCEMessage, haveCMCE bool) string {
+	switch {
+	case m.Encrypted:
+		return "encrypted chain"
+	case fcs == llcFCSFail:
+		return "llc fcs failed"
+	case haveCMCE && isCMCETeardown(msg.Type):
+		return "teardown"
+	case fcs == llcFCSPass:
+		return ""
+	case !haveCMCE:
+		return "no fcs and no call-control pdu"
+	}
+	return ""
 }
 
 // publishGrantFromMAC turns a MAC-RESOURCE channel allocation into a voice

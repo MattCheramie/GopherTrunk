@@ -970,6 +970,18 @@ confirmation before any close-as-completed.
   (SCBS 467.913 MHz, the 2 s sync-loss cs16, `samples/tetra/TETRA IQ.wav`) give identical events
   before and after, but none of them carries a fragmented TM-SDU or an FCS PDU: the 4 Sep MRC
   captures the neighbour-list fixes were tuned on are the replay that would test (3)-(5) on air.
+- **The downlink MAC-END header has a "position of grant" bit at bit 4 (EN 300 392-2 V3.8.1 Table
+  21.59; osmo-tetra master's `rx_macend` reads it, the sq5bpf fork does not), and a fragmented
+  message's channel allocation rides ONLY in its MAC-END (§23.5.4.1) (#1531).** GT read the length
+  one bit early and parsed the MAC-END allocation only to skip it, so a fragmented D-SETUP never
+  started a call. The allocation is now followed for the start fragment's addressee
+  (`refuseMACEndAllocation`): never on an encrypted chain (392-7 6.7.1.2 encrypts everything after
+  the allocation flag, so `parseMACFragment` does not read the element), a failed FCS or a
+  teardown; on a passing FCS; and with no FCS only when the rebuilt TM-SDU is call control, because
+  the addressee comes from another block and no in-repo capture has an FCS PDU. The association walk
+  (#1530) now continues after a MAC-END at its length (`macEndAssociatedOffset`, clear header =
+  up to the allocation flag). No capture here has a MAC-END at all: a fragmented D-SETUP on air is
+  the gate (#764/#771).
 - **TETRA control-plane decode surface (the "advanced D-SYSINFO / D-ATTACH/DETACH / D-NEW-CELL /
   SCCH" request) — what's decoded vs deliberately raw.** `ParseSysInfoExtended` (`sysinfo_ext.go`)
   decodes the rest of the 124-bit SYSINFO: common-SCCH count (+ TS2..TS4 mapping),

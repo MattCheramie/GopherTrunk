@@ -382,11 +382,19 @@ func macFragmentSubtype(bits []byte) (uint8, bool) {
 // rx_macfrag/rx_macend (the proven on-air reference):
 //
 //	MAC-FRAG: type (2) + subtype (1) + fill-bit indication (1), then the fragment.
-//	MAC-END:  type (2) + subtype (1) + fill-bit indication (1) + length
-//	          indication (6) + slot-granting flag (1, +8 when set) +
-//	          channel-allocation flag (1, +variable when set), then the fragment.
+//	MAC-END:  type (2) + subtype (1) + fill-bit indication (1) + position of
+//	          grant (1) + length indication (6) + slot-granting flag (1, +8
+//	          when set) + channel-allocation flag (1, +variable when set),
+//	          then the fragment.
 //
-// Both header shapes are verified against a real capture: the old reader
+// The MAC-END layout is Table 21.59 (§21.4.3.3, the downlink MAC-END; §21.4.3.4
+// is MAC-D-BLCK). It used to omit the "position of grant" bit, so the length
+// indication, both flags and the payload start were all read one bit early;
+// the synthetic encoder shared the omission. osmo-tetra's rx_macend reads the
+// bit too. π/4-DQPSK carries no immediate-napping flag and only the basic
+// (8-bit) slot-granting element (Table 21.59 notes 2-4).
+//
+// The MAC-FRAG header shape is verified against a real capture: the old reader
 // skipped MAC-FRAG's fill-bit indication (and MAC-END's two flags), so EVERY
 // reassembled multi-block TM-SDU carried one stray bit at each fragment seam —
 // invisible to the round-trip test (its encoder shared the same wrong layout,
@@ -401,34 +409,89 @@ func macFragmentSubtype(bits []byte) (uint8, bool) {
 // ends instead of at the block end (see tmSDU for why leaked tail bits are not
 // harmless).
 func macFragmentPayload(bits []byte) []byte {
+	payload, _ := parseMACFragment(bits, false)
+	return payload
+}
+
+// macEndAssociatedOffset returns the bit offset, from the start of a downlink
+// MAC-END at the start of a blockBits-long remainder of a MAC block, at which
+// an associated PDU starts (§23.4.2.3), or 0 when none can follow. It is
+// associatedPDUOffset for a MAC-END: the length indication (Table 21.59, the
+// whole PDU, header included) must be a real length, cover the header that
+// is in the clear, and leave room for at least a downlink Null PDU. The clear
+// header ends at the channel allocation flag: on an encrypted chain the
+// element after it is ciphertext (EN 300 392-7 §6.7.1.2), and a MAC-END does
+// not say whether its chain is encrypted.
+func macEndAssociatedOffset(bits []byte) int {
+	sub, ok := macFragmentSubtype(bits)
+	if !ok || sub != macEnd {
+		return 0
+	}
+	r := &bitReader{bits: bits}
+	r.u(3)  // MAC PDU type + subtype
+	r.bit() // fill-bit indication
+	r.bit() // position of grant
+	n := macPDULengthBits(uint8(r.u(6)))
+	if r.bit() == 1 {
+		r.u(8) // basic slot granting element
+	}
+	r.bit() // channel allocation flag
+	if n == 0 || n < r.pos || len(bits)-n < macNullPDUBits {
+		return 0
+	}
+	return n
+}
+
+// parseMACFragment is macFragmentPayload that also returns a MAC-END's
+// channel allocation element (nil when absent, for a MAC-FRAG, or when it
+// cannot be read). encrypted is the encryption state of the MAC-RESOURCE that
+// started the chain: a MAC-END has no address or encryption mode of its own,
+// it continues that MAC-RESOURCE's TM-SDU.
+//
+// A fragmented message's channel allocation rides only in the MAC-END
+// (EN 300 392-2 §23.5.4.1: it "shall be included within the MAC-END PDU and
+// shall not be included within the MAC-RESOURCE PDU"). With encryption on,
+// "all information following the channel allocation flag shall be encrypted"
+// in the MAC-END (EN 300 392-7 §6.7.1.2), so the element's length is unknown:
+// it is not parsed and the payload starts right after the flag, the same way
+// ParseMACResource handles an encrypted MAC-RESOURCE. The payload is then
+// ciphertext from the first bit (allocation included) either way.
+func parseMACFragment(bits []byte, encrypted bool) ([]byte, *ChannelAllocation) {
 	sub, ok := macFragmentSubtype(bits)
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	r := &bitReader{bits: bits}
 	r.u(3)               // MAC PDU type + subtype
 	fill := r.bit() == 1 // fill-bit indication (present on MAC-FRAG and MAC-END alike)
 	end := len(bits)
+	var alloc *ChannelAllocation
 	if sub == macEnd {
+		r.bit() // position of grant (Table 21.59)
 		if n := macPDULengthBits(uint8(r.u(6))); n > 0 && n < end {
 			end = n
 		}
 		if r.bit() == 1 {
-			r.u(8) // basic slot-granting element (§21.5.1)
+			r.u(8) // basic slot granting element (§21.5.6)
 		}
-		if r.bit() == 1 {
-			parseChanAlloc(r) // variable-length channel allocation (§21.5.2)
+		if r.bit() == 1 && !encrypted {
+			ca := parseChanAlloc(r) // variable-length channel allocation (§21.5.2)
+			// An element that runs past the PDU was not one: the payload
+			// would start beyond the end, and the allocation is garbage.
+			if r.pos <= end {
+				alloc = &ca
+			}
 		}
 	}
 	if r.pos >= end {
-		return nil
+		return nil, alloc
 	}
 	payload := bits[r.pos:end]
 	if fill {
 		payload = stripFillBits(payload)
 	}
 	if len(payload) == 0 {
-		return nil
+		return nil, alloc
 	}
-	return payload
+	return payload, alloc
 }

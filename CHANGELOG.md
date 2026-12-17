@@ -8,6 +8,25 @@ for tagged releases.
 ## [Unreleased]
 
 ### Fixed
+- **TETRA: a channel allocation in a MAC-END is followed (#1531).** A
+  message too long for one block carries its allocation only in the
+  MAC-END (EN 300 392-2 §23.5.4.1), and GT read it only to skip it, so a
+  fragmented D-SETUP never started a call. It is now followed for the group
+  or radio the first fragment was addressed to: when the LLC FCS passes, or,
+  with no FCS, when the rebuilt message is call control and not a release.
+  Never for an encrypted chain, a failed FCS, or a D-RELEASE /
+  D-DISCONNECT. Not seen on air: none of the available captures has one.
+- **TETRA: the downlink MAC-END header is read with its "position of grant"
+  bit (#1531).** The bit (EN 300 392-2 Table 21.59) was missing, so the
+  length indication, the slot-granting and channel-allocation flags and the
+  start of the last fragment were read one bit early, and every TM-SDU
+  completed by a MAC-END was rebuilt wrong from that seam on. Not seen on
+  air: none of the available captures has a MAC-END.
+- **TETRA: a MAC PDU after a MAC-END in the same block is read (#1530,
+  #1531).** The walk over a block's PDUs stopped at a MAC-END because its
+  length was read one bit early; with the header read as Table 21.59 lays
+  it out, a MAC-RESOURCE that follows a MAC-END (a grant or a release) is
+  handled like one that follows another MAC-RESOURCE. Not seen on air.
 - **TETRA: an LLC basic-link PDU with an FCS is now checked against it (#1530).**
   The 32-bit FCS on BL-DATA / BL-ADATA / BL-UDATA / BL-ACK "with FCS"
   was stripped and never checked, so a corrupt or spliced PDU still
