@@ -30,6 +30,13 @@ for tagged releases.
   Phase 1 on an Airspy R2).
 
 ### Fixed
+- **NXDN: a call's VCALL can no longer be pieced together from two SACCH
+  superframes.** When exactly four SACCH blocks in a row failed their CRC or
+  their frames were lost, the first half of one superframe was joined to the
+  second half of the next, and that VCALL could name a cipher or key id the
+  call does not use (a clear call read as scrambled, which
+  `recordings.skip_encrypted` turned into a deleted recording). A CRC failure,
+  a lost frame or a non-superframe SACCH now starts the assembly over.
 - **Airspy R2 / Mini: sample packing is switched off on open (#1518).** The firmware
   keeps packing on while powered, so after another program left it on,
   GopherTrunk read the packed 12-bit samples as 16-bit words: every sample

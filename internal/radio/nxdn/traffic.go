@@ -22,14 +22,29 @@ type TrafficChannel struct {
 
 	// Frames counts FSW-framed frames, LICHOK those whose LICH parity held.
 	Frames, LICHOK uint64
+
+	// lastEnd is the stream position (framer dibit count) at which the last
+	// delivered frame ended; haveLast whether there was one. resetGap marks
+	// the first frame after Reset as following a loss.
+	lastEnd  int64
+	haveLast bool
+	resetGap bool
 }
 
 // TrafficFrame is one framed, descrambled, LICH-valid traffic-channel
 // frame as TrafficChannel.OnFrame delivers it.
 type TrafficFrame struct {
 	// Index counts LICH-valid frames since the channel was built or Reset.
+	// It does not count the frames Lost reports, so it has no gaps.
 	Index uint64
-	LICH  AirLICH
+	// Lost is how many air frames went undelivered between the previous
+	// delivered frame and this one: frames whose LICH parity failed and
+	// frames whose FSW was never found, counted from the stream distance
+	// (frames are AirFrameDibits apart on air). 0 = this frame directly
+	// follows the previous one. The first frame after Reset reports at
+	// least 1, since the stream position before it means nothing.
+	Lost uint64
+	LICH AirLICH
 	// SACCH is the frame's 60 SACCH channel bits (0/1, on-air order),
 	// ready for DecodeSACCH.
 	SACCH []byte
@@ -55,7 +70,10 @@ type airFramer struct {
 	// symbol errors than a cold search.
 	sinceFrame int
 	locked     bool
-	onFrame    func(post []uint8) bool
+	// pos counts every dibit the framer has consumed (never reset), so a
+	// frame's end position is pos when onFrame runs.
+	pos     int64
+	onFrame func(post []uint8) bool
 }
 
 func (f *airFramer) process(dibits []uint8) {
@@ -66,6 +84,7 @@ func (f *airFramer) process(dibits []uint8) {
 			f.histN++
 		}
 		f.sinceFrame++
+		f.pos++
 		if f.remaining > 0 {
 			f.frame = append(f.frame, d)
 			f.remaining--
@@ -138,8 +157,22 @@ func (t *TrafficChannel) handleFrame(post []uint8) bool {
 		return false
 	}
 	t.LICHOK++
+	end := t.framer.pos
+	var lost uint64
+	if t.haveLast {
+		// Round to whole frames: a symbol slip moves the next FSW a dibit
+		// or two without losing a frame.
+		if n := (end - t.lastEnd + AirFrameDibits/2) / AirFrameDibits; n > 1 {
+			lost = uint64(n - 1)
+		}
+	}
+	if t.resetGap {
+		lost = max(lost, 1)
+		t.resetGap = false
+	}
+	t.lastEnd, t.haveLast = end, true
 	if t.OnFrame != nil {
-		t.OnFrame(TrafficFrame{Index: t.LICHOK - 1, LICH: lich, SACCH: AirSACCHBits(post), Voice: frames})
+		t.OnFrame(TrafficFrame{Index: t.LICHOK - 1, Lost: lost, LICH: lich, SACCH: AirSACCHBits(post), Voice: frames})
 	}
 	if len(frames) > 0 && t.sink != nil {
 		t.sink(frames)
@@ -162,4 +195,7 @@ func AirSACCHBits(post []uint8) []byte {
 }
 
 // Reset clears the sync and partial-frame state; call on retune.
-func (t *TrafficChannel) Reset() { t.framer.reset() }
+func (t *TrafficChannel) Reset() {
+	t.framer.reset()
+	t.resetGap = t.haveLast
+}

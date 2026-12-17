@@ -184,13 +184,32 @@ func (t *VoiceCipherTracker) apply(index uint64, frames []VCHFrame) []VCHFrame {
 
 // observeSACCH decodes the frame's SACCH block, keeps the superframe phase
 // and assembles the layer-3 message.
+//
+// The structure countdown (3, 2, 1, 0) cannot tell one superframe's blocks
+// from the next one's, so anything that breaks the run of blocks drops the
+// partial superframe: frames lost before this one (f.Lost), a block that
+// fails its CRC, and a frame whose LICH announces no superframe SACCH.
+// Otherwise four missing blocks in a row let the countdown resume "in
+// order" and splice the head of one superframe onto the tail of the next.
 func (t *VoiceCipherTracker) observeSACCH(f TrafficFrame) {
+	if f.Lost > 0 {
+		t.sf.Reset()
+	}
 	if len(f.SACCH) != SACCHChannelBits {
+		t.sf.Reset()
+		return
+	}
+	if !superframeSACCH(f.LICH) {
+		// A non-superframe SACCH (structure 00 = "single SACCH", TS 1-A
+		// Table 6.3-2) is no superframe's 4/4 block and carries no
+		// superframe position: leave the scrambler phase alone.
+		t.sf.Reset()
 		return
 	}
 	info, _, err := DecodeSACCH(f.SACCH)
 	if err != nil {
 		t.SACCHFail++
+		t.sf.Reset()
 		return
 	}
 	t.SACCHOK++
@@ -210,6 +229,16 @@ func (t *VoiceCipherTracker) observeSACCH(f TrafficFrame) {
 	}
 	t.VCALLs++
 	t.takeVCALL(v)
+}
+
+// superframeSACCH reports whether a frame's LICH announces a superframe
+// SACCH: USC type "SACCH (Superframe Structure)" or its Idle form (TS 1-A
+// Table 5.2-1, FCT 10 / 11). FCT 00 is a non-superframe SACCH and 01 is
+// UDCH (no SACCH at all). A LICH that never parsed (ParityOK false: only a
+// hand-built TrafficFrame, TrafficChannel delivers parity-valid frames) is
+// taken as superframe SACCH, as before the check existed.
+func superframeSACCH(l AirLICH) bool {
+	return !l.ParityOK || l.FCT == 2 || l.FCT == 3
 }
 
 // takeVCALL applies a decoded VCALL superframe. The first of a call is
