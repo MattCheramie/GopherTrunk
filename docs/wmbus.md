@@ -176,7 +176,13 @@ prints the time into the capture (`t=   2.802s`) instead of the wall clock.
   the stop hints, and the reason a live run ended (for example `wmbus: IQ
   stream ended: …` when the SDR or rtl_tcp server goes away). It survives
   Ctrl-C and a closed terminal; prefer it to `| tee`, which Ctrl-C kills
-  along with GopherTrunk (or use `| tee -i`). If a run stops on its own,
+  along with GopherTrunk (or use `| tee -i`). A run started through `su`
+  keeps going when its terminal dies (Termux frozen and restarted): it
+  carries on into the log alone, and the log says so once (`wmbus: the
+  screen stopped taking output at 12:42:03 (…)`). Stop that run with
+  `pkill gophertrunk` before starting another: until then it holds the
+  dongle, and the new run fails with "device or resource busy (hint: the
+  dongle is already claimed by another process …)". If a run stops on its own,
   `tail -n 20 FILE` shows why. Only a process the system kills outright
   (Android freeing memory, `kill -9`) gets no chance to write anything;
   Termux then shows `[Process completed (signal 9)]`, and

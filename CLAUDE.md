@@ -1986,6 +1986,24 @@ confirmation before any close-as-completed.
   extension + ferrite); `-rate 1024000` is the test (USB packets still every 256 samples). Fixed the same
   day: an L = 9 frame (link header only, no CI; ista HCAs) was refused as too short, printing no sender
   (`Telegram.LinkOnly`). `-s1`: no S1 frame in 7 min; its 99 dropped chunks came as the floor stepped up.
+- **wM-Bus (#1256, 17 Dec, v1.5.2, car at the central place, seven 5-min runs: three cables at 1.6 MS/s,
+  then 1.4 / 1.8 / 2.4 MS/s, 1.92 driving): the 256-sample interference was in NONE of them, so neither the
+  cable nor the rate decides it.** Locked share of out-of-channel power at a 256-sample fold 0.05-0.09 against
+  0.04-0.06 at 255 / 257 (15 Dec: 0.45 against 0.18). The logs did not name the gain: the noise spread over
+  3.3-5.7 u8 codes against 2.1 at the 15 Dec `-gain 100`, so probably the default `auto` (the start line now
+  names it). Gain alone does not explain the absence: on 15 Dec it scaled with the gain (gone at gain 0), so
+  something else in that day's setup made it. The decode curve is the noise's: every telegram at 20+ dB SNR
+  decoded (std run 47/47), 16-20 dB about 90 % (15 Dec at `-gain 100`: 11 of 24), so no receiver change was
+  indicated. The short adapter heard the same meters 2-12 dB weaker (placement); 2.4 MS/s dropped 15 chunks
+  on the S5. The long-cable run found a real defect: Termux froze under a run started through `su`, the run
+  kept decoding (35 more snippets in 97 s) and NOTHING more reached `-log`. Telegrams went through a
+  `bufio.Writer` over `io.MultiWriter(log, screen)`, and a bufio.Writer keeps the first error (the dead pty's
+  EIO) and writes nothing after it; stderr went through `MultiWriter(screen, log)`, which stops at the screen.
+  `wmbusOutputs` (`wmbus_output.go`) writes each end on its own, drops one at its first failure and says so
+  in the other; pinned by a child-process test on a pty whose master is closed (EIO, as on the phone). The
+  second run he started then got a bare `SUBMITURB[0]: device or resource busy` (the first still held the
+  dongle); the stream start now carries `claimBusyHint`. Rule: never put a `bufio.Writer` over a
+  `MultiWriter` whose screen end can fail when the other end is a log.
 - **SoapyRemote RPC opcodes are an upstream enum, and a fake server cannot check them.**
   `callSetAntenna` was **600**, which is `HAS_DC_OFFSET_MODE`; `SET_ANTENNA` is **501**
   (`pothosware/SoapyRemote common/SoapyRemoteDefs.hpp`). The wire carries no schema, so the

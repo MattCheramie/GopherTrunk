@@ -137,7 +137,10 @@ func (d *Device) StreamIQ(ctx context.Context) (<-chan []complex64, error) {
 		d.out = nil
 		d.streamCtx = nil
 		d.streamDone = nil
-		return nil, fmt.Errorf("rtlsdr: StartBulkIn: %w", err)
+		// An EBUSY here is a dongle another process still streams from:
+		// on the #1256 reporter's phone, a run left going when Termux was
+		// restarted, so the next run got a bare "device or resource busy".
+		return nil, fmt.Errorf("rtlsdr: StartBulkIn: %w%s", err, claimBusyHint(err))
 	}
 
 	// Cancel goroutine: when ctx fires, tear the stream down. Mirrors

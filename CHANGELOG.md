@@ -84,6 +84,16 @@ for tagged releases.
   random bytes could end a real call, log a phantom talker, or lock onto an
   invented cell identity. Encrypted messages are now skipped (counted as
   `encrypted_tmsdus` in the debug decode-status line).
+- **`wmbus -log` keeps logging when the terminal dies (#1256).** A run
+  started through `su` keeps going when Termux is restarted under it, but
+  every write to the dead terminal fails, and the first failure stopped the
+  log too: the reporter's 17 Dec run decoded and saved snippets for another
+  97 s with nothing more in its log, not even the stop line. The screen and
+  the log are now written separately; the log gets one line saying the
+  screen went away (and the screen one line if the log fails). A second run
+  started while that one still holds the dongle now says the dongle is
+  claimed by another process instead of a bare "device or resource busy",
+  and the start line names the gain (`gain auto`, `gain 10.0 dB`).
 
 ## [v1.5.2] — 2026-12-16
 
