@@ -1766,32 +1766,40 @@ func (c *ControlChannel) appendFragment(payload []byte) {
 	ch.lastPos = c.curSlotPos
 }
 
-// takeFragment appends a MAC-END payload to the TM-SDU in progress on the
-// slot's timeslot, returns the reassembled TM-SDU (a fresh slice) plus the
-// start fragment's MAC-RESOURCE context, and clears that chain. ok is false
-// for a stray MAC-END with no start fragment in progress on its control
+// takeFragment parses a MAC-END block, appends its payload to the TM-SDU in
+// progress on the slot's timeslot, returns the reassembled TM-SDU (a fresh
+// slice), the start fragment's MAC-RESOURCE context and the MAC-END's channel
+// allocation (nil when it carries none), and clears that chain. The block is
+// parsed here, under the chain's encryption state, because a MAC-END's
+// allocation and payload offset depend on it (see parseMACFragment). ok is
+// false for a stray MAC-END with no start fragment in progress on its control
 // channel, an over-length reassembly, or a MAC-END that is not stream-adjacent
 // to the chain's previous piece (its own start fragment was lost — splicing it
-// onto the stale chain would manufacture a corrupt L3 PDU).
-func (c *ControlChannel) takeFragment(payload []byte) (MACResource, []byte, bool) {
+// onto the stale chain would manufacture a corrupt L3 PDU, and attribute its
+// allocation to the wrong addressee).
+func (c *ControlChannel) takeFragment(block []byte) (MACResource, []byte, *ChannelAllocation, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	ch := c.fragChainAtLocked(c.curSlotPos)
 	if ch == nil {
-		return MACResource{}, nil, false
+		return MACResource{}, nil, nil, false
 	}
 	defer c.dropFragmentLocked(ch)
-	if !c.fragChainAdjacentLocked(ch) || len(ch.tmsdu)+len(payload) > fragMaxBits {
-		return MACResource{}, nil, false
+	if !c.fragChainAdjacentLocked(ch) {
+		return MACResource{}, nil, nil, false
+	}
+	payload, alloc := parseMACFragment(block, ch.resource.Encrypted)
+	if len(ch.tmsdu)+len(payload) > fragMaxBits {
+		return MACResource{}, nil, nil, false
 	}
 	if c.fragMissedSlotLocked(ch) {
 		c.abandonFragmentLocked(ch, fragMissedSlotReason)
-		return MACResource{}, nil, false
+		return MACResource{}, nil, nil, false
 	}
 	sdu := make([]byte, 0, len(ch.tmsdu)+len(payload))
 	sdu = append(sdu, ch.tmsdu...)
 	sdu = append(sdu, payload...)
-	return ch.resource, sdu, true
+	return ch.resource, sdu, alloc, true
 }
 
 // releaseDedupWindow is how long repeated releases for the same group are
