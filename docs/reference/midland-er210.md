@@ -14,7 +14,7 @@ product:
   category: Emergency crank/solar weather radio (compact)
   lowPrice: "50"
   highPrice: "60"
-  url: https://www.amazon.com/dp/B015QICDD2?tag=gophertrunk-20
+  url: "https://www.amazon.com/s?k=Midland+ER210&tag=gophertrunk-20"
 infobox:
   - { label: Type, value: "Compact emergency crank/solar radio" }
   - { label: Bands, value: "AM / FM / NOAA WX — no shortwave" }
@@ -22,7 +22,7 @@ infobox:
   - { label: Power, value: "Crank, solar, 2000 mAh Li-ion (replaceable), Micro-USB — no AA backup" }
   - { label: License, value: "None — receiver" }
   - { label: Price, value: "around $50–60" }
-  - { label: Buy, value: "<a class=\"btn btn--buy\" href=\"https://www.amazon.com/dp/B015QICDD2?tag=gophertrunk-20\" rel=\"nofollow sponsored noopener\">View on Amazon &rarr;</a>" }
+  - { label: Buy, value: "<a class=\"btn btn--buy\" href=\"https://www.amazon.com/s?k=Midland+ER210&tag=gophertrunk-20\" rel=\"nofollow sponsored noopener\">View on Amazon &rarr;</a>" }
 see_also: [midland-er310, sangean-mmr-88, fospower-a1, eton-scorpion-ii, runningsnail-md-092, midland-gxt1000vp4]
 related_reading:
   - { title: "Best emergency radios", url: /best-emergency-radios/ }
@@ -48,7 +48,7 @@ around $50–60.[^midland] The trade: a smaller 2000 mAh battery and **no AA
 backup**. Like every crank radio in its class it does **no SAME decoding** and
 has **no shortwave**.
 
-<a class="btn btn--buy" href="https://www.amazon.com/dp/B015QICDD2?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a>
+<a class="btn btn--buy" href="https://www.amazon.com/s?k=Midland+ER210&tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a>
 
 <div class="tldr" markdown="1">
 <span class="tldr__label">Key takeaways</span>
@@ -115,7 +115,7 @@ programming; keep the ER210 as the no-infrastructure fallback in the same kit.
 
 - **Buy the ER210** as the compact kit radio — car, office drawer, bug-out bag —
   or as the second radio beside a home-based ER310.
-  <a class="btn btn--buy" href="https://www.amazon.com/dp/B015QICDD2?tag=gophertrunk-20" rel="nofollow sponsored noopener">View on Amazon &rarr;</a>
+  <a class="btn btn--buy" href="https://www.amazon.com/s?k=Midland+ER210&tag=gophertrunk-20" rel="nofollow sponsored noopener">View on Amazon &rarr;</a>
 - **Buy the [ER310](/reference/midland-er310/)** instead for home base: bigger
   battery plus the AA fallback the ER210 lacks, for about $15 more.
 - **Tighter budget?** The [FosPower A1](/reference/fospower-a1/) runs ~$30 —

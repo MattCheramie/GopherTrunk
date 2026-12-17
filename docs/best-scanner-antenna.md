@@ -38,6 +38,43 @@ one trunked system. **Use low-loss coax** and the right connector. **Same antenn
 helps an SDR + [GopherTrunk](/police-scanner-vs-sdr/)** identically.
 </div>
 
+## Quick picks
+
+<div class="pick-cards" markdown="0">
+<div class="pick-card pick-card--top">
+<span class="pick-card__badge">Best base antenna</span>
+<h3>Tram 1410 super discone</h3>
+<p class="pick-card__price">around $70</p>
+<p>One outdoor antenna for everything a scanner or SDR hears: 25&ndash;1,300&nbsp;MHz receive, omnidirectional, stainless steel. Mount it high and feed it with low-loss coax.</p>
+<a class="btn btn--buy" href="https://www.amazon.com/dp/B07BCCVBLZ?tag=gophertrunk-20" rel="nofollow sponsored noopener">Tram 1410 on Amazon &rarr;</a>
+<p class="pick-card__note"><a href="/reference/discone-antenna/">How a discone works</a> · <a href="/reference/base-scanner-antenna/">base antennas compared</a></p>
+</div>
+<div class="pick-card">
+<span class="pick-card__badge">Best VHF/UHF vertical</span>
+<h3>Tram 1477 base vertical</h3>
+<p class="pick-card__price">around $70</p>
+<p>A 43-inch fiberglass vertical, pre-tuned around 144&ndash;148 and 430&ndash;460&nbsp;MHz, with gain a discone doesn't have. Pick it over the discone when everything you monitor is VHF-high or UHF.</p>
+<a class="btn btn--buy" href="https://www.amazon.com/dp/B07K9V35VZ?tag=gophertrunk-20" rel="nofollow sponsored noopener">Tram 1477 on Amazon &rarr;</a>
+<p class="pick-card__note"><a href="/reference/collinear-antenna/">Collinear verticals</a> · <a href="/reference/ground-plane-antenna/">ground-plane antennas</a></p>
+</div>
+<div class="pick-card">
+<span class="pick-card__badge">Best for a vehicle</span>
+<h3>Tram 1185 mag-mount</h3>
+<p class="pick-card__price">around $33</p>
+<p>A 19-inch dual-band whip on a 3.5-inch magnet; the roof is its ground plane. The BNC plug fits BNC-jack scanners directly. It is a VHF/UHF antenna, not one cut for 700/800&nbsp;MHz systems.</p>
+<a class="btn btn--buy" href="https://www.amazon.com/dp/B01DY8FNAG?tag=gophertrunk-20" rel="nofollow sponsored noopener">Tram 1185 on Amazon &rarr;</a>
+<p class="pick-card__note"><a href="/reference/mobile-scanner-antenna/">Mobile scanner antennas</a></p>
+</div>
+<div class="pick-card">
+<span class="pick-card__badge">Best handheld upgrade</span>
+<h3>Nagoya NA-771 whip</h3>
+<p class="pick-card__price">around $24</p>
+<p>A 15.6-inch dual-band whip in place of a stubby rubber duck. This listing is the SMA-Female version. Check the jack on your radio before ordering: scanners use BNC or either gender of SMA, and the wrong one needs an adapter.</p>
+<a class="btn btn--buy" href="https://www.amazon.com/dp/B00KC4PWQQ?tag=gophertrunk-20" rel="nofollow sponsored noopener">NA-771 on Amazon &rarr;</a>
+<p class="pick-card__note"><a href="/reference/handheld-scanner-antenna/">Handheld scanner antennas</a> · <a href="/reference/sma-adapter-kit/">SMA adapter kits</a></p>
+</div>
+</div>
+
 ## Why the stock antenna limits you
 
 The little antenna in the box is built to survive a backpack, not to pull in a

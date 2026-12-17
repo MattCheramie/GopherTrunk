@@ -52,7 +52,7 @@ $500–750 used. Sleeper value: a used
 <h3>Yaesu FTM-500DR</h3>
 <p class="pick-card__price">around $500</p>
 <p>50 W 2m/70cm, C4FM Fusion, dual receive, GPS/APRS, Bluetooth, and the best audio in the class. Late-life (FTM-510DR is the successor) but the best all-arounder while new stock lasts.</p>
-<a class="btn btn--buy" href="https://www.amazon.com/dp/B0CLSGMLPC?tag=gophertrunk-20" rel="nofollow sponsored noopener">FTM-500DR on Amazon &rarr;</a>
+<a class="btn btn--buy" href="https://www.amazon.com/s?k=Yaesu+FTM-500DR&tag=gophertrunk-20" rel="nofollow sponsored noopener">FTM-500DR on Amazon &rarr;</a>
 <p class="pick-card__note"><a href="/reference/yaesu-ftm-500dr/">FTM-500DR details</a></p>
 </div>
 <div class="pick-card">
@@ -103,7 +103,7 @@ The complete package: **RF performance** (the AESS audio and a solid
 receiver) plus **Coverage &amp; modes** (C4FM, dual receive, GPS/APRS,
 Bluetooth) with no real weakness. Late-life — the FTM-510DR succeeded it in
 2025 — but still the best buy at ~$500 while new stock is real.
-<a class="btn btn--buy" href="https://www.amazon.com/dp/B0CLSGMLPC?tag=gophertrunk-20" rel="nofollow sponsored noopener">View on Amazon &rarr;</a> · [Full review](/reference/yaesu-ftm-500dr/)
+<a class="btn btn--buy" href="https://www.amazon.com/s?k=Yaesu+FTM-500DR&tag=gophertrunk-20" rel="nofollow sponsored noopener">View on Amazon &rarr;</a> · [Full review](/reference/yaesu-ftm-500dr/)
 
 ### 2. AnyTone AT-D578UVIII Plus — best features for the price
 

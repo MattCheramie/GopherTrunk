@@ -14,8 +14,9 @@ product:
   category: Ham handheld transceiver
   lowPrice: "200"
   highPrice: "275"
+  seller: eBay
   itemCondition: used
-  url: https://www.amazon.com/dp/B0097CQ4AW?tag=gophertrunk-20
+  url: https://www.ebay.com/sch/i.html?_nkw=Kenwood+TH-F6A
 infobox:
   - { label: Type, value: "Tri-band handheld transceiver (discontinued ~2017)" }
   - { label: Bands, value: "TX 144/220/440 MHz; RX 0.1–1,300 MHz" }
@@ -23,7 +24,7 @@ infobox:
   - { label: Power, value: "5 W (all three bands)" }
   - { label: Programming, value: "CHIRP, Kenwood MCP-F6F7, RT Systems" }
   - { label: Price, value: "around $200–275 used" }
-  - { label: Buy, value: "<a class=\"btn btn--buy\" href=\"https://www.amazon.com/dp/B0097CQ4AW?tag=gophertrunk-20\" rel=\"nofollow sponsored noopener\">Check Amazon (used) &rarr;</a>" }
+  - { label: Buy, value: "<a class=\"btn btn--buy\" href=\"https://www.ebay.com/sch/i.html?_nkw=Kenwood+TH-F6A\" rel=\"nofollow noopener\">Find on eBay &rarr;</a>" }
 see_also: [kenwood-th-d75a, yaesu-vx-8dr, yaesu-ft-60r, baofeng-uv-5r, rtl-sdr, police-scanner]
 related_lessons:
   - { title: "Analog vs. digital voice", url: /learn/rf-sdr/digital-voice/ }
@@ -52,7 +53,7 @@ listening classic in a shirt-pocket radio.[^dxe] Kenwood discontinued it around
 2017; today it lives on the used market at roughly **$200–275**, buoyed by the
 220 MHz cult following.
 
-<a class="btn btn--buy" href="https://www.amazon.com/dp/B0097CQ4AW?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check Amazon (used) &rarr;</a>
+<a class="btn btn--buy" href="https://www.ebay.com/sch/i.html?_nkw=Kenwood+TH-F6A" rel="nofollow noopener">Find on eBay &rarr;</a>
 
 <div class="tldr" markdown="1">
 <span class="tldr__label">Key takeaways</span>
@@ -117,7 +118,7 @@ TH-F6A when you specifically want 220 MHz transmit in your pocket.
 - **Buy a used TH-F6A** if you want 220 MHz in a compact HT, love wideband
   all-mode listening, or want a classic that still earns its keep — check
   battery and plastics before paying.
-  <a class="btn btn--buy" href="https://www.amazon.com/dp/B0097CQ4AW?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check Amazon (used) &rarr;</a>
+  <a class="btn btn--buy" href="https://www.ebay.com/sch/i.html?_nkw=Kenwood+TH-F6A" rel="nofollow noopener">Find on eBay &rarr;</a>
 - **Buy the [Kenwood TH-D75A](/reference/kenwood-th-d75a/)** new (~$720) for
   the modern version of this exact niche — tri-band with 220, plus D-STAR,
   APRS and SSB/CW receive.
@@ -125,10 +126,10 @@ TH-F6A when you specifically want 220 MHz transmit in your pocket.
   [Yaesu FT-60R](/reference/yaesu-ft-60r/) costs less than most clean TH-F6As.
   Full rankings: [best handheld ham radios](/best-handheld-ham-radios/).
 
-> **Buying note.** The Amazon page above is a legacy listing — offers are
-> third-party and used, and it frequently shows unavailable. The practical
-> market for this radio is **eBay, hamfests and the QRZ swapmeet**; accessories
-> (batteries, cables, cases) are still actively sold on Amazon.
+> **Buying note.** Amazon no longer carries a listing for the radio itself, so
+> the links here go to an eBay search. The practical market for a TH-F6A is
+> **eBay, hamfests and the QRZ swapmeet**; accessories (batteries, cables,
+> cases) are still actively sold on Amazon.
 
 ## Sources
 

@@ -14,7 +14,7 @@ product:
   category: GMRS walkie-talkie (handheld pair)
   lowPrice: "25"
   highPrice: "60"
-  url: https://www.amazon.com/dp/B0B3DRG9GC?tag=gophertrunk-20
+  url: "https://www.amazon.com/s?k=Baofeng+GM-15+Pro&tag=gophertrunk-20"
 infobox:
   - { label: Type, value: Handheld GMRS walkie-talkie }
   - { label: Service, value: "GMRS (FCC Part 95E — FCC ID 2AJGM-GM15PRO)" }
@@ -22,7 +22,7 @@ infobox:
   - { label: Power, value: "5 W official (ignore \"8W\" marketing)" }
   - { label: License, value: "GMRS — $35 FCC, 10 years, no test" }
   - { label: Price, value: "around $25–35 single, $45–60 2-pack" }
-  - { label: Buy, value: "<a class=\"btn btn--buy\" href=\"https://www.amazon.com/dp/B0B3DRG9GC?tag=gophertrunk-20\" rel=\"nofollow sponsored noopener\">View on Amazon &rarr;</a>" }
+  - { label: Buy, value: "<a class=\"btn btn--buy\" href=\"https://www.amazon.com/s?k=Baofeng+GM-15+Pro&tag=gophertrunk-20\" rel=\"nofollow sponsored noopener\">View on Amazon &rarr;</a>" }
 see_also: [baofeng-uv-5g-plus, midland-gxt1000vp4, wouxun-kg-935g, btech-gmrs-pro, baofeng-uv-5r, rtl-sdr]
 related_lessons:
   - { title: "Learn RF & SDR", url: /learn/rf-sdr/ }
@@ -51,7 +51,7 @@ less and does more. It is also thoroughly a Baofeng: confusing listings
 (including bogus "8W" claims), clunky menus, small battery, no
 waterproofing, and unit-to-unit QC variance.
 
-<a class="btn btn--buy" href="https://www.amazon.com/dp/B0B3DRG9GC?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a>
+<a class="btn btn--buy" href="https://www.amazon.com/s?k=Baofeng+GM-15+Pro&tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a>
 
 <div class="tldr" markdown="1">
 <span class="tldr__label">Key takeaways</span>
@@ -117,7 +117,7 @@ See [Learn RF &amp; SDR](/learn/rf-sdr/).
 - **Buy the GM-15 Pro** if you want the cheapest legal seat at the GMRS
   table — glovebox radios, kid radios, spares, or a first repeater-capable
   handheld to learn on.
-  <a class="btn btn--buy" href="https://www.amazon.com/dp/B0B3DRG9GC?tag=gophertrunk-20" rel="nofollow sponsored noopener">View on Amazon &rarr;</a>
+  <a class="btn btn--buy" href="https://www.amazon.com/s?k=Baofeng+GM-15+Pro&tag=gophertrunk-20" rel="nofollow sponsored noopener">View on Amazon &rarr;</a>
 - **Buy the [Baofeng UV-5G Plus](/reference/baofeng-uv-5g-plus/)** instead
   for a bigger battery, color screen, and firmer CHIRP support for ~$10
   more.

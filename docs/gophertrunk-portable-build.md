@@ -105,7 +105,7 @@ bank to your day and bring a second if you are out for a weekend.
 
 ## Antenna in the field
 
-A collapsible [Nagoya NA-771 whip](https://www.amazon.com/dp/B00KC4PWQQ?tag=gophertrunk-20)
+A collapsible [Nagoya NA-771 whip](https://www.amazon.com/dp/B00KC4PWQQ?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}
 lives in the bag and extends when you stop to listen. Working from a vehicle? A
 [magnetic-mount mobile antenna](/reference/mobile-scanner-antenna/) on the roof is a real
 upgrade — the metal roof acts as a ground plane and height helps. Join whatever you bring with
@@ -114,10 +114,10 @@ the [SMA adapter kit](/reference/sma-adapter-kit/); details in the
 
 ## Where to buy
 
-Start with the [**Nagoya NA-771 whip**](https://www.amazon.com/dp/B00KC4PWQQ?tag=gophertrunk-20)
-(~$20) and a [**NESDR SMArt v5**](https://www.amazon.com/dp/B01HA642SW?tag=gophertrunk-20)
+Start with the [**Nagoya NA-771 whip**](https://www.amazon.com/dp/B00KC4PWQQ?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}
+(~$20) and a [**NESDR SMArt v5**](https://www.amazon.com/dp/B01HA642SW?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}
 (~$35), add a big USB-C power bank, and run it off the laptop or
-[Pi](https://www.amazon.com/dp/B0CK2FCG1K?tag=gophertrunk-20) you choose as the host.
+[Pi](https://www.amazon.com/dp/B0CK2FCG1K?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} you choose as the host.
 
 <a class="btn btn--buy" href="https://www.amazon.com/dp/B00KC4PWQQ?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a>
 

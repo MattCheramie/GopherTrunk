@@ -68,7 +68,7 @@ decodes [encryption](/police-scanner-encryption/).**
 <h3>Coax lightning arrestor</h3>
 <p class="pick-card__price">around $25</p>
 <p>Gas-discharge arrestor at the building entry shunts surge to ground before it reaches your SDR. Pair with a grounded mast — cheap insurance for a 24/7 receiver.</p>
-<a class="btn btn--buy" href="https://www.amazon.com/dp/B0CBW5TXKV?tag=gophertrunk-20" rel="nofollow sponsored noopener">Arrestor on Amazon &rarr;</a>
+<a class="btn btn--buy" href="https://www.amazon.com/dp/B0GXXQLG8T?tag=gophertrunk-20" rel="nofollow sponsored noopener">Arrestor on Amazon &rarr;</a>
 <p class="pick-card__note"><a href="/reference/lightning-arrestor/">arrestor details</a></p>
 </div>
 <div class="pick-card">

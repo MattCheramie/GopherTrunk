@@ -14,7 +14,7 @@ product:
   category: Mobile ham transceiver
   lowPrice: "480"
   highPrice: "550"
-  url: https://www.amazon.com/dp/B0CLSGMLPC?tag=gophertrunk-20
+  url: "https://www.amazon.com/s?k=Yaesu+FTM-500DR&tag=gophertrunk-20"
 infobox:
   - { label: Type, value: Dual-band mobile transceiver }
   - { label: Bands, value: "2m / 70cm (dual receive)" }
@@ -22,7 +22,7 @@ infobox:
   - { label: Power, value: "50 / 25 / 5 W" }
   - { label: Programming, value: "microSD / ADMS-14 / RT Systems (no CHIRP)" }
   - { label: Price, value: around $500 }
-  - { label: Buy, value: "<a class=\"btn btn--buy\" href=\"https://www.amazon.com/dp/B0CLSGMLPC?tag=gophertrunk-20\" rel=\"nofollow sponsored noopener\">View on Amazon &rarr;</a>" }
+  - { label: Buy, value: "<a class=\"btn btn--buy\" href=\"https://www.amazon.com/s?k=Yaesu+FTM-500DR&tag=gophertrunk-20\" rel=\"nofollow sponsored noopener\">View on Amazon &rarr;</a>" }
 see_also: [yaesu-ftm-300dr, anytone-at-d578uviii, icom-id-5100a, icom-ic-2730a, rtl-sdr, aprs]
 related_lessons:
   - { title: "What is trunked radio?", url: /learn/digital-trunking/ }
@@ -51,7 +51,7 @@ best all-around VHF/UHF mobile you can bolt into a vehicle — with one honest
 caveat: Yaesu shipped its successor, the **FTM-510DR**, in 2025, so the 500DR is a
 late-life buy.
 
-<a class="btn btn--buy" href="https://www.amazon.com/dp/B0CLSGMLPC?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a>
+<a class="btn btn--buy" href="https://www.amazon.com/s?k=Yaesu+FTM-500DR&tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a>
 
 <div class="tldr" markdown="1">
 <span class="tldr__label">Key takeaways</span>
@@ -131,7 +131,7 @@ pairs well.
 
 - **Buy the FTM-500DR** if you want the best overall FM/C4FM mobile — top-tier
   audio, dual receive, GPS/APRS, Bluetooth — and can still get it at ~$500 new.
-  <a class="btn btn--buy" href="https://www.amazon.com/dp/B0CLSGMLPC?tag=gophertrunk-20" rel="nofollow sponsored noopener">View on Amazon &rarr;</a>
+  <a class="btn btn--buy" href="https://www.amazon.com/s?k=Yaesu+FTM-500DR&tag=gophertrunk-20" rel="nofollow sponsored noopener">View on Amazon &rarr;</a>
 - **Buy the [FTM-300DR](/reference/yaesu-ftm-300dr/)** for most of the same Fusion
   feature set around $400 in new-old-stock, or the FTM-510DR if 500DR stock is gone.
 - **Buy the [AnyTone AT-D578UVIII Plus](/reference/anytone-at-d578uviii/)** instead

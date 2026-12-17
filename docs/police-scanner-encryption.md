@@ -134,7 +134,7 @@ exactly why you must check *your* agencies rather than assume.
   reliably open and often more active than you'd expect. See
   [scanner frequencies by service](/scanner-frequencies/).
 - **Buy for the clear traffic.** If your area still has plenty in the clear, a
-  digital scanner like the [Uniden BCD436HP](https://www.amazon.com/dp/B00I33XDAK?tag=gophertrunk-20)
+  digital scanner like the [Uniden BCD436HP](https://www.amazon.com/dp/B00I33XDAK?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}
   or an SDR with [GopherTrunk](/police-scanner-vs-sdr/) is well worth it. If nearly
   everything you care about is encrypted, save your money — no receiver changes
   that.

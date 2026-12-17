@@ -112,7 +112,7 @@ Several dongles are a real electrical and thermal load:
   can safely source. A good powered hub gives each dongle clean, stable power.
 - **Space them out.** Dongles run warm and can couple noise into each other when stacked.
   A hub with spacing, or short
-  [USB extensions](https://www.amazon.com/dp/B00BWK9VZ2?tag=gophertrunk-20), keeps them
+  [USB extensions](https://www.amazon.com/dp/B00BWK9VZ2?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}, keeps them
   cool and quiet.
 - **Mind total current.** Add a bias-tee-powered [LNA](/best-sdr-lna/) and the draw grows
   again — size the supply accordingly.

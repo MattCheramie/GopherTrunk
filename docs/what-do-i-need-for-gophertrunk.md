@@ -45,7 +45,7 @@ kit), ④ an **[SMA adapter/cable](/sdr-cables-and-connectors/)**. **Optional:**
 |---|---|---|---|---|
 | 1 | **Computer** | Runs GopherTrunk | A PC you own, or a [Raspberry Pi 5](/raspberry-pi-sdr-scanner/) for 24/7 | $0–80 |
 | 2 | **SDR dongle** | Receives the radio | [RTL-SDR Blog V4](/reference/rtl-sdr/) or [NESDR SMArt v5](/reference/nesdr/) | ~$35–40 |
-| 3 | **Antenna** | Actually hears signals | [Dipole kit](/best-sdr-antenna/) (indoor) or [discone](/reference/discone-antenna/) (outdoor) | ~$25–40 |
+| 3 | **Antenna** | Actually hears signals | [Dipole kit](/best-sdr-antenna/) (indoor) or [discone](/reference/discone-antenna/) (outdoor) | ~$25–70 |
 | 4 | **Adapter/cable** | Connects antenna to dongle | [SMA adapter kit](/sdr-cables-and-connectors/) | ~$13 |
 | + | **LNA** (optional) | Boosts weak signals | [RTL-SDR Blog Wideband LNA](/best-sdr-lna/) | ~$30 |
 | + | **Filter** (optional) | Fixes FM/AM overload | [Broadcast notch filter](/sdr-filters/) | ~$25 |
@@ -65,14 +65,14 @@ kit), ④ an **[SMA adapter/cable](/sdr-cables-and-connectors/)**. **Optional:**
 GopherTrunk runs on **Windows, macOS, and Linux**, and on a **Raspberry Pi 4 or 5** for
 always-on monitoring. Decoding one or two control channels is light work — almost any
 machine from the last decade with a free USB port will do. For a dedicated, low-power
-box that runs 24/7 next to the antenna, a [Raspberry Pi 5](https://www.amazon.com/dp/B0CK2FCG1K?tag=gophertrunk-20)
+box that runs 24/7 next to the antenna, a [Raspberry Pi 5](https://www.amazon.com/dp/B0CK2FCG1K?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}
 is ideal; see [running GopherTrunk on a Raspberry Pi](/raspberry-pi-sdr-scanner/).
 
 ## 2. The SDR dongle
 
 This is the receiver. A good **[RTL-SDR](/reference/rtl-sdr/)** — the
-[RTL-SDR Blog V4](https://www.amazon.com/dp/B0CD745394?tag=gophertrunk-20) or a
-[NooElec NESDR SMArt v5](https://www.amazon.com/dp/B01HA642SW?tag=gophertrunk-20) — is
+[RTL-SDR Blog V4](https://www.amazon.com/dp/B0CD745394?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} or a
+[NooElec NESDR SMArt v5](https://www.amazon.com/dp/B01HA642SW?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} — is
 the sweet spot at ~$35–40: shielded, temperature-stable, and more than enough to follow
 [P25](/reference/project-25/)/[DMR](/reference/dmr/)/[NXDN](/reference/nxdn/). Step up to
 an [Airspy](/reference/airspy/) only for tough RF or wideband capture. Full comparison:
@@ -80,22 +80,22 @@ an [Airspy](/reference/airspy/) only for tough RF or wideband capture. Full comp
 
 <a class="btn btn--buy" href="https://www.amazon.com/dp/B0CD7558GT?tag=gophertrunk-20" rel="nofollow sponsored noopener">RTL-SDR Blog V4 + antenna kit on Amazon &rarr;</a>
 
-> **Buy the bundle.** The [RTL-SDR Blog V4 with the dipole antenna kit](https://www.amazon.com/dp/B0CD7558GT?tag=gophertrunk-20)
+> **Buy the bundle.** The [RTL-SDR Blog V4 with the dipole antenna kit](https://www.amazon.com/dp/B0CD7558GT?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}
 > gets you the dongle *and* a proper antenna in one box — the simplest way to start.
 
 ## 3. An antenna
 
 **The antenna matters more than the dongle.** The stub that ships with cheap sticks
-hears strong locals and little else. A **[telescopic dipole kit](https://www.amazon.com/dp/B075445JDF?tag=gophertrunk-20)**
+hears strong locals and little else. A **[telescopic dipole kit](https://www.amazon.com/dp/B075445JDF?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}**
 (~$25) you can tune to your band is a huge upgrade; a roof-mounted
-**[discone](https://www.amazon.com/dp/B0CL5ZBN94?tag=gophertrunk-20)** covers 25–3000 MHz
+**[discone](https://www.amazon.com/dp/B07BCCVBLZ?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}** (~$70) covers 25–1,300 MHz
 for serious coverage. Details and mounting: [best SDR antenna](/best-sdr-antenna/).
 
 ## 4. Adapters and cables
 
 Most SDRs use an **[SMA connector](/reference/sma-connector/)**. Antennas and coax often
 end in BNC, N, F (TV-style), or UHF/PL-259. A cheap
-**[SMA adapter kit](https://www.amazon.com/dp/B07PXCC5G2?tag=gophertrunk-20)** bridges
+**[SMA adapter kit](https://www.amazon.com/dp/B07PXCC5G2?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}** bridges
 whatever you've got, and a [pigtail or extension cable](/sdr-cables-and-connectors/) lets
 you place the antenna where the signal is. Full guide:
 [SDR cables and connectors](/sdr-cables-and-connectors/).
@@ -107,7 +107,7 @@ you place the antenna where the signal is. Full guide:
   [bias tee](/reference/bias-tee/). Don't overdo gain — it can *cause* overload.
 - **[Broadcast notch filter](/sdr-filters/)** — if a strong FM or AM station desensitizes
   your dongle (common in cities), a notch filter restores weak-signal reception.
-- **[Active USB extension](https://www.amazon.com/dp/B00BWK9VZ2?tag=gophertrunk-20)** —
+- **[Active USB extension](https://www.amazon.com/dp/B00BWK9VZ2?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}** —
   put the dongle at the window/antenna and the computer wherever's convenient.
 
 ## Put it together

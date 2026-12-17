@@ -45,16 +45,16 @@ Because GopherTrunk is free, the "scanner" is just a handful of cheap parts:
 
 | Part | Why | Pick | Approx $ |
 |---|---|---|---|
-| **SDR dongle** | The receiver + digital decoder (in software) | [NooElec NESDR Nano 3](https://www.amazon.com/dp/B073JZ8CC2?tag=gophertrunk-20) / [NESDR SMArt v5](/reference/nesdr/) | ~$30–35 |
-| **Antenna** | Actually hears signals | [Nagoya NA-771 whip](https://www.amazon.com/dp/B00KC4PWQQ?tag=gophertrunk-20) or a [dipole kit](/reference/dipole-antenna/) | ~$18–25 |
-| **SMA adapter** | Connects antenna to dongle | [SMA adapter kit](https://www.amazon.com/dp/B07PXCC5G2?tag=gophertrunk-20) | ~$13 |
+| **SDR dongle** | The receiver + digital decoder (in software) | [NooElec NESDR Nano 3](https://www.amazon.com/dp/B073JZ8CC2?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} / [NESDR SMArt v5](/reference/nesdr/) | ~$30–35 |
+| **Antenna** | Actually hears signals | [Nagoya NA-771 whip](https://www.amazon.com/dp/B00KC4PWQQ?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} or a [dipole kit](/reference/dipole-antenna/) | ~$18–25 |
+| **SMA adapter** | Connects antenna to dongle | [SMA adapter kit](https://www.amazon.com/dp/B07PXCC5G2?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} | ~$13 |
 | **GopherTrunk** | Does all the decoding | [Free download](/downloads.html) | $0 |
 | **Computer** | Runs the software | A PC you already own | $0 |
 | | | **Total** | **~$30–60** |
 
 <a class="btn btn--buy" href="https://www.amazon.com/dp/B01HA642SW?tag=gophertrunk-20" rel="nofollow sponsored noopener">Cheapest solid dongle on Amazon &rarr;</a>
 
-The absolute floor is a bare [NESDR Nano 3](https://www.amazon.com/dp/B073JZ8CC2?tag=gophertrunk-20)
+The absolute floor is a bare [NESDR Nano 3](https://www.amazon.com/dp/B073JZ8CC2?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}
 around $30; spend a few dollars more on a [NESDR SMArt v5](/reference/nesdr/) and you get
 a shielded case and a stable TCXO that make tracking a control channel far more reliable.
 Either way you are **an order of magnitude under a digital scanner.**
@@ -111,10 +111,10 @@ price, provided you can sit it next to a computer.
 ## Bottom line
 
 If you want to hear digital P25/DMR/NXDN and spend as little as possible, buy a **~$30
-[RTL-SDR](/reference/rtl-sdr/)** (a [NESDR Nano 3](https://www.amazon.com/dp/B073JZ8CC2?tag=gophertrunk-20)
-or the sturdier [SMArt v5](https://www.amazon.com/dp/B01HA642SW?tag=gophertrunk-20)), add
-a cheap [antenna](https://www.amazon.com/dp/B00KC4PWQQ?tag=gophertrunk-20) and
-[adapter](https://www.amazon.com/dp/B07PXCC5G2?tag=gophertrunk-20), and run
+[RTL-SDR](/reference/rtl-sdr/)** (a [NESDR Nano 3](https://www.amazon.com/dp/B073JZ8CC2?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}
+or the sturdier [SMArt v5](https://www.amazon.com/dp/B01HA642SW?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}), add
+a cheap [antenna](https://www.amazon.com/dp/B00KC4PWQQ?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} and
+[adapter](https://www.amazon.com/dp/B07PXCC5G2?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}, and run
 [free GopherTrunk](/downloads.html) on a computer you already have. That is ~$30–60 versus
 $380+ for a digital scanner — the cheapest real route into digital monitoring. Just
 remember it needs a PC and cannot break [encryption](/police-scanner-encryption/). Full

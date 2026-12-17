@@ -32,10 +32,10 @@ depends on one thing: whether your departments are analog or digital.
 <span class="tldr__label">Key takeaways</span>
 **Fire/EMS often stays clear** even when police
 [encrypt](/police-scanner-encryption/) — the main reason to keep listening.
-**Digital fire/EMS:** [Uniden BCD436HP](https://www.amazon.com/dp/B00I33XDAK?tag=gophertrunk-20)
-(easy) or [SDS100](https://www.amazon.com/dp/B07DK26FDN?tag=gophertrunk-20)
+**Digital fire/EMS:** [Uniden BCD436HP](https://www.amazon.com/dp/B00I33XDAK?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}
+(easy) or [SDS100](https://www.amazon.com/dp/B07DK26FDN?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}
 (best simulcast). **Analog fire/EMS:**
-[BC125AT](https://www.amazon.com/dp/B00772MR0K?tag=gophertrunk-20) (~$110).
+[BC125AT](https://www.amazon.com/dp/B00772MR0K?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} (~$110).
 **Fireground** is VHF simplex; **MED channels** carry ambulance↔hospital.
 **Check [RadioReference](/reference/radioreference/) first.**
 </div>
@@ -80,12 +80,12 @@ and don't buy analog-only if your county went P25.
 
 ### If your fire/EMS is digital or trunked
 
-- **[Uniden BCD436HP](https://www.amazon.com/dp/B00I33XDAK?tag=gophertrunk-20)
+- **[Uniden BCD436HP](https://www.amazon.com/dp/B00I33XDAK?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}
   (~$520) — easiest digital.** Programs from your **ZIP code**, no frequency
   tables, full [P25](/reference/project-25/) Phase I/II, handheld. The default
   recommendation for most digital fire/EMS listeners.
   <a class="btn btn--buy" href="https://www.amazon.com/dp/B00I33XDAK?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check BCD436HP price on Amazon &rarr;</a>
-- **[Uniden SDS100](https://www.amazon.com/dp/B07DK26FDN?tag=gophertrunk-20)
+- **[Uniden SDS100](https://www.amazon.com/dp/B07DK26FDN?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}
   (~$650) — best on simulcast.** If your system is
   [P25 Phase II simulcast](/reference/simulcast/), the SDS100's
   [True I/Q](/reference/uniden-sds200/) front end decodes it where cheaper radios
@@ -94,7 +94,7 @@ and don't buy analog-only if your county went P25.
 
 ### If your fire/EMS is analog
 
-- **[Uniden BC125AT](https://www.amazon.com/dp/B00772MR0K?tag=gophertrunk-20)
+- **[Uniden BC125AT](https://www.amazon.com/dp/B00772MR0K?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}
   (~$110) — the budget classic.** Many volunteer and rural departments never left
   analog VHF, and the BC125AT covers VHF/UHF, air, marine, and rail. If your fire
   and EMS are analog, you do not need to spend more.
@@ -102,9 +102,9 @@ and don't buy analog-only if your county went P25.
 
 | Pick | Best for | Modes | Approx. price |
 |---|---|---|---|
-| [BCD436HP](https://www.amazon.com/dp/B00I33XDAK?tag=gophertrunk-20) | Digital, easy setup | P25 P1/P2, analog | ~$520 |
-| [SDS100](https://www.amazon.com/dp/B07DK26FDN?tag=gophertrunk-20) | Digital + simulcast | P25 P1/P2, DMR, NXDN | ~$650 |
-| [BC125AT](https://www.amazon.com/dp/B00772MR0K?tag=gophertrunk-20) | Analog fire/EMS | Analog only | ~$110 |
+| [BCD436HP](https://www.amazon.com/dp/B00I33XDAK?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} | Digital, easy setup | P25 P1/P2, analog | ~$520 |
+| [SDS100](https://www.amazon.com/dp/B07DK26FDN?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} | Digital + simulcast | P25 P1/P2, DMR, NXDN | ~$650 |
+| [BC125AT](https://www.amazon.com/dp/B00772MR0K?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} | Analog fire/EMS | Analog only | ~$110 |
 
 > **Don't buy digital for an analog department.** A $500 digital scanner listening
 > to an analog VHF fire channel sounds exactly like the $110 one. Confirm digital
@@ -137,10 +137,10 @@ clear, high-activity traffic that makes an always-on GopherTrunk box worthwhile.
 
 Fire and EMS are the **most likely public-safety services to stay unencrypted**,
 which makes a fire/EMS scanner a smart buy even in an encryption-heavy area. Go
-digital with the [BCD436HP](https://www.amazon.com/dp/B00I33XDAK?tag=gophertrunk-20)
-(or the [SDS100](https://www.amazon.com/dp/B07DK26FDN?tag=gophertrunk-20) for
+digital with the [BCD436HP](https://www.amazon.com/dp/B00I33XDAK?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}
+(or the [SDS100](https://www.amazon.com/dp/B07DK26FDN?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} for
 simulcast) only if your departments are digital; if they're still analog VHF, the
-[BC125AT](https://www.amazon.com/dp/B00772MR0K?tag=gophertrunk-20) does everything
+[BC125AT](https://www.amazon.com/dp/B00772MR0K?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} does everything
 for ~$110. Check your agencies on [RadioReference](/reference/radioreference/),
 skim the [scanner frequencies](/scanner-frequencies/) band plan, and understand
 what [encryption](/police-scanner-encryption/) does and doesn't cover before you

@@ -62,7 +62,7 @@ radio does SAME — budget $30 for a plugged-in SAME desktop unit too.
 <h3>Midland ER310</h3>
 <p class="pick-card__price">around $70</p>
 <p>The default for a reason: 2600 mAh replaceable battery (~32 h of radio), 6× AA backup, tone-alert standby, 130-lumen flashlight — and honest measured behavior.</p>
-<a class="btn btn--buy" href="https://www.amazon.com/dp/B015QIC1PW?tag=gophertrunk-20" rel="nofollow sponsored noopener">ER310 on Amazon &rarr;</a>
+<a class="btn btn--buy" href="https://www.amazon.com/s?k=Midland+ER310&tag=gophertrunk-20" rel="nofollow sponsored noopener">ER310 on Amazon &rarr;</a>
 <p class="pick-card__note"><a href="/reference/midland-er310/">ER310 details</a></p>
 </div>
 <div class="pick-card">
@@ -114,7 +114,7 @@ The best **Power &amp; endurance** in the class — 2600 mAh, *replaceable*,
 ~32 h of radio, plus a 6× AA fallback — with strong **Ecosystem** (Midland,
 Best Buy, REI, Amazon) and honest measured behavior: ~1 min crank ≈ 9 min of
 radio. Tone alert, not SAME; no shortwave; Micro-USB.
-<a class="btn btn--buy" href="https://www.amazon.com/dp/B015QIC1PW?tag=gophertrunk-20" rel="nofollow sponsored noopener">ER310 on Amazon &rarr;</a> · [ER310 review](/reference/midland-er310/)
+<a class="btn btn--buy" href="https://www.amazon.com/s?k=Midland+ER310&tag=gophertrunk-20" rel="nofollow sponsored noopener">ER310 on Amazon &rarr;</a> · [ER310 review](/reference/midland-er310/)
 
 ### 2. Sangean MMR-88 — the quality pick
 
@@ -122,7 +122,7 @@ The best **RF performance** and build here: a genuinely good DSP receiver, 19
 presets, IPX3, and a crank figure (~1:5) that's *lower* than rivals claim and
 holds up under measurement. The 850 mAh battery and no AA option are what keep
 it from #1.
-<a class="btn btn--buy" href="https://www.amazon.com/dp/B00OJZOOLI?tag=gophertrunk-20" rel="nofollow sponsored noopener">MMR-88 on Amazon &rarr;</a> · [MMR-88 review](/reference/sangean-mmr-88/)
+<a class="btn btn--buy" href="https://www.amazon.com/s?k=Sangean+MMR-88&tag=gophertrunk-20" rel="nofollow sponsored noopener">MMR-88 on Amazon &rarr;</a> · [MMR-88 review](/reference/sangean-mmr-88/)
 
 ### 3. Kaito KA500 — best features for the price
 
@@ -145,7 +145,7 @@ land nearer 5–10. Commonly sold as the Red Cross ARCFRX3-WXR variant.
 The ER310 platform in a compact body for ~$15 less. The trades are exactly the
 two things you'd want in a long outage — a smaller 2000 mAh battery and no AA
 backup — which is why it's the *second* radio, not the first.
-<a class="btn btn--buy" href="https://www.amazon.com/dp/B015QICDD2?tag=gophertrunk-20" rel="nofollow sponsored noopener">ER210 on Amazon &rarr;</a> · [ER210 review](/reference/midland-er210/)
+<a class="btn btn--buy" href="https://www.amazon.com/s?k=Midland+ER210&tag=gophertrunk-20" rel="nofollow sponsored noopener">ER210 on Amazon &rarr;</a> · [ER210 review](/reference/midland-er210/)
 
 ### 6. FosPower A1 — most affordable
 

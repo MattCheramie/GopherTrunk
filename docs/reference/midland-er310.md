@@ -14,7 +14,7 @@ product:
   category: Emergency crank/solar weather radio
   lowPrice: "60"
   highPrice: "80"
-  url: https://www.amazon.com/dp/B015QIC1PW?tag=gophertrunk-20
+  url: "https://www.amazon.com/s?k=Midland+ER310&tag=gophertrunk-20"
 infobox:
   - { label: Type, value: "Emergency crank/solar radio" }
   - { label: Bands, value: "AM / FM / 7 NOAA WX — no shortwave" }
@@ -22,7 +22,7 @@ infobox:
   - { label: Power, value: "Crank, solar, 2600 mAh Li-ion (replaceable), 6× AA backup, Micro-USB" }
   - { label: License, value: "None — receiver" }
   - { label: Price, value: around $70 }
-  - { label: Buy, value: "<a class=\"btn btn--buy\" href=\"https://www.amazon.com/dp/B015QIC1PW?tag=gophertrunk-20\" rel=\"nofollow sponsored noopener\">View on Amazon &rarr;</a>" }
+  - { label: Buy, value: "<a class=\"btn btn--buy\" href=\"https://www.amazon.com/s?k=Midland+ER310&tag=gophertrunk-20\" rel=\"nofollow sponsored noopener\">View on Amazon &rarr;</a>" }
 see_also: [midland-er210, kaito-ka500, sangean-mmr-88, eton-frx3-plus, fospower-a1, midland-gxt1000vp4]
 related_reading:
   - { title: "Best emergency radios", url: /best-emergency-radios/ }
@@ -48,7 +48,7 @@ a 130-lumen flashlight, for around $70.[^midland] It does **not** decode
 [SAME](#alerting-what-the-er310-actually-does) alerts and it has **no shortwave** —
 know both before buying.
 
-<a class="btn btn--buy" href="https://www.amazon.com/dp/B015QIC1PW?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a>
+<a class="btn btn--buy" href="https://www.amazon.com/s?k=Midland+ER310&tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a>
 
 <div class="tldr" markdown="1">
 <span class="tldr__label">Key takeaways</span>
@@ -116,7 +116,7 @@ setup, not instead of it.
 
 - **Buy the ER310** if you want one dependable crank radio for the kit and would
   rather pay ~$15 extra for the bigger replaceable battery and AA fallback.
-  <a class="btn btn--buy" href="https://www.amazon.com/dp/B015QIC1PW?tag=gophertrunk-20" rel="nofollow sponsored noopener">View on Amazon &rarr;</a>
+  <a class="btn btn--buy" href="https://www.amazon.com/s?k=Midland+ER310&tag=gophertrunk-20" rel="nofollow sponsored noopener">View on Amazon &rarr;</a>
 - **Buy the [ER210](/reference/midland-er210/)** instead for the glovebox — same
   platform, smaller and cheaper, no AA backup.
 - **Buy the [Kaito KA500](/reference/kaito-ka500/)** if you want shortwave in a

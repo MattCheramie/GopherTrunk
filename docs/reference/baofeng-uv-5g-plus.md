@@ -14,7 +14,7 @@ product:
   category: GMRS walkie-talkie (handheld)
   lowPrice: "30"
   highPrice: "70"
-  url: https://www.amazon.com/dp/B0D2DJBD3L?tag=gophertrunk-20
+  url: https://www.amazon.com/dp/B0HSHRQNTP?tag=gophertrunk-20
 infobox:
   - { label: Type, value: Handheld GMRS walkie-talkie }
   - { label: Service, value: "GMRS (FCC Part 95E — FCC ID 2AJGM-5GPLUS)" }
@@ -22,7 +22,7 @@ infobox:
   - { label: Power, value: "5 W (GMRS handheld max)" }
   - { label: License, value: "GMRS — $35 FCC, 10 years, no test" }
   - { label: Price, value: "around $30–40 single, $55–70 2-pack" }
-  - { label: Buy, value: "<a class=\"btn btn--buy\" href=\"https://www.amazon.com/dp/B0D2DJBD3L?tag=gophertrunk-20\" rel=\"nofollow sponsored noopener\">View on Amazon &rarr;</a>" }
+  - { label: Buy, value: "<a class=\"btn btn--buy\" href=\"https://www.amazon.com/dp/B0HSHRQNTP?tag=gophertrunk-20\" rel=\"nofollow sponsored noopener\">View on Amazon &rarr;</a>" }
 see_also: [baofeng-gm-15-pro, baofeng-uv-5r, wouxun-kg-935g, btech-gmrs-pro, rocky-talkie-5-watt, rtl-sdr]
 related_lessons:
   - { title: "Learn RF & SDR", url: /learn/rf-sdr/ }
@@ -52,7 +52,7 @@ gray-market [UV-5R](/reference/baofeng-uv-5r/) crowd illegally keyed up on
 GMRS. What $35 doesn't buy: consistency. The Baofeng QC lottery and cryptic
 menus are part of the deal.
 
-<a class="btn btn--buy" href="https://www.amazon.com/dp/B0D2DJBD3L?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a>
+<a class="btn btn--buy" href="https://www.amazon.com/dp/B0HSHRQNTP?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a>
 
 <div class="tldr" markdown="1">
 <span class="tldr__label">Key takeaways</span>
@@ -120,7 +120,7 @@ companion, not a replacement. The learning path lives at
 - **Buy the UV-5G Plus** if you want maximum GMRS capability per dollar —
   repeaters, memories, scanner receive — and you're comfortable with CHIRP
   and the occasional QC roll of the dice.
-  <a class="btn btn--buy" href="https://www.amazon.com/dp/B0D2DJBD3L?tag=gophertrunk-20" rel="nofollow sponsored noopener">View on Amazon &rarr;</a>
+  <a class="btn btn--buy" href="https://www.amazon.com/dp/B0HSHRQNTP?tag=gophertrunk-20" rel="nofollow sponsored noopener">View on Amazon &rarr;</a>
 - **Buy the [Baofeng GM-15 Pro](/reference/baofeng-gm-15-pro/)** instead if
   you just want the cheapest repeater-capable GMRS radio and don't need the
   big battery or color screen.

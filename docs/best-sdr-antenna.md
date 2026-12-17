@@ -8,11 +8,11 @@ nav_group: Hardware
 affiliate: true
 faq:
   - q: "What is the best antenna for SDR scanning?"
-    a: "For starting out, the RTL-SDR Blog multipurpose dipole kit (around $25) is the best value — it tunes to your target band and works indoors or on a window. For the best coverage, an outdoor discone like the Tram/D3000 (around $40) hears everything from 25 MHz to 3 GHz. For portable use, the Nagoya NA-771 whip is a solid compromise."
+    a: "For starting out, the RTL-SDR Blog multipurpose dipole kit (around $25) is the best value — it tunes to your target band and works indoors or on a window. For the best coverage, an outdoor discone like the Tram 1410 (around $70) hears everything from 25 MHz to 1.3 GHz. For portable use, the Nagoya NA-771 whip is a solid compromise."
   - q: "Does the antenna matter more than the SDR?"
     a: "Yes. A better antenna, mounted higher and outdoors, improves reception far more than upgrading the dongle. A $35 RTL-SDR on a rooftop discone will out-hear a $170 Airspy on the stock indoor whip. Spend on the antenna and its placement first."
   - q: "What is a discone antenna and why use one?"
-    a: "A discone is a wideband omnidirectional antenna that receives across a huge range — roughly 25 MHz to 3 GHz — without tuning. That makes it ideal for scanning, where you want to hear many bands at once, and for feeding a wideband SDR that channelizes multiple signals."
+    a: "A discone is a wideband omnidirectional antenna that receives across a huge range — from roughly 25 MHz to past 1 GHz — without tuning. That makes it ideal for scanning, where you want to hear many bands at once, and for feeding a wideband SDR that channelizes multiple signals."
   - q: "Can I use my SDR antenna indoors?"
     a: "You can, and the dipole kit is designed for it, but indoors is the worst place for reception — walls, wiring, and electronics all attenuate and add noise. Even moving the antenna to a window helps; getting it outdoors and up high helps most."
   - q: "Do I need a special connector for an SDR antenna?"
@@ -33,7 +33,7 @@ to your band, mounted as high and as far outdoors as you can manage.
 <span class="tldr__label">Key takeaways</span>
 **Best starter / indoor:** [RTL-SDR dipole kit](/reference/dipole-antenna/) (~$25)
 — tunable, works on a window. **Best coverage / outdoor:**
-[discone D3000](/reference/discone-antenna/) (~$40) — 25 MHz–3 GHz, no tuning.
+[Tram 1410 discone](/reference/discone-antenna/) (~$70) — 25–1,300 MHz, no tuning.
 **Best portable:** Nagoya NA-771 whip (~$18). **Antenna placement beats dongle
 price.** **Mind your [connectors](/sdr-cables-and-connectors/) and coax loss.**
 </div>
@@ -51,10 +51,10 @@ price.** **Mind your [connectors](/sdr-cables-and-connectors/) and coax loss.**
 </div>
 <div class="pick-card">
 <span class="pick-card__badge">Best coverage</span>
-<h3>Discone D3000 (25–3000 MHz)</h3>
-<p class="pick-card__price">around $40</p>
-<p>Wideband omnidirectional — hears everything from low VHF to L-band with no tuning. Mount it outdoors and up high for the best all-band scanning.</p>
-<a class="btn btn--buy" href="https://www.amazon.com/dp/B0CL5ZBN94?tag=gophertrunk-20" rel="nofollow sponsored noopener">Discone on Amazon &rarr;</a>
+<h3>Tram 1410 discone (25–1,300 MHz)</h3>
+<p class="pick-card__price">around $70</p>
+<p>Wideband omnidirectional — hears everything from low VHF through the 700/800 MHz trunked bands and up to 1.3 GHz with no tuning. Mount it outdoors and up high for the best all-band scanning.</p>
+<a class="btn btn--buy" href="https://www.amazon.com/dp/B07BCCVBLZ?tag=gophertrunk-20" rel="nofollow sponsored noopener">Discone on Amazon &rarr;</a>
 <p class="pick-card__note"><a href="/reference/discone-antenna/">discone details</a></p>
 </div>
 <div class="pick-card">
@@ -72,7 +72,7 @@ price.** **Mind your [connectors](/sdr-cables-and-connectors/) and coax loss.**
 | Antenna | Coverage | Where | Best for | Approx price |
 |---|---|---|---|---|
 | [Dipole kit](/reference/dipole-antenna/) | Tunable band | Indoor / window | Starting out, single band | ~$25 |
-| [Discone D3000](/reference/discone-antenna/) | 25 MHz–3 GHz | Outdoor / mast | All-band scanning, wideband SDR | ~$40 |
+| [Tram 1410 discone](/reference/discone-antenna/) | 25–1,300 MHz | Outdoor / mast | All-band scanning, wideband SDR | ~$70 |
 | Nagoya NA-771 whip | Dual-band VHF/UHF | Portable | Handheld, travel, quick setup | ~$18 |
 
 > **Tune the dipole to your control channel.** The [dipole kit](/reference/dipole-antenna/)

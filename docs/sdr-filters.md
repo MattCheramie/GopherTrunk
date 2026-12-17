@@ -31,9 +31,9 @@ local transmitter can swamp everything you actually want to decode with GopherTr
 
 <div class="tldr" markdown="1">
 <span class="tldr__label">Key takeaways</span>
-**Most common fix:** a **[broadcast FM notch filter](https://www.amazon.com/dp/B07XKY8YKB?tag=gophertrunk-20)**
+**Most common fix:** a **[broadcast FM notch filter](https://www.amazon.com/dp/B07XKY8YKB?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}**
 (~$25) kills 88–108 MHz overload. **On HF:** add an
-**[AM broadcast notch](https://www.amazon.com/dp/B079CMB44V?tag=gophertrunk-20)** (~$20).
+**[AM broadcast notch](https://www.amazon.com/dp/B079CMB44V?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}** (~$20).
 **Best out-of-band rejection:** a **[SAW bandpass filter](/reference/saw-filter/)** for
 your one band. **Filter first, LNA later** — an [LNA](/best-sdr-lna/) amplifies
 interference too. Filters cost 1–3 dB of insertion loss but can drop the noise floor
@@ -136,9 +136,9 @@ DC-blocking filter between the bias tee and the LNA will starve it of power.
 
 If GopherTrunk was decoding fine and then went noisy — or never worked well in a city —
 suspect **front-end overload before anything else**. A
-**[broadcast FM notch filter](https://www.amazon.com/dp/B07XKY8YKB?tag=gophertrunk-20)**
+**[broadcast FM notch filter](https://www.amazon.com/dp/B07XKY8YKB?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}**
 is the ~$25 fix for the vast majority of VHF/UHF cases; add an
-**[AM notch](https://www.amazon.com/dp/B079CMB44V?tag=gophertrunk-20)** if you work HF,
+**[AM notch](https://www.amazon.com/dp/B079CMB44V?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}** if you work HF,
 and a **[SAW bandpass](/reference/saw-filter/)** if you live on one band. Buy the filter
 before the [LNA](/best-sdr-lna/): amplifying interference never helps. Then get the rest
 of the kit right in our

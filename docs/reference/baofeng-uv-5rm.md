@@ -14,7 +14,7 @@ product:
   category: Ham handheld transceiver
   lowPrice: "30"
   highPrice: "60"
-  url: https://www.amazon.com/dp/B0D7Q3X7XL?tag=gophertrunk-20
+  url: https://www.amazon.com/dp/B0HRVVBT9X?tag=gophertrunk-20
 infobox:
   - { label: Type, value: Dual-band handheld transceiver }
   - { label: Bands, value: "TX 144–148 / 420–450 MHz; multi-band RX" }
@@ -23,7 +23,7 @@ infobox:
   - { label: Channels, value: "999, USB-C charging" }
   - { label: Programming, value: "CHIRP (CHIRP-next)" }
   - { label: Price, value: around $30 (2-pack ~$58) }
-  - { label: Buy, value: "<a class=\"btn btn--buy\" href=\"https://www.amazon.com/dp/B0D7Q3X7XL?tag=gophertrunk-20\" rel=\"nofollow sponsored noopener\">View on Amazon &rarr;</a>" }
+  - { label: Buy, value: "<a class=\"btn btn--buy\" href=\"https://www.amazon.com/dp/B0HRVVBT9X?tag=gophertrunk-20\" rel=\"nofollow sponsored noopener\">View on Amazon &rarr;</a>" }
 see_also: [baofeng-uv-5r, baofeng-bf-f8hp, btech-uv-pro, yaesu-ft-60r, rtl-sdr, fcc]
 related_lessons:
   - { title: "Analog vs. digital voice", url: /learn/rf-sdr/digital-voice/ }
@@ -56,7 +56,7 @@ FCC-certification history**, and a **"10W" claim** worth the same skepticism as
 every other Baofeng power number. Both halves are true, and an honest review has
 to hold them together.
 
-<a class="btn btn--buy" href="https://www.amazon.com/dp/B0D7Q3X7XL?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a>
+<a class="btn btn--buy" href="https://www.amazon.com/dp/B0HRVVBT9X?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a>
 
 <div class="tldr" markdown="1">
 <span class="tldr__label">Key takeaways</span>
@@ -132,7 +132,7 @@ UV-5RM to talk on it once you're licensed. See
 - **Buy a UV-5RM** as a modern, do-everything-cheap beater — go-bag spare,
   loaner, classroom radio, or a first handheld with USB-C and a color screen —
   with the front-end and licensing caveats above understood.
-  <a class="btn btn--buy" href="https://www.amazon.com/dp/B0D7Q3X7XL?tag=gophertrunk-20" rel="nofollow sponsored noopener">UV-5RM on Amazon &rarr;</a>
+  <a class="btn btn--buy" href="https://www.amazon.com/dp/B0HRVVBT9X?tag=gophertrunk-20" rel="nofollow sponsored noopener">UV-5RM on Amazon &rarr;</a>
 - **Prefer the settled version?** The [BF-F8HP](/reference/baofeng-bf-f8hp/) is
   the mature, BTECH-supported take on this platform, or spend **$180** on a
   [Yaesu FT-60R](/reference/yaesu-ft-60r/) for a radio that will outlive a stack

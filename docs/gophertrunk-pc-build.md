@@ -86,34 +86,34 @@ toward **~$60**. Add the optional parts only if your reception needs them.
 ## Why these parts
 
 **The dongle** is the receiver. A good [RTL-SDR](/reference/rtl-sdr/) — the
-[RTL-SDR Blog V4](https://www.amazon.com/dp/B0CD745394?tag=gophertrunk-20) or a
-[NESDR SMArt v5](https://www.amazon.com/dp/B01HA642SW?tag=gophertrunk-20) — is the sweet
+[RTL-SDR Blog V4](https://www.amazon.com/dp/B0CD745394?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} or a
+[NESDR SMArt v5](https://www.amazon.com/dp/B01HA642SW?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} — is the sweet
 spot at about $35. The one part that matters is a **TCXO**: a temperature-compensated
 oscillator that keeps the dongle from drifting off the control channel as it warms up.
 Skip the no-name $15 sticks — the drift will cost you the lock. Full rundown:
 [best RTL-SDR for scanning](/best-rtl-sdr/).
 
 **The antenna matters more than the dongle.** The stub bundled with cheap sticks hears
-strong locals and little else. A [telescopic dipole kit](https://www.amazon.com/dp/B075445JDF?tag=gophertrunk-20)
+strong locals and little else. A [telescopic dipole kit](https://www.amazon.com/dp/B075445JDF?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}
 (~$25) you can tune to your band is a big upgrade you can set on a windowsill today, and
 it upgrades cleanly to an outdoor antenna later. See [best SDR antenna](/best-sdr-antenna/).
 
 **The adapter** exists because most SDRs use an [SMA](/reference/sma-adapter-kit/) jack
 while antennas often end in BNC, UHF/PL-259, or N. A cheap
-[adapter kit](https://www.amazon.com/dp/B07PXCC5G2?tag=gophertrunk-20) bridges whatever you
+[adapter kit](https://www.amazon.com/dp/B07PXCC5G2?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} bridges whatever you
 have; a short [pigtail or extension](/sdr-cables-and-connectors/) lets you place the
 antenna where the signal is.
 
 ## Optional upgrades — add only if needed
 
 - **[LNA (low-noise amplifier)](/best-sdr-lna/)** — if your control channel is weak and
-  distant, a [wideband LNA](https://www.amazon.com/dp/B07G14Q6XX?tag=gophertrunk-20) (~$30)
+  distant, a [wideband LNA](https://www.amazon.com/dp/B07G14Q6XX?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} (~$30)
   lifts it out of the noise. Best mounted at the antenna and powered up the coax by the
   dongle's [bias tee](/reference/bias-tee/). Do not overdo gain — too much *causes* overload.
 - **[Broadcast FM notch filter](/sdr-filters/)** — in a city a strong FM or AM station can
-  desensitize the dongle. A [88–108 MHz block filter](https://www.amazon.com/dp/B01LE9LRPM?tag=gophertrunk-20)
+  desensitize the dongle. A [88–108 MHz block filter](https://www.amazon.com/dp/B01LE9LRPM?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}
   (~$25) restores weak-signal reception.
-- **[Active USB extension](https://www.amazon.com/dp/B00BWK9VZ2?tag=gophertrunk-20)** (~$15) —
+- **[Active USB extension](https://www.amazon.com/dp/B00BWK9VZ2?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}** (~$15) —
   put the dongle at the window with the antenna and the PC wherever is convenient, without a
   lossy long coax run.
 
@@ -134,8 +134,8 @@ outdoors with the [outdoor base build](/gophertrunk-outdoor-base-build/).
 ## Where to buy
 
 The cheapest complete route is the
-[**RTL-SDR Blog V4 + dipole antenna kit**](https://www.amazon.com/dp/B0CD7558GT?tag=gophertrunk-20)
-(~$50) plus an [SMA adapter kit](https://www.amazon.com/dp/B07PXCC5G2?tag=gophertrunk-20)
+[**RTL-SDR Blog V4 + dipole antenna kit**](https://www.amazon.com/dp/B0CD7558GT?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}
+(~$50) plus an [SMA adapter kit](https://www.amazon.com/dp/B07PXCC5G2?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}
 (~$13) — under $65 for the whole radio chain, software free.
 
 <a class="btn btn--buy" href="https://www.amazon.com/dp/B0CD7558GT?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a>

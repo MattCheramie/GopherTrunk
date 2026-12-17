@@ -65,7 +65,7 @@ for ~$240 used. Not sure which digital mode your area runs? A $30
 <h3>Baofeng UV-5R</h3>
 <p class="pick-card__price">around $25</p>
 <p>The $25 beater that made ham radio accessible to millions — bought with the emissions, QC and certification caveats understood.</p>
-<a class="btn btn--buy" href="https://www.amazon.com/dp/B007UYKG4E?tag=gophertrunk-20" rel="nofollow sponsored noopener">UV-5R on Amazon &rarr;</a>
+<a class="btn btn--buy" href="https://www.amazon.com/dp/B0FKM99P6M?tag=gophertrunk-20" rel="nofollow sponsored noopener">UV-5R on Amazon &rarr;</a>
 <p class="pick-card__note"><a href="/reference/baofeng-uv-5r/">UV-5R details</a></p>
 </div>
 <div class="pick-card">
@@ -73,7 +73,7 @@ for ~$240 used. Not sure which digital mode your area runs? A $30
 <h3>Kenwood TH-F6A</h3>
 <p class="pick-card__price">around $200–275 used</p>
 <p>Tri-band TX with 220 MHz plus 0.1–1,300 MHz all-mode receive — a niche only the $720 TH-D75A ever re-filled. Cheaper and lower-risk than the VX-8DR.</p>
-<a class="btn btn--buy" href="https://www.amazon.com/dp/B0097CQ4AW?tag=gophertrunk-20" rel="nofollow sponsored noopener">TH-F6A on Amazon (used) &rarr;</a>
+<a class="btn btn--buy" href="https://www.ebay.com/sch/i.html?_nkw=Kenwood+TH-F6A" rel="nofollow noopener">TH-F6A on eBay &rarr;</a>
 <p class="pick-card__note"><a href="/reference/kenwood-th-f6a/">TH-F6A details</a></p>
 </div>
 </div>
@@ -147,7 +147,7 @@ Discontinued ~2017, still unmatched used: 5 W on 220 MHz plus all-mode
 0.1–1,300 MHz receive for ~$200–275, with parts and CHIRP support intact —
 strong **Value** and unique **Coverage** for the money. Check battery health
 and plastics; eBay and hamfests are the real market.
-<a class="btn btn--buy" href="https://www.amazon.com/dp/B0097CQ4AW?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check Amazon (used) &rarr;</a> · [Full review](/reference/kenwood-th-f6a/)
+<a class="btn btn--buy" href="https://www.ebay.com/sch/i.html?_nkw=Kenwood+TH-F6A" rel="nofollow noopener">Find on eBay &rarr;</a> · [Full review](/reference/kenwood-th-f6a/)
 
 ### 8. Baofeng BF-F8HP — the sorted Baofeng
 
@@ -170,7 +170,7 @@ At ~$25 it earns its place on **Value** alone — as a beater, spare or loaner.
 **RF performance** is the worst here (lab-documented spurious emissions on many
 units, QC lottery, wide-open front end); prefer the FCC-compliant GT-5R
 variant.
-<a class="btn btn--buy" href="https://www.amazon.com/dp/B007UYKG4E?tag=gophertrunk-20" rel="nofollow sponsored noopener">View on Amazon &rarr;</a> · [Full review](/reference/baofeng-uv-5r/)
+<a class="btn btn--buy" href="https://www.amazon.com/dp/B0FKM99P6M?tag=gophertrunk-20" rel="nofollow sponsored noopener">View on Amazon &rarr;</a> · [Full review](/reference/baofeng-uv-5r/)
 
 ## Full comparison
 

@@ -14,12 +14,12 @@ product:
   category: Coax surge / lightning arrestor
   lowPrice: "20"
   highPrice: "32"
-  url: https://www.amazon.com/dp/B0CBW5TXKV?tag=gophertrunk-20
+  url: https://www.amazon.com/dp/B0GXXQLG8T?tag=gophertrunk-20
 infobox:
   - { label: Type, value: Gas-discharge coax arrestor }
   - { label: Connectors, value: UHF (PL-259/SO-239), N, or SMA }
   - { label: Mount at, value: Feedline building entry, bonded to ground }
-  - { label: Buy, value: "<a class=\"btn btn--buy\" href=\"https://www.amazon.com/dp/B0CBW5TXKV?tag=gophertrunk-20\" rel=\"nofollow sponsored noopener\">View on Amazon &rarr;</a>" }
+  - { label: Buy, value: "<a class=\"btn btn--buy\" href=\"https://www.amazon.com/dp/B0GXXQLG8T?tag=gophertrunk-20\" rel=\"nofollow sponsored noopener\">View on Amazon &rarr;</a>" }
 see_also: [grounding-kit, antenna-mast, coaxial-cable, n-type-connector, tripod-mount, discone-antenna]
 cite_urls:
   - https://en.wikipedia.org/wiki/Surge_arrester
@@ -84,7 +84,7 @@ A **gas-discharge coax arrestor** like the Proxicast (around $25) is the standar
 low insertion loss, a replaceable GDT element, and UHF/N/SMA connector options to match your
 feedline. Mount it at the building entry, bonded short and heavy to the mast's ground.
 
-<a class="btn btn--buy" href="https://www.amazon.com/dp/B0CBW5TXKV?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a>
+<a class="btn btn--buy" href="https://www.amazon.com/dp/B0GXXQLG8T?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a>
 
 Pair it with a [grounding kit](/reference/grounding-kit/); see the
 [mast and mounting guide](/antenna-mast-and-mounting-guide/) for the full safe stack and the

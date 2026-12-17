@@ -14,7 +14,7 @@ product:
   category: Ham radio base station (HF/6m transceiver)
   lowPrice: "940"
   highPrice: "1040"
-  url: https://www.amazon.com/dp/B01M10HJXW?tag=gophertrunk-20
+  url: https://www.amazon.com/dp/B01C95F56M?tag=gophertrunk-20
 infobox:
   - { label: Type, value: "HF/6m base transceiver (direct-sampling SDR)" }
   - { label: Bands, value: "160–6 m TX; 0.030–74.8 MHz RX" }
@@ -22,7 +22,7 @@ infobox:
   - { label: Power, value: "100 W (25 W AM)" }
   - { label: Programming, value: "USB CAT + audio codec, SD card, CI-V" }
   - { label: Price, value: "around $1,040 (~$940 after rebate)" }
-  - { label: Buy, value: "<a class=\"btn btn--buy\" href=\"https://www.amazon.com/dp/B01M10HJXW?tag=gophertrunk-20\" rel=\"nofollow sponsored noopener\">View on Amazon &rarr;</a>" }
+  - { label: Buy, value: "<a class=\"btn btn--buy\" href=\"https://www.amazon.com/dp/B01C95F56M?tag=gophertrunk-20\" rel=\"nofollow sponsored noopener\">View on Amazon &rarr;</a>" }
 see_also: [yaesu-ftdx10, icom-ic-7610, yaesu-ft-991a, xiegu-g90, rtl-sdr, direct-sampling]
 related_lessons:
   - { title: "Learn RF & SDR", url: /learn/rf-sdr/ }
@@ -52,7 +52,7 @@ around $1,040.[^icom] Icom has announced its successor, the **IC-7300MK2**, so t
 original is now a run-out buy — still widely available new from US dealers, often
 with a rebate.
 
-<a class="btn btn--buy" href="https://www.amazon.com/dp/B01M10HJXW?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a>
+<a class="btn btn--buy" href="https://www.amazon.com/dp/B01C95F56M?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a>
 
 <div class="tldr" markdown="1">
 <span class="tldr__label">Key takeaways</span>
@@ -145,7 +145,7 @@ short-list, and [best HF SDR](/best-hf-sdr/) if HF listening is the goal.
 - **Buy the IC-7300** if you want the best all-around HF/6m base station under
   $1,500 — first rig or forever rig — and buy it while run-out stock and the
   rebate last.
-  <a class="btn btn--buy" href="https://www.amazon.com/dp/B01M10HJXW?tag=gophertrunk-20" rel="nofollow sponsored noopener">View on Amazon &rarr;</a>
+  <a class="btn btn--buy" href="https://www.amazon.com/dp/B01C95F56M?tag=gophertrunk-20" rel="nofollow sponsored noopener">View on Amazon &rarr;</a>
 - **Wait for the IC-7300MK2** if HDMI/USB-C/LAN remote are must-haves, or step up
   to the [IC-7610](/reference/icom-ic-7610/) for dual receivers. Want VHF/UHF and
   [C4FM](/reference/c4fm/) in the same box? [FT-991A](/reference/yaesu-ft-991a/).

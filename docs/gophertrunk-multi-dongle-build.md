@@ -113,7 +113,7 @@ There are two strategies, and many builds combine them — the full treatment is
 > always the same physical stick, and you assign **roles** — control tracking, voice following,
 > wideband capture — that GopherTrunk coordinates so grants are never missed.
 
-The [powered hub](https://www.amazon.com/dp/B0797NZFYP?tag=gophertrunk-20) is not optional.
+The [powered hub](https://www.amazon.com/dp/B0797NZFYP?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} is not optional.
 Several dongles draw more current than an unpowered hub — or a bare
 [Raspberry Pi](/gophertrunk-sbc-build/) — can safely source, and they run warm. A good powered
 hub gives each stick clean power and spacing so they stay cool and quiet.
@@ -132,8 +132,8 @@ share, a [2-way splitter](/sdr-cables-and-connectors/) and a filter keep the poo
 
 ## Where to buy
 
-Build on a [**powered USB hub**](https://www.amazon.com/dp/B0797NZFYP?tag=gophertrunk-20)
-(~$35), standardize on identical [**NESDR SMArt v5**](https://www.amazon.com/dp/B01HA642SW?tag=gophertrunk-20)
+Build on a [**powered USB hub**](https://www.amazon.com/dp/B0797NZFYP?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}
+(~$35), standardize on identical [**NESDR SMArt v5**](https://www.amazon.com/dp/B01HA642SW?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}
 dongles (~$35 each) so you can re-order them, and feed them from antennas per band or one shared
 feed and a splitter. Prefer one wideband receiver? Step up to an
 [Airspy](/reference/airspy/) instead.
