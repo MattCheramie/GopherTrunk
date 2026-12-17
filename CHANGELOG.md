@@ -30,6 +30,14 @@ for tagged releases.
   Phase 1 on an Airspy R2).
 
 ### Fixed
+- **TETRA: a channel allocation in a MAC-END is followed (#1531).** A
+  message too long for one block carries its allocation only in the
+  MAC-END (EN 300 392-2 §23.5.4.1), and GT read it only to skip it, so a
+  fragmented D-SETUP never started a call. It is now followed for the group
+  or radio the first fragment was addressed to: when the LLC FCS passes, or,
+  with no FCS, when the rebuilt message is call control and not a release.
+  Never for an encrypted chain, a failed FCS, or a D-RELEASE /
+  D-DISCONNECT. Not seen on air: none of the available captures has one.
 - **TETRA: the downlink MAC-END header is read with its "position of grant"
   bit (#1531).** The bit (EN 300 392-2 Table 21.59) was missing, so the
   length indication, the slot-granting and channel-allocation flags and the

@@ -409,35 +409,60 @@ func macFragmentSubtype(bits []byte) (uint8, bool) {
 // ends instead of at the block end (see tmSDU for why leaked tail bits are not
 // harmless).
 func macFragmentPayload(bits []byte) []byte {
+	payload, _ := parseMACFragment(bits, false)
+	return payload
+}
+
+// parseMACFragment is macFragmentPayload that also returns a MAC-END's
+// channel allocation element (nil when absent, for a MAC-FRAG, or when it
+// cannot be read). encrypted is the encryption state of the MAC-RESOURCE that
+// started the chain: a MAC-END has no address or encryption mode of its own,
+// it continues that MAC-RESOURCE's TM-SDU.
+//
+// A fragmented message's channel allocation rides only in the MAC-END
+// (EN 300 392-2 §23.5.4.1: it "shall be included within the MAC-END PDU and
+// shall not be included within the MAC-RESOURCE PDU"). With encryption on,
+// "all information following the channel allocation flag shall be encrypted"
+// in the MAC-END (EN 300 392-7 §6.7.1.2), so the element's length is unknown:
+// it is not parsed and the payload starts right after the flag, the same way
+// ParseMACResource handles an encrypted MAC-RESOURCE. The payload is then
+// ciphertext from the first bit (allocation included) either way.
+func parseMACFragment(bits []byte, encrypted bool) ([]byte, *ChannelAllocation) {
 	sub, ok := macFragmentSubtype(bits)
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	r := &bitReader{bits: bits}
 	r.u(3)               // MAC PDU type + subtype
 	fill := r.bit() == 1 // fill-bit indication (present on MAC-FRAG and MAC-END alike)
 	end := len(bits)
+	var alloc *ChannelAllocation
 	if sub == macEnd {
 		r.bit() // position of grant (Table 21.59)
 		if n := macPDULengthBits(uint8(r.u(6))); n > 0 && n < end {
 			end = n
 		}
 		if r.bit() == 1 {
-			r.u(8) // basic slot-granting element (§21.5.1)
+			r.u(8) // basic slot granting element (§21.5.6)
 		}
-		if r.bit() == 1 {
-			parseChanAlloc(r) // variable-length channel allocation (§21.5.2)
+		if r.bit() == 1 && !encrypted {
+			ca := parseChanAlloc(r) // variable-length channel allocation (§21.5.2)
+			// An element that runs past the PDU was not one: the payload
+			// would start beyond the end, and the allocation is garbage.
+			if r.pos <= end {
+				alloc = &ca
+			}
 		}
 	}
 	if r.pos >= end {
-		return nil
+		return nil, alloc
 	}
 	payload := bits[r.pos:end]
 	if fill {
 		payload = stripFillBits(payload)
 	}
 	if len(payload) == 0 {
-		return nil
+		return nil, alloc
 	}
-	return payload
+	return payload, alloc
 }
