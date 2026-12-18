@@ -63,6 +63,13 @@ for tagged releases.
   flips between them. Not seen on air.
 
 ### Fixed
+- **Survey: the blind DCS scan tries the 104 codes most radios offer, and
+  645 (#1533, by @atmatthewat).** It had the 83 of the TIA-603 table, so an
+  analog carrier on one of the other 22 (036, 122, 645 and more) was reported
+  active with no `dcs_code`. 645 sends the same stream as 526 and is reported
+  as 526. The eight further codes some Motorola radios offer (006, 007, 015,
+  017, 021, 050, 141, 214) are still not scanned. A carrier with no DCS takes
+  about a quarter longer to survey (105 codes tried, not 83).
 - **TETRA: a channel allocation in a MAC-END is followed (#1531).** A
   message too long for one block carries its allocation only in the
   MAC-END (EN 300 392-2 §23.5.4.1), and GT read it only to skip it, so a

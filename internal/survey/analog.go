@@ -41,18 +41,27 @@ var standardCTCSSTones = []float64{
 	186.2, 192.8, 203.5, 210.7, 218.1, 225.7, 233.6, 241.8,
 }
 
-// standardDCSCodes is the common EIA DCS (DPL) code set, as 3-digit octal
-// strings. The blind scan tries each; a match identifies the digital squelch.
+// standardDCSCodes is the DCS (DPL) code set the blind scan tries, as
+// 3-digit octal strings, sorted; a match identifies the digital squelch.
+// It is the 83 codes of the TIA-603 table, the 21 more that most radios
+// offer beside them (the common 104-code menu), and 645, which some radios
+// list as well. 526 and 645 send the same 23-bit stream (one is a rotation
+// of the other), so a carrier on either reports as 526, the first in the
+// list. No other two codes here share a stream in the normal sense. Not
+// scanned: the eight further codes some Motorola radios offer (006 007 015
+// 017 021 050 141 214), and the other valid Golay words no radio menu has.
 var standardDCSCodes = []string{
-	"023", "025", "026", "031", "032", "043", "047", "051", "054", "065",
-	"071", "072", "073", "074", "114", "115", "116", "125", "131", "132",
-	"134", "143", "152", "155", "156", "162", "165", "172", "174", "205",
-	"223", "226", "243", "244", "245", "251", "261", "263", "265", "271",
-	"306", "311", "315", "331", "343", "346", "351", "364", "365", "371",
-	"411", "412", "413", "423", "431", "432", "445", "464", "465", "466",
-	"503", "506", "516", "532", "546", "565", "606", "612", "624", "627",
-	"631", "632", "654", "662", "664", "703", "712", "723", "731", "732",
-	"734", "743", "754",
+	"023", "025", "026", "031", "032", "036", "043", "047", "051", "053",
+	"054", "065", "071", "072", "073", "074", "114", "115", "116", "122",
+	"125", "131", "132", "134", "143", "145", "152", "155", "156", "162",
+	"165", "172", "174", "205", "212", "223", "225", "226", "243", "244",
+	"245", "246", "251", "252", "255", "261", "263", "265", "266", "271",
+	"274", "306", "311", "315", "325", "331", "332", "343", "346", "351",
+	"356", "364", "365", "371", "411", "412", "413", "423", "431", "432",
+	"445", "446", "452", "454", "455", "462", "464", "465", "466", "503",
+	"506", "516", "523", "526", "532", "546", "565", "606", "612", "624",
+	"627", "631", "632", "645", "654", "662", "664", "703", "712", "723",
+	"731", "732", "734", "743", "754",
 }
 
 // AnalyzeAnalogFM measures a baseband analog-FM carrier: carrier-present power
@@ -87,7 +96,7 @@ func scanCTCSS(iq []complex64, rateHz float64) float64 {
 	return 0
 }
 
-// scanDCS runs the common DCS codes against the buffer and returns the first
+// scanDCS runs the standard DCS codes against the buffer and returns the first
 // that locks ("" when none).
 func scanDCS(iq []complex64, rateHz float64) string {
 	for _, code := range standardDCSCodes {
