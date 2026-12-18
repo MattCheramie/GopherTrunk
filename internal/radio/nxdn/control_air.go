@@ -12,7 +12,11 @@ func (c *ControlChannel) ingestAirFrame(post []uint8) bool {
 	if !lich.ParityOK {
 		return false
 	}
-	if lich.RFCT != AirRFCtRCCH && lich.RFCT != AirRFCtRTCHC {
+	// Only an RCCH frame carries a CAC. A composite control channel
+	// (RTCH_C) has the frame structure of an RTCH, SACCH + VCH / FACCH1
+	// (TS 1-A Table 5.2-2, TS 1-C 16.3), so its bits are not a CAC and a
+	// chance CRC-16 pass would lock or grant from garbage.
+	if lich.RFCT != AirRFCtRCCH {
 		return true
 	}
 	cac, ok := DecodeAirCAC(post)
