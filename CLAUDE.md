@@ -325,6 +325,26 @@ confirmation before any close-as-completed.
   a terminator (those would now be dropped). Trap that cost a round: the
   hunt only matches the NEWEST 24 dibits as each arrives, so any check that buffers past the
   next sync must re-scan (`rehunt`), not consume, or that sync and its LDU are lost.
+- **Two P25 Phase 1 inner codes were the wrong code, each hidden by a round trip (contributor PRs
+  #1459 / #1469, 18 Dec).** (1) The TDULC's twelve (24,12) words are the extended Golay code on
+  polynomial 0xC75 (BAAA-B Table 3), the code `dmrvoice.GolayEncode2312` + parity and
+  `ysf/airframe.go` already build; `framing.GolayEncode24_12` is another code (4094 of 4096
+  codewords differ, minimum weight 4: the YSF and D-STAR notes again), so no real TDULC ever decoded.
+  `golay24_lineage_test.go` holds `phase1/golay24.go` to both in-repo implementations and reads the
+  real-air fixture (`testdata/tdulc_issue1438_run.dibits`, eight TDULCs, NAC 0xC41) with mbelib's
+  decoder: 96 exact codewords, no interleave. Its frames are RFSS Status Broadcast and Call
+  Termination, which the composer ignores, so TDULC-borne alias / source is still unseen on air.
+  (2) The Hamming(10,6,3) parity columns for LDU1 link control and LDU2 encryption sync are
+  `E D B 7 3 C` (BAAA-B Table 4), not `7 B D E 3 5`. A clean Table-4 word has an old-table
+  syndrome of 0, 6, 9 or F, none of them an old-table column, so clean words passed untouched
+  and real ADP calls decoded (#1187); only words with bit errors differed. No raw real-air LDU is
+  committed (the ADP fixture is post-FEC), so the table rests on one off-air ES literal (24 of 24
+  codewords, 17 under the old table) and the contributor's recordings. Five of the fifteen
+  syndromes now report "uncorrectable" and feed Reed-Solomon erasures with parity held back
+  (`lcesRSSpare`); pure-noise ES fields are accepted at ~6e-4 with or without (the RS(24,16,9)
+  limit). Test-fixture fact from the same pass: the P25 P1 voice receiver's DC block eats part of
+  a noise-free carrier within ~5 Hz of centre (17 dibit errors in the first LDU against 1), so
+  the ADP chain tests modulate 100 Hz off centre. Not run on air.
 - **P25 discovery: a PDU (DUID 0xC) on the control channel is Multi-Block
   Trunking, not noise — GT now decodes AMBT (`mbt.go`).** The operator's "only 1
   neighbor site, no WACN" report was this: their system broadcasts Network

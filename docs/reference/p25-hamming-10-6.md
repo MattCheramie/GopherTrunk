@@ -53,19 +53,26 @@ the Hamming layer misses.
 The code is defined by six fixed 4-bit **parity columns**, one per data bit; the parity nibble
 is the XOR of the columns of the set data bits. The four parity bits themselves occupy the four
 unit columns `0x8/0x4/0x2/0x1`, so all ten columns are distinct and nonzero — the property that
-makes a distance-3 (single-error-correcting) code. GopherTrunk's parity columns are:
+makes a distance-3 (single-error-correcting) code. The parity columns are those of
+TIA-102.BAAA-B Table 4, which is what transmitters send:
 
 | Data bit | d0 | d1 | d2 | d3 | d4 | d5 |
 |----------|----|----|----|----|----|----|
-| Parity column | 0x7 | 0xB | 0xD | 0xE | 0x3 | 0x5 |
+| Parity column | 0xE | 0xD | 0xB | 0x7 | 0x3 | 0xC |
+
+(GopherTrunk used another set, `0x7 0xB 0xD 0xE 0x3 0x5`, until December 2026. A clean word
+decoded under either, so it went unseen; a word with a bit error was often handed to the outer
+code as a wrong symbol.)
 
 On decode, the receiver recomputes parity over the six received data bits and XORs it against
 the four received parity bits to form a 4-bit **syndrome**. A zero syndrome means the codeword
 is clean. A nonzero syndrome is matched against the six data columns and the four unit columns:
-whichever column it equals names the single flipped bit, which is then corrected. Because the
-code has distance 3, it can *correct* one error or *detect* two, but a two-bit error lands on a
-syndrome that points at the wrong single bit — which is precisely why P25 wraps 24 of these
-codewords in an outer RS code that operates on whole 6-bit symbols.
+whichever column it equals names the single flipped bit, which is then corrected. Ten of the
+fifteen non-zero syndromes are a column. The other five cannot come from one flipped bit: the
+word is reported uncorrectable, and the outer decoder may treat its symbol as an erasure (a
+symbol known to be wrong costs half the parity an unknown error does). A two-bit error whose
+syndrome does equal a column is "corrected" to the wrong word, which is why P25 wraps 24 of
+these codewords in an outer RS code that operates on whole 6-bit symbols.
 
 ## In practice
 

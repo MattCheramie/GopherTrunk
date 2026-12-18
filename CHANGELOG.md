@@ -69,6 +69,40 @@ for tagged releases.
   length was read one bit early; with the header read as Table 21.59 lays
   it out, a MAC-RESOURCE that follows a MAC-END (a grant or a release) is
   handled like one that follows another MAC-RESOURCE. Not seen on air.
+- **P25 Phase 1 terminator link control (TDULC) decodes on real air (#1459,
+  by @atmatthewat; refs #376, #1438).** The TDULC protects its link control
+  with the (24,12,8) extended Golay code of TIA-102.BAAA-B Table 3. The
+  decoder used `framing.GolayDecode24_12`, a different (24,12) code (4094 of
+  its 4096 codewords differ, and its minimum distance is 4), so no real
+  TDULC could decode; the round-trip tests passed because the encoder used
+  the same wrong code. The Table 3 code is the one two other decoders in
+  this repository already use (mbelib's for DMR voice, MMDVMHost's for YSF:
+  0 of 4096 codewords differ), and a committed run of eight real-air TDULCs
+  holds 96 exact codewords under it. On that run: 0 frames decoded before,
+  all of them now, with no bit corrections. The talker alias and source ID
+  the voice chain reads from a TDULC can now reach it; no TDULC carrying
+  either has been seen on air yet.
+- **P25 Phase 1 link control and encryption sync: wrong Hamming(10,6,3)
+  parity table (#1469, by @atmatthewat).** Each symbol of the LDU1 link
+  control and the LDU2 encryption sync is protected by a (10,6,3) Hamming
+  word, and the parity table used for it matched no reference. It now
+  follows TIA-102.BAAA-B Table 4. A clean word decoded under either table,
+  which is why real encrypted calls decoded and this went unseen; a word
+  with a bit error was often handed to the outer Reed-Solomon code as a
+  wrong symbol. In simulation, right decodes of 50,000 at 4 % bit errors:
+  link control 33,824 before, 49,994 after; encryption sync 15,460 before,
+  49,613 after. Wrong decodes do not rise. The evidence for the table is an
+  off-air encryption sync whose 24 words are all codewords of it (17 of 24
+  under the old one) and the contributor's own recordings.
+- **P25 Phase 1 link control and encryption sync: Reed-Solomon erasures from
+  the inner code (#1469, by @atmatthewat).** A Hamming word that cannot be
+  corrected is now reported as such, and when the errors-only Reed-Solomon
+  decode fails, the symbols of up to four such words are tried as erasures,
+  with parity held back so the check on the result stays as strong. The
+  gain is small and sits where the signal is already poor (link control at
+  10 % bit errors: 33,673 right of 50,000 against 31,187). Wrong decodes do
+  not rise: 143 of 200,000 random encryption-sync fields accepted with and
+  without it, 0 link-control fields.
 - **TETRA: an LLC basic-link PDU with an FCS is now checked against it (#1530).**
   The 32-bit FCS on BL-DATA / BL-ADATA / BL-UDATA / BL-ACK "with FCS"
   was stripped and never checked, so a corrupt or spliced PDU still
