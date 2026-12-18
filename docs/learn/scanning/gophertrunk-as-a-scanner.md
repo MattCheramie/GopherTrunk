@@ -15,6 +15,10 @@ faq:
     a: A supported SDR, an antenna, and one system's control-channel frequency and type — the same details you'd program into any trunking scanner. From that single frequency GopherTrunk discovers the rest of the system by decoding the control channel, or you can let its Hunt feature find control channels you don't have.
   - q: How is it different from a hardware trunking scanner?
     a: Same behaviour — lock control channel, follow calls — but open and exposed. It's multi-protocol, updatable, can follow more from one wideband capture, and lays every call's metadata, logs, and audio open for recording, alerting, and integration. It's the brain of the setup rather than a sealed appliance.
+gear_guides:
+  - title: What hardware do I need?
+    url: /what-do-i-need-for-gophertrunk/
+    note: the dongle, antenna, and adapters GopherTrunk needs.
 ---
 
 # GopherTrunk as a scanner

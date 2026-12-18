@@ -24,6 +24,10 @@ gophertrunk_links:
   - title: Hardware guide
     url: /hardware.html
     note: typical sample rates for each supported radio.
+gear_guides:
+  - title: Multi-dongle & wideband SDR setup
+    url: /multi-dongle-sdr-setup/
+    note: what to do when a system is wider than one radio's bandwidth.
 ---
 
 # Sample rate, bandwidth & Nyquist

@@ -278,6 +278,11 @@ crystal frequency, input routing, VCO power reference — were divergences betwe
 osmocom librtlsdr and the rtlsdr-blog fork. A port inherits its upstream's blind
 spots, and the V4's upstream was never osmocom.
 
+**Should I still buy a V4?**
+That is a buying question rather than a driver one; the
+[V3 vs V4 guide]({{ '/rtl-sdr-blog-v3-vs-v4/' | relative_url }}) compares the two
+and covers what a V4 needs from its software.
+
 ## Series navigation
 
 **Part 4 of 22** · ←

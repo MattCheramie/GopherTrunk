@@ -14,6 +14,13 @@ faq:
     a: The rubber whip that ships with a scanner or SDR is a compromise — short, broadband, and designed to be convenient rather than sensitive, and it usually sits indoors near electrical noise. Almost any purpose-built antenna, especially one mounted outdoors and up high, is a dramatic upgrade. Replacing the stock whip is the single most cost-effective improvement most listeners can make.
   - q: Should I get a wideband or a tuned antenna?
     a: It depends on how many bands you follow. A wideband antenna like a discone covers everything at once with modest efficiency on any single band — ideal when you scan across services. A tuned antenna cut for one band is more efficient there but poor elsewhere. Many listeners run a wideband antenna for general use and add a tuned or directional antenna for a specific weak system.
+gear_guides:
+  - title: Best scanner antennas
+    url: /best-scanner-antenna/
+    note: antenna picks for scanners, indoor and outdoor.
+  - title: Best SDR antenna
+    url: /best-sdr-antenna/
+    note: the same question for an SDR.
 ---
 
 # Antennas for scanning

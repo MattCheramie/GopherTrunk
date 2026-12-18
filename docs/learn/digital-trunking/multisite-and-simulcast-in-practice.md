@@ -24,6 +24,10 @@ gophertrunk_links:
   - title: Demod calibration
     url: /demod-calibration.html
     note: tune the demodulator to wring a lock out of a smeared simulcast signal.
+gear_guides:
+  - title: Best SDR for P25 trunking
+    url: /best-sdr-for-p25-trunking/
+    note: one dongle per site or one wideband radio, and what simulcast asks of the hardware.
 ---
 
 # Multi-site & simulcast in practice

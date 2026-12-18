@@ -12,6 +12,10 @@ faq:
     a: "No — despite the Raspberry Pi name, the **Pico** is a *microcontroller* board, not an SBC. It runs bare-metal code with no operating system, like an Arduino, and costs only a few dollars. The confusion is common because it shares a brand. We cover boards like it in [What is a microcontroller?](/learn/intro-hardware/what-is-a-microcontroller/)."
   - q: "What is the best alternative to a Raspberry Pi?"
     a: "It depends on the job. For AI and computer vision, **NVIDIA Jetson** boards add a real GPU. For raw price-to-performance, **Radxa Rock**, **Orange Pi**, and **Odroid** boards often beat the Pi on paper. **BeagleBone** shines for industrial I/O. The Pi usually wins on *software support and community*, which often matters more than specs."
+gear_guides:
+  - title: Best single-board computer for GopherTrunk
+    url: /best-single-board-computer-for-gophertrunk/
+    note: which of these boards run GopherTrunk well.
 ---
 # The Raspberry Pi & its alternatives
 

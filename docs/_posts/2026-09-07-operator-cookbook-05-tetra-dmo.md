@@ -140,7 +140,9 @@ tell that story properly; this recipe cooks with the result.
 | UHF-capable antenna | $0–$30 | the kit whip extended for 70 cm works; a tuned [whip]({{ '/reference/whip-antenna/' | relative_url }}) buys margin |
 | Computer | $0 | anything that ran Parts 1–4 |
 
-Nothing new — the cheapest recipe in the series. You also need one fact you
+Nothing new — the cheapest recipe in the series (if you own none of it yet,
+the [hardware checklist]({{ '/what-do-i-need-for-gophertrunk/' | relative_url }})
+lists what to buy). You also need one fact you
 can't buy: the **DMO frequency** your target radios use. There's no control
 channel to hunt, so it comes from a codeplug, a licence record, or a
 band-scope sweep (the captures this path was built on live at 438.9 MHz).

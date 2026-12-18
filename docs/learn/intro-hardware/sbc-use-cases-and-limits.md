@@ -12,6 +12,10 @@ faq:
     a: "The most common culprit is the **microSD card**. SD cards wear out with repeated writes and can corrupt, especially under heavy logging or sudden power loss. Other causes are an **underpowered power supply** and **thermal throttling** when the chip overheats. A good supply, a heatsink or fan, and booting from an SSD fix most reliability problems."
   - q: "When should I use a mini-PC or a microcontroller instead of an SBC?"
     a: "Step **up** to a mini-PC or server when you need heavy, sustained compute — lots of RAM, fast storage, or serious CPU/GPU. Step **down** to a [microcontroller](/learn/intro-hardware/what-is-a-microcontroller/) when the job is simple, must run on a battery for a long time, or needs to start instantly. The SBC is the middle ground, not the universal answer."
+gear_guides:
+  - title: Raspberry Pi SDR scanner
+    url: /raspberry-pi-sdr-scanner/
+    note: the SDR-scanner use case from this lesson as a full build.
 ---
 # SBC use cases, strengths & drawbacks
 

@@ -15,6 +15,10 @@ faq:
     a: Signal-path order, because each stage depends on the one before it. Antenna and feedline first (nothing downstream beats a bad antenna), then the SDR, then GopherTrunk locked on a control channel, then recording and logging, then alerting, then the dashboard and the always-on service wrapper last. Get each stage working before adding the next.
   - q: How do I know the whole thing is working?
     a: Trace one call end to end. A radio keys up, the control channel grants it, GopherTrunk follows it to a voice channel, you hear decoded audio, a tagged recording lands on disk with a matching log row, and any alert you set fires. If that full path works for one call, it works for all of them.
+gear_guides:
+  - title: GopherTrunk build lists
+    url: /gophertrunk-build-lists/
+    note: priced parts lists for builds like this one.
 ---
 
 # A worked end-to-end monitoring setup

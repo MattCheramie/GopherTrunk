@@ -278,7 +278,10 @@ Nothing GopherTrunk can fix. Repeated `USB disconnect` plus instant re-enumerati
 on the same serial is a hardware or host-side condition — a marginal cable, a hub
 exceeding its power budget, EMI, or thermal — and the reporter's kernel log showed
 the same NESDR dropping multiple times across a day. The daemon's job is to
-survive it loudly; ruling out the physical causes is the operator's.
+survive it loudly; ruling out the physical causes is the operator's. The
+[multi-dongle setup guide]({{ '/multi-dongle-sdr-setup/' | relative_url }}) has the
+short version under "Power, hubs, and heat": a powered hub, spacing, and a
+supply sized for the total draw.
 
 **Why restart the whole process instead of re-acquiring the dongle in-process?**
 Re-acquire-by-serial was considered and deliberately deferred: doing it right

@@ -50,7 +50,10 @@ system self-regulates instead of growing an unbounded queue. Cancel the
 ### The pool: a fleet of dongles
 
 A serious scanner uses more than one SDR — one locked to a control channel,
-others chasing voice grants. `internal/sdr/pool.go` defines a `Pool` that:
+others chasing voice grants (the
+[multi-dongle setup guide]({{ '/multi-dongle-sdr-setup/' | relative_url }}) covers the
+hardware side: hubs, power, and when one wideband radio replaces several).
+`internal/sdr/pool.go` defines a `Pool` that:
 
 - **enumerates and opens** every attached device via the registry from
   [Part 2]({{ '/blog/deep-dives/sdr-internals-02-sdr-device-driver-registry/' | relative_url }}),

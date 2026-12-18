@@ -14,6 +14,10 @@ faq:
     a: "Noise raises the floor — a rising hiss from many small sources that buries weak signals. Overload is different: one or a few very strong signals push the receiver's front end past its limits, creating spurious signals and desensitisation across the band even where nothing is really transmitting. Noise is cured by finding and killing sources; overload is cured by attenuating or filtering the strong signal, not by turning up gain."
   - q: How do I find what's causing my noise?
     a: Hunt it down by elimination. Note the noise, then switch off circuits or unplug devices one at a time and watch the noise floor. When the hiss drops as something goes off, you've found a culprit. A portable receiver can also help you sniff along walls and outlets toward the loudest source. Once identified, you can filter it, move your antenna away from it, or replace the offending device.
+gear_guides:
+  - title: SDR filters
+    url: /sdr-filters/
+    note: filters for strong-signal overload, and when a filter beats an amplifier.
 ---
 
 # Reducing noise & interference

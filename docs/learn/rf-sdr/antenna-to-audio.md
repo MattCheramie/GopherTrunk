@@ -29,6 +29,10 @@ gophertrunk_links:
   - title: Tuning for a clean lock
     url: /learn/rf-sdr/tuning-with-scopes/
     note: diagnose which stage broke when a call doesn't decode.
+gear_guides:
+  - title: GopherTrunk build lists
+    url: /gophertrunk-build-lists/
+    note: complete parts lists for the hardware end of this path.
 ---
 
 # From antenna to audio

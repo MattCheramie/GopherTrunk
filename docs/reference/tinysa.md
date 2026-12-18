@@ -7,17 +7,27 @@ description: "The tinySA is a low-cost, open-source handheld spectrum analyzer c
 keywords: tinySA, tinySA Ultra, handheld spectrum analyzer, low-cost spectrum analyzer, RF spectrum, signal generator mode, open source test equipment, 100 kHz 960 MHz
 aka: [tinySA, tinySA Ultra, tiny SA]
 autolink: true
+affiliate: true
+product:
+  name: "AURSINC tinySA spectrum analyzer"
+  brand: AURSINC
+  category: Handheld spectrum analyzer
+  lowPrice: "58"
+  highPrice: "75"
+  url: https://www.amazon.com/dp/B08H1S2SYR?tag=gophertrunk-20
 infobox:
   - { label: Type, value: Handheld spectrum analyzer }
   - { label: Vendor/Chip, value: "Open source; Si4432 / ADF4351 (Ultra)" }
   - { label: Range, value: "~100 kHz – 960 MHz (Ultra: to ~6 GHz)" }
   - { label: Inputs, value: "Low band + high band" }
   - { label: TX, value: "Yes (built-in signal generator)" }
-  - { label: Typical price, value: "$50 – $130" }
+  - { label: Typical price, value: "$65 – $250" }
+  - { label: Buy, value: "<a class=\"btn btn--buy\" href=\"https://www.amazon.com/dp/B08H1S2SYR?tag=gophertrunk-20\" rel=\"nofollow sponsored noopener\">View on Amazon &rarr;</a>" }
 see_also: [spectrum-analyzer, nanovna, signal-generator, fast-fourier-transform, frequency-bands, harmonics]
 cite_urls:
   - https://www.tinysa.org/wiki/
   - https://en.wikipedia.org/wiki/Spectrum_analyzer
+  - https://tinysa.org/wiki/pmwiki.php?n=Main.Buying
 ---
 
 **The tinySA** is a low-cost, open-source handheld
@@ -89,7 +99,27 @@ the same purpose in software; the tinySA adds a standalone, calibrated-ish view 
 carry to the antenna. GopherTrunk does not interface with a tinySA — it is a separate
 handheld aid, not part of the decode chain.
 
+## Where to buy
+
+The tinySA is widely cloned, and its designer says a clone cannot be recognised from the
+outside: the packaging, name and logo are all copied. The project's list of safe sellers
+names two Amazon stores, **AURSINC** and SeeSii.[^buy] Two AURSINC units:
+
+| Model | Range | Screen | Approx. price | Buy |
+|-------|-------|--------|---------------|-----|
+| tinySA | 100 kHz – 960 MHz | 2.8-inch | ~$65 | <a class="btn btn--buy" href="https://www.amazon.com/dp/B08H1S2SYR?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a> |
+| tinySA Ultra+ ZS406 | 100 kHz – 5.4 GHz | 4-inch | ~$169 | <a class="btn btn--buy" href="https://www.amazon.com/dp/B0BMPSSFTK?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a> |
+
+The basic unit already covers VHF, UHF and the 700/800 MHz trunking bands, which is all a
+scanning station needs. The Ultra+ is for work above 960 MHz (ADS-B at 1090 MHz, L-band) and
+for the larger screen. With either one, fit an [attenuator](/reference/attenuator/) before
+connecting it anywhere near a transmitter.
+
+*As an Amazon Associate, GopherTrunk earns from qualifying purchases — at no extra
+cost to you. It never changes what we recommend.*
+
 ## Sources
 
 [^wiki]: [Spectrum analyzer](https://en.wikipedia.org/wiki/Spectrum_analyzer) — Wikipedia, on swept and FFT spectrum analyzer architectures that the tinySA implements in miniature.
 [^home]: [tinySA wiki](https://www.tinysa.org/wiki/) — official documentation for the tinySA and tinySA Ultra hardware, bands, and limits.
+[^buy]: [Buying the tinySA](https://tinysa.org/wiki/pmwiki.php?n=Main.Buying) — tinySA wiki, the designer's list of safe sellers (the AURSINC and SeeSii stores on Amazon among them) and its warning that clones cannot be recognised.

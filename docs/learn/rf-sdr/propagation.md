@@ -25,6 +25,10 @@ gophertrunk_links:
   - title: Hunt (discover systems)
     url: /hunt.html
     note: find which systems actually reach your location.
+gear_guides:
+  - title: Antenna mast & mounting guide
+    url: /antenna-mast-and-mounting-guide/
+    note: the hardware for getting an antenna up and outside, where line of sight improves.
 ---
 
 # How signals travel

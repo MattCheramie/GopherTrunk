@@ -139,7 +139,9 @@ potential slot decodes to want more CPU than a P25 rig — any recent laptop
 is fine; the smallest Pis will feel it. If your target network sits at the
 weak end, the [Analog Edge]({{ '/blog/tutorials/analog-edge-07-antennas/' | relative_url }})
 antenna and feedline parts are the upgrade path; the numbers below tell you
-whether you need them.
+whether you need them. Starting at this part? The
+[hardware checklist]({{ '/what-do-i-need-for-gophertrunk/' | relative_url }})
+lists the dongle, antenna, and adapters to buy.
 
 ## The config
 

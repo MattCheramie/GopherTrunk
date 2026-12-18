@@ -24,6 +24,13 @@ renders. The DSP layer (9600 Bd GMSK demod → HDLC framer →
 message parser) is tracked separately under "What's pending"
 below.
 
+**What you'll need:** one SDR pinned to an AIS frequency (an RTL-SDR
+tunes both) and a marine-band VHF antenna. The
+[hardware checklist](/what-do-i-need-for-gophertrunk/) covers the dongle,
+adapters, and computer; the
+[marine scanner guide](/best-marine-scanner/) covers the voice channels
+in the same band.
+
 ## What's wired
 
 ### Events bus

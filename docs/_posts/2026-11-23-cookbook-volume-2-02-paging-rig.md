@@ -148,6 +148,11 @@ are entitled to, and keep message bodies and pager addresses to yourself.
 | Antenna for the paging band | $0–$30 | in North America paging sits at VHF (the examples here are near 153 MHz) and at 929–932 MHz; use an antenna for the band you chose |
 | Computer | $0 | a tap per channel is light work |
 
+The [hardware checklist]({{ '/what-do-i-need-for-gophertrunk/' | relative_url }})
+lists the dongle and adapters, and the
+[SDR antenna guide]({{ '/best-sdr-antenna/' | relative_url }}) covers which antenna
+type suits which band.
+
 Paging frequencies come from your regulator's licence database or a local
 frequency listing. You need, per channel, the frequency and the protocol;
 for POCSAG also the baud rate, which is 1200 more often than not.

@@ -7,11 +7,20 @@ description: "A preamplifier is a low-noise gain stage placed early in a receive
 keywords: preamplifier, preamp, RF preamp, receive amplifier, gain stage, noise figure, sensitivity, mast-mounted amplifier, front end
 aka: [preamplifier, preamp, RF preamp]
 autolink: true
+affiliate: true
+product:
+  name: "RTL-SDR Blog Wideband LNA"
+  brand: RTL-SDR Blog
+  category: Low-noise amplifier
+  lowPrice: "18"
+  highPrice: "26"
+  url: https://www.amazon.com/dp/B07G14Q6XX?tag=gophertrunk-20
 infobox:
   - { label: Type, value: "Receive-side gain stage" }
   - { label: Function, value: "Amplify weak signals early in chain" }
   - { label: Key spec, value: "Noise figure and gain" }
   - { label: Placed, value: "Near the antenna" }
+  - { label: Buy, value: "<a class=\"btn btn--buy\" href=\"https://www.amazon.com/dp/B07G14Q6XX?tag=gophertrunk-20\" rel=\"nofollow sponsored noopener\">View on Amazon &rarr;</a>" }
 see_also: [low-noise-amplifier, noise-figure, receiver-sensitivity, bias-tee, superheterodyne-receiver]
 cite_urls:
   - https://en.wikipedia.org/wiki/Preamplifier
@@ -76,6 +85,23 @@ For **GopherTrunk**, a preamp is upstream hardware, not part of the software. It
 quality of the I/Q stream GT receives — a better front-end noise figure means cleaner symbols
 and fewer errors for the decoders — but GopherTrunk neither controls nor requires one; it
 works with whatever signal the SDR delivers.
+
+## Where to buy
+
+The preamp most dongle owners fit is the **RTL-SDR Blog Wideband LNA** (around $20). Its
+listing gives 50 MHz to 4 GHz coverage, 18.7 dB of gain and a 0.6 dB noise figure at 900 MHz.
+It is powered up the coax, so the SDR or an inline injector must supply a
+[bias tee](/reference/bias-tee/). Fit it at the antenna end of the feedline, and where strong
+broadcast or paging signals are nearby put a filter ahead of it, for the overload reason
+above.
+
+<a class="btn btn--buy" href="https://www.amazon.com/dp/B07G14Q6XX?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a>
+
+[Best LNA for SDR](/best-sdr-lna/) compares the alternatives and says when a preamp helps
+and when it hurts.
+
+*As an Amazon Associate, GopherTrunk earns from qualifying purchases — at no extra
+cost to you. It never changes what we recommend.*
 
 ## Sources
 

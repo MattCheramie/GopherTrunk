@@ -7,6 +7,14 @@ description: "A vector network analyzer measures the S-parameters of an RF devic
 keywords: vector network analyzer, VNA, S-parameters, S11, S21, reflection, transmission, SOLT calibration, return loss, insertion loss, RF test equipment, impedance
 aka: [VNA, network analyzer, network analyser]
 autolink: true
+affiliate: true
+product:
+  name: "AURSINC NanoVNA-H4 (4-inch)"
+  brand: AURSINC
+  category: Handheld vector network analyzer
+  lowPrice: "80"
+  highPrice: "100"
+  url: https://www.amazon.com/dp/B083PQ4RXZ?tag=gophertrunk-20
 infobox:
   - { label: Type, value: RF measurement instrument }
   - { label: Measures, value: "S-parameters (mag + phase)" }
@@ -14,10 +22,12 @@ infobox:
   - { label: Key step, value: "SOLT / calibration" }
   - { label: TX, value: "Yes (internal test source)" }
   - { label: Typical price, value: "$50 – $100,000+" }
+  - { label: Buy, value: "<a class=\"btn btn--buy\" href=\"https://www.amazon.com/dp/B083PQ4RXZ?tag=gophertrunk-20\" rel=\"nofollow sponsored noopener\">View on Amazon &rarr;</a>" }
 see_also: [s-parameters, return-loss, nanovna, standing-wave-ratio, reflection-coefficient, impedance]
 cite_urls:
   - https://en.wikipedia.org/wiki/Network_analyzer_(electrical)
   - https://www.keysight.com/us/en/assets/7018-06841/application-notes/5965-7917.pdf
+  - https://nanovna.com/?page_id=121
 ---
 
 **A vector network analyzer (VNA)** measures how an RF device or network responds to
@@ -94,6 +104,20 @@ hobbyist. GopherTrunk is a receive-only decoder and does not interface with a VN
 is a bench aid for getting the antenna and filtering right before the signal ever reaches
 the SDR.
 
+## Where to buy
+
+A bench VNA costs thousands. For antenna and filter work at scanner frequencies the handheld
+[NanoVNA](/reference/nanovna/) does the job for under $100. The **NanoVNA-H4** (around $90,
+4-inch screen, up to 1.5 GHz) is sold by the AURSINC store, the Amazon seller the NanoVNA
+project names on its buying page.[^buy] The open design is widely cloned, so the seller
+matters. The [NanoVNA entry](/reference/nanovna/) also lists a cheaper 2.8-inch model.
+
+<a class="btn btn--buy" href="https://www.amazon.com/dp/B083PQ4RXZ?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a>
+
+*As an Amazon Associate, GopherTrunk earns from qualifying purchases — at no extra
+cost to you. It never changes what we recommend.*
+
 ## Sources
 
 [^wiki]: [Network analyzer (electrical)](https://en.wikipedia.org/wiki/Network_analyzer_(electrical)) — Wikipedia, on vector network analyzer operation, S-parameters, and calibration.
+[^buy]: [Buy a NanoVNA](https://nanovna.com/?page_id=121) — nanovna.com, the project's list of sellers; for Amazon it names the AURSINC store and warns that other listings may be clones.

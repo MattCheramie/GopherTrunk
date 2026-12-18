@@ -260,6 +260,10 @@ driver also exposes a *manual* override all the way up at the `Device` level —
 hint before the first tune. Autodetection when it can; explicit override when it
 can't.
 
+The buyer's side of this bug is in the
+[V3 vs V4 guide]({{ '/rtl-sdr-blog-v3-vs-v4/' | relative_url }}): what a V4 needs
+from its software, and which of the two to buy.
+
 Second, per-band input switching. The V4 routes HF through an upconverter (so the
 R828D actually sees `hz + 28.8 MHz`), and switches a physical input bank per band.
 `SetFreq` adjusts the PLL target for HF and then drives the input switches:

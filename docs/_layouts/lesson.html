@@ -9,6 +9,13 @@ layout: default
   compute the lesson's position, its unit, and prev/next links from a single
   source (_data/learn.yml). The page identifies itself with `slug:` in front
   matter. The glossary (page.lesson_standalone) skips lesson nav.
+
+  Two optional link lists close a lesson, each a list of `title` / `url` /
+  `note` entries: `gophertrunk_links:` ("Use this in GopherTrunk", the docs
+  pages a lesson applies to) and `gear_guides:` ("Hardware guides", the buyer's
+  guides and build lists for the hardware a lesson is about). Keep `gear_guides`
+  to internal pages: lessons do not render the affiliate disclosure, so no
+  merchant links belong in them.
 {%- endcomment -%}
 
 {%- assign p = site.data.learn.modules | where: "id", page.learn_module | first -%}
@@ -100,6 +107,17 @@ layout: default
           <ul>
             {%- for link in page.gophertrunk_links -%}
               <li><a href="{{ link.url | relative_url }}">{{ link.title }}</a> — {{ link.note }}</li>
+            {%- endfor -%}
+          </ul>
+        </aside>
+      {%- endif -%}
+
+      {%- if page.gear_guides and page.gear_guides.size > 0 -%}
+        <aside class="lesson__apply lesson__gear" aria-label="Hardware guides">
+          <h2 class="lesson__apply-title">Hardware guides</h2>
+          <ul>
+            {%- for link in page.gear_guides -%}
+              <li><a href="{{ link.url | relative_url }}" data-cta-event="cta_gear_guide">{{ link.title }}</a> — {{ link.note }}</li>
             {%- endfor -%}
           </ul>
         </aside>

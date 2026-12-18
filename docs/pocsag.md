@@ -18,6 +18,13 @@ event) are both shipped. The higher-rate Motorola **FLEX** protocol
 shares this page's bus event, storage, and panel — see the FLEX
 section below.
 
+**What you'll need:** one SDR tuned to your local paging channel (an
+RTL-SDR covers the VHF, UHF, and 929–932 MHz paging bands) and an
+antenna for that band. The
+[hardware checklist](/what-do-i-need-for-gophertrunk/) covers the dongle,
+adapters, and computer. To run paging on its own dongle beside a trunked
+system, see the [multi-dongle setup guide](/multi-dongle-sdr-setup/).
+
 ## What's here today
 
 - **`internal/radio/framing/bch_pocsag.go`** — BCH(31,21) encoder

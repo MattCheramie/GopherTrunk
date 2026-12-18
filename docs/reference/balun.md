@@ -7,12 +7,21 @@ description: "A balun is a transformer that connects a balanced line or antenna 
 keywords: balun, balanced unbalanced, current balun, voltage balun, choke balun, 1:1 balun, 4:1 balun, transmission line transformer, common-mode, feedline, dipole feed, coax
 aka: [balun, "balanced-to-unbalanced transformer"]
 autolink: true
+affiliate: true
+product:
+  name: "NooElec Balun One Nine v2 (9:1, enclosure)"
+  brand: NooElec
+  category: 9:1 HF receive balun
+  lowPrice: "22"
+  highPrice: "32"
+  url: https://www.amazon.com/dp/B08HGSYB7R?tag=gophertrunk-20
 infobox:
   - { label: Type, value: "Balanced-to-unbalanced transformer" }
   - { label: Common ratios, value: "1:1, 4:1, 9:1" }
   - { label: Key spec, value: "Common-mode rejection, power, bandwidth" }
   - { label: TX, value: "Yes (power-rated types)" }
   - { label: Typical price, value: "$8–$120" }
+  - { label: Buy, value: "<a class=\"btn btn--buy\" href=\"https://www.amazon.com/dp/B08HGSYB7R?tag=gophertrunk-20\" rel=\"nofollow sponsored noopener\">View on Amazon &rarr;</a>" }
 see_also: [feedpoint-impedance, dipole-antenna, unun, coaxial-cable, ferrite-choke]
 cite_urls:
   - https://en.wikipedia.org/wiki/Balun
@@ -90,6 +99,22 @@ any front-end improvement: a properly balanced, low-noise feed delivers a cleane
 signal to the demodulator, improving the signal-to-noise ratio the trunking decoder
 relies on to hold a control-channel lock. Baluns are common as small in-line
 modules or as the potted transformer inside a receive antenna's feedpoint box.
+
+## Where to buy
+
+Most VHF/UHF scanning antennas (discone, ground plane, whip) are unbalanced and take coax
+directly, so a trunking station rarely needs to buy a balun. The common purchase is for HF:
+the **NooElec Balun One Nine v2** (around $27) is a 9:1 transformer in a small aluminium
+enclosure, made to connect a long-wire or dipole HF antenna to an HF-capable SDR or an
+[upconverter](/reference/upconverter/). It is a receive part: its input limit is +24 dBm
+(a quarter of a watt), so never put it on a transmitter.
+
+<a class="btn btn--buy" href="https://www.amazon.com/dp/B08HGSYB7R?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a>
+
+[Best SDR for HF](/best-hf-sdr/) covers receivers that tune below 30 MHz.
+
+*As an Amazon Associate, GopherTrunk earns from qualifying purchases — at no extra
+cost to you. It never changes what we recommend.*
 
 ## Sources
 

@@ -81,7 +81,10 @@ You could buy four dongles. Or you could notice that four control channels
 spread across a couple of megahertz all fit inside **one** SDR's IQ band. An
 Airspy at 10 MS/s covers 10 MHz; a whole 800 MHz P25 system's control channels
 live in a fraction of that. `internal/scanner/widebandt2` is the engine that
-turns one wide capture into many decoders.
+turns one wide capture into many decoders. (Which route suits a given system,
+and what each costs, is in
+[Best SDR for P25 Trunking]({{ '/best-sdr-for-p25-trunking/' | relative_url }}) under
+"One dongle per site vs a wideband Airspy".)
 
 ## The tuner bank: one band, many streams
 

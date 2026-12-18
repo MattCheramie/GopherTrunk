@@ -27,6 +27,10 @@ gophertrunk_links:
   - title: Web console
     url: /web.html
     note: where every stage of the pipeline is visible live.
+gear_guides:
+  - title: What hardware do I need?
+    url: /what-do-i-need-for-gophertrunk/
+    note: the hardware for following a system yourself.
 ---
 
 # Following a system end to end

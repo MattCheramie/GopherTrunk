@@ -46,7 +46,9 @@ Roles matter because the engine never reaches for a *specific* dongle. The
 control-channel decoder asks for `RoleControl`; the voice composer asks the pool
 to find a `RoleVoice` device by serial when the engine binds a call. That
 indirection is what lets the same code run on a one-stick hobby setup and a
-four-stick site without a branch anywhere in the engine.
+four-stick site without a branch anywhere in the engine. (The hardware for
+the four-stick end, powered hub included, is in the
+[multi-dongle build list]({{ '/gophertrunk-multi-dongle-build/' | relative_url }}).)
 
 <figure class="lab-figure">
 <svg viewBox="0 0 660 176" width="660" height="176" role="img" aria-label="The SDR pool owns a slice of opened PoolEntry devices, each carrying a Driver, Device, Info, and a Role. The engine never names a specific dongle; it asks the pool for a device by role — RoleControl for the control-channel decoder, RoleVoice for call audio, and RoleWideband for a whole-site Airspy.">

@@ -13,6 +13,13 @@ GopherTrunk on Linux is a single static binary — `CGO_ENABLED=0`, no
 `librtlsdr`, no `libusb`, no glibc version drama. Anything from a 2019-era
 distro forward will run it.
 
+> **Still need the radio?** The
+> [hardware checklist]({{ '/what-do-i-need-for-gophertrunk/' | relative_url }})
+> lists the dongle, antenna, and adapters for a first rig. For an always-on
+> Raspberry Pi, the
+> [SBC build list]({{ '/gophertrunk-sbc-build/' | relative_url }}) has the
+> full parts list.
+
 ## 1. Download the tarball
 
 Go to the **[GopherTrunk releases page]** and grab the asset matching

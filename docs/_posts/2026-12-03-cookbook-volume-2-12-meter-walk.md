@@ -165,6 +165,10 @@ measured on those walks' saved snippets (the same 602 of the last walk's
 | Antenna | $0–$15 | a quarter-wave at 868 MHz is about 8.6 cm — shorten a telescopic kit whip to that |
 | Laptop, or Android phone + USB-OTG adapter | $0 | the phone build and the driver-app route are [Part 10]({{ '/blog/tutorials/cookbook-volume-2-10-phone-rig/' | relative_url }})'s recipe |
 
+If you walk with a laptop or a Pi rather than a phone, the
+[portable build list]({{ '/gophertrunk-portable-build/' | relative_url }}) covers the
+battery and a compact antenna.
+
 ## The config
 
 There is no `config.yaml`: like `power` and `capture`, `wmbus` takes

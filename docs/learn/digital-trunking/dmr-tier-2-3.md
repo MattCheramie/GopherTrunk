@@ -27,6 +27,10 @@ gophertrunk_links:
   - title: Vocoders
     url: /vocoders.html
     note: see how GopherTrunk renders DMR's AMBE+2 voice frames.
+gear_guides:
+  - title: Best DMR scanner
+    url: /dmr-scanner/
+    note: hardware scanners that decode DMR, and the SDR alternative.
 ---
 
 # DMR: Tier II & Tier III

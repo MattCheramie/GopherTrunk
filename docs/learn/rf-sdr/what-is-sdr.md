@@ -27,6 +27,10 @@ gophertrunk_links:
   - title: Get started
     url: /getting-started-setup.html
     note: go from a dongle to your first decoded call.
+gear_guides:
+  - title: What hardware do I need?
+    url: /what-do-i-need-for-gophertrunk/
+    note: the dongle, antenna, and adapters for a first rig.
 ---
 
 # What is software-defined radio?
@@ -147,7 +151,9 @@ run GopherTrunk on many systems. Step-up radios add capability you may grow into
 
 The [Hardware guide](/hardware.html) covers exactly which radios GopherTrunk drives
 and how to pick one. The [SDR hardware lesson](/learn/rf-sdr/sdr-hardware/) later in this module
-goes deeper on the trade-offs.
+goes deeper on the trade-offs, and the
+[hardware checklist](/what-do-i-need-for-gophertrunk/) lists everything a first rig
+needs besides the dongle.
 
 <div class="knowledge-check" data-quiz data-correct-msg="Right — the hardware just delivers IQ samples; software does the decoding." markdown="0">
   <p class="knowledge-check__q">Quick check: in an SDR, what decides whether you're decoding FM, P25, or pagers?</p>

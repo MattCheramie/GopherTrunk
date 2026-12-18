@@ -14,6 +14,16 @@ faq:
     a: An RTL-SDR dongle plus a computer you already own is the lowest-cost entry, and with software like GopherTrunk it can follow unencrypted digital trunked systems. If you would rather have a self-contained box, entry-level analog scanners are inexpensive but cannot follow digital trunking — check that your local traffic is analog before choosing one, or you will need to upgrade.
   - q: Do I need a digital scanner?
     a: Only if the systems you care about are digital. Many areas still have plenty of analog traffic, and an analog scanner covers it cheaply. But if your local public safety runs P25, DMR, NXDN, or TETRA, you need a digital-capable receiver — a digital trunk-tracking scanner or an SDR with software that decodes that mode. The database listing for your area tells you which.
+gear_guides:
+  - title: Police scanner buying guide
+    url: /scanner-buying-guide/
+    note: this lesson's decision as four steps, with current models.
+  - title: Best police scanner for beginners
+    url: /best-scanner-for-beginners/
+    note: the short list if this is your first receiver.
+  - title: What hardware do I need?
+    url: /what-do-i-need-for-gophertrunk/
+    note: the full kit if you choose the SDR route.
 ---
 
 # Choosing a scanner or SDR
@@ -105,7 +115,8 @@ Rough shape of the market: entry-level **analog** scanners are cheap but analog-
 **digital trunk-tracking** scanners cost considerably more; an **RTL-SDR dongle** is the
 least-cost entry to digital trunk-tracking *if you already have a computer*, with
 better-filtered SDRs available as you outgrow it. There is no single "best" — only the
-cheapest thing that satisfies your requirements list.
+cheapest thing that satisfies your requirements list. For current models and prices at
+each tier, see the [scanner buying guide](/scanner-buying-guide/).
 
 ## Don't forget the ecosystem
 

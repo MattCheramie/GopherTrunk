@@ -7,11 +7,20 @@ description: "An attenuator is a passive network that reduces signal power by a 
 keywords: attenuator, RF attenuator, pad, dB pad, fixed attenuator, step attenuator, variable attenuator, overload protection, ADC protection, matched pad
 aka: [attenuator, RF attenuator, pad]
 autolink: true
+affiliate: true
+product:
+  name: "NooElec SMA Attenuator Kit (6 pads, 1–42 dB)"
+  brand: NooElec
+  category: SMA fixed attenuator set
+  lowPrice: "42"
+  highPrice: "55"
+  url: https://www.amazon.com/dp/B07YYMT65T?tag=gophertrunk-20
 infobox:
   - { label: Type, value: "Passive RF network" }
   - { label: Function, value: "Reduce signal power by a set dB" }
   - { label: Topologies, value: "Pi, T, bridged-T" }
   - { label: Common values, value: "3, 6, 10, 20, 30 dB" }
+  - { label: Buy, value: "<a class=\"btn btn--buy\" href=\"https://www.amazon.com/dp/B07YYMT65T?tag=gophertrunk-20\" rel=\"nofollow sponsored noopener\">View on Amazon &rarr;</a>" }
 see_also: [decibel, dynamic-range, analog-to-digital-converter, standing-wave-ratio, dbm]
 cite_urls:
   - https://en.wikipedia.org/wiki/Attenuator_(electronics)
@@ -94,6 +103,22 @@ choices upstream directly shape the samples it decodes: too little and strong-si
 corrupts the I/Q stream; too much and weak signals sink into the noise floor. GT works best
 when the front-end gain and any external pad are set so the wanted signal sits comfortably
 inside the ADC's range.
+
+## Where to buy
+
+For a dongle with an SMA input the practical form is a set of fixed pads. The **NooElec SMA
+Attenuator Kit** (around $48) has six in-line 50 Ω pads (1, 2, 3, 6, 10 and 20 dB) that stack
+to any value from 1 to 42 dB in 1 dB steps. They are specified to 3 GHz and rated 2 W each.
+Lower the SDR's gain first; if strong signals still overload the receiver at low gain, add
+pads until the phantom signals disappear.
+
+<a class="btn btn--buy" href="https://www.amazon.com/dp/B07YYMT65T?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a>
+
+When one strong band is the cause (FM broadcast, paging), a filter removes it with far less
+loss to the signal you want; see the [SDR filters guide](/sdr-filters/).
+
+*As an Amazon Associate, GopherTrunk earns from qualifying purchases — at no extra
+cost to you. It never changes what we recommend.*
 
 ## Sources
 

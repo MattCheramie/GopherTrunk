@@ -27,6 +27,10 @@ gophertrunk_links:
   - title: Vocoders
     url: /vocoders.html
     note: see how GopherTrunk maps Phase 2 grants to the AMBE+2 decoder.
+gear_guides:
+  - title: Best P25 scanner
+    url: /p25-scanner/
+    note: hardware scanners that decode Phase II, and the SDR alternative.
 ---
 
 # P25 Phase 2: TDMA

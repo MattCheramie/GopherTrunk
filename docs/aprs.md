@@ -21,6 +21,13 @@ sub-types) and the DSP layer (1200 Bd Bell-202 AFSK → HDLC
 de-stuff → frame delivery) are tracked separately under "What's
 pending" below.
 
+**What you'll need:** one SDR pinned to the APRS frequency for your
+region (144.390 MHz in North America; an RTL-SDR tunes it) and a
+2 m antenna. The
+[hardware checklist](/what-do-i-need-for-gophertrunk/) covers the dongle,
+adapters, and computer, and the
+[SDR antenna guide](/best-sdr-antenna/) covers antenna types and placement.
+
 ## What's wired
 
 ### Events bus

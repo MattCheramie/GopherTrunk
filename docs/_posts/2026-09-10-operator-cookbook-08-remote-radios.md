@@ -160,6 +160,12 @@ knob: a remote USRP needn't stream its whole capability.
 | Radio | ~$35 and up | whatever the recipe you're remoting called for |
 | Ethernet run / PoE | ~$20 | wired; a PoE splitter powers the Pi over the same cable |
 
+For the Pi end, the
+[SBC build list]({{ '/gophertrunk-sbc-build/' | relative_url }}) is a
+complete parts list (board, power supply, storage, cooling, case), and the
+[board guide]({{ '/best-single-board-computer-for-gophertrunk/' | relative_url }})
+compares the boards.
+
 ## The config
 
 One entry per transport, to show all three (use the ones you need):

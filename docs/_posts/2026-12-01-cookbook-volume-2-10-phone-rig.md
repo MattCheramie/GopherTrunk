@@ -147,6 +147,12 @@ Android system libraries, and it carries no `syscall.faccessat2` symbol.
 | [Termux](https://termux.dev) | $0 | the terminal the binary runs in |
 | An rtl_tcp driver app | $0 | for example the [Rtl-sdr driver](https://f-droid.org/en/packages/marto.rtl_tcp_andro/) on F-Droid; a rooted phone can do without |
 
+The [hardware checklist]({{ '/what-do-i-need-for-gophertrunk/' | relative_url }})
+covers the dongle and antenna, and the
+[portable build list]({{ '/gophertrunk-portable-build/' | relative_url }}) adds a compact
+whip and a power bank for longer sessions. Neither lists an OTG adapter:
+match that to your phone's port.
+
 ## The config
 
 There is no config file for the first half of this recipe: the one-shot

@@ -7,6 +7,14 @@ description: "The NanoVNA is a low-cost, open-source handheld vector network ana
 keywords: NanoVNA, handheld VNA, low-cost vector network analyzer, antenna analyzer, S11, S21, SWR, return loss, SOLT calibration, open source test equipment
 aka: [NanoVNA, NanoVNA-H, NanoVNA-F]
 autolink: true
+affiliate: true
+product:
+  name: "AURSINC NanoVNA-H4 (4-inch)"
+  brand: AURSINC
+  category: Handheld vector network analyzer
+  lowPrice: "80"
+  highPrice: "100"
+  url: https://www.amazon.com/dp/B083PQ4RXZ?tag=gophertrunk-20
 infobox:
   - { label: Type, value: Handheld vector network analyzer }
   - { label: Vendor/Chip, value: "Open source; Si5351 + SA612" }
@@ -14,10 +22,12 @@ infobox:
   - { label: Ports, value: "2 (S11 + S21)" }
   - { label: TX, value: "Yes (internal test source)" }
   - { label: Typical price, value: "$40 – $150" }
+  - { label: Buy, value: "<a class=\"btn btn--buy\" href=\"https://www.amazon.com/dp/B083PQ4RXZ?tag=gophertrunk-20\" rel=\"nofollow sponsored noopener\">View on Amazon &rarr;</a>" }
 see_also: [vector-network-analyzer, s-parameters, standing-wave-ratio, return-loss, tinysa, antenna]
 cite_urls:
   - https://en.wikipedia.org/wiki/NanoVNA
   - https://nanovna.com/
+  - https://nanovna.com/?page_id=121
 ---
 
 **The NanoVNA** is a low-cost, open-source handheld
@@ -91,7 +101,28 @@ interferers before they reach the SDR front end. GopherTrunk does not talk to a 
 it is a receive-only decoder — but a NanoVNA is the low-cost bench aid most GopherTrunk
 users reach for when building or tuning their antenna and feedline.
 
+## Where to buy
+
+The NanoVNA is an open design, so boards of very different quality carry the same name. The
+project's own buying page lists the sellers it stands behind; for Amazon it names the
+**AURSINC** store and warns that other listings may be poor clones.[^buy] Two AURSINC units
+cover antenna and filter work up to 1.5 GHz:
+
+| Model | Screen | Approx. price | Buy |
+|-------|--------|---------------|-----|
+| NanoVNA-H | 2.8-inch | ~$50 | <a class="btn btn--buy" href="https://www.amazon.com/dp/B07Z5VY7B6?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a> |
+| NanoVNA-H4 | 4-inch | ~$90 | <a class="btn btn--buy" href="https://www.amazon.com/dp/B083PQ4RXZ?tag=gophertrunk-20" rel="nofollow sponsored noopener">Check price on Amazon &rarr;</a> |
+
+The larger screen is the reason to pay more: traces and the Smith chart are easier to read
+at the antenna. The H4 listing includes open, short and load standards, a through adapter
+and two SMA test cables, which is everything the calibration described above needs. For the
+antennas themselves, see the [SDR antenna guide](/best-sdr-antenna/).
+
+*As an Amazon Associate, GopherTrunk earns from qualifying purchases — at no extra
+cost to you. It never changes what we recommend.*
+
 ## Sources
 
 [^wiki]: [NanoVNA](https://en.wikipedia.org/wiki/NanoVNA) — Wikipedia, on the NanoVNA open-source handheld vector network analyzer and its variants.
 [^home]: [nanovna.com](https://nanovna.com/) — project and community hub for NanoVNA hardware, firmware, and usage guidance.
+[^buy]: [Buy a NanoVNA](https://nanovna.com/?page_id=121) — nanovna.com, the project's list of sellers; for Amazon it names the AURSINC store and warns that other listings may be clones.
