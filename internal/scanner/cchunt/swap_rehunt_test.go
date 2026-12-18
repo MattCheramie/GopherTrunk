@@ -116,6 +116,30 @@ func (f *fakeDecoder) run(ctx context.Context, bus *events.Bus) {
 	}()
 }
 
+// runUntilTestEnd runs sup in the background and holds the test's clean-up
+// until Run has returned. A hunt round that locks writes the lock cache (a
+// temporary file, then a rename) from inside Run, and the cache of these
+// tests lives in t.TempDir(): a write that lands while that directory is
+// being removed fails the test with "TempDir RemoveAll cleanup: directory
+// not empty", as one CI run did. The caller cancels ctx; its deferred cancel
+// runs before any Cleanup, and this Cleanup, registered after the TempDir's,
+// runs before the directory is removed.
+func runUntilTestEnd(t *testing.T, ctx context.Context, sup *Supervisor) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = sup.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("the supervisor did not stop within 5 s of the test's end")
+		}
+	})
+}
+
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
@@ -191,7 +215,7 @@ func testSwapTunerRehuntsALockedSystem(t *testing.T, tuneTakes time.Duration) {
 	watch := bus.Subscribe()
 	defer watch.Close()
 
-	go func() { _ = sup.Run(ctx) }()
+	runUntilTestEnd(t, ctx, sup)
 	// Locked AND settled: the hunt round itself took the lock, so the
 	// supervisor is parked on it, which is the state #1487 was stuck in.
 	waitFor(t, "the first lock", func() bool { return stateOf(sup, "MSP") == StateLocked && dec.settled() })
@@ -289,7 +313,7 @@ func TestSwapTunerHuntsTheSameSystemFirst(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	dec.run(ctx, bus)
-	go func() { _ = sup.Run(ctx) }()
+	runUntilTestEnd(t, ctx, sup)
 	waitFor(t, "A to lock", func() bool { return stateOf(sup, "A") == StateLocked && dec.settled() })
 
 	fresh := &fakeTuner{}
@@ -357,7 +381,7 @@ func TestSwapTunerLeavesAHeldSystemAlone(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	dec.run(ctx, bus)
-	go func() { _ = sup.Run(ctx) }()
+	runUntilTestEnd(t, ctx, sup)
 	waitFor(t, "the lock", func() bool { return stateOf(sup, "S") == StateLocked && dec.settled() })
 	if !sup.Hold("S") {
 		t.Fatal("Hold(S) = false")
