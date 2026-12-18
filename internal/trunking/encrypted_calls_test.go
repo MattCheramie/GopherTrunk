@@ -608,3 +608,23 @@ func TestEngineHandoffKeepsClearAlgorithm(t *testing.T) {
 		t.Errorf("grant after the handoff reads encrypted=%v alg=0x%02X, want false/0x80", g.Encrypted, g.AlgorithmID)
 	}
 }
+
+// TestEngineSyncThatMarksEncryptedIsNotARepeat: the engine republishes
+// and applies the encrypted-call policy only when a sync changes the
+// call's state. A sync that names the algorithm and key the grant already
+// carries, but raises its encrypted mark, is a change: under ignore the
+// call ends, as it does for any other sync that shows encryption.
+func TestEngineSyncThatMarksEncryptedIsNotARepeat(t *testing.T) {
+	e, _, bus, _ := mkEncEngine(t, EncryptedIgnore, 0, nil)
+	defer bus.Close()
+
+	e.HandleGrant(Grant{System: "X", Protocol: "p25", GroupID: 100, FrequencyHz: 851_000_000, AlgorithmID: 0xAA, KeyID: 1})
+	calls := e.ActiveCalls()
+	if len(calls) != 1 {
+		t.Fatalf("the grant does not say encrypted, so it is followed; active = %+v", calls)
+	}
+	e.handleCallEncryption(CallEncryption{DeviceSerial: calls[0].Device.Serial, AlgorithmID: 0xAA, KeyID: 1})
+	if got := e.ActiveCalls(); len(got) != 0 {
+		t.Fatalf("a sync that shows the call encrypted must end it under ignore; active = %+v", got)
+	}
+}

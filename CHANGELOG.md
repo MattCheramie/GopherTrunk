@@ -626,6 +626,22 @@ for tagged releases.
   [Per-call voice diagnostics](docs/voice-diagnostics.md).
 
 ### Fixed
+- **A clear P25 Phase 1 transmission after an encrypted one is no longer
+  treated as encrypted.** Once an LDU2 Encryption Sync named an algorithm,
+  the call stayed encrypted to its end: a clear reply in the same call was
+  muted under `mute_encrypted`, deleted under `skip_encrypted`, and with a
+  key configured it was "decrypted" into noise. Encryption is now decided
+  per transmission: the terminator resets it, the first ES of the next
+  transmission is trusted at once, and a change in the middle of a
+  transmission (a missed terminator) needs two agreeing ES, so one misread
+  ES changes nothing. The recorder keeps the state per file: a clear over
+  is recorded and played, and a file whose clear audio is already written
+  is kept when the call turns encrypted later. `call.encryption` is now
+  also published with `algorithm_id` 128 (clear) when a Phase 1 call is or
+  goes clear, as Phase 2 already did, and for a call's first state and each
+  change instead of on every LDU2 (the voice chain's own event, the one
+  with no `system`, also repeats at each transmission); alert rules with
+  `encrypted: only` do not match the clear ones.
 - **The History page no longer fails with a JSON parse error** (#1492,
   reported by @mmiller7). `GET /api/v1/calls/history` answered `200` with an
   empty body as soon as one call in the result had an infinite EVM, SNR or
