@@ -50,6 +50,32 @@ for tagged releases.
   vendor opcode by its MFID (`MFID90(0x0A)`), and the three Motorola opcodes
   decoded above by their TIA-102.AABH names (`MOT_EXT_FNCT_CMD`,
   `MOT_QUE_RSP`, `MOT_ACK_RSP_FNE`).
+- **A clear P25 Phase 1 transmission after an encrypted one is no longer
+  treated as encrypted (#1470, by @atmatthewat).** Once an LDU2 Encryption
+  Sync named an algorithm, the call stayed encrypted to its end: a clear
+  reply in the same call was muted under `mute_encrypted`, deleted under
+  `skip_encrypted`, and with a key configured it was "decrypted" into noise.
+  Encryption is now decided per transmission: the terminator resets it, the
+  first ES of the next transmission is trusted at once, and a change in the
+  middle of a transmission (a missed terminator) needs two agreeing ES, so
+  one misread ES changes nothing. The recorder keeps the state per file: a
+  clear over is recorded and played, and a file that already holds clear
+  audio is kept when the call turns encrypted later (also when that clear
+  audio followed a dropped encrypted stretch, which the PR as submitted
+  deleted). Limits: the recorder learns the state from the event bus, so
+  about 360 ms at the start of an over that changes state is handled as the
+  previous state was; under `encrypted_calls.mode: ignore` a call still
+  ends at its first encrypted state.
+  **Changes for API consumers of `call.encryption`:** it is now also
+  published with `algorithm_id` 128 (clear) when a Phase 1 call is or goes
+  clear, as Phase 2 already did, and for a call's first state and each
+  change, not on every LDU2 (the message indicator can no longer be followed
+  through the event); alert rules with `encrypted: only` do not match the
+  clear ones. **Phase 2 recordings change too:** the recorder now acts on
+  any clear `call.encryption`, so a Phase 2 call flagged encrypted whose
+  sync says clear is un-muted, and recorded under `skip_encrypted`. Tested
+  on synthetic calls only: no live call mixing clear and encrypted overs
+  has been run.
 - **P25: a Motorola patch expires when the system stops announcing it, and
   keeps every member it was announced with (#1532).** A patch stayed until
   restart unless a MOT_GRG_DEL_CMD was heard, so a site that ended it another

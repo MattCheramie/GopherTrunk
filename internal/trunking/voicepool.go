@@ -536,22 +536,24 @@ func (p *VoicePool) ArmedCallBySource(system string, sourceID uint32) *ActiveCal
 // sync showed to be encrypted must not end still marked clear (issue
 // #1475). A clear sync never takes the mark back. Returns a copy of
 // the updated Grant for the caller to publish in an enriched event,
-// plus ok=true when a matching call was found. The mutation runs under
-// the pool's mutex so it stays consistent with concurrent Touch /
-// Release.
-func (p *VoicePool) UpdateEncryption(serial string, algID uint8, keyID uint16, encrypted bool) (Grant, bool) {
+// the Grant as it stood before (so the caller can tell a change from a
+// repeat), plus ok=true when a matching call was found. The mutation
+// runs under the pool's mutex so it stays consistent with concurrent
+// Touch / Release.
+func (p *VoicePool) UpdateEncryption(serial string, algID uint8, keyID uint16, encrypted bool) (g, prev Grant, ok bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	ac, ok := p.active[serial]
 	if !ok {
-		return Grant{}, false
+		return Grant{}, Grant{}, false
 	}
+	prev = ac.Grant
 	ac.Grant.AlgorithmID = algID
 	ac.Grant.KeyID = keyID
 	if encrypted {
 		ac.Grant.Encrypted = true
 	}
-	return ac.Grant, true
+	return ac.Grant, prev, true
 }
 
 // UpdateSource backfills SourceID + Encrypted on the active call
