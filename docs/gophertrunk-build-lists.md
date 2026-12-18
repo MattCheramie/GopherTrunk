@@ -15,6 +15,8 @@ faq:
     a: "No — each build is a complete, standalone shopping list for one way to run GopherTrunk. Pick the one that matches how you want to listen. Many people start with the PC build and later add an outdoor antenna or a Raspberry Pi as they get more serious."
   - q: "What is the single most important part in any build?"
     a: "The antenna, followed by where you mount it. A $35 dongle on a good outdoor antenna beats an expensive receiver on a bad indoor whip every time. Spend on the antenna and feedline before you spend on the radio."
+  - q: "Are there build lists for ADS-B, AIS, pagers or APRS?"
+    a: "Yes. Seven shorter lists cover one decoder or setup each: ADS-B aircraft tracking, AIS ship tracking, airband voice with ACARS, POCSAG and FLEX pagers, APRS, an Android phone kit, and a one-SDR wideband setup. They list the radio parts only, and each says what GopherTrunk's own docs report about testing on real signals."
   - q: "Will any of these builds decode encrypted police?"
     a: "No. No SDR or scanner — and no build on this page — can decode AES-encrypted talkgroups. That is a cryptographic wall, not a hardware limit. Every build hears whatever is still transmitted in the clear, which in most areas includes plenty of dispatch and nearly all fire and EMS."
 ---
@@ -34,7 +36,9 @@ computer you own), ② [Raspberry Pi build](/gophertrunk-sbc-build/) (~$180–22
 always-on), ③ [outdoor base build](/gophertrunk-outdoor-base-build/) (~$300–450, the
 flagship rooftop install), ④ [portable build](/gophertrunk-portable-build/) (~$120–160,
 field/storm-chasing), ⑤ [multi-dongle build](/gophertrunk-multi-dongle-build/) (~$180–260,
-wideband/multi-site). **Software is free.** **The antenna matters more than the dongle.**
+wideband/multi-site). **Seven decoder builds:** ADS-B, AIS, airband and ACARS, pagers,
+APRS, an Android phone kit and a one-SDR wideband setup, [listed below](#builds-for-one-decoder-or-setup).
+**Software is free.** **The antenna matters more than the dongle.**
 **No build decodes [encryption](/police-scanner-encryption/).**
 </div>
 
@@ -97,6 +101,27 @@ Prices are hardware only and approximate — [GopherTrunk is free](/downloads.ht
 build shares the same four essentials (computer, [SDR dongle](/best-sdr-for-gophertrunk/),
 [antenna](/best-sdr-antenna/), [adapter](/sdr-cables-and-connectors/)); the builds differ in
 the *computer*, the *antenna and mounting*, and the *number of receivers*.
+
+## Builds for one decoder or setup
+
+GopherTrunk also decodes aircraft, ships, pagers and packet radio, and it runs on a
+phone. These seven lists cover the radio parts for one of those jobs each. Any computer
+from the [PC](/gophertrunk-pc-build/) or [Raspberry Pi](/gophertrunk-sbc-build/) build
+runs them.
+
+| Build | What it receives | Radio parts | Checked on real signals? |
+|---|---|---|---|
+| [ADS-B](/gophertrunk-adsb-build/) | Aircraft positions on 1090 MHz | **~$60–155** | Parser checked against reference frames; the native receiver is a baseline |
+| [AIS](/gophertrunk-ais-build/) | Ship positions on marine VHF | **~$48–96** | Not yet |
+| [Airband and ACARS](/gophertrunk-airband-build/) | Air traffic voice and the ACARS data link | **~$66** | AM voice corrected on on-air captures; ACARS checked against a reference recording |
+| [Pagers](/gophertrunk-pager-build/) | POCSAG and FLEX pages | **~$48** | FLEX at 1600 bps on real frames; POCSAG and faster FLEX not yet |
+| [APRS](/gophertrunk-aprs-build/) | Amateur packet on 2 m | **~$48** | Not yet |
+| [Android phone kit](/gophertrunk-android-build/) | Sweeps and meter reading from a phone | **~$55–60** | Command-line tools have run on real phones |
+| [One-SDR wideband](/gophertrunk-wideband-build/) | A trunked system from a single receiver | **~$48 and up** | RTL-SDR driver is on-air validated; check that your site fits |
+
+The last column repeats what each decoder's own documentation says. Where it says "not
+yet", the project's tests have not run that decoder against a real recording, so treat
+the first session as a test.
 
 ## How to read each build page
 

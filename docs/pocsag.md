@@ -21,8 +21,9 @@ section below.
 **What you'll need:** one SDR tuned to your local paging channel (an
 RTL-SDR covers the VHF, UHF, and 929–932 MHz paging bands) and an
 antenna for that band. The
-[hardware checklist](/what-do-i-need-for-gophertrunk/) covers the dongle,
-adapters, and computer. To run paging on its own dongle beside a trunked
+[pager build list](/gophertrunk-pager-build/) prices the dongle and
+antenna and gives the antenna length for each band. To run paging on its
+own dongle beside a trunked
 system, see the [multi-dongle setup guide](/multi-dongle-sdr-setup/).
 
 ## What's here today
