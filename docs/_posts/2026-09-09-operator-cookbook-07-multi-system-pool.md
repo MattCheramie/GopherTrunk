@@ -8,6 +8,9 @@ author: Matt Cheramie
 image: /assets/gophertrunk-logo.png
 series: "The Operator's Cookbook"
 series_part: 7
+affiliate: true
+feed:
+  excerpt_only: true
 ---
 
 *Part 7 of **The Operator's Cookbook**, a 14-part series of complete,
@@ -133,9 +136,9 @@ rules — policy you write in the talkgroup CSV, enforced per grant.
 
 | Item | Price (rough) | Notes |
 |---|---|---|
-| 3–4 RTL-SDR dongles | ~$35 each | identical hardware is fine — serials make them distinct |
+| 3–4 RTL-SDR dongles, such as the [RTL-SDR Blog V3](https://www.amazon.com/dp/B0BMKZCKTF?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} | ~$35 each | identical hardware is fine — serials make them distinct |
 | Antennas / splitter | varies | one antenna per band beats one splitter per rig to start |
-| Powered USB hub or rear-panel ports | ~$20 | each dongle streams ~2.4 MS/s continuously; bus power on a passive hub is where multi-dongle rigs die |
+| Powered USB hub or rear-panel ports | ~$20 | each dongle streams ~2.4 MS/s continuously; bus power on a passive hub is where multi-dongle rigs die. The [multi-dongle build list]({{ '/gophertrunk-multi-dongle-build/' | relative_url }}) uses a [10-port, 60 W Sabrent hub](https://www.amazon.com/dp/B0797NZFYP?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}, at about twice that price |
 | Computer | $0 | CPU scales with taps — a modern quad-core carries this build easily |
 
 Total: **well under $200** on top of what you own. Before configuring

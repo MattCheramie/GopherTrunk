@@ -8,6 +8,9 @@ author: Matt Cheramie
 image: /assets/gophertrunk-logo.png
 series: "The Operator's Cookbook"
 series_part: 6
+affiliate: true
+feed:
+  excerpt_only: true
 ---
 
 *Part 6 of **The Operator's Cookbook**, a 14-part series of complete,
@@ -142,8 +145,8 @@ lives in
 
 | Item | Price (rough) | Notes |
 |---|---|---|
-| RTL-SDR Blog V3/V4 | ~$35 | analog FM is the least demanding decode in this series |
-| VHF-capable antenna | $0–$30 | fire dispatch and marine live at 150–162 MHz — extend the kit whip fully, or a quarter-wave for the band |
+| [RTL-SDR Blog V3](https://www.amazon.com/dp/B0BMKZCKTF?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}/V4 | ~$35 | analog FM is the least demanding decode in this series |
+| VHF-capable antenna | $0–$30 | fire dispatch and marine live at 150–162 MHz — extend the kit whip fully, or a quarter-wave for the band. A dongle bought alone has no antenna: the [RTL-SDR Blog dipole kit](https://www.amazon.com/dp/B075445JDF?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} is the same antenna set, sold separately |
 | Computer | $0 | anything; this path is the lightest on CPU too |
 
 Frequencies come free: the

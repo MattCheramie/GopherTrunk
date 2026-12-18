@@ -8,6 +8,9 @@ author: Matt Cheramie
 image: /assets/gophertrunk-logo.png
 series: "The Operator's Cookbook, Volume 2"
 series_part: 12
+affiliate: true
+feed:
+  excerpt_only: true
 ---
 
 *Part 12 of **The Operator's Cookbook, Volume 2**, a 14-part tutorial series
@@ -161,7 +164,7 @@ measured on those walks' saved snippets (the same 602 of the last walk's
 
 | Item | Price (rough) | Notes |
 |---|---|---|
-| [RTL-SDR]({{ '/reference/rtl-sdr/' | relative_url }}) dongle | ~$35 | the reporter's walks used one on a Samsung S5 |
+| [RTL-SDR]({{ '/reference/rtl-sdr/' | relative_url }}) dongle, such as the [RTL-SDR Blog V3](https://www.amazon.com/dp/B0BMKZCKTF?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} | ~$35 | the reporter's walks used one on a Samsung S5 |
 | Antenna | $0–$15 | a quarter-wave at 868 MHz is about 8.6 cm — shorten a telescopic kit whip to that |
 | Laptop, or Android phone + USB-OTG adapter | $0 | the phone build and the driver-app route are [Part 10]({{ '/blog/tutorials/cookbook-volume-2-10-phone-rig/' | relative_url }})'s recipe |
 

@@ -36,10 +36,11 @@ It keeps the lights on, the hardware up-to-date, and the roadmap moving.
 
 The hardware pages on this site (the [build lists](/gophertrunk-build-lists/),
 the buyer's guides and the Field Guide product pages) link to Amazon with the
-Associates tag `gophertrunk-20`. As an Amazon Associate I earn from qualifying
-purchases: if you buy through one of those links, a small commission comes back
-to the project at no extra cost to you. Every page that carries such links says
-so at the top.
+Associates tag `gophertrunk-20`, and so do the shopping lists in some
+[Operator's Cookbook](/blog/series/operator-cookbook/) blog posts. As an Amazon
+Associate I earn from qualifying purchases: if you buy through one of those
+links, a small commission comes back to the project at no extra cost to you.
+Every page that carries such links says so at the top.
 
 - **The picks don't follow the commission.** The guides recommend the cheapest
   thing that does the job, and say so when that is a $30 SDR dongle and free

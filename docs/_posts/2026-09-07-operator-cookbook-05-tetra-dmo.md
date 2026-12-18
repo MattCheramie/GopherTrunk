@@ -8,6 +8,9 @@ author: Matt Cheramie
 image: /assets/gophertrunk-logo.png
 series: "The Operator's Cookbook"
 series_part: 5
+affiliate: true
+feed:
+  excerpt_only: true
 ---
 
 *Part 5 of **The Operator's Cookbook**, a 14-part series of complete,
@@ -136,8 +139,8 @@ tell that story properly; this recipe cooks with the result.
 
 | Item | Price (rough) | Notes |
 |---|---|---|
-| RTL-SDR Blog V3/V4 (or your Part 4 dongle) | ~$35 | a [TCXO]({{ '/reference/tcxo/' | relative_url }}) matters more here — DMO channels are 25 kHz and often up at 430–470 MHz |
-| UHF-capable antenna | $0–$30 | the kit whip extended for 70 cm works; a tuned [whip]({{ '/reference/whip-antenna/' | relative_url }}) buys margin |
+| [RTL-SDR Blog V3](https://www.amazon.com/dp/B0BMKZCKTF?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}/V4 (or your Part 4 dongle) | ~$35 | a [TCXO]({{ '/reference/tcxo/' | relative_url }}) matters more here — DMO channels are 25 kHz and often up at 430–470 MHz |
+| UHF-capable antenna | $0–$30 | the kit whip extended for 70 cm works; a tuned [whip]({{ '/reference/whip-antenna/' | relative_url }}) buys margin. A dongle bought alone has no antenna: the [RTL-SDR Blog dipole kit](https://www.amazon.com/dp/B075445JDF?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} is the same antenna set, sold separately |
 | Computer | $0 | anything that ran Parts 1–4 |
 
 Nothing new — the cheapest recipe in the series (if you own none of it yet,

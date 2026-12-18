@@ -8,6 +8,9 @@ author: Matt Cheramie
 image: /assets/gophertrunk-logo.png
 series: "The Operator's Cookbook, Volume 2"
 series_part: 2
+affiliate: true
+feed:
+  excerpt_only: true
 ---
 
 *Part 2 of **The Operator's Cookbook, Volume 2**, a 14-part second run of
@@ -144,7 +147,7 @@ are entitled to, and keep message bodies and pager addresses to yourself.
 
 | Item | Price (rough) | Notes |
 |---|---|---|
-| RTL-SDR Blog V3/V4 | ~$35 | one dongle covers every channel within about ±1 MHz of the centre |
+| [RTL-SDR Blog V3](https://www.amazon.com/dp/B0BMKZCKTF?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}/V4 | ~$35 | one dongle covers every channel within about ±1 MHz of the centre |
 | Antenna for the paging band | $0–$30 | in North America paging sits at VHF (the examples here are near 153 MHz) and at 929–932 MHz; use an antenna for the band you chose |
 | Computer | $0 | a tap per channel is light work |
 
