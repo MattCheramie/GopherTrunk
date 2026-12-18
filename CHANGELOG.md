@@ -129,6 +129,17 @@ for tagged releases.
   main and is published, CRC-valid, here. The contributor measured 2 alias
   events from 72 headers before and 68 after on nine live call slices
   (attachments not reachable from here).
+- **P25 Phase 1: a frame header naming a data unit no P25 frame carries is
+  rejected (from #1157, by @spinkham).** The NID's BCH(63,16) code corrects
+  a mis-aligned or noise-filled candidate into some codeword, and the
+  per-DUID flag bit rejects only half of those. Nine of the sixteen DUID
+  values belong to no Phase 1 data unit; a NID carrying one is now refused
+  (`ErrNIDReservedDUID`) before a block's worth of trellis work is spent on
+  it. Equal to main within one TSBK per run on the real-air MMR control
+  channel at every noise level tried. The rest of #1157 (the
+  decision-directed AFC on the control channel) is not taken: it gains
+  about 5 % at the weak edge and loses about two seconds of control channel
+  after a 100 Hz carrier step.
 - **TETRA: fragmented messages on two control timeslots no longer get mixed
   up (#1530).** GT kept one reassembly for the whole carrier, so a start
   fragment on a common SCCH discarded the MCCH's half-built message, and the
