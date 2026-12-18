@@ -58,7 +58,12 @@ kit), ④ an **[SMA adapter/cable](/sdr-cables-and-connectors/)**. **Optional:**
 > [Raspberry Pi / SBC build](/gophertrunk-sbc-build/), a serious
 > [outdoor base-station build](/gophertrunk-outdoor-base-build/) (antenna, mast,
 > feedline, grounding), a [portable/field build](/gophertrunk-portable-build/), and a
-> [multi-dongle build](/gophertrunk-multi-dongle-build/).
+> [multi-dongle build](/gophertrunk-multi-dongle-build/). Shorter lists cover one
+> decoder each: [ADS-B](/gophertrunk-adsb-build/), [AIS](/gophertrunk-ais-build/),
+> [airband and ACARS](/gophertrunk-airband-build/), [pagers](/gophertrunk-pager-build/)
+> and [APRS](/gophertrunk-aprs-build/), plus an
+> [Android phone kit](/gophertrunk-android-build/) and a
+> [one-SDR wideband build](/gophertrunk-wideband-build/).
 
 ## 1. A computer
 

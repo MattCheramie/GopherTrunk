@@ -26,8 +26,8 @@ below.
 
 **What you'll need:** one SDR pinned to an AIS frequency (an RTL-SDR
 tunes both) and a marine-band VHF antenna. The
-[hardware checklist](/what-do-i-need-for-gophertrunk/) covers the dongle,
-adapters, and computer; the
+[AIS build list](/gophertrunk-ais-build/) prices the dongle and antenna
+for one channel or both; the
 [marine scanner guide](/best-marine-scanner/) covers the voice channels
 in the same band.
 

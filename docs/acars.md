@@ -15,8 +15,8 @@ FleetSync hang off an FM channel: no SDR has to be dedicated to it.
 
 **What you'll need:** the SDR and antenna you already scan the VHF air
 band with. If you are starting from nothing, the
-[hardware checklist](/what-do-i-need-for-gophertrunk/) covers the dongle,
-adapters, and computer, and the
+[airband and ACARS build list](/gophertrunk-airband-build/) prices the
+dongle, antenna and filter, and the
 [aviation scanner guide](/best-aviation-scanner/) compares air-band
 receivers.
 

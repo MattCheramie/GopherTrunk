@@ -243,7 +243,7 @@ sdr:
     - serial: "R2-SERIAL"
       role: wideband
       sample_rate: 10_000_000
-      center_freq_hz: 855_368_750  # every grant must fall within ±4.75 MHz
+      center_freq_hz: 855_368_750  # every grant must fall within ±4.5 MHz
       voice_taps: 3                # no channels: the Mini supplies the grants
 ```
 

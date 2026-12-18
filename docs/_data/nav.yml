@@ -237,6 +237,20 @@ groups:
         url: /gophertrunk-portable-build/
       - title: Multi-dongle build
         url: /gophertrunk-multi-dongle-build/
+      - title: One-SDR wideband build
+        url: /gophertrunk-wideband-build/
+      - title: ADS-B build
+        url: /gophertrunk-adsb-build/
+      - title: AIS build
+        url: /gophertrunk-ais-build/
+      - title: Airband and ACARS build
+        url: /gophertrunk-airband-build/
+      - title: Pager build
+        url: /gophertrunk-pager-build/
+      - title: APRS build
+        url: /gophertrunk-aprs-build/
+      - title: Android phone kit
+        url: /gophertrunk-android-build/
       - heading: Police scanners
       - title: Best police scanners
         url: /best-police-scanners/

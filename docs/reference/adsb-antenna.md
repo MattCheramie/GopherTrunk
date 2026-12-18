@@ -9,8 +9,8 @@ aka: [1090 MHz antenna, flight tracking antenna, Mode S antenna]
 autolink: true
 affiliate: true
 product:
-  name: "FlightAware 1090/978 MHz ADS-B antenna (N-female, with cable)"
-  brand: FlightAware
+  name: "1090/978 MHz ADS-B fiberglass antenna (6 dBi, N-female, with 32 ft cable)"
+  brand: UD Unique Dice
   category: 1090 MHz ADS-B flight-tracking antenna
   lowPrice: "55"
   highPrice: "75"
@@ -26,7 +26,7 @@ cite_urls:
   - https://en.wikipedia.org/wiki/Collinear_antenna_array
 faq:
   - q: "Which antenna should I buy for ADS-B flight tracking?"
-    a: "A purpose-built 1090 MHz antenna such as the FlightAware ADS-B antenna (around $65) is the standard pick: it is a gain vertical resonant right at 1090 MHz, so it dramatically outperforms the wideband whip that ships with an SDR dongle. Mount it as high and clear as you can and keep the coax short — at 1 GHz, cable loss is brutal, so a masthead-mounted antenna with a short low-loss feed (or an LNA at the antenna) is what pulls in distant aircraft."
+    a: "A purpose-built 1090 MHz antenna, such as a 6 dBi fiberglass 1090/978 MHz vertical (around $60), is the standard pick: it is a gain vertical resonant right at 1090 MHz, so it dramatically outperforms the wideband whip that ships with an SDR dongle. Mount it as high and clear as you can and keep the coax short — at 1 GHz, cable loss is brutal, so a masthead-mounted antenna with a short low-loss feed (or an LNA at the antenna) is what pulls in distant aircraft."
   - q: "Do I need a special antenna, or will my dongle's whip work?"
     a: "A stock whip works for nearby aircraft, but a resonant 1090 MHz antenna is a large upgrade for range. ADS-B lives at 1090 MHz, far above the bands a generic telescopic whip is optimized for, and because the wavelength is only about 27 cm, a proper 1090 antenna is small, cheap, and easy to mount high. Height plus a resonant antenna plus short coax is the recipe for tracking planes 100–250 miles out."
   - q: "What is the difference between 1090 MHz and 978 MHz for ADS-B?"
@@ -104,9 +104,11 @@ GopherTrunk users run an ADS-B receiver on the same bench or the same
 
 ## Where to buy
 
-For flight tracking, a purpose-built **FlightAware 1090/978 MHz ADS-B antenna** (around
-$65) is the standard upgrade over a dongle's stock whip: a gain vertical resonant right at
-1090 MHz, with an N connector and a coax run for a masthead mount. Put it as high and clear
+For flight tracking, a purpose-built **1090/978 MHz fiberglass ADS-B antenna** (around
+$60) is the standard upgrade over a dongle's stock whip: a gain vertical resonant right at
+1090 MHz, with an N connector and a coax run for a masthead mount. The listing below is a
+third-party 6 dBi antenna sold as compatible with FlightAware receivers, not FlightAware's
+own antenna; it comes with 32 ft of RG58 that ends in an SMA plug. Put it as high and clear
 as you can, keep the feedline short, and add a 1090 MHz filter/LNA at the antenna if strong
 local signals are desensitizing the receiver.
 
