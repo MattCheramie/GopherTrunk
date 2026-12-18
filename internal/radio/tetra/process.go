@@ -349,6 +349,9 @@ func (c *ControlChannel) decodeSB(p *processState, L int) {
 	c.noteSlotSeenLocked(L + sbNCDBOffset)
 	c.mcchSharing = sync.Sharing == SharingMCCH
 	c.mu.Unlock()
+	if c.syncRotationSink != nil {
+		c.syncRotationSink(bschRot, L-sbBSCHDibits)
+	}
 	// Heartbeat: a CRC-clean sync burst proves the carrier is still live,
 	// independent of voice traffic. Feeds CheckStale / NeedsResync.
 	c.noteActivity()

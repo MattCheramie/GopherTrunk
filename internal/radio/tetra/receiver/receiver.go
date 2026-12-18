@@ -277,6 +277,13 @@ type Receiver struct {
 	symbols   []complex64
 	derotated []complex64
 	pending   []complex64
+
+	// emitEnd is one past the last dibit delivered (or being delivered) to
+	// the DibitSink: the fence a sync-burst AFC step sets from inside the
+	// sink. step holds the sync-burst evidence (syncstep.go); both restart
+	// with the dibit numbering on Reset.
+	emitEnd int
+	step    syncStepper
 }
 
 // New constructs a Receiver. Panics if SampleRateHz or DibitSink are
@@ -418,6 +425,9 @@ func (r *Receiver) Process(iq []complex64) {
 		if r.chanFilt != nil {
 			wide = iq
 		}
+		// Sync-burst evidence (ObserveSyncBurst) marks the alias bucket
+		// proven; never set when nothing feeds that evidence.
+		r.afc.bucketProven = r.step.proven(r.emitEnd)
 		r.derotated = r.afc.Process(r.derotated, r.matched, wide)
 		matched = r.derotated
 		if len(matched) == 0 {
@@ -476,6 +486,7 @@ func (r *Receiver) Process(iq []complex64) {
 		// the matching dibit block.
 		r.symbolSink(r.symbols, r.dibitBase)
 	}
+	r.emitEnd = r.dibitBase + len(r.dibits)
 	r.dibitSink(r.dibits, r.dibitBase)
 	r.dibitBase += len(r.dibits)
 }
@@ -502,6 +513,8 @@ func (r *Receiver) DemodRateHz() float64 { return r.fs }
 // the DibitSink baseIdx restarts at 0.
 func (r *Receiver) Reset() {
 	r.dibitBase = 0
+	r.emitEnd = 0
+	r.step.reset()
 	r.dq.Reset()
 	r.pending = r.pending[:0]
 	r.rxOffset = 0
