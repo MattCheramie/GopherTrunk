@@ -320,10 +320,13 @@ func New(opts Options) (*Engine, error) {
 			SampleRateHz: ddc.OutRateHz(),
 			DeviationHz:  p25DeviationHz,
 			DemodMode:    demodMode,
-			SoftSink:     e.onSoft,
-			SymbolSink:   e.onSymbols,
-			EyeSink:      e.onEye,
-			DibitSink:    e.onDibits,
+			// Show what the control-channel receiver sees: it runs the
+			// channel filter (ccdecoder newP25Phase1Pipeline).
+			EnableChannelFilter: true,
+			SoftSink:            e.onSoft,
+			SymbolSink:          e.onSymbols,
+			EyeSink:             e.onEye,
+			DibitSink:           e.onDibits,
 		})
 	}
 
