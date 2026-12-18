@@ -118,6 +118,17 @@ for tagged releases.
   header) is read as the contributor reads TIA-102.BBAD-A; no capture here
   has it set. If a Phase 2 control channel holds its lock and grants
   nothing after this change, look for that INFO line.
+- **P25 Phase 2 Motorola talker aliases sent with a non-zero sequence number
+  now decode (#1461, by @atmatthewat; refs #773, #1438).** The alias
+  header's 4-bit sequence sits in the high nibble of its ninth octet; GT
+  read it from the octet before, which is always zero, so every header
+  looked like sequence 0 and the data blocks of any other sequence were
+  dropped. Sites step the sequence with each alias they send, so most
+  aliases never completed; the capture GT was pinned on happens to be
+  sequence 0. A committed on-air alias with sequence 9 is not published on
+  main and is published, CRC-valid, here. The contributor measured 2 alias
+  events from 72 headers before and 68 after on nine live call slices
+  (attachments not reachable from here).
 - **TETRA: fragmented messages on two control timeslots no longer get mixed
   up (#1530).** GT kept one reassembly for the whole carrier, so a start
   fragment on a common SCCH discarded the MCCH's half-built message, and the
@@ -661,15 +672,6 @@ for tagged releases.
   [Per-call voice diagnostics](docs/voice-diagnostics.md).
 
 ### Fixed
-- **P25 Phase 2 Motorola talker aliases sent with a non-zero sequence
-  number now decode** (#773, #1438). The alias header's 4-bit sequence
-  sits in the high nibble of its ninth octet (SDRTrunk bit 64); GT read it
-  from the octet before, which is always zero, so every header looked like
-  sequence 0 and the data blocks of any other sequence were dropped. Sites
-  step the sequence with each alias they send, so most aliases never
-  completed; the #376 capture GT was pinned on happens to be sequence 0.
-  On nine live Phase 2 call slices attached to #1438: 2 alias events from
-  72 alias headers before, 68 now, all CRC-valid, from 12 radios.
 - **The History page no longer fails with a JSON parse error** (#1492,
   reported by @mmiller7). `GET /api/v1/calls/history` answered `200` with an
   empty body as soon as one call in the result had an infinite EVM, SNR or
