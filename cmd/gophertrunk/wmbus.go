@@ -141,10 +141,13 @@ FLAGS:`)
 	// warnings, the stop hints, a fatal error) reaches the log too. They
 	// used to go to the screen only, so a run that stopped on its own in
 	// the field left a log that ended mid-stream with no reason (#1256).
-	var stderr io.Writer = os.Stderr
+	//
+	// stdout is the telegrams, to the screen and the log. A terminal that
+	// goes away mid-run must not take the log with it, nor a log that
+	// fails the screen (wmbusOutputs).
+	var stdout, stderr io.Writer = os.Stdout, os.Stderr
 	if logFile != nil {
-		echo := newWMBusLogEcho(logFile, *asJSON)
-		stderr = io.MultiWriter(os.Stderr, echo)
+		stdout, stderr = wmbusOutputs(os.Stdout, os.Stderr, logFile, *asJSON, time.Now)
 		rep.Out = stderr
 	}
 	// statusf prints a progress / summary line to stderr and the -log file.
@@ -153,12 +156,6 @@ FLAGS:`)
 	statusf := func(line string) { fmt.Fprintln(stderr, line) }
 	if nKeys > 0 {
 		statusf(fmt.Sprintf("wmbus: %d meter key(s) loaded; telegrams from those meters are decrypted", nKeys))
-	}
-	var stdout io.Writer = os.Stdout
-	if logFile != nil {
-		// The log first: io.MultiWriter stops at the first failed write,
-		// and stdout is the one that fails (a `| tee` killed by Ctrl-C).
-		stdout = io.MultiWriter(logFile, os.Stdout)
 	}
 	out := bufio.NewWriter(stdout)
 	defer out.Flush()
@@ -309,7 +306,7 @@ FLAGS:`)
 	drops := &captureDropCounter{serial: dev.Info().Serial}
 	sdr.SetIQDropObserver(drops.observe)
 	defer sdr.SetIQDropObserver(nil)
-	fmt.Fprintf(stderr, "wmbus: listening on %s at %.3f MHz, %d S/s (Ctrl-C to stop)\n", name, float64(*freq)/1e6, *rate)
+	fmt.Fprintf(stderr, "wmbus: listening on %s at %.3f MHz, %d S/s, %s (Ctrl-C to stop)\n", name, float64(*freq)/1e6, *rate, wmbusGainLabel(gainTenthDB))
 	if saver != nil && !*all {
 		fmt.Fprintln(stderr, "wmbus: -save-frames keeps CRC-valid telegrams only; add -all to keep the CRC-failed ones too")
 	}

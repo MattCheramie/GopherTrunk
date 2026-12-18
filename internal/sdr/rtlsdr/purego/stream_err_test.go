@@ -3,6 +3,9 @@ package purego
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -59,5 +62,35 @@ func TestStreamErrIsNilAfterCallerCancel(t *testing.T) {
 	}
 	if got := sdr.StreamErr(d); got != nil {
 		t.Fatalf("sdr.StreamErr after a caller cancel = %v, want nil", got)
+	}
+}
+
+// TestStreamIQBusyNamesAnotherProcess is the #1256 17 Dec regression: the
+// reporter started a second run while the first, left going when Termux
+// was restarted, still held the dongle, and got "rtlsdr: StartBulkIn:
+// usbdevfs: SUBMITURB[0]: device or resource busy" with nothing saying
+// why. The error keeps its cause and names another process.
+func TestStreamIQBusyNamesAnotherProcess(t *testing.T) {
+	mock := usb.NewMockTransport()
+	mock.Script = resetBufferScript(2) // the failed start, then the retry
+	mock.BulkStartErr = fmt.Errorf("usbdevfs: SUBMITURB[0]: %w", syscall.EBUSY)
+	d := newDeviceWithFakeTuner(mock, &fakeTuner{})
+	_, err := d.StreamIQ(context.Background())
+	if err == nil {
+		t.Fatal("StreamIQ succeeded on a busy dongle")
+	}
+	if !errors.Is(err, syscall.EBUSY) {
+		t.Errorf("err = %v, want it to wrap EBUSY", err)
+	}
+	if !strings.Contains(err.Error(), "another process") {
+		t.Errorf("err = %v, want the hint naming another process", err)
+	}
+	// A failed start leaves the device able to stream once the other
+	// process lets go.
+	mock.BulkStartErr = nil
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if _, err := d.StreamIQ(ctx); err != nil {
+		t.Fatalf("StreamIQ after the dongle was freed: %v", err)
 	}
 }

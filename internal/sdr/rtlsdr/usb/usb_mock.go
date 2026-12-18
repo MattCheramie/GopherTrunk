@@ -104,6 +104,10 @@ type MockTransport struct {
 	// the USB reaper dies unexpectedly (issue #345).
 	BulkSimulateDeath bool
 	BulkDeathErr      error
+	// BulkStartErr, when set, is what StartBulkIn returns instead of
+	// starting a stream: usbdevfs answers the first SUBMITURB with EBUSY
+	// when another process still holds the interface.
+	BulkStartErr error
 
 	mu       sync.Mutex
 	bulkActv bool
@@ -223,6 +227,10 @@ func (m *MockTransport) StartBulkIn(epAddr byte, ringBufs, bufLen int, onPacket 
 	if m.bulkActv {
 		m.mu.Unlock()
 		return ErrBulkActive
+	}
+	if m.BulkStartErr != nil {
+		m.mu.Unlock()
+		return m.BulkStartErr
 	}
 	m.bulkActv = true
 	m.bulkStop = make(chan struct{})
