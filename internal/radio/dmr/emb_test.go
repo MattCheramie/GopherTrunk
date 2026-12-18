@@ -70,11 +70,15 @@ func TestReassembleEmbeddedLC(t *testing.T) {
 
 func TestReassembleEmbeddedLCRejectsCorruption(t *testing.T) {
 	frags := flcToFragments(t, FLC{FLCO: FLCOGroupVoiceUser, DstAddr: 100, SrcAddr: 7})
-	// Corrupt two bits in the first fragment's first row (on-air indices
-	// 0 and 8 both map to matrix row 0) → uncorrectable → rejected.
+	// Corrupt two bits in each of matrix rows 0 and 1 (on-air indices 0
+	// and 8 map to row 0, 1 and 9 to row 1). One row with two errors is
+	// rebuilt from the column parity, so this test used to corrupt only
+	// row 0; two such rows cannot be rebuilt and must be rejected.
 	frags[0] = append([]byte(nil), frags[0]...)
 	frags[0][0] ^= 1
 	frags[0][8] ^= 1
+	frags[0][1] ^= 1
+	frags[0][9] ^= 1
 	if _, ok := ReassembleEmbeddedLC(frags); ok {
 		t.Error("corrupted embedded LC was accepted")
 	}

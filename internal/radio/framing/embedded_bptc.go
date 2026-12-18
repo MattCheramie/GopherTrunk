@@ -161,10 +161,66 @@ func EncodeEmbeddedLC(lc []byte) []byte {
 	return onair
 }
 
+// embMaxRebuildCorrections is the most single-bit corrections the other
+// seven rows may need when one row is rebuilt from the column parity. See
+// DecodeEmbeddedLC for the measurement behind it.
+const embMaxRebuildCorrections = 2
+
+// embMaxRebuildDistance is the most cells in which a rebuilt row may differ
+// from that row as received. A row the Hamming code flags as a double error
+// holds an even number of errors, so a rebuild that is right changes two
+// cells (or four, six: rare). A rebuild that is wrong — another row held
+// three errors and its Hamming decode moved it to a codeword four cells from
+// the one sent, which the rebuild then copies into this row — changes two
+// cells only when both of this row's errors sit in those same four columns
+// (6 of the 120 column pairs); otherwise it changes four or six.
+const embMaxRebuildDistance = 2
+
 // DecodeEmbeddedLC reverses EncodeEmbeddedLC: 128 channel bits → the 72-bit
-// Link Control. Returns (lc, corrected); corrected is the number of
-// single-bit row corrections applied, or -1 if any row was uncorrectable,
-// the column parity failed, or the recovered checksum did not verify.
+// Link Control. Returns (lc, corrected); corrected is the number of bit
+// errors the decode assumed, or -1 if the block was rejected.
+//
+// The block is a product code: seven Hamming(16,11,4) rows and an eighth
+// row of column parity, which is itself a Hamming(16,11,4) codeword because
+// the code is linear. The decode:
+//
+//  1. Hamming-decodes all eight rows (one error corrected, two detected).
+//  2. If exactly one row has a detected double error and the other seven
+//     needed at most embMaxRebuildCorrections single-bit corrections in
+//     total, rebuilds that row as the XOR of the other seven. Two or more
+//     uncorrectable rows, or more corrections, reject. So does a rebuilt
+//     row that differs from the row as received in more than
+//     embMaxRebuildDistance cells: the Hamming code said that row held a
+//     double error, and a rebuild that changes four or six cells is far
+//     more often another row's mis-correction copied into this one.
+//  3. Requires every column to have even parity over the eight rows (always
+//     true after a rebuild). A row with three errors that the Hamming
+//     decode mis-corrected to another codeword fails here and is rejected;
+//     no attempt is made to locate it.
+//  4. Requires the 5-bit checksum.
+//
+// corrected counts each single-bit row fix as 1 and a rebuilt row as 2,
+// the fewest errors it can have held.
+//
+// Measured with 1,000,000 random LCs per random bit error rate (right /
+// wrong decodes; wrong = accepted but not the LC sent) and 30,000,000
+// uniformly random 128-bit words (accepted):
+//
+//	                                 1 %         2 %          3 %          5 %      random
+//	old: seven rows only         789137/0    545052/0     338112/0     101192/1      1
+//	all eight rows, no rebuild   916450/0    722988/0     505878/0     186773/2      4
+//	rebuild, limit 2             988383/9    889707/120   686025/391   271433/685    5
+//	this rule (+ distance 2)     988278/0    888769/4     683633/17    268270/40     4
+//	limit 3, distance 2          992293/0    925538/7     762684/38    346391/101    -
+//	no limit, distance 2         993024/0    940254/8     815549/50    456059/218    172
+//
+// The distance test is what keeps the rebuild honest: without it, of every
+// way to put three errors in one row and two in another of a real block
+// (3,763,200 patterns) 109,440 decode to an LC that was not sent; with it
+// 5,472. Both limits are kept tight because consumers treat a
+// checksum-valid embedded LC as strong evidence (late entry, talker ID and
+// its encryption flag, slot routing), and the 5-bit checksum alone passes
+// 1 in 31 wrong blocks.
 func DecodeEmbeddedLC(onair []byte) ([]byte, int) {
 	if len(onair) != EmbChannelBits {
 		panic("framing: DecodeEmbeddedLC requires 128 channel bits")
@@ -179,14 +235,42 @@ func DecodeEmbeddedLC(onair []byte) ([]byte, int) {
 			b -= 127
 		}
 	}
-	// Hamming(16,11) on the seven data rows.
+	// Hamming(16,11) on all eight rows; the parity row is a codeword too.
 	corrected := 0
-	for r := 0; r < 7; r++ {
+	bad := -1
+	for r := 0; r < 8; r++ {
 		c := decodeEmb16114(data[r*16 : r*16+16])
 		if c < 0 {
-			return extractEmbLC(data[:]), -1
+			if bad >= 0 {
+				return extractEmbLC(data[:]), -1
+			}
+			bad = r
+			continue
 		}
 		corrected += c
+	}
+	// Rebuild one uncorrectable row from the other seven.
+	if bad >= 0 {
+		if corrected > embMaxRebuildCorrections {
+			return extractEmbLC(data[:]), -1
+		}
+		dist := 0
+		for c := 0; c < 16; c++ {
+			var par byte
+			for r := 0; r < 8; r++ {
+				if r != bad {
+					par ^= data[c+r*16]
+				}
+			}
+			if data[c+bad*16] != par {
+				dist++
+			}
+			data[c+bad*16] = par
+		}
+		if dist > embMaxRebuildDistance {
+			return extractEmbLC(data[:]), -1
+		}
+		corrected += 2
 	}
 	// Column parity over all eight rows must be even.
 	for c := 0; c < 16; c++ {
