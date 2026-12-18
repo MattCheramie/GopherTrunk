@@ -626,6 +626,13 @@ for tagged releases.
   [Per-call voice diagnostics](docs/voice-diagnostics.md).
 
 ### Fixed
+- **A DMR Tier III grant naming LPCN 4095 is no longer sent to a bogus
+  frequency.** ETSI TS 102 361-4 reserves that channel number to mean "the
+  absolute Tx/Rx frequencies follow in an appended MBC block"; it was resolved
+  through the band plan like any channel (base + 4094 x spacing, about 51 MHz
+  up on a 12.5 kHz plan) and fed to the band-plan learner. Such grants are
+  now dropped with a rate-limited WARN, since the appended block is not
+  decoded yet.
 - **The History page no longer fails with a JSON parse error** (#1492,
   reported by @mmiller7). `GET /api/v1/calls/history` answered `200` with an
   empty body as soon as one call in the result had an infinite EVM, SNR or
