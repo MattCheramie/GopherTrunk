@@ -16,11 +16,7 @@ import (
 func buildAlohaBurst(t *testing.T, cc uint8, systemID uint16) []uint8 {
 	t.Helper()
 	csbk := CSBK{Opcode: OpAloha, LB: true}
-	// Aloha payload layout (see payloads.go ParseAloha):
-	//   bytes [0]=ServiceOptions, [1]=AlohaService,
-	//   bytes [2..3]=SystemID, ...
-	csbk.Payload[2] = byte(systemID >> 8)
-	csbk.Payload[3] = byte(systemID & 0xFF)
+	csbk.Payload = Aloha{SystemID: systemID}.Payload()
 	csbkBytes := AssembleCSBK(csbk)
 
 	infoBits := framing.UnpackBitsMSB(csbkBytes, 96)

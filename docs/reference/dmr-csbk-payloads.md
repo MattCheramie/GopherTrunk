@@ -83,8 +83,14 @@ downlink frequency; the target and source are the [talkgroup](/reference/talkgro
 earlier layout read the LCN from octet 7, which is actually the low byte of the 24-bit source
 address, so the decoded channel changed with every transmitting radio (GopherTrunk issue
 \#639) — a reminder that these octet offsets are exact, not approximate. A **C_ALOHA** payload
-instead leads with a Site Time Slot nibble and a set of random-access parameters, then a
-16-bit system identity the control-channel state machine uses as a stable lock key.
+(ETSI TS 102 361-4 Table 7.19) instead leads with the TSCC's flags (TSCCAS, timeslot
+synchronisation, version, timing offset, active connection), the address mask and service
+function, then the random-access parameters (NRand_Wait, the Reg bit and the 4-bit Backoff
+number), the 16-bit **System Identity Code** in payload octets 3–4 and a 24-bit MS address.
+The control-channel state machine uses the System Identity Code as its lock key. Reg and
+Backoff sit in the octet before it and change with load, so they must not be read as part of
+the identity: an earlier layout took octets 2–3 and reported a new "system" each time the
+backoff changed.
 
 ## Broadcast sub-types
 
@@ -104,10 +110,17 @@ C_BCAST (0x28):
 | 6 | Adjacent-site information |
 | 7 | General site parameters |
 
-The adjacent-site sub-type (6) is how a decoder learns a [neighbour site](/reference/neighbor-site/)'s
-system, site, control-channel LCN, and colour code; the general-site sub-type (7) carries the
-camped site's own identity. Because the sub-field octets follow the `anncd_type` octet, they
-are read from `payload[1:]` — a detail validated against real off-air C_BCAST bursts.
+Every C_BCAST shares one frame (Table 7.20): the 5-bit `anncd_type`, a 14-bit Broadcast
+Parms 1, the Reg bit and Backoff number, the sending TSCC's own 16-bit System Identity Code
+in payload octets 3–4, and a 24-bit Broadcast Parms 2 in octets 5–7. The fields are not
+octet-aligned: Parms 1 starts three bits into the first octet. The adjacent-site sub-type (6)
+is how a decoder learns a [neighbour site](/reference/neighbor-site/): Parms 1 is the
+neighbour's System Identity Code without its two PAR bits, and the low 12 bits of Parms 2
+are its control-channel LCN. The message carries no colour code and no separate site number.
+The general-site sub-type (7) names the camped site through the System Identity Code every
+C_BCAST carries; there is no RFSS or site octet. The System Identity Code position is checked
+against real off-air Gen_Site_Params and CallTimer_Parms bursts; no capture here holds an
+Adjacent_Site announcement, so that layout rests on the standard's table.
 
 ## Relevance to SDR
 

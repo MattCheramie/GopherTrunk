@@ -230,8 +230,7 @@ func TestReplayDMRConjugateDDCLocks(t *testing.T) {
 // self-contained and out of the //go:build integration set.
 func buildReplayDMRTier3Dibits(colorCode uint8, systemID uint16, repeats int) []uint8 {
 	csbk := tier3.CSBK{Opcode: tier3.OpAloha, LB: true}
-	csbk.Payload[2] = byte(systemID >> 8)
-	csbk.Payload[3] = byte(systemID & 0xFF)
+	csbk.Payload = tier3.Aloha{Version: 2, ActiveConnection: true, SystemID: systemID}.Payload()
 	csbkBytes := tier3.AssembleCSBK(csbk)
 	payloadDibits := framing.BitsToDibits(framing.EncodeBPTC196_96(framing.UnpackBitsMSB(csbkBytes, 96)))
 	slotDibits := framing.BitsToDibits(dmr.AssembleSlotType(dmr.SlotType{ColorCode: colorCode, DataType: dmr.DTCSBK}))

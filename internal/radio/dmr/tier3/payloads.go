@@ -58,29 +58,78 @@ func ParsePVGrant(p [8]byte) PVGrant {
 	}
 }
 
-// Aloha (CSBKO 0x19, C_ALOHA) — outbound Aloha message advertising the
-// trunked control channel. Payload first nibble is the Site Time Slot
-// (STS) bitmap; the remainder carries CC information. SystemID is the raw
-// 16-bit network/site identity field (not dsd-neo's decoded syscode); the
-// CC state machine uses it as a stable lock key.
+// Aloha (CSBKO 0x19, C_ALOHA) is the TSCC's periodic beacon. Field
+// positions follow ETSI TS 102 361-4 Table 7.19. Counting the CSBK's bits
+// from 0 (LB), the eight payload octets are bits 16..79:
+//
+//	16     Reserved
+//	17     TSCCAS
+//	18     Site Timeslot Synchronization
+//	19-21  Version
+//	22     Offset
+//	23     Active_Connection
+//	24-28  Mask
+//	29-30  Service Function
+//	31-34  NRand_Wait
+//	35     Reg
+//	36-39  Backoff
+//	40-55  System Identity Code
+//	56-79  MS Address
+//
+// SystemID is the 16-bit System Identity Code as sent (model, network,
+// site and PAR are not split out here). The CC state machine uses it as
+// the lock key, so it must not include Reg or Backoff, which change with
+// load.
 type Aloha struct {
-	SyncRandom    uint8 // 4 bits
-	NRandWaits    uint8 // 4 bits
-	BackoffNumber uint8 // 4 bits
-	UplinkActive  bool
-	SystemID      uint16
-	Reserved      uint16
+	TSCCAS           bool   // this TSCC supports a TSCCAS
+	SiteTSSync       bool   // TSCC and payload channels are timeslot synchronized
+	Version          uint8  // 3 bits, document version control
+	OffsetTiming     bool   // false = aligned timing, true = offset timing
+	ActiveConnection bool   // the TS has a connection with the network
+	Mask             uint8  // 5 bits
+	ServiceFunction  uint8  // 2 bits
+	NRandWait        uint8  // 4 bits
+	Reg              bool   // MS must register before becoming active
+	Backoff          uint8  // 4 bits, backoff number
+	SystemID         uint16 // System Identity Code
+	MSAddress        uint32 // 24-bit MS individual address
 }
 
 func ParseAloha(p [8]byte) Aloha {
 	return Aloha{
-		SyncRandom:    p[0] >> 4,
-		NRandWaits:    p[0] & 0x0F,
-		BackoffNumber: p[1] >> 4,
-		UplinkActive:  p[1]&0x08 != 0,
-		SystemID:      binary.BigEndian.Uint16(p[2:4]),
-		Reserved:      binary.BigEndian.Uint16(p[6:8]),
+		TSCCAS:           p[0]&0x40 != 0,
+		SiteTSSync:       p[0]&0x20 != 0,
+		Version:          (p[0] >> 2) & 0x07,
+		OffsetTiming:     p[0]&0x02 != 0,
+		ActiveConnection: p[0]&0x01 != 0,
+		Mask:             p[1] >> 3,
+		ServiceFunction:  (p[1] >> 1) & 0x03,
+		NRandWait:        (p[1]&0x01)<<3 | p[2]>>5,
+		Reg:              p[2]&0x10 != 0,
+		Backoff:          p[2] & 0x0F,
+		SystemID:         binary.BigEndian.Uint16(p[3:5]),
+		MSAddress:        uint32(p[5])<<16 | uint32(p[6])<<8 | uint32(p[7]),
 	}
+}
+
+// Payload is ParseAloha's inverse: the eight C_ALOHA payload octets for
+// a. It exists for the synthetic fixtures; the parser is pinned by a real
+// off-air block, not by a round trip through this.
+func (a Aloha) Payload() [8]byte {
+	var p [8]byte
+	b := func(v bool, mask byte) byte {
+		if v {
+			return mask
+		}
+		return 0
+	}
+	p[0] = b(a.TSCCAS, 0x40) | b(a.SiteTSSync, 0x20) | (a.Version&0x07)<<2 |
+		b(a.OffsetTiming, 0x02) | b(a.ActiveConnection, 0x01)
+	p[1] = (a.Mask&0x1F)<<3 | (a.ServiceFunction&0x03)<<1 | (a.NRandWait>>3)&0x01
+	p[2] = (a.NRandWait&0x07)<<5 | b(a.Reg, 0x10) | a.Backoff&0x0F
+	binary.BigEndian.PutUint16(p[3:5], a.SystemID)
+	p[5], p[6], p[7] = byte(a.MSAddress>>16), byte(a.MSAddress>>8), byte(a.MSAddress)
+	return p
 }
 
 // Broadcast announcement sub-types carried inside C_BCAST (CSBKO 0x28,
@@ -112,49 +161,95 @@ func ParseBroadcast(p [8]byte) BroadcastAnnouncement {
 	return BroadcastAnnouncement{Type: p[0] >> 3, Payload: p}
 }
 
-// AdjacentSiteStatus is an adjacent-site descriptor carried as the
-// Adjacent_Site (anncd_type 6) sub-type of C_BCAST: the neighbour's
-// system + site identifier, its control-channel LCN, and color code.
-// The sub-fields follow the anncd_type octet, so they are read from
-// payload[1:].
-type AdjacentSiteStatus struct {
-	SystemID  uint16
-	SiteID    uint16
-	LCN       uint16
-	ColorCode uint8
+// C_BCAST field positions, ETSI TS 102 361-4 Table 7.20. Counting the
+// CSBK's bits from 0 (LB), the eight payload octets are bits 16..79:
+//
+//	16-20  Announcement_type
+//	21-34  Broadcast Parms 1 (14 bits)
+//	35     Reg
+//	36-39  Backoff
+//	40-55  System Identity Code (of the TSCC sending the broadcast)
+//	56-79  Broadcast Parms 2 (24 bits)
+//
+// The helpers below read the fields every announcement type shares.
+
+func bcastReg(p [8]byte) bool       { return p[2]&0x10 != 0 }
+func bcastBackoff(p [8]byte) uint8  { return p[2] & 0x0F }
+func bcastSysCode(p [8]byte) uint16 { return binary.BigEndian.Uint16(p[3:5]) }
+func bcastParms1(p [8]byte) uint16 {
+	return uint16(p[0]&0x07)<<11 | uint16(p[1])<<3 | uint16(p[2])>>5
 }
 
+// AdjacentSiteStatus is a C_BCAST Adjacent_Site announcement
+// (Announcement_type 6), Table 7.79. Broadcast Parms 1 is the adjacent
+// TSCC's System Identity Code without its two least significant bits (the
+// PAR field), so NeighborSystemIdentity is a 14-bit value. Broadcast
+// Parms 2 carries the active-connection flags, two priorities and CH_ADJ,
+// the adjacent site's 12-bit logical physical channel number. The message
+// has no color code and no separate site number.
+type AdjacentSiteStatus struct {
+	NeighborSystemIdentity uint16 // top 14 bits of the adjacent TSCC's System Identity Code
+	Reg                    bool
+	Backoff                uint8
+	SystemIdentityCode     uint16 // the sending TSCC's own System Identity Code
+	ActiveConnectionValid  bool   // Active_Connection below is meaningful
+	ActiveConnection       bool
+	ConfirmedPriority      uint8 // 3 bits, confirmed channel priority
+	AdjacentPriority       uint8 // 3 bits, adjacent channel priority
+	LCN                    uint16
+}
+
+// ParseAdjacentSite decodes an Adjacent_Site C_BCAST payload.
 func ParseAdjacentSite(p [8]byte) AdjacentSiteStatus {
 	return AdjacentSiteStatus{
-		SystemID:  binary.BigEndian.Uint16(p[1:3]),
-		SiteID:    binary.BigEndian.Uint16(p[3:5]),
-		LCN:       binary.BigEndian.Uint16(p[5:7]),
-		ColorCode: p[7] >> 4,
+		NeighborSystemIdentity: bcastParms1(p),
+		Reg:                    bcastReg(p),
+		Backoff:                bcastBackoff(p),
+		SystemIdentityCode:     bcastSysCode(p),
+		ActiveConnectionValid:  p[5]&0x80 != 0,
+		ActiveConnection:       p[5]&0x40 != 0,
+		ConfirmedPriority:      (p[5] >> 3) & 0x07,
+		AdjacentPriority:       p[5] & 0x07,
+		LCN:                    uint16(p[6]&0x0F)<<8 | uint16(p[7]),
 	}
 }
 
-// SystemInfoBroadcast announces the System ID, RFSS, and site number for
-// the camped site. For standard ETSI traffic this rides in the
-// Gen_Site_Params (anncd_type 7) sub-type of C_BCAST (fields read from
-// payload[1:] via ParseGenSiteParams). The Motorola Capacity Plus / Max
-// vendor path reuses the struct over a raw 8-octet payload
-// (ParseSystemInfoBroadcast).
+// GenSiteParams is a C_BCAST Gen_Site_Params announcement
+// (Announcement_type 7), Table 7.80. Broadcast Parms 1 is reserved.
+// Broadcast Parms 2 is Current Site Information (7.2.40), 8 reserved bits
+// and Network Information (7.2.41). The site's identity is the System
+// Identity Code every C_BCAST carries at bits 40-55.
+type GenSiteParams struct {
+	Reg                bool
+	Backoff            uint8
+	SystemIdentityCode uint16
+	// Hibernating is the Hibernating_Flag of Current Site Information:
+	// the TSCC is about to hibernate.
+	Hibernating bool
+	// RegWithoutTGSubscription is the first bit of Network Information:
+	// MS register without sending their talkgroup subscription.
+	RegWithoutTGSubscription bool
+}
+
+// ParseGenSiteParams decodes a Gen_Site_Params C_BCAST payload.
+func ParseGenSiteParams(p [8]byte) GenSiteParams {
+	return GenSiteParams{
+		Reg:                      bcastReg(p),
+		Backoff:                  bcastBackoff(p),
+		SystemIdentityCode:       bcastSysCode(p),
+		Hibernating:              p[5]&0x40 != 0,
+		RegWithoutTGSubscription: p[7]&0x80 != 0,
+	}
+}
+
+// SystemInfoBroadcast is the identity the vendor CSBK path (vendor.go)
+// reads from a raw 8-octet payload (ParseSystemInfoBroadcast). The
+// standard Gen_Site_Params announcement does not use it.
 type SystemInfoBroadcast struct {
 	SystemID uint16
 	RFSSID   uint8
 	SiteID   uint8
 	NetMask  uint8
-}
-
-// ParseGenSiteParams reads the camped-site identity from a C_BCAST
-// Gen_Site_Params payload (sub-fields after the anncd_type octet).
-func ParseGenSiteParams(p [8]byte) SystemInfoBroadcast {
-	return SystemInfoBroadcast{
-		SystemID: binary.BigEndian.Uint16(p[1:3]),
-		RFSSID:   p[3],
-		SiteID:   p[4],
-		NetMask:  p[5],
-	}
 }
 
 // ParseSystemInfoBroadcast reads a vendor (Motorola Cap+) system-info

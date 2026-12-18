@@ -2662,6 +2662,25 @@ confirmation before any close-as-completed.
   unchanged at 4 late entries. The harness also prints a grant/release/voice-terminator
   timeline (stream time, 4800 dibits/s). Mid-hangtime the repeater repeats the LAST
   terminator of the OTHER slot too (tg 25862 on these captures) — harmless, dest ≠ call.
+- **DMR Tier III C_ALOHA / C_BCAST fields are not octet-aligned, and the System Identity Code is at
+  CSBK bits 40-55 in both (contributor PRs #1441 / #1447 / #1454, 18 Dec).** GT read the Aloha's
+  system id from bits 32-47: bits 32-39 are the tail of NRand_Wait, Reg and the 4-bit Backoff, so the
+  lock key moved whenever the site changed its backoff, and `cc.locked` was republished with a new
+  `sysid`. Evidence in the repo: the real-air TSCC capture's Aloha `99 00 0d 01 f1 40 15 …` and the
+  two off-air C_BCAST blocks (`a8 00 3a 00 b1 40 15 …`, `a8 00 0f ff f1 40 15 …`) carry `40 15` at
+  the same position with Reg 1 / Backoff 1 before it; the other site's Aloha (`… 16 40 03 …`) has
+  Backoff 6 inside the old "id" 0x1640. So a Tier III `sysid` changes with this (61760 → 16405 on
+  that site). C_BCAST: type 16-20, 14-bit Parms 1 21-34, Reg 35, Backoff 36-39, code 40-55, 24-bit
+  Parms 2 56-79; Gen_Site's Parms 1 is 0x1005 = 0x4015 >> 2 (the code without its two PAR bits),
+  which supports the 14-bit neighbour form. NOT capture-pinned: the Adjacent Site layout
+  (neighbour = Parms 1, channel = low 12 bits of Parms 2) and the LPCN 4095 = "absolute frequency
+  in an appended MBC block" rule; both rest on the contributor's reading of TS 102 361-4, which was
+  not available to check. Topology no longer has an RFSS / site for Tier III, a neighbour is listed
+  by its 14-bit identity while a site reports its 16-bit code (0x1005 vs 0x4015 for one site), and
+  `hunt` still merges Tier III neighbours by (RFSS, site), now (0, 0). A grant naming LPCN 4095 is
+  dropped with a rate-limited WARN (main tuned it to base + 4094 x spacing and fed the learner).
+  Fixtures build an Aloha with `Aloha{…}.Payload()`; one with no Version / ActiveConnection trips
+  the identical-burst AFC bias in `TestReplayDMRConjugateDDCLocks`. Not run on a live site.
 - **The IPSC "camp / idle beacon" is the ETSI DMR Idle burst (slot type 9), not a CSBK, and
   `beacons=0` was because `IngestBurst` dropped Idle on the floor.** On the operator's 10 Sep
   beacon-only capture a keyed-but-idle Motorola/Hytera repeater fills BOTH slots with

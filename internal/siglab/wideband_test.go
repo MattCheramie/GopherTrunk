@@ -180,8 +180,11 @@ func TestSurveyWidebandRecognizesDMRTier3(t *testing.T) {
 	if sys.ControlCount != 1 || sys.VoiceCount != 1 {
 		t.Errorf("rollup control=%d voice=%d, want 1/1", sys.ControlCount, sys.VoiceCount)
 	}
-	if sys.SystemID != 61760 {
-		t.Errorf("SystemID = %d, want 61760 (Aloha)", sys.SystemID)
+	// The Aloha's System Identity Code (CSBK bits 40-55), the same value
+	// this site's C_BCAST announcements carry. 0xF140, the old expectation,
+	// was bits 32-47.
+	if sys.SystemID != 0x4015 {
+		t.Errorf("SystemID = %#04x, want 0x4015 (Aloha)", sys.SystemID)
 	}
 	if !strings.Contains(sys.Verdict, "DMR Tier III trunked system") {
 		t.Errorf("verdict = %q, want it to name the Tier III system", sys.Verdict)
