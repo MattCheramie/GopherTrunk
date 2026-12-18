@@ -28,6 +28,18 @@ for tagged releases.
   down. Not seen on air: no capture here holds an advanced-link PDU.
 
 ### Changed
+- **A scan-list channel's `label` is its alpha tag when the talkgroup
+  catalogue has no entry for it (from #1248, by @LinuxBozo).** The Active
+  calls panel and the call log read a call's name from the talkgroup
+  catalogue, and a `scanner.conventional` channel has no catalogue entry
+  unless the operator loads a CSV or names it through the API, so its
+  configured `label` reached only broadcast uploads and alert rules. The
+  scanner's call now falls back to the label; a catalogue entry still wins,
+  and the fallback is not added to the catalogue. **This moves where such a
+  channel's new recordings are filed:** `<recordings.dir>/scanner/<label>/`,
+  not `<recordings.dir>/scanner/<talkgroup id>/`, the `{alpha}` file-name
+  field is the label, and the sidecar's `talkgroup_tag` is filled in.
+  Recordings already on disk are not moved.
 - **P25: a vendor TSBK no longer logs a standard opcode name (#1532).** The
   `p25: unhandled tsbk` line named every opcode from the standard list, so a
   Motorola (MFID 0x90) opcode 0x04 read `name=UU_V_CH_GRANT`, 0x06
@@ -99,6 +111,14 @@ for tagged releases.
   chain's control channel since its previous piece brought no burst (a
   decoded sync burst counts as one). Skipped under MCCH sharing, where slot 1
   is silent in other cells' frames.
+- **The conventional scanner no longer needs `recordings.dir` (from #1249, by
+  @LinuxBozo).** The scanner, and the conventional channels on a wideband SDR
+  (#1288), were built only when the file recorder existed, which needs
+  `recordings.dir`. A config with a scan list and a voice SDR but no
+  recordings directory built no scanner (silently until #1329, with a
+  warning since). Trunked systems already fell back to a decoder that writes
+  no files; the scanner now uses the same one, so scanning, live audio and
+  the call log work without recordings.
 - **TETRA: encrypted control-channel messages are no longer read as clear
   ones (#1530).** On an air-interface-encrypted cell (security class 2 or 3) the
   control channel decoded the ciphertext as if it were plain signalling, so
