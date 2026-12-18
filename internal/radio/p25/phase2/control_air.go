@@ -89,12 +89,15 @@ func (c *ControlChannel) processAir(dibits []uint8, rel []float32, baseIdx int) 
 // contents are encrypted, so it is discarded (TIA-102.BBAD-A section 4.3)
 // and none of its messages reach Ingest. It still counts as a decoded
 // frame and refreshes the lock heartbeat, like any PDU that passed its
-// CRC. Logged once per control channel.
+// CRC. Logged once per control channel, at INFO like the Phase 1 and
+// traffic-channel paths: a control channel that holds its lock and grants
+// nothing needs a visible cause, and the P bit's position (bit 0 of the
+// header octet) has no real-air pin yet.
 func (c *ControlChannel) noteProtectedMAC(m AirMAC) {
 	c.macDecoded.Add(1)
 	c.lastActivityNano.Store(c.now().UnixNano())
 	if c.protectedMACSeen.CompareAndSwap(false, true) {
-		c.log.Debug("p25/phase2 cc protected mac pdu discarded (encrypted contents)",
+		c.log.Info("p25/phase2 cc protected mac pdu discarded (encrypted contents)",
 			"system", c.systemName, "freq", c.freqHz,
 			"channel", m.Channel, "pdu_type", m.Type)
 	}
