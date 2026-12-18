@@ -1832,6 +1832,17 @@ type SystemConfig struct {
 	// every block). C4FM only — CQPSK/LSM sites decode hard regardless.
 	// Ignored for non-P25-Phase-1 protocols.
 	P25Phase1SoftDecision string `yaml:"p25_phase1_soft_decision"`
+	// P25Phase1ChannelFilter switches the channel-select filter of the P25
+	// Phase 1 C4FM control-channel receiver: a ±6.25 kHz low-pass ahead of
+	// the FM discriminator that follows the carrier. "" / "on" (the
+	// default): the receiver decodes the channel it is tuned to and gains
+	// several dB on a weak signal, and tolerates a tuner error of about
+	// ±6 kHz. "off": the receiver before the filter, which locks a strong
+	// control channel with the tuner up to about ±18 kHz off but decodes
+	// whichever carrier is strongest within ±24 kHz, the tuned one or not.
+	// For an SDR whose frequency error cannot be corrected; setting `ppm`
+	// is the better remedy. Ignored for CQPSK and for other protocols.
+	P25Phase1ChannelFilter string `yaml:"p25_phase1_channel_filter"`
 	// P25QuietNonControlDUID silences the per-frame "non-control DUID"
 	// debug log line on this system's P25 Phase 1 control channel. The
 	// line fires for every TDU (and other non-TSDU) frame the CC decodes —

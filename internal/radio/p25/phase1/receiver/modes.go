@@ -88,6 +88,22 @@ func ParseDemodMode(s string) (DemodMode, bool) {
 // runs the true per-bit soft Viterbi). C4FM only — the CQPSK path has no
 // real 4-level soft track and decodes hard regardless. Unknown strings
 // return false with `ok = false` so callers can warn and fall back.
+// ParseChannelFilter maps the p25_phase1_channel_filter config string into
+// Options.EnableChannelFilter. The filter is ON unless switched off:
+// "" / "on" / "true" / "1" → true, "off" / "false" / "0" → false. Unknown
+// strings return true with ok = false so callers can warn and keep the
+// default.
+func ParseChannelFilter(s string) (on bool, ok bool) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", "on", "true", "1":
+		return true, true
+	case "off", "false", "0":
+		return false, true
+	default:
+		return true, false
+	}
+}
+
 func ParseSoftDecision(s string) (on bool, ok bool) {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "", "off", "false", "0":

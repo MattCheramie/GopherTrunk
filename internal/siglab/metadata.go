@@ -156,6 +156,8 @@ func applySystemKnobs(sys *trunking.System, knobs map[string]string) {
 			sys.P25Phase1DemodMode = v
 		case "p25_phase1_soft_decision":
 			sys.P25Phase1SoftDecision = v
+		case "p25_phase1_channel_filter":
+			sys.P25Phase1ChannelFilter = v
 		case "p25_phase2_trellis_mode":
 			sys.P25Phase2TrellisMode = v
 		case "p25_phase2_rs_mode":

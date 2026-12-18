@@ -84,6 +84,31 @@ confirmation before any close-as-completed.
   branches, and rates > 1 MS/s fall back to cs16 (STREAMINFO ceiling + the encode
   runs on the stream goroutine). Not converted (deliberately):
   `hunt -survey-capture` stays f32.
+- **The P25 Phase 1 C4FM control receiver channel-filters ahead of its discriminator, and that
+  narrows the tuner error it tolerates (contributor PR #1442, 18 Dec).** It had no filter: the
+  discriminator saw the whole 48 kHz stream (±24 kHz, two neighbours either side), so the strongest
+  carrier won whatever the tuned frequency. On the MMR captures main, tuned to +25 kHz (site NAC
+  169), decoded the strong site at +37.5 kHz (NAC 164), and tuned to the EMPTY +50 kHz channel it
+  decoded 328 TSBKs of NAC 164: the "hunt locked an alternate CC frequency on the wrong site"
+  class. `receiver/channel_filter.go`: 181-tap ±6.25 kHz FIR behind an NCO that takes over the
+  offset CoarseAFC measures (two averaging windows, thresholds 12 and 17 sigma over their spread on
+  noise; a step's transient is compensated). Real air, TSBKs main → filter: clean 343 → 348,
+  noise -3 dB 75 → 328, -1 dB 0 → 245; each raster channel now decodes its own site. **The cost is
+  inherent, not a tuning matter: nothing can both follow an 18 kHz tuner error and reject a
+  12.5 kHz neighbour.** Main locked a strong site to about ±18 kHz off; the filter is reliable to
+  ±6-7 kHz, uneven at 8, dead by 9-10 (the carrier is then outside the filter and nothing reaches
+  CoarseAFC). That is 8 ppm at 850 MHz, 15 at 460, 45 at 155, so an uncalibrated SDR that locks
+  today may fail its hunt, with no lock line to read an offset from. `p25_phase1_channel_filter:
+  off` (per system, added in review; `ParseChannelFilter`, default on) puts the old receiver back,
+  and `TestP25Phase1ChannelFilterSwitch` pins both sides on real air (tuner 12 kHz off: 0 TSBKs on,
+  38 off; empty channel beside the strong site: 0 on, 38 off). When a P25 site "stopped locking
+  after an upgrade", ask for `ppm` / `capture`'s measured offset before anything else. The
+  wideband clock correction still starts (the control tap decodes to ±8 kHz with the right carrier
+  reading; the Phase 2 voice chain's own limit is 3.4-4.5 kHz). Review also found the siglab deep
+  bundle (`buildP25DeepBundle`, any deep knob) had been left unfiltered, so a deep replay decoded
+  another site than the daemon would; fixed. And #1449's real-air test pinned nothing behind the
+  filter (336 with, 330 without at -3 dB): it now runs at 0 dB noise (195 with, 131 without). CPU:
+  about +35 % per control channel. Replayed captures only; no live run.
 - **A P25 "MBT data CRC failed" line whose identity fields match a decoded broadcast
   is TWO different PDU frames, not a contradiction**: every field the failure line
   prints (opcode/blocks/nac) comes from the HEADER block, which carries its own

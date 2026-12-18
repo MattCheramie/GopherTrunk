@@ -16,11 +16,13 @@ import (
 
 // TestP25Phase1PipelineRealAirKeepsBlocksAfterFailedBlock replays the MMR
 // captures (nine separate 1.09 s grabs, P25 Phase 1 control channel at
-// +37.5 kHz) with white noise 3 dB below the channel's power, where about
-// half the TSBK blocks fail. Every TSDU on this site carries three blocks.
-// A failed block used to end its TSDU, so the good blocks after it were
-// lost: 71 TSBKs decoded on these seeds before, 127 after, and every added
-// one matches the clean decode at the same position.
+// +37.5 kHz) with white noise at the channel's power, where about a third
+// of the TSBK blocks fail behind the receiver's channel filter. Every TSDU
+// on this site carries three blocks. A failed block used to end its TSDU,
+// so the good blocks after it were lost: 131 TSBKs decoded on these seeds
+// before, 195 after. (At -3 dB, the level this test used before the channel
+// filter, the filtered receiver decodes 330 either way and the test pinned
+// nothing.)
 func TestP25Phase1PipelineRealAirKeepsBlocksAfterFailedBlock(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	var decoded int64
@@ -45,7 +47,7 @@ func TestP25Phase1PipelineRealAirKeepsBlocksAfterFailedBlock(t *testing.T) {
 		for _, s := range iq {
 			pw += float64(real(s))*float64(real(s)) + float64(imag(s))*float64(imag(s))
 		}
-		sd := math.Sqrt(pw / float64(len(iq)) * math.Pow(10, -3.0/10) / 2)
+		sd := math.Sqrt(pw / float64(len(iq)) * math.Pow(10, 0.0/10) / 2)
 		rng := rand.New(rand.NewSource(int64(1000*fi + 2)))
 		for i := range iq {
 			iq[i] += complex(float32(rng.NormFloat64()*sd), float32(rng.NormFloat64()*sd))
@@ -72,8 +74,8 @@ func TestP25Phase1PipelineRealAirKeepsBlocksAfterFailedBlock(t *testing.T) {
 		decoded += pp.cc.Stats().TSBKDecoded
 		bus.Close()
 	}
-	t.Logf("%d TSBKs decoded over nine captures at -3 dB noise", decoded)
-	if decoded < 110 {
-		t.Errorf("%d TSBKs decoded, want at least 110 (71 when a failed block ended its TSDU)", decoded)
+	t.Logf("%d TSBKs decoded over nine captures at 0 dB noise", decoded)
+	if decoded < 165 {
+		t.Errorf("%d TSBKs decoded, want at least 165 (131 when a failed block ended its TSDU)", decoded)
 	}
 }

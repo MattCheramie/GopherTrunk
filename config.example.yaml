@@ -1565,6 +1565,17 @@ trunking:
   #     # p25_phase1_soft_decision: "on"  # per-bit soft Viterbi on the
   #     #                               # C4FM TSBK trellis (marginal-
   #     #                               # signal gain; C4FM sites only)
+  #     # p25_phase1_channel_filter: "off" # the control-channel receiver
+  #     #                               # filters to its own 12.5 kHz
+  #     #                               # channel by default (decodes the
+  #     #                               # tuned channel, not the strongest
+  #     #                               # nearby; several dB on a weak
+  #     #                               # signal). It then needs the tuner
+  #     #                               # within about 6 kHz. "off" puts
+  #     #                               # back the unfiltered receiver
+  #     #                               # (locks up to ~18 kHz off) for an
+  #     #                               # SDR you cannot calibrate; setting
+  #     #                               # ppm is the better fix. C4FM only.
   #     # p25_quiet_noncontrol_duid: true # silence the per-frame
   #     #                               # "non-control DUID" debug line
   #     #                               # (TDU spam on a busy CC); decode
