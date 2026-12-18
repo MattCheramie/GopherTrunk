@@ -11,21 +11,20 @@ func TestTopologyAccumulation(t *testing.T) {
 	defer bus.Close()
 	c := New(Options{Bus: bus, FrequencyHz: 851_000_000})
 
-	// C_BCAST Gen_Site_Params (anncd_type 7 → payload[0]=0x38):
-	// SystemID=0x1234, RFSS=5, Site=7.
-	c.handleCSBK(3, CSBK{Opcode: OpBcast, Payload: [8]byte{0x38, 0x12, 0x34, 0x05, 0x07}})
-	// Two adjacent sites via C_BCAST Adjacent_Site (anncd_type 6 →
-	// payload[0]=0x30); the second repeats site 3 → de-duped.
-	c.handleCSBK(3, CSBK{Opcode: OpBcast, Payload: [8]byte{0x30, 0x12, 0x34, 0x00, 0x03, 0x00, 0x09, 0x10}})
-	c.handleCSBK(3, CSBK{Opcode: OpBcast, Payload: [8]byte{0x30, 0x12, 0x34, 0x00, 0x04, 0x00, 0x0A, 0x10}})
-	c.handleCSBK(3, CSBK{Opcode: OpBcast, Payload: [8]byte{0x30, 0x12, 0x34, 0x00, 0x03, 0x00, 0x09, 0x10}})
+	// C_BCAST Gen_Site_Params (Announcement_type 7 → payload[0]=0x38) with
+	// System Identity Code 0x1234 in payload octets 3-4 (CSBK bits 40-55).
+	c.handleCSBK(3, CSBK{Opcode: OpBcast, Payload: [8]byte{0x38, 0x00, 0x00, 0x12, 0x34}})
+	// Two adjacent sites via C_BCAST Adjacent_Site (Announcement_type 6 →
+	// payload[0]=0x30). Broadcast Parms 1 (payload bits 5-18) names the
+	// adjacent TSCC; CH_ADJ is the low 12 bits of the payload. The third
+	// repeats the first adjacent site and is de-duplicated.
+	c.handleCSBK(3, CSBK{Opcode: OpBcast, Payload: [8]byte{0x30, 0x00, 0x60, 0x12, 0x34, 0x00, 0x00, 0x09}})
+	c.handleCSBK(3, CSBK{Opcode: OpBcast, Payload: [8]byte{0x30, 0x00, 0x80, 0x12, 0x34, 0x00, 0x00, 0x0A}})
+	c.handleCSBK(3, CSBK{Opcode: OpBcast, Payload: [8]byte{0x30, 0x00, 0x60, 0x12, 0x34, 0x00, 0x00, 0x09}})
 
 	topo := c.Topology()
 	if topo.SystemID != 0x1234 {
 		t.Errorf("SystemID = %X, want 1234", topo.SystemID)
-	}
-	if topo.RFSS != 5 || topo.Site != 7 {
-		t.Errorf("RFSS/Site = %d/%d, want 5/7", topo.RFSS, topo.Site)
 	}
 	if topo.ColorCode != 3 {
 		t.Errorf("ColorCode = %d, want 3", topo.ColorCode)
@@ -33,8 +32,11 @@ func TestTopologyAccumulation(t *testing.T) {
 	if len(topo.Neighbors) != 2 {
 		t.Fatalf("neighbors = %d, want 2 (deduped): %+v", len(topo.Neighbors), topo.Neighbors)
 	}
-	if topo.Neighbors[0].SiteID != 3 || topo.Neighbors[0].LCN != 9 {
-		t.Errorf("neighbor[0] = %+v, want site 3 LCN 9", topo.Neighbors[0])
+	if topo.Neighbors[0].SystemIdentity != 3 || topo.Neighbors[0].LCN != 9 {
+		t.Errorf("neighbor[0] = %+v, want identity 3 LCN 9", topo.Neighbors[0])
+	}
+	if topo.Neighbors[1].SystemIdentity != 4 || topo.Neighbors[1].LCN != 10 {
+		t.Errorf("neighbor[1] = %+v, want identity 4 LCN 10", topo.Neighbors[1])
 	}
 }
 
