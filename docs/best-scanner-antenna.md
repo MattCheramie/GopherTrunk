@@ -170,6 +170,9 @@ higher you go in frequency.
   [lightning/surge arrestor](/reference/lightning-arrestor/). See the
   [masts, mounts & mounting hardware guide](/antenna-mast-and-mounting-guide/) for
   the mast, brackets, and grounding stack, and follow local codes.
+- **Adapters and other add-ons.** The
+  [scanner accessories](/scanner-accessories/) page covers BNC/SMA adapters,
+  external speakers and GPS receivers.
 
 ## Same antenna, better SDR
 

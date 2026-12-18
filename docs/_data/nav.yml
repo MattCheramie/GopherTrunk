@@ -264,6 +264,8 @@ groups:
         url: /scanner-frequencies/
       - title: How to program a scanner
         url: /how-to-program-a-police-scanner/
+      - title: SDS100 vs SDS200
+        url: /uniden-sds100-vs-sds200/
       - title: "All scanner models (Field Guide)"
         url: /reference/#consumer-scanners
       - heading: Ham radios
@@ -273,6 +275,8 @@ groups:
         url: /best-mobile-ham-radios/
       - title: Best handheld ham radios
         url: /best-handheld-ham-radios/
+      - title: Best 2 m / 70 cm antennas
+        url: /best-ham-radio-antennas/
       - title: "All ham radios (Field Guide)"
         url: /reference/#ham-radios
       - heading: Two-way radios
@@ -282,6 +286,10 @@ groups:
         url: /best-gmrs-mobile-radios/
       - title: Best CB radios
         url: /best-cb-radios/
+      - title: Best CB antennas
+        url: /best-cb-antennas/
+      - title: Best GMRS antennas
+        url: /best-gmrs-antennas/
       - title: "All two-way radios (Field Guide)"
         url: /reference/#two-way-radios
       - heading: Shortwave & emergency
@@ -289,6 +297,8 @@ groups:
         url: /best-shortwave-radios/
       - title: Best emergency radios
         url: /best-emergency-radios/
+      - title: Best NOAA weather radios
+        url: /best-noaa-weather-radios/
       - title: Best desktop shortwave receivers
         url: /best-desktop-shortwave-receivers/
       - title: "All shortwave radios (Field Guide)"
@@ -313,6 +323,10 @@ groups:
         url: /antenna-mast-and-mounting-guide/
       - title: LNAs & filters
         url: /best-sdr-lna/
+      - title: Scanner accessories
+        url: /scanner-accessories/
+      - title: NanoVNA vs tinySA
+        url: /nanovna-vs-tinysa/
       - heading: Computers
       - title: Best single-board computer
         url: /best-single-board-computer-for-gophertrunk/

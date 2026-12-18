@@ -88,7 +88,8 @@ or cabling. Its limitations relative to a bench instrument are real — modest d
 range, more measurement noise, and less accuracy at the top of its range — but for setting
 up an [antenna](/reference/antenna/), checking a [filter](/reference/rf-filter/), or
 sanity-checking [coax](/reference/coaxial-cable/) it is remarkably capable for the price.
-A companion [tinySA](/reference/tinysa/) covers the spectrum-analysis side.
+A companion [tinySA](/reference/tinysa/) covers the spectrum-analysis side; see
+[NanoVNA vs tinySA](/nanovna-vs-tinysa/) for which to buy first.
 
 ## Relevance to SDR
 

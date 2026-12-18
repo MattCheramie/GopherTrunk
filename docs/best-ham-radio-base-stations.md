@@ -215,6 +215,11 @@ it's still a fine first radio.
 - **Classic-station romantic?** [FT-1000MP](/reference/yaesu-ft-1000mp/) for
   contest iron, [TS-940S](/reference/kenwood-ts-940s/) for analog silk — both
   used-only, both wanting service history.
+- **Operating portable instead of from a desk?** The
+  [Icom IC-705](/reference/icom-ic-705/) covers HF through 70 cm on its own
+  battery, at 5 to 10 W.
+- **Need a 2 m / 70 cm antenna for the roof?** See
+  [best 2 m / 70 cm antennas](/best-ham-radio-antennas/).
 
 ## Bottom line
 

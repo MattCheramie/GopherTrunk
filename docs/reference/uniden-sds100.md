@@ -28,6 +28,7 @@ related_lessons:
   - { title: "What is trunked radio?", url: /learn/digital-trunking/ }
 related_reading:
   - { title: "Police scanner vs GopherTrunk", url: /police-scanner-vs-sdr/ }
+  - { title: "SDS100 vs SDS200", url: /uniden-sds100-vs-sds200/ }
 cite_urls:
   - https://uniden.com/products/sds100
 faq:

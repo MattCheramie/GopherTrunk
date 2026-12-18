@@ -23,7 +23,7 @@ infobox:
   - { label: Programming, value: "PC (free software) or keypad" }
   - { label: Price, value: around $110 }
   - { label: Buy, value: "<a class=\"btn btn--buy\" href=\"https://www.amazon.com/dp/B00772MR0K?tag=gophertrunk-20\" rel=\"nofollow sponsored noopener\">View on Amazon &rarr;</a>" }
-see_also: [uniden-sr30c, uniden-bc75xlt, police-scanner, trunking-scanner, uniden-sds200, whistler-trx-1]
+see_also: [uniden-sr30c, uniden-bc75xlt, uniden-bc355n, uniden-bcd160dn, police-scanner, trunking-scanner, uniden-sds200, whistler-trx-1]
 related_lessons:
   - { title: "What is trunked radio?", url: /learn/digital-trunking/ }
 related_reading:

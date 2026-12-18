@@ -208,6 +208,10 @@ variant.
   better-sorted [BF-F8HP](/reference/baofeng-bf-f8hp/).
 - **Collector with a 6 m itch?** A used [VX-8DR](/reference/yaesu-vx-8dr/) —
   eyes open on modules and gaskets.
+- **Like to tinker?** The [Quansheng UV-K5](/reference/quansheng-uv-k5/) is a
+  $30 analog handheld with wide receive coverage and community firmware.
+- **Whatever you pick,** a longer whip is the cheapest upgrade; see
+  [best 2 m / 70 cm antennas](/best-ham-radio-antennas/).
 
 ## Bottom line
 

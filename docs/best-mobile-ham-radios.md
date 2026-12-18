@@ -215,6 +215,9 @@ on some units, QC lottery) is why it's last. A beater, knowingly bought.
 - **Hard budget cap?** [BTECH UV-25X2](/reference/btech-uv-25x2/) at ~$130,
   or the [QYT KT-8900D](/reference/qyt-kt-8900d/) at ~$100 if it must be
   under $110.
+- **Budget for the antenna as well.** The
+  [best 2 m / 70 cm antennas](/best-ham-radio-antennas/) guide covers mobile
+  whips and mounts.
 
 ## Bottom line
 

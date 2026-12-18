@@ -84,6 +84,7 @@ simulcast** performance; that's the [SDS](/best-police-scanners/) territory
 
 | Scanner | Form | Digital | Simulcast | Programming | Approx. price |
 |---|---|---|---|---|---|
+| [Uniden BCD160DN](/reference/uniden-bcd160dn/) | Handheld | DMR, NXDN, P25 — **conventional only, no trunking** | — | Manual / SW | ~$250 |
 | [Uniden BCD325P2](/reference/uniden-bcd325p2/) | Handheld | **P25 P1/P2** | Fair | Manual / SW | ~$380 |
 | [Uniden BCD996P2](/reference/uniden-bcd996p2/) | Base/mobile | **P25 P1/P2** | Fair | Manual / SW | ~$470 |
 | [Uniden BCD436HP](/reference/uniden-bcd436hp/) | Handheld | **P25 P1/P2** | Fair | **ZIP code** | ~$520* |
@@ -95,6 +96,9 @@ simulcast** performance; that's the [SDS](/best-police-scanners/) territory
 ## How to choose within the budget
 
 - **Fixed at home or in the car, best value?** [BCD996P2](/reference/uniden-bcd996p2/).
+- **Only conventional digital channels, no trunked system?** The
+  [BCD160DN](/reference/uniden-bcd160dn/) decodes them for about $250. Check
+  first: it cannot follow trunking.
 - **Want to carry it, most money left over?** [BCD325P2](/reference/uniden-bcd325p2/).
 - **Hate manual programming?** [BCD436HP](/reference/uniden-bcd436hp/) — enter your
   ZIP and go (borderline on price).

@@ -91,10 +91,11 @@ family (see the [buying guide](/scanner-buying-guide/) and
 ### Top tier — True I/Q simulcast
 
 - **[SDS100](/reference/uniden-sds100/) (handheld, ~$650)** vs
-  **[SDS200](/reference/uniden-sds200/) (base/mobile, ~$650).** Both have Uniden's
+  **[SDS200](/reference/uniden-sds200/) (base/mobile, ~$750).** Both have Uniden's
   best-in-class True I/Q front end for [P25 Phase II](/reference/p25-phase-2/)
   [simulcast](/reference/simulcast/). Choose the SDS100 to carry it; the SDS200 for a
-  desk/car with a big screen and an outdoor antenna.
+  desk/car with a big screen and an outdoor antenna. Full comparison:
+  [SDS100 vs SDS200](/uniden-sds100-vs-sds200/).
   <a class="btn btn--buy" href="https://www.amazon.com/dp/B07DK26FDN?tag=gophertrunk-20" rel="nofollow sponsored noopener">SDS100 on Amazon &rarr;</a>
   <a class="btn btn--buy" href="https://www.amazon.com/dp/B07NGJGMS1?tag=gophertrunk-20" rel="nofollow sponsored noopener">SDS200 on Amazon &rarr;</a>
 
