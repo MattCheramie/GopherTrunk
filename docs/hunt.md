@@ -252,7 +252,7 @@ to force it off even when a key is configured.
   | Protocol | Identity | Neighbor sites | Band plan |
   |---|---|---|---|
   | P25 | WACN/SYSID/RFSS/Site/LRA | yes (adjacent-site) | yes (IDEN_UP, over-the-air) |
-  | DMR Tier III | SystemID/RFSS/Site/ColorCode | yes (adjacent-site CSBK) | configured plan |
+  | DMR Tier III | System Identity Code/ColorCode | yes (adjacent-site CSBK) | configured plan |
   | EDACS | SystemID | yes (adjacent-site CCW) | configured plan |
   | Motorola Type II | SystemID | yes (adjacent-site OSW) | configured plan |
   | NXDN | SystemID/Site/Location | — | configured plan |

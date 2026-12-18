@@ -64,6 +64,40 @@ for tagged releases.
   start of the last fragment were read one bit early, and every TM-SDU
   completed by a MAC-END was rebuilt wrong from that seam on. Not seen on
   air: none of the available captures has a MAC-END.
+- **DMR Tier III: the Aloha beacon's System Identity Code was read from the
+  wrong bits (#1441, by @atmatthewat).** `ParseAloha` took CSBK bits 32-47
+  as the system id. The code is at bits 40-55 (ETSI TS 102 361-4 Table 7.19,
+  as the contributor reads it); bits 32-39 are the end of NRand_Wait, Reg
+  and Backoff. So the id was half access-control state, and because the lock
+  is keyed on it, `cc.locked` was published again with a new `sysid` every
+  time the site changed its backoff. On the committed real-air control
+  channel capture the Aloha now reads 0x4015, the code the two committed
+  off-air C_BCAST blocks carry at the same bits; the old code read 0xF140.
+  **A Tier III system's logged and reported `sysid` changes with this fix**
+  (61760 becomes 16405 on that site). The other Aloha fields follow the
+  table too. Not run against a live Tier III site.
+- **DMR Tier III: C_BCAST Adjacent Site and General Site Parameters were
+  read from the wrong bits (#1447, by @atmatthewat).** Every C_BCAST carries
+  the sending site's System Identity Code at CSBK bits 40-55; an adjacent
+  site is named by the top 14 bits of its own code (bits 21-34) and its
+  channel is a 12-bit logical channel number at bits 68-79. The old parsers
+  read a "system", "RFSS", "site", "LCN" and "color code" from byte-aligned
+  octets the messages do not carry: on the committed off-air Gen_Site_Params
+  block they read system 0x00B1 where the block carries 0x4015, and every
+  neighbor was stored under the serving site's code, so the topology kept
+  one. DMR Tier III topology no longer reports an RFSS or site number, and a
+  neighbor's `system_id` is its 14-bit identity. The shared fields are
+  confirmed on two off-air blocks; no capture holds an Adjacent Site
+  announcement, so that layout rests on the standard's table alone.
+- **A DMR Tier III grant naming LPCN 4095 is no longer followed to a made-up
+  frequency (#1454, by @atmatthewat).** That channel number means "the
+  absolute Tx/Rx frequencies follow in an appended MBC block" (ETSI TS 102
+  361-4, as the contributor reads it; no capture here holds one). It was
+  resolved through the band plan like any channel (base + 4094 x spacing,
+  about 51 MHz up on a 12.5 kHz plan) and fed to the band-plan learner. Such
+  grants are now dropped with a WARN at most once per ten minutes per
+  channel, since the appended block is not decoded yet: calls granted that
+  way are not followed.
 - **TETRA: a MAC PDU after a MAC-END in the same block is read (#1530,
   #1531).** The walk over a block's PDUs stopped at a MAC-END because its
   length was read one bit early; with the header read as Table 21.59 lays
@@ -626,13 +660,6 @@ for tagged releases.
   [Per-call voice diagnostics](docs/voice-diagnostics.md).
 
 ### Fixed
-- **A DMR Tier III grant naming LPCN 4095 is no longer sent to a bogus
-  frequency.** ETSI TS 102 361-4 reserves that channel number to mean "the
-  absolute Tx/Rx frequencies follow in an appended MBC block"; it was resolved
-  through the band plan like any channel (base + 4094 x spacing, about 51 MHz
-  up on a 12.5 kHz plan) and fed to the band-plan learner. Such grants are
-  now dropped with a rate-limited WARN, since the appended block is not
-  decoded yet.
 - **The History page no longer fails with a JSON parse error** (#1492,
   reported by @mmiller7). `GET /api/v1/calls/history` answered `200` with an
   empty body as soon as one call in the result had an infinite EVM, SNR or
