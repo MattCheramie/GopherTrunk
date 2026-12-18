@@ -388,6 +388,10 @@ type System struct {
 	// default); "on" / "true" / "1" → soft. C4FM only. Parsed via
 	// p25phase1rx.ParseSoftDecision by the ccdecoder connector.
 	P25Phase1SoftDecision string
+	// P25Phase1ChannelFilter switches the control-channel receiver's
+	// channel-select filter: "" / "on" (default) or "off". Parsed via
+	// p25phase1rx.ParseChannelFilter by the control-channel pipelines.
+	P25Phase1ChannelFilter string
 	// P25QuietNonControlDUID silences the per-frame "non-control DUID"
 	// debug log line on this system's P25 Phase 1 control channel
 	// (mirrors config.SystemConfig.P25QuietNonControlDUID). Log hygiene

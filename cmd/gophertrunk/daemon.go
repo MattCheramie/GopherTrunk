@@ -1143,6 +1143,7 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 			LTRManchesterMode:       sys.LTRManchesterMode,
 			P25Phase1DemodMode:      sys.P25Phase1DemodMode,
 			P25Phase1SoftDecision:   sys.P25Phase1SoftDecision,
+			P25Phase1ChannelFilter:  sys.P25Phase1ChannelFilter,
 			P25QuietNonControlDUID:  sys.P25QuietNonControlDUID,
 			P25Phase2TrellisMode:    sys.P25Phase2TrellisMode,
 			P25Phase2RSMode:         sys.P25Phase2RSMode,

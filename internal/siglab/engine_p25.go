@@ -31,6 +31,7 @@ func buildP25DeepBundle(cfg Config, bus *events.Bus, logger *slog.Logger, receiv
 		}
 		demodMode = m
 	}
+	channelFilter, _ := p25phase1rx.ParseChannelFilter(cfg.System.P25Phase1ChannelFilter)
 	// On a C4FM FM-discriminator stream only rotations 0 and 2 are physical
 	// (issue #275); the CQPSK path keeps the all-rotation default.
 	rotations := p25phase1.RotationsAll
@@ -63,7 +64,14 @@ func buildP25DeepBundle(cfg Config, bus *events.Bus, logger *slog.Logger, receiv
 		EnableDecisionDirectedAFC: cfg.EnableDDA,
 		EnableAdaptiveC4FMSlicer:  cfg.EnableAdaptiveSlicer,
 		EnableDCBlock:             cfg.EnableDCBlock,
-		SoftSink:                  softTap,
+		// Channel-select ahead of the discriminator, following the carrier,
+		// as newP25Phase1Pipeline does: this bundle has to mirror the
+		// production receiver, or a deep replay decodes the strongest
+		// carrier in the 48 kHz stream where the daemon decodes the tuned one.
+		// The system's p25_phase1_channel_filter (capture metadata) is
+		// honoured the same way.
+		EnableChannelFilter: channelFilter,
+		SoftSink:            softTap,
 		// The CQPSK path fires SymbolSink with the post-carrier-recovery
 		// complex constellation points; the C4FM path leaves it uncalled
 		// (its quality view is the real soft eye via SoftSink). Feeding it to

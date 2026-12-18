@@ -354,6 +354,11 @@ func newP25Phase1Pipeline(opts PipelineOptions) (ProtocolPipeline, error) {
 		log.Warn("ccdecoder: unrecognised p25_phase1_soft_decision; falling back to off",
 			"system", opts.SystemName, "value", opts.System.P25Phase1SoftDecision)
 	}
+	p1ChannelFilter, p1FilterOK := p25phase1rx.ParseChannelFilter(opts.System.P25Phase1ChannelFilter)
+	if !p1FilterOK {
+		log.Warn("ccdecoder: unrecognised p25_phase1_channel_filter; keeping the filter on",
+			"system", opts.SystemName, "value", opts.System.P25Phase1ChannelFilter)
+	}
 	rxOpts := p25phase1rx.Options{
 		SampleRateHz: opts.SampleRateHz,
 		// P25 Phase 1 nominal peak deviation per TIA-102.BAAA-A
@@ -367,6 +372,12 @@ func newP25Phase1Pipeline(opts PipelineOptions) (ProtocolPipeline, error) {
 		// after the matched filter so DeviationHz isn't used.
 		DeviationHz: 1800.0,
 		DemodMode:   demodMode,
+		// Channel-select the 48 kHz stream to ±6.25 kHz ahead of the
+		// discriminator, following the carrier. Measured on the MMR
+		// captures with noise at -3 dB: 76 → 325 TSBKs over nine files.
+		// p25_phase1_channel_filter: off puts back the unfiltered receiver
+		// for an SDR more than about 6 kHz off that cannot be calibrated.
+		EnableChannelFilter: p1ChannelFilter,
 		// EnableDecisionDirectedAFC intentionally left false: the
 		// daemon runs CoarseAFC-alone (the pre-DDA behaviour). The DDA
 		// can stably false-lock with no FSW/CC-lock feedback to catch

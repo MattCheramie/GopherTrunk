@@ -255,6 +255,31 @@ for tagged releases.
   decision-directed AFC on the control channel) is not taken: it gains
   about 5 % at the weak edge and loses about two seconds of control channel
   after a 100 Hz carrier step.
+- **The P25 Phase 1 control channel decodes the channel it is tuned to, and
+  weaker signals (#1442, by @atmatthewat).** The C4FM control-channel
+  receiver had no channel filter: its FM discriminator saw the whole 48 kHz
+  stream, two neighbour channels either side and four times the noise a
+  12.5 kHz channel needs, so the strongest carrier in the stream won,
+  whatever the tuned frequency. The real-air MMR captures hold control
+  channels of one system on a 12.5 kHz raster: tuned to a weaker one, the
+  old receiver decoded the strong site next door (or nothing), and tuned to
+  an empty channel beside the strong site it decoded that site. The receiver
+  now filters to ±6.25 kHz ahead of the discriminator, with an oscillator
+  ahead of the filter that follows the carrier. Each of those channels now
+  decodes its own site (331 to 347 TSBKs over nine captures, where the
+  strong site gives 348) and the empty one decodes nothing. With white noise
+  added to the strong site, TSBKs before / after: 75 / 328 at -3 dB, 0 / 245
+  at -1 dB, 0 / 152 at 0 dB. On in the control-channel decoder, the wideband
+  engine, the symbol scope and Signal Lab replays.
+  **What it costs: a control channel now needs the tuner within about
+  ±6 kHz** (reliable to 6-7 kHz, uneven at 8, nothing by 9-10 kHz). The old
+  receiver locked a strong site with the tuner up to about 18 kHz off. That
+  is about 8 ppm at 850 MHz, 15 ppm at 460 MHz and 45 ppm at 155 MHz, so an
+  SDR with an uncorrected frequency error that locks today may not. Set
+  `ppm` (or calibrate the SDR); for one that cannot be corrected,
+  `p25_phase1_channel_filter: off` on the system puts the old receiver back.
+  CPU per control channel rises by about a third. Replayed real captures,
+  with added noise; no live run.
 - **TETRA: fragmented messages on two control timeslots no longer get mixed
   up (#1530).** GT kept one reassembly for the whole carrier, so a start
   fragment on a common SCCH discarded the MCCH's half-built message, and the

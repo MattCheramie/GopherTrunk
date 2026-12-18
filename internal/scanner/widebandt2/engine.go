@@ -1145,10 +1145,19 @@ func buildChannel(sys trunking.System, ch ChannelConfig, outRateHz float64, bus 
 			log.Warn("widebandt2: unrecognised p25_phase1_soft_decision; falling back to off",
 				"system", sys.Name, "value", sys.P25Phase1SoftDecision)
 		}
+		p1ChannelFilter, p1FilterOK := p25phase1rx.ParseChannelFilter(sys.P25Phase1ChannelFilter)
+		if !p1FilterOK {
+			log.Warn("widebandt2: unrecognised p25_phase1_channel_filter; keeping the filter on",
+				"system", sys.Name, "value", sys.P25Phase1ChannelFilter)
+		}
 		p1RxOpts := p25phase1rx.Options{
 			SampleRateHz: outRateHz,
 			DeviationHz:  p25Phase1DeviationHz,
 			DemodMode:    demodMode,
+			// Channel-select ahead of the discriminator, as the ccdecoder
+			// pipeline does: the DDC tap passes two neighbour channels
+			// either side. p25_phase1_channel_filter: off switches it off.
+			EnableChannelFilter: p1ChannelFilter,
 			DibitSink: p25phase1.DibitSink(func(d []uint8, b int) {
 				cc.Process(d, b)
 			}),
