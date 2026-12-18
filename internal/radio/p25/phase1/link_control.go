@@ -14,10 +14,11 @@ import (
 // which are then the 24 six-bit symbols of an outer RS(24,12,13) code
 // (TIA-102.BAAA). The first 12 symbols (72 bits) are the LC content; the
 // trailing 12 are RS parity. ParseLinkControl decodes the inner Hamming
-// layer and then runs the outer RS layer (framing.DecodeRS24_12) to
-// correct up to t=6 residual symbol errors — without this, residual bit
-// errors that survive the single-error Hamming layer corrupt the
-// talkgroup/source under marginal SNR.
+// layer and then runs the outer RS layer (rsDecodeLCES): up to t=6
+// symbol errors, or more when the inner layer flags words it could not
+// correct as erasures — without this, residual bit errors that survive
+// the single-error Hamming layer corrupt the talkgroup/source under
+// marginal SNR.
 //
 // LC content layout for the Group Voice Channel User LCO (0x00), per
 // TIA-102.AABF. A symmetric encoder (AssembleLinkControl) keeps the
@@ -85,9 +86,9 @@ func IsTalkerAliasLCO(lcf uint8) bool {
 var ErrLinkControlLength = errors.New("p25/phase1: LC blocks must each be 40 bits")
 
 // ErrLinkControlUncorrectable is returned when the outer RS(24,12,13)
-// layer cannot correct the Link Control word — more than t=6 symbol
-// errors survived the inner Hamming layer. The decoded content is then
-// low-confidence and callers should not trust its talkgroup/source.
+// layer cannot correct the Link Control word (see rsDecodeLCES). The
+// decoded content is then low-confidence and callers should not trust its
+// talkgroup/source.
 var ErrLinkControlUncorrectable = errors.New("p25/phase1: Link Control RS-uncorrectable")
 
 // lcesSymbolCount is the number of 6-bit GF(2^6) symbols in the 144-bit
@@ -124,38 +125,125 @@ func rsSymbolsToBits(sym []byte) []byte {
 
 // rsCorrectLC applies the outer RS(24,12,13) layer to the 144 data bits
 // returned by lcInnerDecode and returns the corrected 72 content bits
-// (the 12 information symbols), the symbol-error count, and
-// ErrLinkControlUncorrectable when beyond the correction radius.
-func rsCorrectLC(data []byte) ([]byte, int, error) {
-	cw := bitsToRSSymbols(data)
-	info, nErr, err := framing.DecodeRS24_12(cw[:])
-	if err != nil {
+// (the 12 information symbols), the count of symbols the RS layer
+// changed, and ErrLinkControlUncorrectable when it cannot decode.
+func rsCorrectLC(data []byte, erasures []int) ([]byte, int, error) {
+	info, nErr, ok := rsDecodeLCES(bitsToRSSymbols(data), erasures, 12)
+	if !ok {
 		return nil, 0, ErrLinkControlUncorrectable
 	}
-	return rsSymbolsToBits(info[:]), nErr, nil
+	return rsSymbolsToBits(info), nErr, nil
+}
+
+// Outer RS decode of an LC/ES word with erasures. A symbol whose inner
+// Hamming(10,6,3) word was uncorrectable carries at least two bit errors,
+// so its position is known to be bad, and an RS code corrects e erasures
+// plus v errors when 2v + e ≤ n − k, against 2v ≤ n − k for errors alone.
+// Other decoders erase on inner-code failures the same way. The decode
+// runs in two steps:
+//
+//  1. the errors-only decode (bounded at t = (n−k)/2, as before), and
+//     only if that fails
+//  2. an errors-and-erasures decode, attempted when 1..lcesMaxErasures
+//     words were uncorrectable, accepted only when 2v + e leaves parity
+//     unused (lcesRSSpare).
+//
+// Both limits are set by the wrong-accept rate, measured by Monte Carlo
+// over the alternatives (TestLCESMonteCarlo reports the chosen rule
+// against the old decode): each unused parity symbol is about a 1-in-64
+// check against a wrong codeword. Erasing with no spare (2v + e ≤ n − k) made
+// 5 % of random 240-bit LC fields and 21 % of random ES fields decode,
+// against 1e-6 and 6e-4 errors-only. With the cap of four erasures, one
+// spare symbol for RS(24,12,13) and two for RS(24,16,9) leave the
+// random-field rate and the wrong-accept rate on noisy codewords at the
+// errors-only figures; one spare symbol on RS(24,16,9) raised its
+// wrong accepts at 10-12 % bit error rate by 16-35 %. A Hamming word
+// that was corrected (one bit flipped) is treated as a clean symbol:
+// erasing those too lost most of the recoveries (at 8 % bit error rate
+// RS(24,12,13) recovered 19 % of words, against 89 % errors-only).
+const lcesMaxErasures = 4
+
+// lcesRSSpare is the parity held back from the erasure decode, per code
+// dimension k.
+func lcesRSSpare(k int) int {
+	if k == 16 {
+		return 2
+	}
+	return 1
+}
+
+// rsDecodeLCES decodes the 24-symbol LC (k = 12) or ES (k = 16) codeword
+// and returns the k information symbols, how many of the 24 received
+// symbols the decode changed (a filled-in erasure counts when its value
+// changed), and whether the decode succeeded.
+func rsDecodeLCES(sym [lcesSymbolCount]byte, erasures []int, k int) ([]byte, int, bool) {
+	decode := func(erase []int, maxWeight int) ([]byte, error) {
+		switch k {
+		case 12:
+			var info [12]byte
+			var err error
+			if erase == nil {
+				info, _, err = framing.DecodeRS24_12(sym[:])
+			} else {
+				info, _, err = framing.DecodeRS24_12Erasures(sym[:], erase, maxWeight)
+			}
+			return info[:], err
+		case 16:
+			var info [16]byte
+			var err error
+			if erase == nil {
+				info, _, err = framing.DecodeRS24_16(sym[:])
+			} else {
+				info, _, err = framing.DecodeRS24_16Erasures(sym[:], erase, maxWeight)
+			}
+			return info[:], err
+		}
+		return nil, framing.ErrRSUncorrectable
+	}
+	info, err := decode(nil, 0)
+	if err != nil && len(erasures) > 0 && len(erasures) <= lcesMaxErasures {
+		info, err = decode(erasures, lcesSymbolCount-k-lcesRSSpare(k))
+	}
+	if err != nil {
+		return nil, 0, false
+	}
+	full := bitsToRSSymbols(rsEncodeContentBits(rsSymbolsToBits(info), k))
+	changed := 0
+	for i := range full {
+		if full[i] != sym[i] {
+			changed++
+		}
+	}
+	return info, changed, true
 }
 
 // lcInnerDecode runs the 24 Hamming(10,6,3) inner codewords over the
-// 240-bit LC/ES field and returns the 144 recovered data bits plus the
-// total corrected-error count. It is shared by ParseLinkControl and the
-// Encryption Sync parser.
-func lcInnerDecode(blocks [LDULCESBlockCount][]byte) ([]byte, int, error) {
+// 240-bit LC/ES field and returns the 144 recovered data bits, the
+// count of corrected inner words, and the indexes of the words the inner
+// code could not correct (the RS erasures). It is shared by
+// ParseLinkControl and the Encryption Sync parser.
+func lcInnerDecode(blocks [LDULCESBlockCount][]byte) ([]byte, int, []int, error) {
 	var field []byte
 	for _, b := range blocks {
 		if len(b) != LDULCESBlockBits {
-			return nil, 0, ErrLinkControlLength
+			return nil, 0, nil, ErrLinkControlLength
 		}
 		field = append(field, b...)
 	}
 	// 240 bits = 24 codewords × 10 bits → 24 × 6 = 144 data bits.
 	data := make([]byte, 0, 144)
 	totalErrs := 0
+	var erasures []int
 	for i := 0; i < 24; i++ {
 		dec, errs := decodeHamming10_6(field[i*10 : i*10+10])
-		totalErrs += errs
+		if errs == hamming10_6Uncorrectable {
+			erasures = append(erasures, i)
+		} else {
+			totalErrs += errs
+		}
 		data = append(data, dec...)
 	}
-	return data, totalErrs, nil
+	return data, totalErrs, erasures, nil
 }
 
 // lcInnerEncode is the inverse of lcInnerDecode: 144 data bits → 240
@@ -176,15 +264,15 @@ func lcInnerEncode(data []byte) [LDULCESBlockCount][]byte {
 // LinkControl. The inner Hamming(10,6,3) layer is decoded first, then the
 // outer RS(24,12,13) layer corrects the residual symbol errors that
 // otherwise corrupt the talkgroup/source under marginal SNR. It returns
-// the parsed word, the total corrected-error count (inner bit errors plus
-// outer symbol errors), and ErrLinkControlUncorrectable when the RS layer
-// cannot recover the word.
+// the parsed word, the total corrected-error count (inner words corrected
+// plus outer symbols changed, a filled-in erasure included), and
+// ErrLinkControlUncorrectable when the RS layer cannot recover the word.
 func ParseLinkControl(blocks [LDULCESBlockCount][]byte) (LinkControl, int, error) {
-	data, innerErrs, err := lcInnerDecode(blocks)
+	data, innerErrs, erasures, err := lcInnerDecode(blocks)
 	if err != nil {
 		return LinkControl{}, 0, err
 	}
-	content, rsErrs, rerr := rsCorrectLC(data)
+	content, rsErrs, rerr := rsCorrectLC(data, erasures)
 	if rerr != nil {
 		return LinkControl{}, innerErrs, rerr
 	}
@@ -206,11 +294,11 @@ func ParseLinkControl(blocks [LDULCESBlockCount][]byte) (LinkControl, int, error
 // ParseLinkControl's LCO-0-shaped struct.
 func ParseLinkControlContent(blocks [LDULCESBlockCount][]byte) ([lcContentOctets]byte, int, error) {
 	var out [lcContentOctets]byte
-	data, innerErrs, err := lcInnerDecode(blocks)
+	data, innerErrs, erasures, err := lcInnerDecode(blocks)
 	if err != nil {
 		return out, 0, err
 	}
-	content, rsErrs, rerr := rsCorrectLC(data)
+	content, rsErrs, rerr := rsCorrectLC(data, erasures)
 	if rerr != nil {
 		return out, innerErrs, rerr
 	}

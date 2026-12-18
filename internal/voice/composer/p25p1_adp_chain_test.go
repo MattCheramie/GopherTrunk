@@ -2,6 +2,7 @@ package composer
 
 import (
 	"context"
+	"math"
 	"testing"
 	"time"
 
@@ -148,6 +149,22 @@ func runP25ADPChain(t *testing.T, iq []complex64, resolver KeyResolver, minFrame
 	return sink.rawFrames("VOICE-ADP")
 }
 
+// adpTestIQ modulates a test stream 100 Hz off the channel center, as a
+// real transmitter is. Modulated exactly on center, a noise-free C4FM
+// stream keeps its symbol phases on a fixed grid and so carries slowly
+// varying content at 0 Hz, which the voice receiver's DC block removes:
+// bursts of dibit errors that can cost a frame or a whole LDU, at places
+// that move with any change to the stream's bits.
+func adpTestIQ(dibits []uint8, sampleRate, deviation float64) []complex64 {
+	iq := demod.ModulateP25C4FM(dibits, sampleRate, deviation)
+	const offsetHz = 100.0
+	for i := range iq {
+		ph := 2 * math.Pi * offsetHz * float64(i) / sampleRate
+		iq[i] *= complex(float32(math.Cos(ph)), float32(math.Sin(ph)))
+	}
+	return iq
+}
+
 // TestComposerP25Phase1ADPDecryptsWithConfiguredKey is the failing-first
 // regression for in-process P25 ADP (issue #1187): with a key configured for
 // the ES's key ID, the frames the recorder receives are the CLEAR ones —
@@ -164,7 +181,7 @@ func TestComposerP25Phase1ADPDecryptsWithConfiguredKey(t *testing.T) {
 	key := []byte{0x12, 0x34, 0x56, 0x78, 0x90}
 	mi0 := [9]byte{0xC5, 0x25, 0xBC, 0xC7, 0xF7, 0x2B, 0x67, 0xE9, 0x00}
 	dibits, clear := buildP25P1ADPStream(t, key, keyID, mi0, superframes)
-	iq := demod.ModulateP25C4FM(dibits, sampleRate, deviation)
+	iq := adpTestIQ(dibits, sampleRate, deviation)
 	framesPerSF := 2 * phase1.LDUVoiceSubframeCount
 
 	resolver := func(system, algorithm string, kid uint16, _ uint32) ([]byte, bool) {
@@ -227,7 +244,7 @@ func TestComposerP25Phase1ADPLeavesClearCallsAlone(t *testing.T) {
 		ldus       = 8
 	)
 	dibits, want := buildP25P1VoiceStream(t, ldus)
-	iq := demod.ModulateP25C4FM(dibits, sampleRate, deviation)
+	iq := adpTestIQ(dibits, sampleRate, deviation)
 	resolver := func(string, string, uint16, uint32) ([]byte, bool) { return []byte{1, 2, 3, 4, 5}, true }
 	got := runP25ADPChain(t, iq, resolver, (ldus-2)*phase1.LDUVoiceSubframeCount)
 	if m := bestAlignmentMatches(got, want); m < 3*phase1.LDUVoiceSubframeCount {
@@ -273,7 +290,7 @@ func TestComposerP25Phase1OFBFamilyDecryptsWithConfiguredKey(t *testing.T) {
 				key[i] = byte(0xA5 ^ i*3)
 			}
 			dibits, clear := buildP25P1EncryptedStream(t, tc.algID, key, keyID, mi0, superframes)
-			iq := demod.ModulateP25C4FM(dibits, sampleRate, deviation)
+			iq := adpTestIQ(dibits, sampleRate, deviation)
 			resolver := func(system, algorithm string, kid uint16, _ uint32) ([]byte, bool) {
 				if system == "P25ADPSite" && algorithm == tc.algName && kid == keyID {
 					return key, true
