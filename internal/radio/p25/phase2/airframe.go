@@ -626,7 +626,7 @@ func (f *AirFramer) cut(raw []uint8) (AirBurst, bool) {
 		f.rot = r
 		derot = (4 - r) & 3
 		for i, d := range raw {
-			pkt[i] = (d + derot) & 3
+			pkt[i] = rotDibit(d, derot)
 		}
 		if named >= 0 {
 			slot = named
@@ -667,7 +667,7 @@ func (f *AirFramer) turned(raw []uint8) (rot uint8, slot int, ok bool) {
 		derot := (4 - r) & 3
 		var w uint64
 		for _, d := range raw[:AirISCHDibits] {
-			w = w<<2 | uint64((d+derot)&3)
+			w = w<<2 | uint64(rotDibit(d, derot))
 		}
 		if bits.OnesCount64(w^SISCHSync) <= sischMaxErrsRotated {
 			return r, -1, true
