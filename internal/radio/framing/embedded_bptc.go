@@ -161,10 +161,47 @@ func EncodeEmbeddedLC(lc []byte) []byte {
 	return onair
 }
 
+// embMaxRebuildCorrections is the most single-bit corrections the other
+// seven rows may need when one row is rebuilt from the column parity. See
+// DecodeEmbeddedLC for the measurement behind it.
+const embMaxRebuildCorrections = 2
+
 // DecodeEmbeddedLC reverses EncodeEmbeddedLC: 128 channel bits → the 72-bit
-// Link Control. Returns (lc, corrected); corrected is the number of
-// single-bit row corrections applied, or -1 if any row was uncorrectable,
-// the column parity failed, or the recovered checksum did not verify.
+// Link Control. Returns (lc, corrected); corrected is the number of bit
+// errors the decode assumed, or -1 if the block was rejected.
+//
+// The block is a product code: seven Hamming(16,11,4) rows and an eighth
+// row of column parity, which is itself a Hamming(16,11,4) codeword because
+// the code is linear. The decode:
+//
+//  1. Hamming-decodes all eight rows (one error corrected, two detected).
+//  2. If exactly one row has a detected double error and the other seven
+//     needed at most embMaxRebuildCorrections single-bit corrections in
+//     total, rebuilds that row as the XOR of the other seven. Two or more
+//     uncorrectable rows, or more corrections, reject.
+//  3. Requires every column to have even parity over the eight rows (always
+//     true after a rebuild). A row with three errors that the Hamming
+//     decode mis-corrected to another codeword fails here and is rejected;
+//     no attempt is made to locate it.
+//  4. Requires the 5-bit checksum.
+//
+// corrected counts each single-bit row fix as 1 and a rebuilt row as 2,
+// the fewest errors it can have held.
+//
+// Measured with 100,000 random LCs per random bit error rate (right / wrong
+// decodes; wrong = accepted but not the LC sent) and 3,000,000 uniformly
+// random 128-bit words (accepted):
+//
+//	                              1 %          2 %          3 %          5 %       random
+//	old: seven rows only     78790/0      54582/0      33696/0      10177/1      0
+//	all eight rows only      91423/0      72336/0      50419/0      18845/1      0
+//	this rule (limit 2)      98863/3      89116/8      68454/38     27466/56     0
+//	limit 3 corrections      99223/3      92729/12     76430/73     35462/162    2
+//	no limit                 99286/3      94198/13     81799/107    46887/423    4273
+//
+// The limit is kept at 2 because consumers treat a checksum-valid embedded
+// LC as strong evidence (late entry, talker ID, slot routing), and the
+// 5-bit checksum alone passes 1 in 31 wrong blocks.
 func DecodeEmbeddedLC(onair []byte) ([]byte, int) {
 	if len(onair) != EmbChannelBits {
 		panic("framing: DecodeEmbeddedLC requires 128 channel bits")
@@ -179,14 +216,35 @@ func DecodeEmbeddedLC(onair []byte) ([]byte, int) {
 			b -= 127
 		}
 	}
-	// Hamming(16,11) on the seven data rows.
+	// Hamming(16,11) on all eight rows; the parity row is a codeword too.
 	corrected := 0
-	for r := 0; r < 7; r++ {
+	bad := -1
+	for r := 0; r < 8; r++ {
 		c := decodeEmb16114(data[r*16 : r*16+16])
 		if c < 0 {
-			return extractEmbLC(data[:]), -1
+			if bad >= 0 {
+				return extractEmbLC(data[:]), -1
+			}
+			bad = r
+			continue
 		}
 		corrected += c
+	}
+	// Rebuild one uncorrectable row from the other seven.
+	if bad >= 0 {
+		if corrected > embMaxRebuildCorrections {
+			return extractEmbLC(data[:]), -1
+		}
+		for c := 0; c < 16; c++ {
+			var par byte
+			for r := 0; r < 8; r++ {
+				if r != bad {
+					par ^= data[c+r*16]
+				}
+			}
+			data[c+bad*16] = par
+		}
+		corrected += 2
 	}
 	// Column parity over all eight rows must be even.
 	for c := 0; c < 16; c++ {
