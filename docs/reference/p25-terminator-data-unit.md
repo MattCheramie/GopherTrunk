@@ -65,17 +65,18 @@ without parsing its Link Control misses the alias entirely. GopherTrunk's TDULC 
 that gap, feeding the recovered nine LC octets into the same carriage-independent talker-alias
 buffer the LDU1 path uses.
 
-One caveat is documented honestly in the source: the exact on-air bit **interleaving** of the
-TDULC LC region is not reachable from the post-FEC ground-truth dumps the project has, and no IQ
-fixture is committed, so GopherTrunk currently reads the twelve Golay codewords sequentially
-without a separate deinterleave pass. The RS/Golay math is exact and round-trip tested; if a
-capture later reveals an interleave, only that one seam changes, and a wrong layout fails
-safe — the outer RS rejects the word rather than emitting junk.
+The twelve Golay codewords follow one another with no interleave. That was an assumption
+until a real-air run of eight TDULCs was committed as a fixture; it confirmed the layout and
+showed something else: the inner code is the (24,12,8) extended Golay code of TIA-102.BAAA-B
+Table 3 (the code built on polynomial 0xC75, the same one DMR and System Fusion use), and
+GopherTrunk had been decoding with a different (24,12) code. Its round-trip tests passed
+because the encoder shared the mistake, and no real TDULC decoded. With the right code every
+word of the fixture is an exact codeword.
 
 ## Relevance to SDR
 
-`internal/radio/p25/phase1/tdulc.go` implements `ExtractTDULCLinkControl`, chaining
-`framing.GolayDecode24_12` over the twelve inner codewords into `framing.DecodeRS24_12` for the
+`internal/radio/p25/phase1/tdulc.go` implements `ExtractTDULCLinkControl`, chaining the
+Table 3 Golay decode (`golay24.go`) over the twelve inner codewords into `framing.DecodeRS24_12` for the
 outer layer, and returns the LC opcode, the nine content octets, and a corrected-error count.
 The bare TDU needs no such parsing — its value is the DUID alone. Together the two terminators
 tell a scanner when a call ends and, in the TDULC case, deliver a last Link Control payload

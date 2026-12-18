@@ -25,7 +25,7 @@ const (
 // ErrRSUncorrectable when 2·errors + erasures exceeds the 28 parity symbols
 // or the result is not a codeword.
 func DecodeRS63_35(cw []byte, erasures []int) ([]byte, int, error) {
-	return decodeRSGF64Erasures(cw, RS6335N, RS6335K, erasures)
+	return decodeRSGF64Erasures(cw, RS6335N, RS6335K, erasures, RS6335N-RS6335K)
 }
 
 // EncodeRS63_35 appends the 28 parity hexbits to 35 data hexbits.
@@ -66,8 +66,10 @@ func EncodeRS63_35(data []byte) ([]byte, error) {
 // decodeRSGF64Erasures is decodeRSGF64 with erasures, by the Forney-syndrome
 // method: the erasure locator Γ is folded into the syndromes, Berlekamp-Massey
 // finds the error locator σ from the folded sequence, and the Chien search and
-// Forney algorithm run over the full errata locator Λ = σ·Γ.
-func decodeRSGF64Erasures(cw []byte, n, k int, erasures []int) ([]byte, int, error) {
+// Forney algorithm run over the full errata locator Λ = σ·Γ. maxWeight bounds
+// 2·errors + erasures; n-k is the code's full capacity, a smaller value keeps
+// parity in reserve against a wrong decode.
+func decodeRSGF64Erasures(cw []byte, n, k int, erasures []int, maxWeight int) ([]byte, int, error) {
 	if len(cw) != n {
 		return nil, 0, ErrRSUncorrectable
 	}
@@ -77,8 +79,11 @@ func decodeRSGF64Erasures(cw []byte, n, k int, erasures []int) ([]byte, int, err
 		}
 	}
 	r := n - k
+	if maxWeight > r {
+		maxWeight = r
+	}
 	e := len(erasures)
-	if e > r {
+	if e > maxWeight {
 		return nil, 0, ErrRSUncorrectable
 	}
 	synd := syndromesGF64(cw, n, r)
@@ -131,7 +136,7 @@ func decodeRSGF64Erasures(cw []byte, n, k int, erasures []int) ([]byte, int, err
 			m++
 		}
 	}
-	if 2*L+e > r {
+	if 2*L+e > maxWeight {
 		return nil, 0, ErrRSUncorrectable
 	}
 

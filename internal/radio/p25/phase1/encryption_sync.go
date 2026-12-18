@@ -1,10 +1,6 @@
 package phase1
 
-import (
-	"errors"
-
-	"github.com/MattCheramie/GopherTrunk/internal/radio/framing"
-)
+import "errors"
 
 // P25 LDU2 Encryption Sync word.
 //
@@ -26,9 +22,10 @@ import (
 // The 96-bit ES content layout is the project's working model (the
 // 144-bit Hamming-recovered field's first 12 octets). As for Link
 // Control, the inner Hamming layer is followed by an outer RS code —
-// here RS(24,16,9) (framing.DecodeRS24_16, t=4) — which ParseEncryptionSync
-// runs to correct the residual symbol errors that otherwise produce
-// garbage Algorithm IDs under marginal SNR.
+// here RS(24,16,9) (t=4, or more with the inner layer's erasures; see
+// rsDecodeLCES) — which ParseEncryptionSync runs to correct the residual
+// symbol errors that otherwise produce garbage Algorithm IDs under
+// marginal SNR.
 //
 //	octets 0-8 : Message Indicator (72 bits)
 //	octet 9    : Algorithm ID
@@ -51,29 +48,28 @@ const AlgorithmClear uint8 = 0x80
 func (e EncryptionSync) Encrypted() bool { return e.AlgorithmID != AlgorithmClear }
 
 // ErrEncryptionSyncUncorrectable is returned when the outer RS(24,16,9)
-// layer cannot correct the Encryption Sync word — more than t=4 symbol
-// errors survived the inner Hamming layer. The decoded algorithm/key are
-// then low-confidence and should not be surfaced as a real encryption
-// change.
+// layer cannot correct the Encryption Sync word (see rsDecodeLCES). The
+// decoded algorithm/key are then low-confidence and should not be
+// surfaced as a real encryption change.
 var ErrEncryptionSyncUncorrectable = errors.New("p25/phase1: Encryption Sync RS-uncorrectable")
 
 // ParseEncryptionSync decodes the 6 LC/ES blocks of an LDU2 into a
 // structured EncryptionSync. The inner Hamming(10,6,3) layer is decoded
 // first, then the outer RS(24,16,9) layer corrects the residual symbol
 // errors that otherwise produce garbage Algorithm IDs under marginal
-// SNR. It returns the total corrected-error count and
-// ErrEncryptionSyncUncorrectable when the RS layer cannot recover the word.
+// SNR. It returns the total corrected-error count (counted as for
+// ParseLinkControl) and ErrEncryptionSyncUncorrectable when the RS layer
+// cannot recover the word.
 func ParseEncryptionSync(blocks [LDULCESBlockCount][]byte) (EncryptionSync, int, error) {
-	data, innerErrs, err := lcInnerDecode(blocks)
+	data, innerErrs, erasures, err := lcInnerDecode(blocks)
 	if err != nil {
 		return EncryptionSync{}, 0, err
 	}
-	cw := bitsToRSSymbols(data)
-	info, rsErrs, rerr := framing.DecodeRS24_16(cw[:])
-	if rerr != nil {
+	info, rsErrs, ok := rsDecodeLCES(bitsToRSSymbols(data), erasures, 16)
+	if !ok {
 		return EncryptionSync{}, innerErrs, ErrEncryptionSyncUncorrectable
 	}
-	oct := bitsToOctets(rsSymbolsToBits(info[:]))
+	oct := bitsToOctets(rsSymbolsToBits(info))
 	var es EncryptionSync
 	copy(es.MessageIndicator[:], oct[0:9])
 	es.AlgorithmID = oct[9]
