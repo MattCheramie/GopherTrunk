@@ -3,6 +3,7 @@ package survey
 import (
 	"math"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/MattCheramie/GopherTrunk/internal/scanner/conventional/tonecode"
@@ -59,12 +60,13 @@ func dcsMessage(t *testing.T, code string, n int, rateHz float64) []float64 {
 	return msg
 }
 
-// TestAnalyzeAnalogFM_DCS FM-modulates standard DCS codes the blind scan used
-// to miss and asserts AnalyzeAnalogFM names them. The list held 83 of the 105
-// standard codes, so a carrier on 036N, 122N or 645N was reported active with
-// no code. 645 sends the same stream as 526, which comes first in the list, so
-// it reports as 526. TestStandardDCSCodesAreTheStandardSet covers the rest of
-// the list without the cost of a scan per code.
+// TestAnalyzeAnalogFM_DCS FM-modulates DCS codes the blind scan used to miss
+// and asserts AnalyzeAnalogFM names them. The list held only the 83 codes of
+// the TIA-603 table, so a carrier on 036N, 122N or 645N, which radios offer
+// too, was reported active with no code. 645 sends the same stream as 526,
+// which comes first in the list, so it reports as 526.
+// TestStandardDCSCodesAreTheStandardSet covers the rest of the list without
+// the cost of a scan per code.
 func TestAnalyzeAnalogFM_DCS(t *testing.T) {
 	const n = 96_000 // 2 s at 48 kHz, past the detector's ~0.6 s first report
 	for _, code := range []string{"036", "122", "645"} {
@@ -82,15 +84,48 @@ func TestAnalyzeAnalogFM_DCS(t *testing.T) {
 	}
 }
 
-// TestStandardDCSCodesAreTheStandardSet pins the blind-scan list to the
-// 105-code standard set: sorted, no duplicates, and no two codes sending the
-// same 23-bit stream in the normal sense except 526 and 645.
+// TestStandardDCSCodesAreTheStandardSet pins the blind-scan list: sorted, no
+// duplicates, no two codes sending the same 23-bit stream in the normal sense
+// except 526 and 645, and exactly the codes written out here a second time,
+// grouped by where they come from, so a code dropped or mistyped in the list
+// fails: the 83 of the TIA-603 table (the whole list before this one), the 21
+// more of the common 104-code radio menu, and 645.
 func TestStandardDCSCodesAreTheStandardSet(t *testing.T) {
 	if len(standardDCSCodes) != 105 {
 		t.Errorf("len(standardDCSCodes) = %d, want 105", len(standardDCSCodes))
 	}
 	if !sort.StringsAreSorted(standardDCSCodes) {
 		t.Errorf("standardDCSCodes is not sorted")
+	}
+	want := map[string]bool{}
+	for _, group := range []string{
+		// TIA-603, 83 codes.
+		`023 025 026 031 032 043 047 051 054 065 071 072 073 074 114 115 116
+		 125 131 132 134 143 152 155 156 162 165 172 174 205 223 226 243 244
+		 245 251 261 263 265 271 306 311 315 331 343 346 351 364 365 371 411
+		 412 413 423 431 432 445 464 465 466 503 506 516 532 546 565 606 612
+		 624 627 631 632 654 662 664 703 712 723 731 732 734 743 754`,
+		// The 21 that complete the 104-code menu.
+		`036 053 122 145 212 225 246 252 255 266 274 325 332 356 446 452 454
+		 455 462 523 526`,
+		// Listed by some radios; the same stream as 526.
+		`645`,
+	} {
+		for _, code := range strings.Fields(group) {
+			want[code] = true
+		}
+	}
+	have := map[string]bool{}
+	for _, code := range standardDCSCodes {
+		have[code] = true
+		if !want[code] {
+			t.Errorf("standardDCSCodes has %s, which is in none of the three groups", code)
+		}
+	}
+	for code := range want {
+		if !have[code] {
+			t.Errorf("standardDCSCodes lacks %s", code)
+		}
 	}
 	stream := map[uint32]string{} // every normal-sense rotation → its code
 	for _, code := range standardDCSCodes {

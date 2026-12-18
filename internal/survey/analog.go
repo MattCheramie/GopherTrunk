@@ -41,12 +41,15 @@ var standardCTCSSTones = []float64{
 	186.2, 192.8, 203.5, 210.7, 218.1, 225.7, 233.6, 241.8,
 }
 
-// standardDCSCodes is the standard 105-code DCS (DPL) set radios offer, as
-// 3-digit octal strings, sorted. The blind scan tries each; a match
-// identifies the digital squelch. 526 and 645 are both in the standard set
-// but send the same 23-bit stream (one is a rotation of the other), so a
-// carrier on either reports as 526, the first in the list. No other two
-// codes here share a stream in the normal sense.
+// standardDCSCodes is the DCS (DPL) code set the blind scan tries, as
+// 3-digit octal strings, sorted; a match identifies the digital squelch.
+// It is the 83 codes of the TIA-603 table, the 21 more that most radios
+// offer beside them (the common 104-code menu), and 645, which some radios
+// list as well. 526 and 645 send the same 23-bit stream (one is a rotation
+// of the other), so a carrier on either reports as 526, the first in the
+// list. No other two codes here share a stream in the normal sense. Not
+// scanned: the eight further codes some Motorola radios offer (006 007 015
+// 017 021 050 141 214), and the other valid Golay words no radio menu has.
 var standardDCSCodes = []string{
 	"023", "025", "026", "031", "032", "036", "043", "047", "051", "053",
 	"054", "065", "071", "072", "073", "074", "114", "115", "116", "122",
