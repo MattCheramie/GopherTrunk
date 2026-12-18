@@ -3617,8 +3617,15 @@ confirmation before any close-as-completed.
   a half turn is 3 - d). Git reported no conflict and every test of both branches passed, yet a stream
   that turns a quarter turn away from a locked grid came back mis-rotated
   (`TestAirFramerKeepsBurstsWhenTheStreamTurnsAway`). A clean merge of two branches is not a tested tree:
-  when two PRs touch one function, grep the merged file for the construct either of them replaces. What
-  the set changes: the receive filter is a raised cosine's match with roll-off 1.0 (TIA-102.BBAB 4.2.1;
+  when two PRs touch one function, grep the merged file for the construct either of them replaces. The
+  other one was found only by the full suite (`internal/rfscope`, which no targeted run of the review
+  had included; run `make test`, not the packages a diff names): with #1457's quadrant slicing a 2-FSK
+  carrier (±1200 Hz steps ±72° a symbol) reaches Signal Lab's sync search as two dibits a quadrant
+  apart, the S-ISCH's own alphabet under the search's additive rotation, so random 2-FSK at ±1200 or
+  ±600 Hz matched it 14 to 41 times a second and was named `p25-phase2` at 0.45-0.62 confidence by
+  `siglab.Identify` (and so by `hunt` and RF Scope). The Phase 2 detail spec now has
+  `framePeriod: 180`, like Motorola's 84 (`identify_p25p2_test.go`: FSK inconclusive at 0.23 or less,
+  the MMR capture still 0.72). What the set changes: the receive filter is a raised cosine's match with roll-off 1.0 (TIA-102.BBAB 4.2.1;
   the raw MMR captures' spectrum is 3.4 / 7.5 / 13.4 / 23.0 dB down at 3 / 4 / 5 / 6 kHz, which a 0.20
   RRC ending at 3.6 kHz cannot be); the phase steps are ±π/4 and ±3π/4 (`Rotation` π/4, pull-in ±750 Hz,
   no 375 Hz correction in the report); `sync.QPSKCostas` (two users: Phase 1 CQPSK and Phase 2, not

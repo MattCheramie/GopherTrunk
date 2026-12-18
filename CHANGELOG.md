@@ -119,7 +119,14 @@ for tagged releases.
   no correction. On the real MMR carrier with noise at its own power, moved
   400 Hz up: no signalling burst decoded before, 50 now; moved 400 Hz down:
   67 before, 60 now. The docs and two web panel labels called the waveform
-  "π/8-shifted DQPSK" and now say what the standard does.
+  "π/8-shifted DQPSK" and now say what the standard does. Signal Lab's
+  identification (also used by `hunt` and RF Scope) now credits Phase 2 sync
+  words only when they are whole 180-dibit packets apart: with the corrected
+  steps a 2-FSK carrier reaches the sync search as two dibits a quadrant
+  apart, which is what the sync word is made of, and random 2-FSK at ±1200
+  or ±600 Hz was named P25 Phase 2 at 0.45 to 0.62 confidence (floor 0.40).
+  With the check it is inconclusive (0.23 at most) and the real MMR carrier
+  is still identified at 0.72.
 - **P25 Phase 2 framer and Phase 1 CQPSK sync find a carrier a quarter turn
   off (#1463, by @atmatthewat; first reported in #1154 by @spinkham; refs
   #1438, #915).** A carrier error of a multiple of 1500 Hz (the symbol
