@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/MattCheramie/GopherTrunk/internal/events"
+	"github.com/MattCheramie/GopherTrunk/internal/radio/tetra"
+	tetrarx "github.com/MattCheramie/GopherTrunk/internal/radio/tetra/receiver"
 	"github.com/MattCheramie/GopherTrunk/internal/trunking"
 )
 
@@ -87,6 +89,13 @@ func feedAliasLatchStream(t *testing.T, loops int, toneHz, toneAt, schCutoff flo
 		t.Fatalf("newTETRAPipeline: %v", err)
 	}
 	p := pp.(*tetraPipeline)
+	// The scene needs the AFC to STAY in the wrong bucket. The production
+	// wiring steps it out within two sync bursts (the sync-burst AFC step,
+	// tetrarx.Receiver.ObserveSyncBurst), so this test swaps in a control
+	// channel and receiver wired exactly as newTETRAPipeline wires them
+	// minus that one feedback: the state of a receiver the step cannot
+	// cure. The pipeline and its payload-drought watchdog stay production.
+	unstepTETRAPipeline(p, bus, slog.New(h), rate)
 	// Keep the wall-clock lock watchdog out of the measurement (see
 	// pinPipelineClock); the payload-drought check under test counts signal,
 	// not wall time. And keep the periodic status line from draining the
@@ -140,6 +149,30 @@ func feedAliasLatchStream(t *testing.T, loops int, toneHz, toneAt, schCutoff flo
 	run.escalations = h.times("payload drought persists across resyncs")
 	run.bschOK, run.bschFail = p.cc.BSCHCounts()
 	return run
+}
+
+// unstepTETRAPipeline replaces p's control channel and receiver with a pair
+// wired like newTETRAPipeline's (same receiver options, default system keys)
+// but with no SyncRotationSink, so nothing steps the AFC out of a wrong alias
+// bucket. Only for tests that need the latched state to persist.
+func unstepTETRAPipeline(p *tetraPipeline, bus *events.Bus, log *slog.Logger, rate float64) {
+	cc := tetra.New(tetra.Options{Bus: bus, Log: log, SystemName: p.system, FrequencyHz: 467_912_500})
+	cc.SetChannelCoding(tetra.ChannelCodingOn)
+	ch, _ := tetra.ParseChannelType("")
+	cc.SetExpectedChannel(ch)
+	cc.SetColourCode(0)
+	clk, _ := tetrarx.ParseClockMode("")
+	p.cc = cc
+	p.rx = tetrarx.New(tetrarx.Options{
+		SampleRateHz:        rate,
+		DibitSink:           func(d []uint8, b int) { cc.Process(d, b) },
+		SoftSink:            func(d []complex64, b int) { cc.StashSoft(d, b) },
+		ClockMode:           clk,
+		GardnerGain:         0.005,
+		EnableAFC:           true,
+		EnableChannelFilter: true,
+		EnableEqualizer:     true,
+	})
 }
 
 // TestTETRAAliasLatchedBNCHIsNotPayloadEvidence is the regression for the

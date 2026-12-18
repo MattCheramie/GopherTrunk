@@ -284,6 +284,10 @@ type Receiver struct {
 	// with the dibit numbering on Reset.
 	emitEnd int
 	step    syncStepper
+	// afcReprimed is set when the AFC re-primed its estimate during this
+	// Process call (or an earlier one that delivered no dibits); the next
+	// delivery fences the stepper behind it (syncStepper.reprimed).
+	afcReprimed bool
 }
 
 // New constructs a Receiver. Panics if SampleRateHz or DibitSink are
@@ -428,7 +432,11 @@ func (r *Receiver) Process(iq []complex64) {
 		// Sync-burst evidence (ObserveSyncBurst) marks the alias bucket
 		// proven; never set when nothing feeds that evidence.
 		r.afc.bucketProven = r.step.proven(r.emitEnd)
+		reprimes := r.afc.reprimes
 		r.derotated = r.afc.Process(r.derotated, r.matched, wide)
+		if r.afc.reprimes != reprimes {
+			r.afcReprimed = true
+		}
 		matched = r.derotated
 		if len(matched) == 0 {
 			return
@@ -487,6 +495,12 @@ func (r *Receiver) Process(iq []complex64) {
 		r.symbolSink(r.symbols, r.dibitBase)
 	}
 	r.emitEnd = r.dibitBase + len(r.dibits)
+	if r.afcReprimed {
+		// The dibits in this delivery straddle the re-prime; every sync
+		// burst that starts in or before them is stale evidence.
+		r.afcReprimed = false
+		r.step.reprimed(r.emitEnd + syncStepFenceMarginDibits)
+	}
 	r.dibitSink(r.dibits, r.dibitBase)
 	r.dibitBase += len(r.dibits)
 }
@@ -515,6 +529,7 @@ func (r *Receiver) Reset() {
 	r.dibitBase = 0
 	r.emitEnd = 0
 	r.step.reset()
+	r.afcReprimed = false
 	r.dq.Reset()
 	r.pending = r.pending[:0]
 	r.rxOffset = 0

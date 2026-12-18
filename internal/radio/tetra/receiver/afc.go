@@ -83,6 +83,13 @@ type carrierAFC struct {
 
 	// bucketSteps counts stepBuckets calls that moved the estimate.
 	bucketSteps int
+
+	// reprimes counts the times track re-primed the EMA from a reject
+	// cluster. The receiver compares it across a Process call: a re-prime
+	// moves the estimate as a sync-burst step does, so the sync bursts
+	// demodulated before it are no evidence about the new estimate (see
+	// syncStepper.reprimed).
+	reprimes int
 }
 
 // afcBlockSymbols is the feed-forward re-estimation window in symbols.
@@ -369,6 +376,7 @@ func (a *carrierAFC) track(rawOmega float64) {
 		a.omegaEMA = a.rejMean
 		a.rejStreak = 0
 		a.accSincePrime = 0
+		a.reprimes++
 	}
 }
 

@@ -1726,6 +1726,26 @@ confirmation before any close-as-completed.
   words: +14.5 dBFS, 94 % at the rail, the wideband overload WARN every 5 s, VGA 10 → 0 changing nothing, and it
   survived daemon restarts until a power cycle. Open sent packing off only on the HydraSDR; it now does on every
   board (`TestAirspyOpenTurnsPackingOff`). Triage signature: a rail fraction that does not move with gain.
+- **A TETRA control channel steps its AFC out of a wrong alias bucket from the sync burst
+  (`tetrarx.Receiver.ObserveSyncBurst`, `receiver/syncstep.go`; contributor PRs #1464 / #1465, 18 Dec).**
+  A CRC-valid BSCH that decodes only at rotation k says the smoothed estimate is k buckets
+  (k x 4500 Hz) off: rotation 1 = one bucket high, 3 = one low, 2 = two (stepped toward the smaller
+  estimate). Two agreeing bursts within three multiframes step it; a rotation-0 burst marks the
+  bucket proven for three multiframes, and while it is, a raw estimate a whole bucket away is folded
+  back instead of feeding the re-prime streak (`carrierAFC.bucketProven`). Wired on the two control
+  pipelines only (`tetra.Options.SyncRotationSink`); voice chains, DMO and the symbol scope never
+  set the flag and run main's AFC. Two things must hold: bursts demodulated before a step OR before
+  the AFC's own re-prime are fenced out (a fresh track seeded a bucket off was re-primed onto the
+  carrier and then stepped PAST it by two bursts still in flight, 12 of 720 starts, before
+  `syncStepper.reprimed`), and a BNCH decoded at a non-zero rotation no longer stamps the payload
+  heartbeat (it kept `checkPayloadResync` from ever starting: 359 to 610 false stamps in 40 s).
+  Measured on the marginal real-air fixture through the production pipeline: shifted +6 kHz, main
+  decodes 0 SCH and never trips a watchdog, the step gives 266-290 SCH in 6 s; a real adjacent
+  TETRA carrier 10 dB up at 25 kHz latches main a bucket off (SCH 148-169 of ~550) and the fold
+  holds it (522-526). No-fault counts are identical to main at eight start offsets on both
+  captures. A test that needs the latch to persist must build a receiver WITHOUT the sink
+  (`unstepTETRAPipeline`). Not run on air; `afc_bucket_steps` in the status line and the #815 WARN
+  is the field instrument (#764/#771).
 - **A TETRA lock's location area comes from D-MLE-SYSINFO, never from the sync burst (#1321).** On
   real air the BSCH names MCC/MNC only and the sync burst's BNCH does not parse as the byte-aligned
   broadcast the fixtures use, so `LockState.LocationArea` (the lock line, cc.locked / cc.lost, `Topology()`,

@@ -26,6 +26,19 @@ for tagged releases.
   debug decode-status line counts advanced-link segments, link PDUs and
   rebuilt TL-SDUs, and the MAC-END channel allocations followed and turned
   down. Not seen on air: no capture here holds an advanced-link PDU.
+- **A TETRA control channel now steps its AFC out of a wrong alias bucket from the sync burst's
+  own evidence (#1464, by @atmatthewat).** When the AFC's smoothed carrier estimate sits a whole f_sym/4 (4500 Hz) bucket
+  off, the BSCH still decodes (at a non-zero rotation) while every SCH fails: locked but deaf.
+  Two CRC-valid sync bursts agreeing on the same non-zero rotation now move the estimate by the
+  whole buckets that rotation names (rotation 1 = one bucket high, 3 = one low, 2 = two), and a
+  rotation-0 burst within the last three multiframes holds the bucket against a coarse-stage
+  bias. Wired into both the single-channel and wideband TETRA control channels; the status line
+  and the #815 offset warning carry `afc_bucket_steps`. On the real-air marginal CC capture with
+  a +13.5 kHz tone at the signal's level: main latches the wrong bucket in 1.0 s and decodes no
+  SCH after it; this build takes 1 step (tone from the start) or none (tone on an established
+  track) and keeps decoding. The same capture shifted 6 kHz, with no tone, decodes no SCH on
+  main and 266 to 290 blocks in 6 s here. The AFC's own re-prime and the step no longer both
+  correct one error. Faults built on a real capture; not run on air.
 
 ### Changed
 - **P25: a vendor TSBK no longer logs a standard opcode name (#1532).** The
@@ -105,6 +118,18 @@ for tagged releases.
   random bytes could end a real call, log a phantom talker, or lock onto an
   invented cell identity. Encrypted messages are now skipped (counted as
   `encrypted_tmsdus` in the debug decode-status line).
+- **The TETRA "locked but deaf" escape fires when the AFC sits one alias
+  bucket off (#1465, by @atmatthewat).** With the carrier estimate 4500 Hz (a quarter of the symbol
+  rate) wrong, every symbol is turned 90°: the sync burst still decodes,
+  because it is searched under all four rotations, and every signaling
+  block fails. The 12 s no-signaling watchdog added for that state (#1111)
+  also counted the sync burst's own SYSINFO block, which kept decoding at
+  the turned rotation, so the watchdog never started and the lock looked
+  healthy forever. That block now counts only when it decodes unturned.
+  On the committed marginal capture with a synthetic tone holding the AFC
+  in the wrong bucket, the first resync now fires 12 s after the last
+  signaling block, and the third, 36 s after, drops the lock for a
+  re-hunt; before, nothing fired in 180 s.
 - **`wmbus -log` keeps logging when the terminal dies (#1256).** A run
   started through `su` keeps going when Termux is restarted under it, but
   every write to the dead terminal fails, and the first failure stopped the
@@ -345,17 +370,6 @@ for tagged releases.
 ## [v1.5.0] — 2026-12-12
 
 ### Added
-- **A TETRA control channel now steps its AFC out of a wrong alias bucket from the sync burst's
-  own evidence.** When the AFC's smoothed carrier estimate sits a whole f_sym/4 (4500 Hz) bucket
-  off, the BSCH still decodes (at a non-zero rotation) while every SCH fails: locked but deaf.
-  Two CRC-valid sync bursts agreeing on the same non-zero rotation now move the estimate by the
-  whole buckets that rotation names (rotation 1 = one bucket high, 3 = one low, 2 = two), and a
-  rotation-0 burst within the last three multiframes holds the bucket against a coarse-stage
-  bias. Wired into both the single-channel and wideband TETRA control channels; the status line
-  and the #815 offset warning carry `afc_bucket_steps`. On the real-air marginal CC capture with
-  a +13.5 kHz tone at the signal's level: main latches the wrong bucket in 1.0 s and decodes no
-  SCH after it; this build takes 1 step (tone from the start) or none (tone on an established
-  track) and keeps decoding. Synthetic fault on a real capture; not run on air.
 - **VHF/UHF SmartNet / SmartZone band plans.** The Motorola decoder knew
   only the fixed 800/900 MHz channel→frequency formulas; VHF (136–174 MHz)
   and UHF (380–512 MHz) SmartNet systems each define their own, so an
@@ -637,18 +651,6 @@ for tagged releases.
   [Per-call voice diagnostics](docs/voice-diagnostics.md).
 
 ### Fixed
-- **The TETRA "locked but deaf" escape fires when the AFC sits one alias
-  bucket off.** With the carrier estimate 4500 Hz (a quarter of the symbol
-  rate) wrong, every symbol is turned 90°: the sync burst still decodes,
-  because it is searched under all four rotations, and every signaling
-  block fails. The 12 s no-signaling watchdog added for that state (#1111)
-  also counted the sync burst's own SYSINFO block, which kept decoding at
-  the turned rotation, so the watchdog never started and the lock looked
-  healthy forever. That block now counts only when it decodes unturned.
-  On the committed marginal capture with a synthetic tone holding the AFC
-  in the wrong bucket, the first resync now fires 12 s after the last
-  signaling block, and the third, 36 s after, drops the lock for a
-  re-hunt; before, nothing fired in 180 s.
 - **The History page no longer fails with a JSON parse error** (#1492,
   reported by @mmiller7). `GET /api/v1/calls/history` answered `200` with an
   empty body as soon as one call in the result had an infinite EVM, SNR or

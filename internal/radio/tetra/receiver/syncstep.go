@@ -118,6 +118,22 @@ func (s *syncStepper) stepped(fence int) {
 	s.proofUntil = fence + syncStepProofDibits
 }
 
+// reprimed records that the AFC re-primed its estimate on its own (the
+// clustered-reject escape in carrierAFC.track), fence being the first dibit
+// the new estimate can have shaped. The sync bursts that start before it were
+// demodulated with the previous estimate: counting them would step an
+// estimate the re-prime has already corrected, a second correction for one
+// error (measured on the real-air capture: a fresh track seeded one bucket off
+// was re-primed onto the carrier and then stepped a bucket past it by two
+// bursts from before the re-prime). The run restarts behind the fence, and
+// the proof is withdrawn: it was given for the previous estimate.
+func (s *syncStepper) reprimed(fence int) {
+	s.fence = fence
+	s.runN = 0
+	s.haveLast = false
+	s.proofUntil = 0
+}
+
 // proven reports whether the bucket is proven at dibit index at.
 func (s *syncStepper) proven(at int) bool { return at < s.proofUntil }
 

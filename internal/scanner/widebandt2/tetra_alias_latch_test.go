@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/MattCheramie/GopherTrunk/internal/events"
+	"github.com/MattCheramie/GopherTrunk/internal/radio/tetra"
+	tetrarx "github.com/MattCheramie/GopherTrunk/internal/radio/tetra/receiver"
 	"github.com/MattCheramie/GopherTrunk/internal/trunking"
 )
 
@@ -97,6 +99,31 @@ func TestWidebandTETRAAliasLatchedBNCHIsNotPayloadEvidence(t *testing.T) {
 		t.Fatalf("buildTETRAChannel: %v", err)
 	}
 	rcv = ec.receiver.(*tetraChannelReceiver)
+	// The scene needs the AFC to STAY in the wrong bucket; buildTETRAChannel
+	// wires the sync-burst AFC step, which leaves it within two sync bursts.
+	// Swap in a control channel and receiver wired the same way minus that
+	// feedback (see ccdecoder's unstepTETRAPipeline); the channel receiver
+	// and its payload-drought watchdog stay production.
+	{
+		cc := tetra.New(tetra.Options{Bus: bus, Log: slog.New(h), SystemName: "Test", FrequencyHz: freq})
+		cc.SetChannelCoding(tetra.ChannelCodingOn)
+		ch, _ := tetra.ParseChannelType("")
+		cc.SetExpectedChannel(ch)
+		cc.SetColourCode(0)
+		clk, _ := tetrarx.ParseClockMode("")
+		rcv.cc = cc
+		rcv.rx = tetrarx.New(tetrarx.Options{
+			SampleRateHz:        tetraChannelRateHz,
+			DibitSink:           func(d []uint8, b int) { cc.Process(d, b) },
+			SoftSink:            func(d []complex64, b int) { cc.StashSoft(d, b) },
+			ClockMode:           clk,
+			GardnerGain:         0.005,
+			EnableAFC:           true,
+			EnableChannelFilter: true,
+			EnableEqualizer:     true,
+			EnableDCBlock:       true,
+		})
+	}
 
 	var schAfter int64
 	stamps := 0
