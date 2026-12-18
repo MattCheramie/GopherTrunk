@@ -661,6 +661,15 @@ for tagged releases.
   [Per-call voice diagnostics](docs/voice-diagnostics.md).
 
 ### Fixed
+- **P25 Phase 2 Motorola talker aliases sent with a non-zero sequence
+  number now decode** (#773, #1438). The alias header's 4-bit sequence
+  sits in the high nibble of its ninth octet (SDRTrunk bit 64); GT read it
+  from the octet before, which is always zero, so every header looked like
+  sequence 0 and the data blocks of any other sequence were dropped. Sites
+  step the sequence with each alias they send, so most aliases never
+  completed; the #376 capture GT was pinned on happens to be sequence 0.
+  On nine live Phase 2 call slices attached to #1438: 2 alias events from
+  72 alias headers before, 68 now, all CRC-valid, from 12 radios.
 - **The History page no longer fails with a JSON parse error** (#1492,
   reported by @mmiller7). `GET /api/v1/calls/history` answered `200` with an
   empty body as soon as one call in the result had an infinite EVM, SNR or

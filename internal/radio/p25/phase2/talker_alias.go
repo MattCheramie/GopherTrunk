@@ -194,9 +194,16 @@ func cleanAlias(raw []byte) string {
 //	[1:3]  talkgroup
 //	[3]    blocks to follow
 //	[4]    format (1 = Unicode)
-//	[5]    sequence (low nibble)
-//	[6]    reserved
+//	[5]    always 0x00
+//	[6]    sequence (high nibble); the low nibble is not decoded
 //	[7:]   first cipher fragment (SUID-bearing, byte-aligned), trailing FACCH CRC ignored
+//
+// In SDRTrunk's MotorolaTalkerAliasHeader bit indexes (counted from the
+// opcode): TALKGROUP 24, BLOCK_COUNT 40, FORMAT 48, a 0x00 octet at 56,
+// SEQUENCE 64 (4 bits), the SUID from 72. The header's sequence must equal
+// each data block's or the blocks are dropped; it used to be read from the
+// 0x00 octet, so only aliases sent with sequence 0 ever completed (the #376
+// capture is sequence 0, and live sites rotate it).
 //
 // Data payload layout, from SDRTrunk MSG 95901101044F6FF2…63C /
 // FRAGMENT 44F6FF2FA9AC3EC34432FA63C:
@@ -252,7 +259,7 @@ func (p MACPDU) AsMotorolaAliasHeader() (MotorolaAliasHeader, bool) {
 	return MotorolaAliasHeader{
 		TalkgroupID: uint16(p.Payload[1])<<8 | uint16(p.Payload[2]),
 		BlockCount:  p.Payload[3],
-		Sequence:    p.Payload[5] & 0x0F,
+		Sequence:    p.Payload[6] >> 4,
 		Fragment:    append([]byte(nil), frag...),
 	}, true
 }
