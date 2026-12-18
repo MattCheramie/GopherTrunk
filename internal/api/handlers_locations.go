@@ -48,7 +48,8 @@ func (s *Server) handleAffiliations(w http.ResponseWriter, _ *http.Request) {
 
 // handlePatches serves GET /api/v1/patches: the engine's live patch /
 // supergroup table — every active Motorola or Harris regroup with its
-// member talkgroups. Until now the table was consulted only internally
+// member talkgroups (a patch leaves it when the system stops announcing
+// it, #1532). Until now the table was consulted only internally
 // (grant attribution) and surfaced as transient `patch` events, so a
 // client that connected after the patch was announced could not learn it.
 func (s *Server) handlePatches(w http.ResponseWriter, _ *http.Request) {

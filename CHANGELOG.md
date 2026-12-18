@@ -27,6 +27,17 @@ for tagged releases.
   vendor opcode by its MFID (`MFID90(0x0A)`), and the three Motorola opcodes
   decoded above by their TIA-102.AABH names (`MOT_EXT_FNCT_CMD`,
   `MOT_QUE_RSP`, `MOT_ACK_RSP_FNE`).
+- **P25: a Motorola patch expires when the system stops announcing it, and
+  keeps every member it was announced with (#1532).** A patch stayed until
+  restart unless a MOT_GRG_DEL_CMD was heard, so a site that ended it another
+  way left later grants on the supergroup attributed to the old members, and
+  passing the scan-list gate on them. TIA-102.AABH §3.2.1 has the system
+  repeat MOT_GRG_ADD_CMD while a patch lasts; a member now leaves the patch
+  three repeat intervals (at least 60 s) after the last add that named it,
+  and the log says `patch group expired` when the whole patch goes. An add
+  now adds its members to the patch instead of replacing the list, so a
+  patch of more than three talkgroups, which takes several adds, no longer
+  flips between them. Not seen on air.
 
 ### Fixed
 - **TETRA: a channel allocation in a MAC-END is followed (#1531).** A

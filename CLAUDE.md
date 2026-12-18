@@ -113,9 +113,15 @@ confirmation before any close-as-completed.
   `unit.function` `group_id`). 0x04 / 0x06 reuse the standard EXT_FNCT_CMD / QUE_RSP parsers; 0x08
   does NOT match ACK_RSP_FNE (bits 16-17 reserved, source always present) and has its own. The
   0x06 / 0x08 service type is an MFID 0x90 ISP opcode (`MotorolaISPName`), never the standard OSP
-  map. Still open from that issue: a patch whose MOT_GRG_ADD_CMD stops repeating never expires
-  (AABH §3.2.1 has the RFSS repeat it more often than Tgrp_rgrp, which is the spec basis for an
-  expiry). Synthetic only (#764/#771).
+  map. A patch now EXPIRES when its MOT_GRG_ADD_CMD stops repeating (AABH §3.2.1: the RFSS repeats
+  it more often than Tgrp_rgrp, the radios' own leave timer; GT kept a patch whose delete it never
+  heard until restart). Tgrp_rgrp's value is not known here, so `PatchRegistry` learns each member's
+  repeat interval: a member lives 3x the longest interval between adds naming it, at least 60 s; a
+  gap over 5 min is an unheard control channel, not the cadence; an expired member is remembered for
+  30 min, so a system that repeats more slowly than 60 s loses a patch once. An add MERGES its members
+  (MOT_GRG_ADD_CMD carries three, so a bigger patch is several adds, and `Apply` used to replace the
+  list, flipping between the parts). Expiry is lazy, on the engine clock, in `MembersOf` / `Active`.
+  Synthetic only (#764/#771).
 - **A P25 TDMA grant's channel number counts LOGICAL channels (#1273):** the IDEN_UP_TDMA
   (0x33) channel-type code carries slots per carrier (SDRTrunk `ChannelType` TYPE_0..5 =
   OP25 `slots_per_carrier [1,1,1,2,4,2]`; types 0-2 are FDMA), and the downlink is
