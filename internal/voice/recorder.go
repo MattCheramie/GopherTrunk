@@ -806,6 +806,11 @@ func (r *Recorder) sessionForWrite(serial string, callID uint64) *recordingSessi
 			// Carry the over index the park stamped, so this file's
 			// CallComplete says which segment of the call it is.
 			ns.segment = s.segment
+			// A clear update that reached the park (the frames before it
+			// were dropped) says this file's audio is clear from its first
+			// frame, so skip_encrypted keeps it if the call turns encrypted
+			// again before the next roll.
+			ns.clearSeen = s.clearSeen
 			r.sessions[serial] = ns
 			s = ns
 		}

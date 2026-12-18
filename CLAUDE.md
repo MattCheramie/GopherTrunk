@@ -1089,6 +1089,24 @@ confirmation before any close-as-completed.
     NOT fixed: under `ignore`, a grant flagged encrypted on a system WITH keys is started and ended
     in the same instant (`startCall` → `applyEncryptedPolicy` with key id 0), although
     `HandleGrant` lets it through so that the in-call handlers can decide.
+  - **P25 Phase 1 encryption is a property of a TRANSMISSION, not of a call (contributor PR #1470,
+    18 Dec).** One LDU2 Encryption Sync used to mark the call encrypted to its end: a clear reply was
+    muted (`mute_encrypted`), deleted (`skip_encrypted`), and with a key configured "decrypted" into
+    noise (composer test: 0 of 18 clear frames intact on main). `composer/p25p1_enc_state.go`: reset
+    at the terminator, the first ES of an over trusted at once, a change inside an over (a missed
+    terminator) needs two agreeing ES. The recorder keeps the state per FILE and, under
+    `skip_encrypted`, parks a dormant "dropping" session so a later clear over records; a skipped
+    call therefore HAS a session ("not recording", not "no session") and ends through the drain
+    path. `sessionForWrite` rebuilds a parked session and must carry `clearSeen` across, or the
+    clear file is deleted when the call turns encrypted again before a roll (found in review,
+    `recorder_enc_clear_resume_test.go`). The engine republishes `call.encryption` only on a
+    change (it keyed on the MI, so it repeated every 360 ms); P1 now sends `algorithm_id` 0x80
+    (clear) as P2 already did, and the recorder acts on a clear event from EITHER phase, so a
+    Phase 2 call flagged encrypted whose sync reads clear is un-muted. #1475's memory and the
+    sticky engine mark are untouched (a clear sync never lowers the mark; a sync that RAISES it is
+    not a repeat, which the `ignore` mode needs). "Decryptable" is still `KeyConfigured`. The
+    recorder learns the state over the async bus: ~360 ms at an over's start is handled under the
+    previous state. Synthetic only; no live mixed call has been run.
   - **Scan mode is resolved per grant (#1476):** `trunking.systems[].scan_mode` (`all` / `list`,
     unset = `scanner.scan_mode`) → `Engine.scanModeFor(g.System)`, used by the scan-list gate AND
     `discoverTalkgroup`. The runtime toggle (`SetScanMode`: TUI `m`, web, PATCH) changes the GLOBAL
