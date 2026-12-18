@@ -40,27 +40,64 @@ func SymbolsToDibits(syms []int8) []uint8 {
 // FrameSyncBits returns the 48 bits of the FSW MSB-first.
 func FrameSyncBits() []byte { return framing.DibitsToBits(FrameSyncWord[:]) }
 
-// RotationSet enumerates the cyclic dibit rotations the FSW correlator
-// and the NID alignment search probe. The zero value (nil) means "use
-// the default all-rotation set" — every existing caller stays
-// unchanged. Callers that know the demod mode can pass a restricted
-// set: only rotation 0 (identity) and rotation 2 (FM-discriminator
-// polarity flip) are physically meaningful on a C4FM stream, so rot 1
-// and rot 3 wins there are structurally BCH miscorrections (issue
-// #275: post-#321 retests converged on rot=3 on a C4FM site).
+// RotationSet enumerates the dibit rotations the FSW correlator and the
+// NID alignment search probe, by rotation code (see RotateDibit). The
+// zero value (nil) means "use the default all-rotation set". Callers
+// that know the demod mode can pass a restricted set: only code 0
+// (identity) and code 2 (FM-discriminator polarity flip) are physically
+// meaningful on a C4FM stream, so other codes' wins there are
+// structurally BCH miscorrections (issue #275: post-#321 retests
+// converged on rot=3 on a C4FM site).
 type RotationSet []uint8
 
-// RotationsAll covers every cyclic dibit-alphabet rotation; the
-// CQPSK / π/4-DQPSK path needs all four (the differential decode has
-// a genuine four-fold phase ambiguity) and it stays the default.
-var RotationsAll = RotationSet{0, 1, 2, 3}
+// Rotation codes: the permutation the FSW search applies to each received
+// canonical TIA dibit (+π/4→0, +3π/4→1, −π/4→2, −3π/4→3 on the LSM path;
+// +1, +3, −1, −3 on the C4FM path) to recover the transmitted one.
+//
+// On the CQPSK / LSM path a residual carrier error of k·SymbolRate/4
+// (1200 Hz) turns every differential symbol k quarter turns, which the
+// Costas loop cannot see (its phase detector works modulo a quarter
+// turn). In canonical dibits one quarter turn is the cycle 0→1→3→2→0,
+// and two are 3−d; neither is (d+k) mod 4, the table this search used
+// before (issue #1438). RotFlip, (d+2) mod 4, is the C4FM discriminator's
+// polarity flip (+1↔−1, +3↔−3) and, on the LSM path, conjugated IQ
+// (+π/4↔−π/4, +3π/4↔−3π/4).
+const (
+	RotIdentity     uint8 = 0 // as received
+	RotQuarter      uint8 = 1 // one quarter turn forward: undoes a carrier 1200 Hz below the lock
+	RotFlip         uint8 = 2 // (d+2) mod 4: discriminator polarity flip / conjugated IQ
+	RotThreeQuarter uint8 = 3 // one quarter turn back: undoes a carrier 1200 Hz above the lock
+	RotHalf         uint8 = 4 // two quarter turns, 3−d: undoes a carrier 2400 Hz off
+)
+
+// rotTable[k][d] is RotateDibit(d, k).
+var rotTable = [...][4]uint8{
+	RotIdentity:     {0, 1, 2, 3},
+	RotQuarter:      {1, 3, 0, 2},
+	RotFlip:         {2, 3, 0, 1},
+	RotThreeQuarter: {2, 0, 3, 1},
+	RotHalf:         {3, 2, 1, 0},
+}
+
+// RotateDibit applies rotation code k to canonical dibit d. Codes outside
+// the table leave d as it is.
+func RotateDibit(d, k uint8) uint8 {
+	if int(k) >= len(rotTable) {
+		return d & 3
+	}
+	return rotTable[k][d&3]
+}
+
+// RotationsAll is the CQPSK / π/4-DQPSK path's set (and the default):
+// identity, the three carrier quarter-turn rotations, and conjugated IQ.
+var RotationsAll = RotationSet{RotIdentity, RotQuarter, RotFlip, RotThreeQuarter, RotHalf}
 
 // RotationsC4FM restricts the search to the rotations a C4FM
-// FM-discriminator stream can physically present: 0 (identity) and 2
-// (discriminator polarity flip). Rot 1 and rot 3 are non-physical on
-// C4FM, so excluding them prevents the BCH decoder from miscorrecting
-// misaligned dibits into a parity-valid pseudo-NID at a wrong rotation.
-var RotationsC4FM = RotationSet{0, 2}
+// FM-discriminator stream can physically present: identity and the
+// discriminator polarity flip. Excluding the others prevents the BCH
+// decoder from miscorrecting misaligned dibits into a parity-valid
+// pseudo-NID at a wrong rotation.
+var RotationsC4FM = RotationSet{RotIdentity, RotFlip}
 
 // resolveRotations returns the rotation set to iterate, falling back
 // to RotationsAll when the caller passed nil.
@@ -75,15 +112,13 @@ func resolveRotations(r RotationSet) RotationSet {
 // (zero-based) dibit index where the FSW best matches above tolerance.
 // Tolerance is the maximum allowed dibit-symbol mismatch; default 4.
 //
-// The detector tries cyclic rotations of the dibit alphabet (applied as
-// (dibit + k) mod 4 before comparing against the canonical
-// FrameSyncWord) and records the rotation that matched. The default is
-// all four rotations — k ∈ {0, 1, 2, 3} — to absorb residual
-// symbol-polarity / I-Q-swap ambiguities the front-end may have
-// introduced; without it the C4FM path slipped to dibit 3↔0 / 1↔2 on
-// conjugated IQ inputs, and the CQPSK path on rare DQPSK quadrant
-// slips. Rotation=0 wins on ties so existing clean-fixture tests bind
-// the same hit they always have.
+// The detector tries dibit rotations (RotateDibit, applied to each
+// received dibit before comparing against the canonical FrameSyncWord)
+// and records the rotation code that matched. The default is
+// RotationsAll, to absorb a discriminator polarity flip or conjugated
+// IQ and, on the CQPSK path, a carrier error of a multiple of
+// SymbolRate/4. Rotation 0 wins on ties so existing clean-fixture tests
+// bind the same hit they always have.
 //
 // Callers that know the demod mode can call SetRotations to restrict
 // the set — see RotationsC4FM for the C4FM-specific subset.
@@ -159,7 +194,7 @@ func (s *SyncDetector) ProcessWithMargin(dst []int, rots []uint8, margins []int,
 			mismatch := 0
 			idx := s.pos
 			for kk := 0; kk < 24; kk++ {
-				if ((s.hist[idx] + k) & 3) != FrameSyncWord[kk] {
+				if RotateDibit(s.hist[idx], k) != FrameSyncWord[kk] {
 					mismatch++
 					if mismatch >= bestMis {
 						break

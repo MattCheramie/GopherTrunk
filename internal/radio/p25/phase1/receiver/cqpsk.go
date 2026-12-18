@@ -87,8 +87,10 @@ const (
 // + PPM correction should have handled (the channel would not even fit the
 // 48 kHz passband otherwise). cqpskSeedMinSamples is the sample count the
 // coarse estimate needs to be usable. cqpskCostasLoopBWHz / cqpskCostasDamping
-// tune the fine tracking loop: ~2.5% of baud gives a few-hundred-symbol
-// acquisition, well inside the control-channel warmup.
+// tune the fine loop, a frequency-only loop on the differential
+// (sync.QPSKCostas; the differential decode needs no carrier phase): ~2.5% of
+// baud gives a frequency estimate with a time constant of ~414 symbols
+// (~86 ms), well inside the control-channel warmup.
 //
 // cqpskSeedMaxLag / cqpskSeedMinCoherence / cqpskSeedMaxModulusCV gate the
 // coarse estimate (issue #492). The bare lag-1 (Kay) estimate reads a

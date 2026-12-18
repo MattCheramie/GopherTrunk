@@ -301,12 +301,14 @@ confirmation before any close-as-completed.
   samples measures noise (#1438).** The P25 Phase 2 receiver's coarse carrier seed (first 4096 samples, 85 ms)
   and its timing acquisition (4 windows, 64 ms) both did: on an Airspy Mini +4.4 ppm off (+3.4 kHz at 770 MHz,
   calibration block never written) the CC locked and 0/10 Phase 2 calls decoded, 5/5 after `airspy_calibrate`.
-  The seed now re-measures until a window passes the modulus-CV gate (up to 3 s, then 0 Hz; `CarrierSeed()`
-  says which), and windows with no eye no longer spend the timing budget. Pinned on the MMR fixture with 200 ms
+  The seed now re-measures until a window passes the modulus-CV gate (every window for 3 s, then one every
+  0.25 s for the life of the stream with the NCO at 0 Hz meanwhile; `CarrierSeed()` says which), and windows with no eye no longer spend the timing budget. Pinned on the MMR fixture with 200 ms
   of noise ahead (`carrier_seed_test.go`: 0-1 of 17 S-ISCH before, 16 after). Same pass: `CarrierOffsetHz` read
-  SymbolRate/16 = 375 Hz HIGH ON REAL AIR (MMR fixture: +43.9 Hz, read +419). The Costas lockPhase is
-  4·Rotation, so the loop runs π/8 per symbol past the carrier and `Decode` takes it back out: decoding was
-  never affected, every Phase 2 offset report was. The x⁴ line tells the two models apart (4f + f_sym/2 for
+  SymbolRate/16 = 375 Hz HIGH ON REAL AIR (MMR fixture: +43.9 Hz, read +419). `Rotation` was π/8 then
+  (TIA-102.BBAB 4.2.1 makes the steps ±π/4 and ±3π/4), so the loop ran π/8 per symbol past the carrier and
+  `Decode` took it back out: decoding was not affected, every Phase 2 offset report was, and the loop pulled in
+  from -1125 to +375 Hz. `Rotation` is π/4 now: no ramp, nothing subtracted in the report, pull-in ±750 Hz
+  (noisy MMR fixture moved +400 Hz: 0 signalling bursts before, 50 after; moved -400 Hz: 67 and 60). The x⁴ line tells the two models apart (4f + f_sym/2 for
   ±π/4, ±3π/4 steps, 4f + f_sym/4 for a π/8-rotating carrier); the x⁸ line alone cannot. The P25 P1/P2, NXDN
   and dPMR voice chains publish their measured offset (`bt.noteCarrierOffset`) into the record's `sdr` group
   (physical serial, `sdr.ppm`, Hz and ppm) and the no-voice line. `sdr.ppm` is a no-op on Airspy, AirspyHF,
@@ -3743,6 +3745,41 @@ confirmation before any close-as-completed.
   neither. Same PR: a system's talkgroup CSV + sites CSV are joined into one system
   (`pairRRNativeCSVs`: same id in `trs_(tg|sites)_<sid>`, or exactly one of each), and both upload
   handlers preview a whole upload through `api.BatchImporter`, not file by file.
+- **Seven P25 Phase 2 receiver changes by atmatthewat landed as one set (#1456, #1457, #1462, #1463,
+  #1468, #1473, #1490; 18 Dec), and two of them merged cleanly into a wrong result.** #1490 was written
+  against the framer's old `(d+derot)&3` and adds two uses of it (`cut`, `turned`); #1463 replaces every
+  existing use with `rotDibit` (in canonical TIA dibits a quarter turn is the cycle 0 → 1 → 3 → 2 → 0 and
+  a half turn is 3 - d). Git reported no conflict and every test of both branches passed, yet a stream
+  that turns a quarter turn away from a locked grid came back mis-rotated
+  (`TestAirFramerKeepsBurstsWhenTheStreamTurnsAway`). A clean merge of two branches is not a tested tree:
+  when two PRs touch one function, grep the merged file for the construct either of them replaces. The
+  other one was found only by the full suite (`internal/rfscope`, which no targeted run of the review
+  had included; run `make test`, not the packages a diff names): with #1457's quadrant slicing a 2-FSK
+  carrier (±1200 Hz steps ±72° a symbol) reaches Signal Lab's sync search as two dibits a quadrant
+  apart, the S-ISCH's own alphabet under the search's additive rotation, so random 2-FSK at ±1200 or
+  ±600 Hz matched it 14 to 41 times a second and was named `p25-phase2` at 0.45-0.62 confidence by
+  `siglab.Identify` (and so by `hunt` and RF Scope). The Phase 2 detail spec now has
+  `framePeriod: 180`, like Motorola's 84 (`identify_p25p2_test.go`: FSK inconclusive at 0.23 or less,
+  the MMR capture still 0.72). What the set changes: the receive filter is a raised cosine's match with roll-off 1.0 (TIA-102.BBAB 4.2.1;
+  the raw MMR captures' spectrum is 3.4 / 7.5 / 13.4 / 23.0 dB down at 3 / 4 / 5 / 6 kHz, which a 0.20
+  RRC ending at 3.6 kHz cannot be); the phase steps are ±π/4 and ±3π/4 (`Rotation` π/4, pull-in ±750 Hz,
+  no 375 Hz correction in the report); `sync.QPSKCostas` (two users: Phase 1 CQPSK and Phase 2, not
+  TETRA) tracks frequency only; the seed keeps measuring one window per 0.25 s after 3 s; and
+  `Options.ChannelSelectHz` (voice chain on a decimating front end only) low-passes ±6.25 kHz after the
+  coarse correction. Measured on the MMR captures, main → the set: signalling bursts at -1 dB noise 786
+  → 1671 of 1800; CRC-valid at +1 dB 58 → 131 of 139; carrier moved +400 Hz 0 → 67; carrier keyed up
+  after 3.5 s of noise 0 of 33 S-ISCH → 31-34 of 34; a synthetic neighbour 12.5 kHz away 0 → 4-6 of 6.
+  Limits: every one of those is an IDLE channel (no real voice burst is in the repo); the contributor's
+  #1438 call-capture figures could not be re-run (GitHub attachments); the synthetic fixtures still
+  transmit with roll-off 0.20 (`synthTxAlpha`), so they are mismatched to the receiver now and their
+  sensitivity counts dropped; two small losses are unexplained (2 of 488 bursts on the own-DDC path in
+  the set, one CC start phase of eight with #1456 alone). **#1466 (steer the carrier from the frame
+  sync) is NOT in:** with #1473 it loses calls or decodes the neighbour (carrier 3.3 kHz off, neighbour
+  up first: 212 → 184 and 208 → 180 bursts), and the contributor's fix for that is unpublished; it also
+  conflicts with #1490 and overlaps #1462. Real-air FACCH bursts from a second system (from #1154, by
+  spinkham, with SDRTrunk's decode of the same bursts) are now in `realair_facch_test.go`: they pin the
+  FACCH layout, an I-ISCH, MAC_ACTIVE with a talker and MAC_PTT, and they are evidence on Motorola 0x80:
+  its octet 2 is 0x00 on a message 8 octets long, so it is not a length there (one message, one system).
 - **The P25 Phase 2 receiver resamples a stream that is not a whole number of samples per symbol
   (#1438, 8 Dec).** Its matched filter, timing acquisition and the seed's modulus gate are built on
   `int(sps+0.5)`, and it was handed off-rate streams: the voice front end (`newVoiceFrontEnd`) divides

@@ -295,8 +295,8 @@ CQPSK is Phase 1 wearing linear clothes; the next twin is a different
 protocol generation.
 [Part 7]({{ '/blog/deep-dives/p25-end-to-end-07-phase2-tdma/' | relative_url }})
 takes on Phase 2 TDMA: H-DQPSK at 6000 symbols/s carrying two voice slots
-per 12.5 kHz carrier, the differential primitive it shares with TETRA one
-π/8 apart, and the FEC-knob hand-off issue #882 proved can silently
+per 12.5 kHz carrier, the differential primitive it shares with TETRA,
+and the FEC-knob hand-off issue #882 proved can silently
 default to zero on one pipeline.
 
 ## FAQ

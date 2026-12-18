@@ -237,7 +237,7 @@ func TestLMSEqualizerGatedOpensEyeWithoutTraining(t *testing.T) {
 
 // hdqpskStream builds a spinning H-DQPSK-like absolute symbol stream: each
 // dibit's raw phase increment {0, π/2, π, −π/2} plus a fixed per-symbol
-// rotation (π/8 for P25 Phase 2) accumulate into the absolute phase, so the
+// rotation (π/4 for P25 Phase 2) accumulate into the absolute phase, so the
 // constellation has no fixed grid — exactly the case CMA handles and a phase
 // slicer cannot.
 func hdqpskStream(dibits []int, rotation float64) []complex128 {
@@ -270,7 +270,7 @@ func TestLMSEqualizerCMARecoversSpinningISIChannel(t *testing.T) {
 	rng := rand.New(rand.NewSource(0xB16B00B5))
 	const (
 		n        = 8000
-		rotation = math.Pi / 8 // P25 Phase 2 H-DQPSK
+		rotation = math.Pi / 4 // P25 Phase 2 H-DQPSK: steps ±π/4, ±3π/4
 		chDelay  = 1
 	)
 	h := []complex128{complex(0.30, 0.05), complex(1.0, 0.0), complex(0.30, -0.05)}
@@ -320,7 +320,7 @@ func TestLMSEqualizerCMARecoversSpinningISIChannel(t *testing.T) {
 // a strong signal.
 func TestLMSEqualizerCMACleanSignalIsTransparent(t *testing.T) {
 	rng := rand.New(rand.NewSource(7))
-	const rotation = math.Pi / 8
+	const rotation = math.Pi / 4
 	tx := make([]int, 3000)
 	for i := range tx {
 		tx[i] = rng.Intn(4)

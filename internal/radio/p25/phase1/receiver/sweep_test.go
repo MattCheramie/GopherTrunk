@@ -91,8 +91,11 @@ func runSweepPoint(mode DemodMode, snrDB float64) sweepPoint {
 
 // sweepSNRs is the injected-SNR ladder. It spans the regime from a closed eye
 // (high SER) up through a clean lock, so the measured SER crosses the target
-// somewhere inside the range on both paths.
-var sweepSNRs = []float64{2, 4, 6, 8, 10, 12, 15, 18, 20, 25, 30, 35, 40}
+// somewhere inside the range on both paths. The lowest point is 1 dB, not 0:
+// Impairments adds no noise at SNRdB <= 0. It is there because CQPSK reaches
+// 1 % SER below 2 dB SNR (12 dB Es/N0) once the carrier loop stopped adding
+// noise to the differential (#1438).
+var sweepSNRs = []float64{1, 2, 4, 6, 8, 10, 12, 15, 18, 20, 25, 30, 35, 40}
 
 // runSweep collects a sweepPoint at every SNR for one demod path.
 func runSweep(mode DemodMode) []sweepPoint {
@@ -154,7 +157,8 @@ type sweepGate struct {
 
 // sweepGates calibrate the gate from the committed baseline measured by
 // TestSweepImplementationLossBudget's own logs (re-run it and read the "loss="
-// lines to re-derive these). CQPSK lands ~3.85 dB off coherent QPSK at 1% SER;
+// lines to re-derive these). CQPSK lands ~3.63 dB off coherent QPSK at 1% SER
+// (3.86 dB before the carrier loop lost its proportional phase step, #1438);
 // C4FM ~23.8 dB off coherent 4-PAM. Budgets add ~2–3 dB of margin.
 var sweepGates = []sweepGate{
 	{

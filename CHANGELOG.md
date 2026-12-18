@@ -300,6 +300,92 @@ for tagged releases.
   reassembles "on this control channel"). A failed slot on another timeslot
   no longer abandons a chain, and a continuation on another timeslot no
   longer completes one.
+- **P25 Phase 2 decodes weak signals better: the receive filter's roll-off
+  is 1.0, was 0.20 (#1456, by @atmatthewat; refs #1438).** TIA-102.BBAB
+  4.2.1 shapes the transmitter with a raised cosine (α = 1) that is 6 dB
+  down at 3.6 kHz and runs to 7.2 kHz. The real carrier in `samples/mmr`
+  follows it: its spectrum is 3.4 dB down at 3 kHz, 13.4 dB at 5 kHz and
+  23 dB at 6 kHz. The receive filter was the Phase 1 value and cut the
+  signal off at 3.6 kHz. With white noise 1 dB above the carrier's power,
+  112 of 136 signalling bursts decode CRC-valid against 58 before; the clean
+  captures decode the same. The synthetic test signals still use a 0.20
+  transmit filter, so their sensitivity figures are lower than before.
+- **P25 Phase 2 and Phase 1 CQPSK: the fine carrier loop tracks frequency
+  only (#1468, by @atmatthewat; refs #1438).** The loop also stepped its
+  de-rotation phase by a proportional term every symbol. The detector after
+  it is differential and needs no carrier phase, so the step only added the
+  noise of the last two symbols to the next one (about 5 % more noise
+  variance). The time constant is unchanged. On the real MMR Phase 2 carrier
+  with white noise at -1 dB, 910 of 1800 signalling bursts decode against
+  786 before; the synthetic Phase 1 CQPSK sweep reaches 1 % symbol errors
+  0.2 dB sooner. Phase 1 CQPSK is measured on synthetic signals only.
+- **P25 Phase 2 carrier pull-in is centred on the carrier (#1457, by
+  @atmatthewat; refs #1438).** The receiver modelled the H-DQPSK phase steps
+  as π/8 + k·π/2; TIA-102.BBAB 4.2.1 makes them ±π/4 and ±3π/4. Its carrier
+  loop therefore ran 375 Hz above the carrier (the 375 Hz that #1438 took
+  out of the reported offset) and pulled in from -1125 to +375 Hz, not
+  ±750 Hz. The receiver now uses the standard's steps and the report needs
+  no correction. On the real MMR carrier with noise at its own power, moved
+  400 Hz up: no signalling burst decoded before, 50 now; moved 400 Hz down:
+  67 before, 60 now. The docs and two web panel labels called the waveform
+  "π/8-shifted DQPSK" and now say what the standard does. Signal Lab's
+  identification (also used by `hunt` and RF Scope) now credits Phase 2 sync
+  words only when they are whole 180-dibit packets apart: with the corrected
+  steps a 2-FSK carrier reaches the sync search as two dibits a quadrant
+  apart, which is what the sync word is made of, and random 2-FSK at ±1200
+  or ±600 Hz was named P25 Phase 2 at 0.45 to 0.62 confidence (floor 0.40).
+  With the check it is inconclusive (0.23 at most) and the real MMR carrier
+  is still identified at 0.72.
+- **P25 Phase 2 framer and Phase 1 CQPSK sync find a carrier a quarter turn
+  off (#1463, by @atmatthewat; first reported in #1154 by @spinkham; refs
+  #1438, #915).** A carrier error of a multiple of 1500 Hz (the symbol
+  rate / 4) turns every differential symbol by whole quarter turns, which
+  the fine carrier loop cannot see, so the framer searches its sync word
+  under four rotations. Its table was (d + r) mod 4, but the receiver hands
+  it canonical TIA dibits, where a quarter turn is the cycle 0 → 1 → 3 → 2 →
+  0 and a half turn is 3 - d. A carrier 1500 Hz from the loop's lock was
+  never framed, and at 3000 Hz the sync word matched under the wrong
+  rotation and every packet was de-rotated into garbage. On the real MMR
+  carrier with the coarse seed held off and the carrier moved ±1500 Hz: 0 of
+  33 bursts framed before, 33 now, all 6 signalling bursts CRC-valid. The
+  Phase 1 CQPSK / LSM sync search had the same table (a quarter turn there
+  is 1200 Hz): synthetic only, 0 of 40 TSBKs before, 40 now. The C4FM path
+  is unchanged.
+- **P25 Phase 2: the first bursts after the carrier seed lands are kept
+  (#1490, by @atmatthewat; refs #1438).** On a call whose carrier is more
+  than about 750 Hz off, the framer can lock on a turned copy of the frame
+  sync before the receiver's coarse carrier seed lands. The seed then turns
+  the dibit stream back on the same timeslot grid, and the framer cut
+  garbage until the next sync word: about three bursts (90 ms) lost at the
+  start of the call. The framer now reads a missed ISCH under the other
+  three rotations on its own grid and carries on, timeslot count included.
+  The two new places that turn a packet use the quarter-turn table of #1463;
+  as the two branches were written they merged without a conflict and
+  de-rotated such a packet wrongly, which no test of either caught. A
+  carrier step is also no longer counted as a break in the symbol stream
+  (`GridChanges`).
+- **A P25 Phase 2 call whose carrier is late or weak no longer stays at 0 Hz
+  for good (#1462, by @atmatthewat; refs #1438).** The receiver measured
+  windows for a carrier for 3 s and then settled on 0 Hz for the rest of the
+  stream, so a talker who keyed up more than 3 s after the grant on an SDR
+  more than a few hundred Hz off decoded nothing. After 3 s it now measures
+  one window every 0.25 s and seeds on the first that holds a carrier. On
+  the real MMR carrier with 3.5 s of noise ahead of it, at +3.4 kHz,
+  -3.4 kHz, +1.2 kHz and +300 Hz: none of 33 sync words before, 31 to 34 of
+  34 with this set of changes. Noise alone is never taken for a carrier.
+- **P25 Phase 2 voice on a dedicated SDR no longer loses calls to an
+  adjacent channel (#1473, by @atmatthewat; refs #1438).** A dedicated
+  (non-wideband) voice SDR's front end decimates to 48 kHz with a filter
+  designed at the input rate, so at 2.4 MS/s it passes everything within
+  ±24 kHz: the channel select a wideband tap's stream gets was never
+  applied, and a P25 channel 12.5 kHz away pulled the receiver's carrier
+  estimate off or onto itself. The receiver now selects ±6.25 kHz around
+  the carrier after its coarse correction, and measures that correction
+  through the same filter, so a carrier the tuner put a few kHz off is not
+  cut. On the real MMR carrier with a synthetic neighbour 12.5 kHz away:
+  none of 6 signalling bursts decoded without the select, 4 to 6 with it;
+  with no neighbour the decode is unchanged. The wideband-tap path is
+  unchanged. No capture with a real adjacent channel has been through it.
 - **TETRA: a missed control-channel burst now discards a partial TM-SDU
   (#1530).** A burst whose training sequence was not detected produced no
   slot, so nothing abandoned the fragment chain and a MAC-END one frame

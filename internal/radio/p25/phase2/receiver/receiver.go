@@ -5,14 +5,15 @@
 //	  → RRC matched filter (internal/dsp/demod.PiOver4DQPSK)
 //	  → naive decimation to one sample per symbol (offset by the
 //	    RRC group delay so the centre tap lands on the eye)
-//	  → π/8-rotated differential decode → 0..3 dibit
+//	  → differential decode (steps ±π/4, ±3π/4) → 0..3 dibit
 //	  → canonicalise to TIA-102 dibit convention (issue #813)
 //	  → phase2.DibitSink
 //
-// P25 Phase 2 uses H-DQPSK at 6000 sym/s with α = 0.20 RRC pulse
-// shaping. The constellation is rotated by π/8 from the standard
-// π/4-DQPSK reference, which is what the `rotation` argument on the
-// PiOver4DQPSK helper compensates for.
+// P25 Phase 2 uses H-DQPSK at 6000 sym/s. The transmit filter is a raised
+// cosine (α = 1), 6 dB down at 3.6 kHz (TIA-102.BBAB 4.2.1); see
+// RolloffAlpha for the receive filter. Each symbol advances the carrier
+// phase by ±π/4 or ±3π/4, the π/4-DQPSK step set, so the `rotation`
+// argument on the PiOver4DQPSK helper is π/4.
 //
 // The receiver is intentionally minimal: it composes the matched
 // filter + decoder and emits one dibit per `sps` complex samples
@@ -28,10 +29,12 @@ package receiver
 
 import (
 	"math"
+	"math/cmplx"
 	"strings"
 
 	"github.com/MattCheramie/GopherTrunk/internal/dsp"
 	"github.com/MattCheramie/GopherTrunk/internal/dsp/demod"
+	"github.com/MattCheramie/GopherTrunk/internal/dsp/filter"
 	"github.com/MattCheramie/GopherTrunk/internal/dsp/sync"
 	"github.com/MattCheramie/GopherTrunk/internal/radio/p25/phase2"
 )
@@ -42,16 +45,41 @@ const (
 	// one dibit (2 bits) for a total channel capacity of 12 kbps
 	// before TDMA slot multiplexing.
 	SymbolRate = 6000.0
-	// RolloffAlpha is the RRC pulse-shape roll-off.
-	RolloffAlpha = 0.20
+	// RolloffAlpha is the roll-off of the receive filter, a root-raised-
+	// cosine at the symbol rate. It was 0.20, the Phase 1 C4FM value.
+	//
+	// TIA-102.BBAB 4.2.1 shapes the transmitter with one filter, a raised
+	// cosine (α = 1) in amplitude, 6 dB down at 3.6 kHz and zero at 7.2 kHz
+	// (equation 6). The real carrier in samples/mmr follows its square
+	// within 0.1 dB from 4 to 6 kHz. That pulse already has almost no
+	// intersymbol interference at 6000 symbols/s (2.7 % at the neighbouring
+	// symbols), so the standard names no receive filter and this one only
+	// has to limit noise without adding interference. Against that pulse a
+	// 0.20 root-raised-cosine cuts the signal off at 3.6 kHz (0.46 dB below
+	// the matched-filter bound) and adds 16 % peak interference; 1.0 loses
+	// 0.02 dB and adds 6 %.
+	//
+	// With white noise in the 48 kHz channel 1 dB above the carrier's power
+	// (nine files, three seeds) the 1.0 filter decodes 107 of 135 signalling
+	// bursts CRC-valid, 0.75 105, 0.20 56 of 137, and the clean captures
+	// decode the same. The span, not the roll-off, sets the filter length,
+	// so the cost per sample is unchanged.
+	RolloffAlpha = 1.0
 	// PulseSpanSymbols is the half-span of the RRC pulse on each
 	// side of the symbol time.
 	PulseSpanSymbols = 8
-	// Rotation is the constellation offset for H-DQPSK. The
-	// PiOver4DQPSK helper subtracts this from each phase delta
-	// before quadrant classification, so a clean +π/8 phase delta
-	// lands squarely in the 0b00 quadrant.
-	Rotation = math.Pi / 8
+	// Rotation is the H-DQPSK constellation offset. TIA-102.BBAB 4.2.1
+	// (equation 5) advances the phase by π/4 times the symbol, and Table 1
+	// gives the symbols +1, +3, -1, -3: steps of ±π/4 and ±3π/4, plain
+	// π/4 DQPSK. The PiOver4DQPSK helper subtracts Rotation before quadrant
+	// classification, so a +π/4 step lands in the middle of the 0b00
+	// quadrant. It was π/8 (the standard's only π/8 is the informative
+	// annex's H-D8PSK, another waveform), and the carrier loop then held a
+	// π/8-per-symbol ramp to make up the difference. Decode still worked,
+	// but the loop ran 375 Hz above the carrier (issue #1438 took that out
+	// of the reported offset) and its pull-in was -1125 to +375 Hz, not
+	// ±750 Hz.
+	Rotation = math.Pi / 4
 )
 
 // Carrier-frequency recovery for the ClockGardner path (issue #813). The
@@ -75,17 +103,23 @@ const (
 	// samples (~512 symbols) gives the autocorrelation estimate a
 	// low-variance average.
 	seedMinSamples = 4096
-	// seedMaxSeconds bounds how long the receiver keeps measuring windows
-	// that hold no usable carrier (issue #1438). A voice chain starts at the
-	// grant, before the transmitter keys up, so its first windows are noise:
-	// the seed used to be measured once, on those, rejected, and left at
-	// 0 Hz for good, which the Costas loop's ±SymbolRate/8 pull-in cannot
-	// recover from on a tuner a few ppm off. Each window is now measured in
-	// turn until one holds a carrier. After seedMaxSeconds of stream without
-	// one the receiver gives up at 0 Hz, as the one-shot seed did, which
-	// bounds the cost (a rejected window runs the multipath gate's matched
-	// filter) on a carrier the gates never accept.
-	seedMaxSeconds = 3.0
+	// seedMaxSeconds is how long the receiver measures every window for a
+	// carrier (issue #1438). A voice chain starts at the grant, before the
+	// transmitter keys up, so its first windows are noise: the seed used to
+	// be measured once, on those, rejected, and left at 0 Hz for good,
+	// which the Costas loop's pull-in cannot recover from on a tuner a few
+	// ppm off. Each window is now measured in turn until one holds a
+	// carrier. After seedMaxSeconds without one the seed counts as decided
+	// (CarrierSeed) and the NCO stays at 0 Hz, but the receiver keeps
+	// looking, one window every seedRetrySeconds, for the life of the
+	// stream: a carrier that keys up late, or is too weak for the gates in
+	// its first seconds, is seeded when a window first holds it. Giving up
+	// for good at seedMaxSeconds left such a call at 0 Hz, decoding
+	// nothing, however strong the carrier became. The slower cadence
+	// bounds the cost (a coherent window runs the multipath gate's matched
+	// filter) on a stream that never carries one.
+	seedMaxSeconds   = 3.0
+	seedRetrySeconds = 0.25
 	// seedMaxLag is the largest sub-symbol autocorrelation lag the coarse
 	// estimator fits a phase-ramp slope through. Lags must stay well below
 	// sps (8) so the pairs are within-symbol; 4 matches the CQPSK path.
@@ -110,6 +144,14 @@ const (
 	// Costas loop then acquires the (necessarily in-range) true offset.
 	// Same threshold as cqpskSeedMaxModulusCV.
 	seedMaxModulusCV = 0.24
+	// seedGateAlpha is the roll-off of the filter the multipath gate measures
+	// the modulus through. It stays at the value seedMaxModulusCV was set
+	// with, whatever the receive filter's roll-off is: on the synthetic
+	// simulcast channel the worst window reads 0.242 through this filter and
+	// 0.237 through a 1.0 one, either side of the threshold, and since
+	// issue #1438 one window that passes is enough to apply a seed. A real
+	// carrier reads 0.11 through this filter and 0.10 through 1.0.
+	seedGateAlpha = 0.20
 	// agc* normalise the matched-filter output ahead of the amplitude-
 	// sensitive Gardner timing-error detector (the issue #275 lesson on the
 	// CQPSK path). Same values as the CQPSK path — gain normalisation is
@@ -117,10 +159,14 @@ const (
 	agcReference = 0.95
 	agcRate      = 1e-3
 	agcMaxGain   = 1e4
-	// costas* tune the fine carrier-tracking loop. The CQPSK path used
-	// 120 Hz at 4800 baud (~2.5% of baud); 6000·0.025 = 150 Hz keeps the
-	// same normalised loop bandwidth. The loop's pull-in is only
-	// ±SymbolRate/8 = ±750 Hz, which is why the coarse seed must precede it.
+	// costas* tune the fine carrier loop, a frequency-only loop on the
+	// differential (sync.QPSKCostas): it tracks the per-symbol rotation the
+	// seed left, not the carrier phase, which the differential decode does
+	// not need. The CQPSK path uses 120 Hz at 4800 baud (~2.5% of baud);
+	// 6000·0.025 = 150 Hz keeps the same normalized setting, a frequency
+	// estimate with a time constant of ~414 symbols (~69 ms). The loop's
+	// pull-in is only ±SymbolRate/8 = ±750 Hz, which is why the coarse seed
+	// must precede it.
 	costasLoopBWHz = 150.0
 	costasDamping  = 0.707
 )
@@ -176,7 +222,9 @@ type Options struct {
 	// PulseSpanSymbols overrides the RRC half-span. <= 0 uses
 	// PulseSpanSymbols.
 	PulseSpanSymbols int
-	// Alpha overrides the RRC roll-off. <= 0 uses RolloffAlpha.
+	// Alpha overrides the receive filter's RRC roll-off. <= 0 uses
+	// RolloffAlpha. The coarse carrier seed's multipath gate has its own
+	// filter (seedGateAlpha).
 	Alpha float64
 	// ClockMode selects the symbol-time recovery strategy. See
 	// the ClockMode type doc for the trade-offs. Zero value is
@@ -203,8 +251,8 @@ type Options struct {
 	// pulse-shape mismatch, a fractional Gardner timing error, mild multipath —
 	// which widens the differential-phase decision and costs the outer
 	// RS(24,16,9) symbol errors on an otherwise-decodable burst. CMA is used
-	// (not decision-directed) because the H-DQPSK absolute constellation spins
-	// π/8 per symbol and has no fixed phase grid; CMA is rotation-invariant.
+	// (not decision-directed) because the H-DQPSK absolute symbols step ±π/4 or
+	// ±3π/4 each symbol and have no fixed phase grid; CMA is rotation-invariant.
 	// ClockGardner only. Default false ⇒ the symbol stream is untouched (an
 	// AWGN-limited channel gains nothing from equalization, so this stays
 	// opt-in). See sync.LMSEqualizer.CMAUpdate.
@@ -226,6 +274,20 @@ type Options struct {
 	// is essentially untouched. Default false — opt-in via
 	// p25_phase2_dc_block, voice-receiver only (never the CC path).
 	EnableDCBlock bool
+	// ChannelSelectHz, when > 0, low-passes the stream to ±ChannelSelectHz
+	// after the coarse carrier seed is mixed out and ahead of the matched
+	// filter (ClockGardner only), and measures the seed through the same
+	// filter (issue #1438). A caller whose stream is band-limited only to
+	// its sample rate's Nyquist sets it: the voice chain on a dedicated SDR,
+	// whose decimating front end passes everything within ±24 kHz, where an
+	// adjacent 12.5 kHz channel at the wanted carrier's power drew the seed
+	// onto itself (or to the ±6 kHz clamp) and the call decoded little
+	// or nothing.
+	// Filtering on the receiver's side of the seed keeps a carrier the tuner
+	// put 3–5 kHz off centered in the select instead of cutting its edge, and
+	// filtering the seed's windows keeps the neighbor out of the estimate.
+	// Zero (the default) leaves every stream byte-identical.
+	ChannelSelectHz float64
 }
 
 // Equalizer defaults. A modest step keeps CMA's noise enhancement low on a
@@ -343,8 +405,7 @@ func ParseClockMode(s string) (ClockMode, bool) {
 type Receiver struct {
 	dq           *demod.PiOver4DQPSK
 	sps          int
-	span         int     // RRC half-span, kept for the seed's multipath gate
-	alpha        float64 // RRC roll-off, kept for the seed's multipath gate
+	span         int // RRC half-span, kept for the seed's multipath gate
 	dibitSink    phase2.DibitSink
 	softSink     phase2.SoftDibitSink
 	softDecision bool
@@ -372,6 +433,16 @@ type Receiver struct {
 	dcBlk *dcBlock
 	dcBuf []complex64 // dcBlk scratch, reused across calls
 
+	// sel is the optional channel select applied after the NCO (nil unless
+	// Options.ChannelSelectHz is set); selTaps are its taps, which the seed
+	// also runs over each measured window. See Options.ChannelSelectHz.
+	sel     *filter.FIR
+	selTaps []float32
+	selBuf  []complex64
+	// selGateMaxHz bounds where the seed's modulus gate centers its select:
+	// see seedGateWindow.
+	selGateMaxHz float64
+
 	// Carrier-frequency recovery (ClockGardner only; nil under ClockNaive).
 	// nco removes the coarse seed from the raw IQ; costas tracks the residual
 	// on the symbol stream; agc normalises ahead of Gardner. See the
@@ -379,24 +450,26 @@ type Receiver struct {
 	nco    *dsp.NCO
 	agc    *dsp.AGC
 	costas *sync.QPSKCostas
-	// costasFed is true once the Costas loop has seen a symbol, from which
-	// point its offset includes the convention's rotationHz.
-	costasFed bool
-	fs        float64 // rate of the stream being demodulated: the NCO seed, Hz reporting
+	fs     float64 // rate of the stream being demodulated: the NCO seed, Hz reporting
 	// rs resamples a stream that is not a whole number of samples per symbol
 	// to one that is (nil for one that is; see the channel-rate const
 	// block). inRate is the rate the caller feeds, fs the rate after rs.
 	rs      *dsp.Resampler
 	rsBuf   []complex64
 	inRate  float64
-	seeded  bool    // coarse carrier seed decided (measured, or given up)
+	seeded  bool    // coarse carrier seed measured and applied
 	seedHz  float64 // coarse carrier offset the NCO removes (Hz)
 	seedBuf []complex64
 	// seedMeasured is true when the seed came from a window that held a
-	// carrier, false when the receiver gave up and left the NCO at 0 Hz.
-	// seedAt is the raw IQ sample at which the seed was decided, rawSamples
-	// the raw IQ samples processed since New / Reset.
+	// carrier, false while the NCO is at 0 Hz for want of one. seedLate is
+	// true once seedMaxSeconds passed with no such window; seedSkip counts
+	// the samples to the next retry window after that. seedAt is the raw
+	// IQ sample at which the seed was applied (or, until one is,
+	// seedMaxSeconds ran out), rawSamples the raw IQ samples processed
+	// since New / Reset.
 	seedMeasured bool
+	seedLate     bool
+	seedSkip     int
 	seedAt       int64
 	rawSamples   int64
 
@@ -420,7 +493,6 @@ type Receiver struct {
 	matched []complex64
 	dibits  []uint8
 	diffs   []complex64 // soft path: per-symbol differential from DecodeBoth
-	soft    []complex64 // soft path: differential rotated into the diagonal frame
 	symbols []complex64
 	// pending holds matched-filter samples from prior Process calls
 	// that didn't align with a symbol centre and are needed for the
@@ -476,7 +548,6 @@ func New(opts Options) *Receiver {
 		// stream's samples, not the input's.
 		spsExact:     fs / SymbolRate,
 		span:         span,
-		alpha:        alpha,
 		dibitSink:    opts.DibitSink,
 		softSink:     opts.SoftSink,
 		softDecision: opts.SoftDecision,
@@ -497,10 +568,15 @@ func New(opts Options) *Receiver {
 		r.gardner = sync.NewGardner(fs/SymbolRate, gain)
 		r.nco = dsp.NewNCO(0, fs)
 		r.agc = dsp.NewAGC(agcReference, agcRate, agcMaxGain)
-		// Rotation-aware: H-DQPSK's π/8 constellation locks the detector to
-		// 4·(π/8) = π/2, not the π/4 family's π. The wrong constant would
-		// settle a π/8 per-symbol bias that halves the decision margin.
+		// The detector locks to 4·Rotation = π. With π/2 it held a constant
+		// π/8-per-symbol ramp: 375 Hz in OffsetHz, and a pull-in range
+		// 375 Hz off center.
 		r.costas = sync.NewQPSKCostasForRotation(SymbolRate, costasLoopBWHz, costasDamping, Rotation)
+		if opts.ChannelSelectHz > 0 {
+			r.selTaps = filter.LowpassKaiser(channelSelectTaps, opts.ChannelSelectHz/fs, channelSelectBeta)
+			r.sel = filter.NewFIR(r.selTaps)
+			r.selGateMaxHz = max(0, opts.ChannelSelectHz-seedOccupiedHz)
+		}
 		if opts.Equalizer {
 			taps := opts.EqualizerTaps
 			if taps <= 0 {
@@ -557,6 +633,12 @@ func (r *Receiver) Process(iq []complex64) {
 		}
 		r.rawSamples += int64(len(iq))
 		r.rotated = r.nco.Mix(r.rotated, iq)
+		if r.sel != nil {
+			// Channel select on the carrier, now that the seed has mixed it
+			// to DC (Options.ChannelSelectHz).
+			r.selBuf = r.sel.Process(r.selBuf, r.rotated)
+			r.rotated, r.selBuf = r.selBuf, r.rotated
+		}
 		r.matched = r.dq.MatchedFilter(r.matched, r.rotated)
 		// The armed acquisition measures the raw matched-filter output: its
 		// statistic is scale-free, and the AGC's start-up ramp would only
@@ -580,21 +662,17 @@ func (r *Receiver) Process(iq []complex64) {
 		r.symCount += int64(len(r.symbols))
 		// Fine carrier tracking: de-rotate each symbol so the residual
 		// per-symbol rotation the coarse seed left behind is removed before
-		// the differential decode. The loop locks the phase steps onto the
-		// π/8-rotated grid (lockPhase 4·Rotation), so it runs rotationHz
-		// past the carrier, and the downstream Decode applies the static
-		// π/8 subtraction that takes it back out.
+		// the differential decode, which then sees the differential phases
+		// on their nominal ±π/4, ±3π/4 grid.
 		for i, y := range r.symbols {
 			r.symbols[i] = r.costas.Update(y)
 		}
-		if len(r.symbols) > 0 {
-			r.costasFed = true
-		}
 		// Blind CMA equalization (issue #915): remove residual ISI on the
 		// carrier-corrected absolute symbols before the differential decode.
-		// CMA (not decision-directed) because the H-DQPSK constellation spins
-		// π/8/symbol and has no fixed phase grid; the centre-spike init makes
-		// this transparent on a clean signal. Opt-in via Options.Equalizer.
+		// CMA (not decision-directed) because the H-DQPSK absolute symbols
+		// step ±π/4 or ±3π/4 each symbol and have no fixed phase grid; the
+		// centre-spike init makes this transparent on a clean signal. Opt-in
+		// via Options.Equalizer.
 		if r.eq != nil {
 			for i, y := range r.symbols {
 				r.symbols[i] = r.eq.CMAUpdate(y)
@@ -631,21 +709,14 @@ func (r *Receiver) Process(iq []complex64) {
 	if r.softDecision {
 		// Soft path: recover the hard dibit AND the complex differential
 		// (DecodeBoth, as the TETRA receiver does). The differential's ideal
-		// points sit at π/8 + k·π/2; rotating by +π/8 puts them on the
-		// diagonals, so the two on-air bits become the signs of Re and Im —
-		// the frame framing.DecodeP25TrellisSoftC expects (issue #915).
+		// points sit on the diagonals (±π/4, ±3π/4), so the two on-air bits
+		// are the signs of Re and Im, the frame the soft consumers expect
+		// (issue #915), with no further rotation.
 		r.dibits, r.diffs = r.dq.DecodeBoth(r.dibits, r.diffs, r.symbols)
-		if cap(r.soft) < len(r.diffs) {
-			r.soft = make([]complex64, len(r.diffs))
-		}
-		r.soft = r.soft[:len(r.diffs)]
-		const c, s = float32(0.9238795325112867), float32(0.3826834323650898) // cos/sin(π/8)
 		for i, d := range r.dibits {
 			r.dibits[i] = canonicalDibitRemap[d&3]
-			re, im := real(r.diffs[i]), imag(r.diffs[i])
-			r.soft[i] = complex(re*c-im*s, re*s+im*c)
 		}
-		r.softSink(r.dibits, r.soft, r.dibitBase)
+		r.softSink(r.dibits, r.diffs, r.dibitBase)
 		r.dibitBase += len(r.dibits)
 		return
 	}
@@ -676,13 +747,19 @@ func (r *Receiver) Process(iq []complex64) {
 // whole chunk at the offset decided.
 func (r *Receiver) feedCarrierSeed(iq []complex64) {
 	for off := 0; off < len(iq) && !r.seeded; {
+		if r.seedSkip > 0 {
+			n := min(r.seedSkip, len(iq)-off)
+			r.seedSkip -= n
+			off += n
+			continue
+		}
 		n := min(seedMinSamples-len(r.seedBuf), len(iq)-off)
 		r.seedBuf = append(r.seedBuf, iq[off:off+n]...)
 		off += n
 		if len(r.seedBuf) < seedMinSamples {
 			return
 		}
-		hz, ok := estimateCarrierSeed(r.seedBuf, r.fs, seedMaxLag)
+		hz, ok := r.estimateSeed(r.seedBuf)
 		// Multipath gate (issue #492, ported from the Phase 1 CQPSK path):
 		// reject a seed whose de-rotation leaves the symbol modulus
 		// ISI-blurred — that offset is channel bias, not a carrier error, and
@@ -690,27 +767,44 @@ func (r *Receiver) feedCarrierSeed(iq []complex64) {
 		// ±SymbolRate/8 pull-in for good. Receiver noise fails the same gate
 		// (its modulus is Rayleigh), which is what tells a window before the
 		// key-up from one after it.
-		if ok && r.seedModulusCV(r.seedBuf, 2*math.Pi*hz/r.fs) > seedMaxModulusCV {
+		if ok && r.sel != nil {
+			hz = r.refineSeed(r.seedBuf, hz)
+		}
+		if ok && r.seedModulusCV(r.seedGateWindow(r.seedBuf, hz), 2*math.Pi*hz/r.fs) > seedMaxModulusCV {
 			ok = false
 		}
 		at := r.rawSamples + int64(off)
 		// A window with no usable carrier is not the answer: measure the next
 		// one (issue #1438). The windows overlap by half, so the first one
-		// wholly after the key-up ends at most half a window after it. Only
-		// after seedMaxSeconds does the receiver settle on 0 Hz, leaving the
-		// NCO identity for the fine loop to acquire an in-range offset.
+		// wholly after the key-up ends at most half a window after it. After
+		// seedMaxSeconds the NCO stays identity, for the fine loop to acquire
+		// an in-range offset, and the receiver measures one window every
+		// seedRetrySeconds from then on. The first of those to hold a
+		// carrier is applied like any seed, even when the fine loop already
+		// sits near it: the loop's own estimate cannot tell an in-range lock
+		// from a lock on the alias SymbolRate/2 away (a π turn per symbol,
+		// which maps the constellation onto itself), and re-acquiring after
+		// the seed costs a call that was already decoding next to nothing.
+		// As with a seed found in time, measuring then stops for the life of
+		// the stream.
 		if !ok && float64(at) < seedMaxSeconds*r.fs {
 			keep := seedMinSamples / 2
 			r.seedBuf = r.seedBuf[:copy(r.seedBuf, r.seedBuf[len(r.seedBuf)-keep:])]
 			continue
 		}
 		if !ok {
-			hz = 0
+			if !r.seedLate {
+				r.seedLate = true
+				r.seedAt = at
+			}
+			r.seedBuf = r.seedBuf[:0]
+			r.seedSkip = max(0, int(seedRetrySeconds*r.fs)-seedMinSamples)
+			continue
 		}
 		hz = max(-seedClampHz, min(seedClampHz, hz))
 		r.seedHz = hz
 		r.seeded = true
-		r.seedMeasured = ok
+		r.seedMeasured = true
 		r.seedAt = at
 		r.seedBuf = nil
 		if hz != 0 {
@@ -760,17 +854,21 @@ func (r *Receiver) Reset() {
 	if r.costas != nil {
 		r.costas.Reset()
 	}
-	r.costasFed = false
 	if r.eq != nil {
 		r.eq.Reset()
 	}
 	if r.dcBlk != nil {
 		r.dcBlk.Reset()
 	}
+	if r.sel != nil {
+		r.sel.Reset()
+	}
 	r.seeded = false
 	r.seedHz = 0
 	r.seedBuf = nil
 	r.seedMeasured = false
+	r.seedLate = false
+	r.seedSkip = 0
 	r.seedAt = 0
 	r.rawSamples = 0
 	r.acqPending = false
@@ -926,31 +1024,24 @@ func (r *Receiver) observeTimingAcq() (k int, mu float64, seed bool) {
 	return 0, 0, false
 }
 
-// rotationHz is the carrier offset the receiver's π/8 constellation
-// convention adds to what its loops remove: the Costas loop locks the phase
-// steps onto π/8 + k·π/2 (lockPhase 4·Rotation), which the differential
-// decoder takes back out (Rotation), so the NCO + Costas total runs
-// SymbolRate·Rotation/2π = 375 Hz above the carrier on air, whose steps are
-// ±π/4, ±3π/4 (issue #1438: the real MMR carrier, +43.9 Hz by its 4th- and
-// 8th-power lines, read +419 Hz).
-var rotationHz = SymbolRate * Rotation / (2 * math.Pi)
-
 // CarrierOffsetHz reports the carrier-recovery loop's current estimate of
 // the carrier-frequency offset in Hz, positive above the tuned frequency: the
-// coarse NCO seed plus the fine Costas loop's tracked residual, less the
-// constellation convention's rotationHz once the loop has seen a symbol. Returns 0 on the ClockNaive path
-// (no carrier recovery). Field diagnostic for issues #813 and #1438 — a
-// stable small value with sync still not locking points away from carrier
-// offset (e.g. spectral inversion) and toward a different root cause, and on
-// a decoding carrier it is the SDR's frequency error at this channel.
+// coarse NCO seed plus the fine Costas loop's tracked residual. Returns 0 on
+// the ClockNaive path (no carrier recovery). Field diagnostic for issues #813
+// and #1438 — a stable small value with sync still not locking points away
+// from carrier offset (e.g. spectral inversion) and toward a different root
+// cause, and on a decoding carrier it is the SDR's frequency error at this
+// channel.
+//
+// While Rotation was π/8 the loop held a π/8-per-symbol ramp and this sum ran
+// 375 Hz above the carrier; issue #1438 took that back out of the report.
+// With Rotation at the standard's π/4 there is no ramp and nothing to take
+// out.
 func (r *Receiver) CarrierOffsetHz() float64 {
 	if r.costas == nil {
 		return 0
 	}
-	if !r.costasFed {
-		return r.seedHz
-	}
-	return r.seedHz + r.costas.OffsetHz() - rotationHz
+	return r.seedHz + r.costas.OffsetHz()
 }
 
 // estimateCarrierSeed estimates the residual carrier offset (Hz) of an
@@ -960,12 +1051,12 @@ func (r *Receiver) CarrierOffsetHz() float64 {
 // slope through lags 1..maxLag is a lower-variance estimate than a single lag.
 // The lags are sub-symbol (< sps), so most sample pairs fall within one
 // RRC-real-pulse symbol where the only per-sample phase difference is the
-// carrier rotation: the per-symbol π/8 constellation rotation and the
-// zero-mean random data contribute only at the 1-in-sps symbol boundaries and
-// largely average out. This is the estimator the CQPSK path uses (issue #492);
-// a periodogram reads the rotation-shifted spectral centroid of a modulated
-// signal instead and mis-estimates it. ok is false on empty / incoherent
-// input, which holds no estimate.
+// carrier rotation: the zero-mean ±π/4, ±3π/4 data steps contribute only at
+// the 1-in-sps symbol boundaries and largely average out. This is the
+// estimator the CQPSK path uses (issue #492); a periodogram centroid would
+// carry the data's mean phase step instead (+76 Hz on a synthetic
+// FACCH/SACCH stream). ok is false on empty / incoherent input, which holds
+// no estimate.
 func estimateCarrierSeed(x []complex64, fs float64, maxLag int) (hz float64, ok bool) {
 	if len(x) <= maxLag || fs <= 0 || maxLag < 1 {
 		return 0, false
@@ -1024,7 +1115,7 @@ func (r *Receiver) seedModulusCV(x []complex64, slopeRadPerSample float64) float
 		xr, xi := float64(real(x[n])), float64(imag(x[n]))
 		der[n] = complex(float32(xr*cs-xi*sn), float32(xr*sn+xi*cs))
 	}
-	mf := demod.NewPiOver4DQPSK(r.sps, r.span, r.alpha, Rotation)
+	mf := demod.NewPiOver4DQPSK(r.sps, r.span, seedGateAlpha, Rotation)
 	y := mf.MatchedFilter(nil, der)
 	if len(y) < r.sps {
 		return 0
@@ -1065,16 +1156,19 @@ func (r *Receiver) seedModulusCV(x []complex64, slopeRadPerSample float64) float
 
 // CarrierSeed reports the coarse carrier seed: hz, the offset the NCO
 // removes; measured, true when hz was measured on a window that held a
-// carrier and false when the receiver gave up and left the NCO at 0 Hz
-// (seedMaxSeconds); decided, false while it is still measuring. ClockNaive
-// has no carrier recovery and reports zeros.
+// carrier and false while the NCO is at 0 Hz for want of one; decided,
+// true once hz was measured or seedMaxSeconds passed without a carrier.
+// A decided, unmeasured seed can still become measured later: the receiver
+// keeps looking at a slower cadence (seedRetrySeconds). ClockNaive has no
+// carrier recovery and reports zeros.
 func (r *Receiver) CarrierSeed() (hz float64, measured, decided bool) {
-	return r.seedHz, r.seedMeasured, r.seeded
+	return r.seedHz, r.seedMeasured, r.seeded || r.seedLate
 }
 
 // CarrierSeedAtSample is the raw IQ sample (counted from New or the last
-// Reset, at the rate the caller feeds) at which the carrier seed was decided;
-// 0 while it is undecided.
+// Reset, at the rate the caller feeds) at which the carrier seed was measured
+// and applied, or, while it is decided but unmeasured, at which seedMaxSeconds
+// ran out; 0 while it is undecided.
 func (r *Receiver) CarrierSeedAtSample() int64 {
 	if r.rs == nil {
 		return r.seedAt
@@ -1086,3 +1180,91 @@ func (r *Receiver) CarrierSeedAtSample() int64 {
 // it was built for when that is a whole number of samples per symbol, else
 // the nearest such rate, which it resamples to (issue #1438).
 func (r *Receiver) DemodRateHz() float64 { return r.fs }
+
+// Channel select (Options.ChannelSelectHz). The taps are the voice front
+// end's design (81-tap Kaiser, β 8.6), so the select is the same filter a
+// wideband tap's stream already gets, applied on the carrier.
+const (
+	channelSelectTaps = 81
+	channelSelectBeta = 8.6
+	// seedOccupiedHz is the H-DQPSK carrier's one-sided width at its
+	// transmit filter's −6 dB point (TIA-102.BBAB 4.2.1: a raised cosine
+	// in amplitude that ends at 7.2 kHz).
+	seedOccupiedHz = 3600.0
+	// seedRefinePasses and seedRefineMaxHz bound the seed's refinement: the
+	// first estimate is measured through the select centered on the tuned
+	// frequency, which cuts the far edge of a carrier 3–5 kHz off and pulls
+	// the estimate towards DC; each pass re-measures through the select
+	// centered on the last estimate, never more than seedRefineMaxHz from
+	// the first one, so a neighbor whose edge is inside the first window
+	// cannot walk the seed onto itself.
+	seedRefinePasses = 3
+	seedRefineMaxHz  = 2000.0
+)
+
+// estimateSeed measures the carrier seed on one window: through the channel
+// select when the receiver has one, so an adjacent channel's energy never
+// reaches the estimate.
+func (r *Receiver) estimateSeed(x []complex64) (float64, bool) {
+	if r.sel == nil {
+		return estimateCarrierSeed(x, r.fs, seedMaxLag)
+	}
+	return estimateCarrierSeed(r.selectAt(x, 0), r.fs, seedMaxLag)
+}
+
+// refineSeed re-measures a seed through the select centered on it (see
+// seedRefinePasses).
+func (r *Receiver) refineSeed(x []complex64, hz0 float64) float64 {
+	hz := hz0
+	for range seedRefinePasses {
+		h, ok := estimateCarrierSeed(r.selectAt(x, hz), r.fs, seedMaxLag)
+		if !ok {
+			break
+		}
+		hz = max(hz0-seedRefineMaxHz, min(hz0+seedRefineMaxHz, h))
+	}
+	return hz
+}
+
+// seedGateWindow is the window the seed's modulus gate measures. With a
+// channel select it is the window through the select centered on the seed,
+// but never further than selGateMaxHz (ChannelSelectHz − seedOccupiedHz,
+// 2650 Hz for a 6250 Hz select) from the tuned frequency: the select then
+// reaches at most 2·ChannelSelectHz − seedOccupiedHz from it, the inner edge
+// of a carrier one 12.5 kHz channel away, so a window holding only the
+// neighbor (before the wanted transmitter keys up) sees part of its
+// spectrum, fails the gate, and is not taken as the seed. A wanted carrier
+// up to 5 kHz off still lies wholly inside.
+func (r *Receiver) seedGateWindow(x []complex64, hz float64) []complex64 {
+	if r.sel == nil {
+		return x
+	}
+	return r.selectAt(x, max(-r.selGateMaxHz, min(r.selGateMaxHz, hz)))
+}
+
+// selectAt returns x through the channel select centered on hz, at x's own
+// frequencies (mixed down, filtered, mixed back), without the filter's
+// start-up transient: len(x) − len(selTaps) samples, sample k standing for
+// x[k+len(selTaps)].
+func (r *Receiver) selectAt(x []complex64, hz float64) []complex64 {
+	y := make([]complex64, len(x))
+	mixPhasor(y, x, -hz, r.fs, 0)
+	y = filter.NewFIR(r.selTaps).Process(nil, y)[len(r.selTaps):]
+	mixPhasor(y, y, hz, r.fs, len(r.selTaps))
+	return y
+}
+
+// mixPhasor writes src·e^{j2π·hz·(n+start)/fs} to dst (which may alias src),
+// by a phasor recurrence renormalized every 1024 samples.
+func mixPhasor(dst, src []complex64, hz, fs float64, start int) {
+	w := 2 * math.Pi * hz / fs
+	step := complex(math.Cos(w), math.Sin(w))
+	ph := complex(math.Cos(w*float64(start)), math.Sin(w*float64(start)))
+	for n, v := range src {
+		if n&1023 == 0 && n > 0 {
+			ph /= complex(cmplx.Abs(ph), 0)
+		}
+		dst[n] = complex64(complex128(v) * ph)
+		ph *= step
+	}
+}

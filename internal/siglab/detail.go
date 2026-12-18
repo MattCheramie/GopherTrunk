@@ -73,7 +73,14 @@ var detailSpecs = map[trunking.Protocol]detailSpec{
 		notes: "DMR Tier I direct-mode; sync + slot-type only (no CSBK path).",
 	},
 	trunking.ProtocolP25Phase2: {
-		cardinality: 4, tolerance: 3,
+		// The 20-dibit S-ISCH uses only two of the four dibits (±3π/4), so
+		// any two-level signal the H-DQPSK slicer turns into two phase
+		// steps a quadrant apart (2-FSK at ±1200 Hz steps ±72° a symbol)
+		// matches it by chance at this tolerance: 14 to 41 hits a second
+		// measured on random 2-FSK. A Phase 2 packet is 180 dibits and
+		// every sync opens one, so real hits are whole packets apart; the
+		// frame period is what tells them from chance.
+		cardinality: 4, tolerance: 3, framePeriod: p25phase2.AirPacketDibits,
 		syncFn: func() []SyncVariant {
 			return []SyncVariant{
 				{Name: "outbound", Pattern: p25phase2.OutboundSyncDibits()},

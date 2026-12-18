@@ -2,6 +2,7 @@ package phase2
 
 import (
 	"bytes"
+	"fmt"
 	"math/rand"
 	"testing"
 
@@ -196,9 +197,53 @@ func testFrame(n, i int) []byte {
 	return framing.PackBitsMSB(info)
 }
 
-// The framer locks on the S-ISCH under a constant rotation, names every
-// timeslot from the I-ISCH, and the voice frames come back exactly.
+// quarterTurn is what one quarter turn of every differential symbol (a
+// carrier error of SymbolRate/4 = 1500 Hz) does to a canonical TIA dibit:
+// +π/4 (0) → +3π/4 (1) → −3π/4 (3) → −π/4 (2) → +π/4. Written as the cycle
+// itself, independent of the framer's table.
+var quarterTurn = [4]uint8{0: 1, 1: 3, 3: 2, 2: 0}
+
+func turnDibit(d uint8, quarters int) uint8 {
+	for k := 0; k < quarters; k++ {
+		d = quarterTurn[d&3]
+	}
+	return d
+}
+
+// The S-ISCH as the framer must look for it under each rotation, worked out
+// by hand from 0x575D57F7FF (dibits 1,1,1,3 1,1,3,1 1,1,1,3 3,3,1,3 3,3,3,3).
+// Two quarter turns are 3−d, the bitwise complement.
+func TestAirFramerRotatedSISCHWords(t *testing.T) {
+	want := [4]uint64{0x575D57F7FF, 0xFEFBFEAEAA, 0xA8A2A80800, 0x0104015155}
+	f := NewAirFramer()
+	for r := range want {
+		if f.sisch[r] != want[r] {
+			t.Errorf("rotation %d: S-ISCH %#010x, want %#010x", r, f.sisch[r], want[r])
+		}
+		var w uint64
+		for i := 0; i < AirISCHDibits; i++ {
+			w = w<<2 | uint64(turnDibit(uint8(SISCHSync>>(2*(AirISCHDibits-1-i)))&3, r))
+		}
+		if w != want[r] {
+			t.Errorf("rotation %d: quarterTurn gives %#010x, want %#010x", r, w, want[r])
+		}
+	}
+}
+
+// The framer locks on the S-ISCH under each constant quarter-turn rotation,
+// names every timeslot from the I-ISCH, and the voice frames come back
+// exactly. The rotation is applied as the carrier applies it (quarterTurn),
+// not with the framer's own table: the test used (d+2) mod 4, which matched
+// the framer's old, wrong table and so could not catch it (issue #1438).
 func TestAirFramerRecoversVoiceOnItsChannel(t *testing.T) {
+	for quarters := 0; quarters < 4; quarters++ {
+		t.Run(fmt.Sprintf("quarter_turns_%d", quarters), func(t *testing.T) {
+			testAirFramerRecoversVoice(t, quarters)
+		})
+	}
+}
+
+func testAirFramerRecoversVoice(t *testing.T, quarters int) {
 	seed := framing.PN44SeedFromIdentity(0xBEE00, 0x164, 0x161)
 	masks := NewAirMasks(seed)
 	frames := func(burst int) [][]byte {
@@ -212,7 +257,7 @@ func TestAirFramerRecoversVoiceOnItsChannel(t *testing.T) {
 	}
 	stream = append(lead, stream...)
 	for i := range stream {
-		stream[i] = (stream[i] + 2) & 3 // constant rotation by 2
+		stream[i] = turnDibit(stream[i], quarters)
 	}
 
 	f := NewAirFramer()
@@ -331,5 +376,143 @@ func TestAirFramerOnGridFollowsTheCarrier(t *testing.T) {
 	}
 	if lockedFor < 2*AirSlotsPerSuperframe-2 {
 		t.Errorf("the lock was dropped %d packets into the noise; the flywheel holds two superframes", lockedFor)
+	}
+}
+
+// A carrier step turns the differentially decoded stream by a whole number
+// of quadrants and leaves the timeslot grid where it was: the receiver's
+// coarse seed does it when it lands after the framer has locked, which is
+// any call whose carrier is more than about 750 Hz off (issue #1438). The
+// framer must read the ISCH under the new rotation and carry on with its
+// grid and its timeslot count. It cut garbage until the next S-ISCH instead,
+// moved to it and dropped packets until an I-ISCH named a timeslot: on a
+// real call 3.3 kHz off, the first three bursts after the seed.
+func TestAirFramerKeepsBurstsWhenTheStreamTurns(t *testing.T) {
+	masks := NewAirMasks(framing.PN44SeedFromIdentity(0xBEE00, 0x164, 0x164))
+	frames := func(burst int) [][]byte {
+		return [][]byte{testFrame(burst, 0), testFrame(burst, 1), testFrame(burst, 2), testFrame(burst, 3)}
+	}
+	clean := buildAirStream(t, masks, 3, 1, frames)
+	// A half turn of the carrier phase per symbol, on the dibits: +1 ↔ -3
+	// and +3 ↔ -1 (dibits 0 ↔ 3, 1 ↔ 2).
+	halfTurn := [4]uint8{3, 2, 1, 0}
+	const packets = 3 * AirSlotsPerSuperframe
+	for turnAt := AirSlotsPerSuperframe; turnAt < 2*AirSlotsPerSuperframe; turnAt++ {
+		for _, chunk := range []int{AirPacketDibits, 97} {
+			stream := append([]uint8(nil), clean...)
+			for i := 0; i < turnAt*AirPacketDibits; i++ {
+				stream[i] = halfTurn[stream[i]]
+			}
+			f := NewAirFramer()
+			got := map[int]int{} // packet index → timeslot
+			pkts := map[int][]uint8{}
+			last := -1
+			for i := 0; i < len(stream); i += chunk {
+				for _, b := range f.Process(stream[i:min(i+chunk, len(stream))], i) {
+					if b.StartDibit%AirPacketDibits != 0 {
+						t.Fatalf("turn at packet %d, chunk %d: a burst starts at dibit %d, off the grid", turnAt, chunk, b.StartDibit)
+					}
+					p := b.StartDibit / AirPacketDibits
+					if p <= last {
+						t.Fatalf("turn at packet %d, chunk %d: packet %d returned after packet %d", turnAt, chunk, p, last)
+					}
+					last = p
+					got[p] = b.Slot
+					pkts[p] = b.Packet
+				}
+			}
+			// The stream is continuous across a carrier step: one grid, laid
+			// down once.
+			if n := f.GridChanges(); n != 1 {
+				t.Errorf("turn at packet %d, chunk %d: %d grid changes, the grid did not move", turnAt, chunk, n)
+			}
+			// The I-ISCH names the timeslot, so the packets from the turn to
+			// the next I-ISCH are the framer's to lose only when the turn
+			// lands on an S-ISCH packet (timeslots 2, 3, 6, 7, 10, 11).
+			first := turnAt
+			for !airSlotHasIISCH(first % AirSlotsPerSuperframe) {
+				first++
+			}
+			for p := first; p < packets; p++ {
+				slot, ok := got[p]
+				if !ok {
+					t.Errorf("turn at packet %d, chunk %d: packet %d (timeslot %d) was not returned", turnAt, chunk, p, p%AirSlotsPerSuperframe)
+					continue
+				}
+				if slot != p%AirSlotsPerSuperframe {
+					t.Errorf("turn at packet %d, chunk %d: packet %d named timeslot %d", turnAt, chunk, p, slot)
+				}
+				if !bytes.Equal(pkts[p], clean[p*AirPacketDibits:(p+1)*AirPacketDibits]) {
+					t.Errorf("turn at packet %d, chunk %d: packet %d came back turned", turnAt, chunk, p)
+				}
+			}
+		}
+	}
+}
+
+// airSlotHasIISCH reports whether the packet of this timeslot opens with an
+// I-ISCH (the others open with the S-ISCH sync).
+func airSlotHasIISCH(slot int) bool {
+	switch slot {
+	case 2, 3, 6, 7, 10, 11:
+		return false
+	}
+	return true
+}
+
+// A grid that moves before any timeslot has been named (a false first lock
+// on noise ahead of the carrier, or a symbol slip while the receiver's loops
+// settle at the start of a call) is found again at the next S-ISCH. The
+// packets one and two behind that S-ISCH may be I-ISCH ones, as they may be
+// behind the S-ISCH of a first lock, and the framer starts the new grid
+// there. It started at the S-ISCH itself and dropped its pair too, since no
+// I-ISCH had named a timeslot: four bursts a first lock would have kept.
+func TestAirFramerReanchorKeepsThePacketsBehindItsSync(t *testing.T) {
+	masks := NewAirMasks(framing.PN44SeedFromIdentity(0xBEE00, 0x164, 0x164))
+	frames := func(burst int) [][]byte {
+		return [][]byte{testFrame(burst, 0), testFrame(burst, 1), testFrame(burst, 2), testFrame(burst, 3)}
+	}
+	clean := buildAirStream(t, masks, 2, 1, frames)
+	// Ahead of the carrier: an S-ISCH by chance, 137 dibits before the
+	// first packet, so off the grid that follows.
+	const lead = 137
+	r := rand.New(rand.NewSource(1438))
+	head := make([]uint8, lead)
+	for i := range head {
+		head[i] = uint8(r.Intn(4))
+	}
+	for i := 0; i < AirISCHDibits; i++ {
+		head[i] = uint8(SISCHSync>>(2*(AirISCHDibits-1-i))) & 3
+	}
+	stream := append(head, clean...)
+	for _, chunk := range []int{AirPacketDibits, 97} {
+		f := NewAirFramer()
+		got := map[int]int{}
+		last := -1
+		for i := 0; i < len(stream); i += chunk {
+			for _, b := range f.Process(stream[i:min(i+chunk, len(stream))], i) {
+				at := b.StartDibit - lead
+				if at < 0 || at%AirPacketDibits != 0 {
+					t.Fatalf("chunk %d: a burst starts at dibit %d, off the carrier's grid", chunk, b.StartDibit)
+				}
+				p := at / AirPacketDibits
+				if p <= last {
+					t.Fatalf("chunk %d: packet %d returned after packet %d", chunk, p, last)
+				}
+				last = p
+				got[p] = b.Slot
+				if !bytes.Equal(b.Packet, clean[p*AirPacketDibits:(p+1)*AirPacketDibits]) {
+					t.Errorf("chunk %d: packet %d came back changed", chunk, p)
+				}
+			}
+		}
+		for p := 0; p < 2*AirSlotsPerSuperframe; p++ {
+			slot, ok := got[p]
+			if !ok {
+				t.Errorf("chunk %d: packet %d (timeslot %d) was not returned", chunk, p, p%AirSlotsPerSuperframe)
+			} else if slot != p%AirSlotsPerSuperframe {
+				t.Errorf("chunk %d: packet %d named timeslot %d", chunk, p, slot)
+			}
+		}
 	}
 }
