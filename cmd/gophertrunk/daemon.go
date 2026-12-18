@@ -1907,7 +1907,7 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 	//       in the pool) AND manual_tune_disabled is not set.
 	//
 	// Requires its own dedicated Voice SDR (carved out of the pool's
-	// voice fleet) and a recorder to land WAVs into. The scanner
+	// voice fleet) and a voice decoder to feed. The scanner
 	// publishes synthetic CallStart/CallEnd events through
 	// Engine.HandleSyntheticCall, so the recorder, call log, and
 	// /api/v1/calls/active surfaces light up like any other call.
@@ -1922,20 +1922,23 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 		log.Info("daemon: scanner: auto-enabling manual tune (spare Voice SDR detected)",
 			"voice_sdrs", len(voiceEntries))
 	}
+	// The scanner needs a voice decoder, not a file recorder: that is the
+	// file recorder when recordings.dir is set and the decode-only recorder
+	// otherwise, so scanning and its live audio do not require recordings.
 	var convRec conventional.Recorder
-	if d.recorder != nil {
-		convRec = d.recorder
+	if d.voiceDecoder != nil {
+		convRec = d.voiceDecoder
 		if d.player != nil {
-			convRec = convFanoutRecorder{d.recorder, playerSink{p: d.player, engine: d.engine}}
+			convRec = convFanoutRecorder{d.voiceDecoder, playerSink{p: d.player, engine: d.engine}}
 		}
 	}
-	if convWanted && d.pool != nil && (d.recorder == nil || d.engine == nil) {
+	if convWanted && d.pool != nil && (d.voiceDecoder == nil || d.engine == nil) {
 		// Said aloud since #1329: a scan list that silently never ran was
 		// indistinguishable from one hearing only noise.
-		log.Warn("daemon: scanner.conventional / manual_tune_enabled configured but the scanner is not built: it needs a recorder (set recordings.dir) and the trunking engine",
-			"recorder", d.recorder != nil, "engine", d.engine != nil)
+		log.Warn("daemon: scanner.conventional / manual_tune_enabled configured but the scanner is not built: it needs a voice decoder and the trunking engine",
+			"voice_decoder", d.voiceDecoder != nil, "engine", d.engine != nil)
 	}
-	if d.pool != nil && d.recorder != nil && d.engine != nil && convWanted {
+	if d.pool != nil && d.voiceDecoder != nil && d.engine != nil && convWanted {
 		if len(voiceEntries) == 0 {
 			log.Warn("daemon: scanner.conventional / manual_tune_enabled configured but no Voice SDRs in the pool; skipping")
 		} else {
@@ -1963,8 +1966,8 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 	}
 	// Continuous conventional FM channels on wideband dongles (issue #1288).
 	if len(d.wbConvChannels) > 0 {
-		if d.recorder == nil || d.engine == nil {
-			log.Warn("daemon: wideband conventional channels configured but no recorder / trunking engine; they will not record")
+		if d.voiceDecoder == nil || d.engine == nil {
+			log.Warn("daemon: wideband conventional channels configured but no voice decoder / trunking engine; they will not run")
 		} else if err := d.buildWidebandConvScanners(convRec, log); err != nil {
 			return nil, err
 		}
