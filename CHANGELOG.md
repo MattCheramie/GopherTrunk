@@ -140,6 +140,23 @@ for tagged releases.
   started while that one still holds the dongle now says the dongle is
   claimed by another process instead of a bare "device or resource busy",
   and the start line names the gain (`gain auto`, `gain 10.0 dB`).
+- **NXDN: a call's VCALL can no longer be pieced together from two SACCH
+  superframes (#1536, by @atmatthewat; refs #1261).** When exactly four SACCH
+  blocks in a row failed their CRC or their frames were lost, the first half
+  of one superframe was joined to the second half of the next, and that VCALL
+  could name a cipher or key id the call does not use: a clear call read as
+  scrambled, which `recordings.skip_encrypted` turned into a deleted
+  recording. A CRC failure, a lost frame or a non-superframe SACCH now starts
+  the assembly over. On the real-air clear Kenwood slice with a 160 ms hole
+  cut into it, main announced "scrambler, key 13" for a clear call; this
+  build announces nothing from the damaged stretch. The two known-key
+  scrambler captures decode as before. Not run on air.
+- **NXDN: frames on a composite control channel (RTCH_C) are no longer
+  read as control-channel (CAC) messages (#1535, by @atmatthewat).** They
+  carry voice and SACCH / FACCH1, like a traffic channel; a frame that passed
+  the CAC check by chance (about 1 in 65 536) could lock the control channel
+  on a garbage site or publish a garbage grant. The real-air control channel
+  slice decodes as before; no composite control channel capture exists.
 
 ## [v1.5.2] — 2026-12-16
 
