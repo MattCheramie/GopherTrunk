@@ -117,10 +117,14 @@ const (
 	agcReference = 0.95
 	agcRate      = 1e-3
 	agcMaxGain   = 1e4
-	// costas* tune the fine carrier-tracking loop. The CQPSK path used
-	// 120 Hz at 4800 baud (~2.5% of baud); 6000·0.025 = 150 Hz keeps the
-	// same normalised loop bandwidth. The loop's pull-in is only
-	// ±SymbolRate/8 = ±750 Hz, which is why the coarse seed must precede it.
+	// costas* tune the fine carrier loop, a frequency-only loop on the
+	// differential (sync.QPSKCostas): it tracks the per-symbol rotation the
+	// seed left, not the carrier phase, which the differential decode does
+	// not need. The CQPSK path uses 120 Hz at 4800 baud (~2.5% of baud);
+	// 6000·0.025 = 150 Hz keeps the same normalized setting, a frequency
+	// estimate with a time constant of ~414 symbols (~69 ms). The loop's
+	// pull-in is only ±SymbolRate/8 = ±750 Hz, which is why the coarse seed
+	// must precede it.
 	costasLoopBWHz = 150.0
 	costasDamping  = 0.707
 )
