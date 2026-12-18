@@ -1101,6 +1101,13 @@ func (p *tetraPipeline) maybeLogStatus() {
 		"encrypted_tmsdus", st.EncryptedTMSDUs,
 		"llc_fcs_pass", st.LLCFCSPass,
 		"llc_fcs_fail", st.LLCFCSFail,
+		"al_segments", st.ALSegments,
+		"al_link_pdus", st.ALLinkPDUs,
+		"al_tlsdu_pass", st.ALTLSDUPass,
+		"al_tlsdu_fail", st.ALTLSDUFail,
+		"al_tlsdu_unchecked", st.ALTLSDUUnchecked,
+		"macend_alloc_followed", st.MACEndAllocFollowed,
+		"macend_alloc_refused", st.MACEndAllocRefused,
 		"grants", st.Grants,
 		"colour_code", p.cc.Topology().ColourCode&0x3F,
 	)

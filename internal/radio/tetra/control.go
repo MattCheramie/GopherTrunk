@@ -244,6 +244,9 @@ type ControlChannel struct {
 	// four chains side by side (see fragChain, fragChainAtLocked). Guarded by
 	// mu.
 	fragChains [4]fragChain
+	// alReassembly rebuilds advanced-link TL-SDUs from their segments
+	// (llc_advanced.go). Guarded by mu.
+	alReassembly alReassembler
 	// curSlotPos is the absolute dibit stream position of the NCDB slot
 	// currently being decoded (stamped by decodeDownlinkSlot). Successive
 	// pieces of one fragmented TM-SDU must be stream-adjacent (within
@@ -761,6 +764,24 @@ type Stats struct {
 	// FCS matched / did not match. A failed TL-SDU is discarded (§22.3.1.5).
 	LLCFCSPass int64
 	LLCFCSFail int64
+	// ALSegments counts advanced-link data segments (AL-DATA / AL-FINAL,
+	// AL-UDATA / AL-UFINAL and their extended forms, §21.2.3) and
+	// ALLinkPDUs the advanced link's control PDUs (set-up, acknowledgements,
+	// reconnect, disconnect, layer 2 signalling). ALTLSDUPass / Fail count
+	// TL-SDUs rebuilt from the segments whose FCS matched (decoded like a
+	// basic-link TL-SDU) / did not (discarded); ALTLSDUUnchecked those an
+	// extended link sent without an FCS (not decoded).
+	ALSegments       int64
+	ALLinkPDUs       int64
+	ALTLSDUPass      int64
+	ALTLSDUFail      int64
+	ALTLSDUUnchecked int64
+	// MACEndAllocFollowed / MACEndAllocRefused count the channel
+	// allocations a MAC-END carried for its chain (§23.5.4.1): followed as
+	// the start fragment's addressee's, or turned down by
+	// refuseMACEndAllocation.
+	MACEndAllocFollowed int64
+	MACEndAllocRefused  int64
 }
 
 // addStat adds n to a decode-health counter when debug telemetry is on. A

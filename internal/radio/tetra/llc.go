@@ -9,14 +9,14 @@ package tetra
 // MAC TM-SDU straight into ParseCMCE — reads every L3 field at the wrong bit
 // offset (the basic-link header is 4–6 bits wide), which corrupts the decoded
 // ISSI/GSSI. osmo-tetra strips it in tetra_llc_pdu_parse() before
-// tetra_mle_decode(); tetra-kit does the same in llc.cc. We handle the basic
-// link (the sublayer used for CMCE call-control signalling on the MCCH); the
-// advanced link (AL-*, used for packet data / SNDCP) is not a CMCE carrier and
-// is reported as not-basic-link.
+// tetra_mle_decode(); tetra-kit does the same in llc.cc. This file handles the
+// basic link (the sublayer used for CMCE call-control signalling on the MCCH);
+// the advanced link (AL-*, set up for packet data / SNDCP above all) segments
+// a TL-SDU over several PDUs and is rebuilt in llc_advanced.go (#1531).
 
-// llcPDUType is the 4-bit LLC PDU type (§21.2.1, Table 21.1). Only the basic
-// link values (0..7) are handled here; 8..15 are advanced-link / supplementary
-// / layer-2-signalling PDUs that do not carry CMCE call control.
+// llcPDUType is the 4-bit LLC PDU type (§21.2.1, Table 21.1). The basic link
+// values (0..7) are handled here; 8..15 are the advanced link's, its
+// supplementary PDUs and layer 2 signalling (llc_advanced.go).
 type llcPDUType uint8
 
 const (
@@ -79,9 +79,10 @@ const (
 // ParseLLC strips the basic-link LLC header (and any trailing FCS) from a MAC
 // TM-SDU and returns the TL-SDU (the MLE PDU) as a one-bit-per-byte slice, ready
 // for ParseCMCE / PDUFromBits. It reports ok=false when the PDU is not a
-// basic-link PDU (advanced link, supplementary, or layer-2 signalling — none of
-// which carry CMCE call control), when the slice is too short to hold the
-// header, or when a "with FCS" PDU fails its FCS (see parseLLC).
+// basic-link PDU (advanced link, supplementary, or layer-2 signalling: an
+// advanced-link TL-SDU spans several PDUs, see ingestAdvancedLink), when the
+// slice is too short to hold the header, or when a "with FCS" PDU fails its
+// FCS (see parseLLC).
 //
 // Header widths (§21.2.2, Tables 21.4/21.6/21.8/21.10):
 //
@@ -128,7 +129,8 @@ func parseLLC(bits []byte) (tlSDU []byte, fcs llcFCSResult, ok bool) {
 	case llcBLUDATAFCS:
 		hasFCS = true
 	default:
-		// Advanced-link / supplementary / L2-signalling PDU — not a CMCE carrier.
+		// Advanced-link / supplementary / L2-signalling PDU: no TL-SDU of its
+		// own (ingestAdvancedLink rebuilds one from the segments).
 		return nil, llcFCSAbsent, false
 	}
 

@@ -62,8 +62,9 @@ func TestParseLLCStripsBasicLinkHeaders(t *testing.T) {
 }
 
 // TestParseLLCRejectsAdvancedLink ensures advanced-link / supplementary /
-// layer-2-signalling PDUs (types 8..15) — which do not carry CMCE call control —
-// are reported as not basic-link rather than misparsed.
+// layer-2-signalling PDUs (types 8..15) are reported as not basic-link rather
+// than misparsed; a segmented advanced-link TL-SDU is rebuilt by
+// ingestAdvancedLink (llc_advanced_test.go).
 func TestParseLLCRejectsAdvancedLink(t *testing.T) {
 	for _, pt := range []llcPDUType{0x8, 0x9, 0xA, 0xB, 0xC, 0xD, 0xE, 0xF} {
 		w := &cmceBitWriter{}

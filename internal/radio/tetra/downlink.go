@@ -580,6 +580,11 @@ func (c *ControlChannel) ingestResourceTMSDU(m MACResource, sdu []byte, endAlloc
 				"llc_pdu_hex", packBitsHex(sdu),
 				"llc_pdu_bits", len(sdu))
 		}
+		if !ok && fcs == llcFCSAbsent {
+			// Not a basic-link PDU: an advanced-link segment, rebuilt with the
+			// others of its TL-SDU (§21.2.3), or one of its control PDUs.
+			tl, fcs, ok = c.ingestAdvancedLink(m, sdu)
+		}
 		if ok {
 			msg, haveCMCE = ParseCMCE(tl)
 			// MLE D-NWRK-BROADCAST: the serving cell's advertised neighbours
@@ -625,7 +630,9 @@ func (c *ControlChannel) ingestResourceTMSDU(m MACResource, sdu []byte, endAlloc
 			// non-conforming one sent both, the MAC-END's is the one that
 			// stands for the completed message.
 			m.ChanAlloc = endAlloc
+			c.addStat(&c.stats.MACEndAllocFollowed, 1)
 		} else {
+			c.addStat(&c.stats.MACEndAllocRefused, 1)
 			c.log.Debug("tetra: mac-end channel allocation not followed",
 				"system", c.systemName,
 				"reason", reason,
