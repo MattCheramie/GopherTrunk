@@ -97,7 +97,8 @@ threatens the receive band. Any SDR already computes an
 [FFT](/reference/fast-fourier-transform/) spectrum, and GopherTrunk's own waterfall serves
 the same purpose in software; the tinySA adds a standalone, calibrated-ish view you can
 carry to the antenna. GopherTrunk does not interface with a tinySA — it is a separate
-handheld aid, not part of the decode chain.
+handheld aid, not part of the decode chain. [NanoVNA vs tinySA](/nanovna-vs-tinysa/)
+compares the two instruments.
 
 ## Where to buy
 

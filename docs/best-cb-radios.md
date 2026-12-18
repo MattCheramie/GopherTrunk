@@ -203,6 +203,8 @@ not a commuter.
 > [SWR tuning](/reference/standing-wave-ratio/) swing performance far more
 > than any difference between these rigs — a $60 radio into a well-tuned
 > antenna beats a $200 radio into a bad one. Tune at install, every time.
+> The [best CB antennas](/best-cb-antennas/) guide covers the picks and the
+> tuning steps.
 
 ## AM vs FM vs SSB — the honest version
 

@@ -89,6 +89,8 @@ scanner fits** — the cheapest ([BCD325P2](/best-police-scanner-under-500/)) is
 | **[RTL-SDR](/reference/rtl-sdr/) + [GopherTrunk](/downloads.html)** | **~$30** | **Yes (P25/DMR/NXDN)** | Yes | Digital, best value |
 | [Uniden BC125AT](/reference/uniden-bc125at/) | ~$110 | No (analog) | No | Analog + airband |
 | [Uniden SR30C](/reference/uniden-sr30c/) | ~$120 | No (analog) | No | Simple analog start |
+| [Uniden BC355N](/reference/uniden-bc355n/) | ~$125 | No (analog) | No | Analog in a vehicle or on a desk |
+| [Uniden BC365CRS](/reference/uniden-bc365crs/) | ~$130 | No (analog) | No | Bedside scanner with clock and FM radio |
 | [Uniden BCD325P2](/best-police-scanner-under-500/) | ~$380 | Yes | No | Digital handheld (*over budget*) |
 
 ## The standout value pick

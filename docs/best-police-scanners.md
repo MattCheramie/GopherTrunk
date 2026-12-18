@@ -91,8 +91,8 @@ here decodes [encryption](/police-scanner-encryption/).**
 | Scanner | Form | Digital modes | Simulcast | Programming | Approx. price |
 |---|---|---|---|---|---|
 | [Uniden SDS100](/reference/uniden-sds100/) | Handheld | P25 P1/P2, DMR, NXDN | **True I/Q (best)** | ZIP / DB | ~$650 |
-| [Uniden SDS200](/reference/uniden-sds200/) | Base/mobile | P25 P1/P2, DMR, NXDN | **True I/Q (best)** | ZIP / DB | ~$650 |
-| [Uniden SDS150](/reference/uniden-sds150/) | Handheld | P25 P1/P2, DMR, NXDN | **True I/Q (best)** | ZIP / DB | ~$800 |
+| [Uniden SDS200](/reference/uniden-sds200/) | Base/mobile | P25 P1/P2, DMR, NXDN | **True I/Q (best)** | ZIP / DB | ~$750 |
+| [Uniden SDS150](/reference/uniden-sds150/) | Handheld | P25 P1/P2, DMR, NXDN | **True I/Q (best)** | ZIP / DB | ~$950 |
 | [Uniden BCD536HP](/reference/uniden-bcd536hp/) | Base/mobile | P25 P1/P2 | Fair | **ZIP** / Wi-Fi | ~$550 |
 | [Uniden BCD436HP](/reference/uniden-bcd436hp/) | Handheld | P25 P1/P2 | Fair | **ZIP** | ~$520 |
 | [Uniden BCD996P2](/reference/uniden-bcd996p2/) | Base/mobile | P25 P1/P2 | Fair | Manual / SW | ~$470 |
@@ -101,9 +101,12 @@ here decodes [encryption](/police-scanner-encryption/).**
 | [Whistler TRX-1](/reference/whistler-trx-1/) | Handheld | P25 P1/P2, **DMR, NXDN incl.** | Fair | DB / SW | ~$550 |
 | [Uniden HomePatrol-2](/reference/uniden-home-patrol-2/) | Touchscreen | P25 P1/P2 | Fair | **ZIP (easiest)** | ~$450 |
 | [Uniden BCT15X](/reference/uniden-bearcat-bct15x/) | Base/mobile | Analog trunk only | — | Manual | ~$400 |
+| [Uniden BCD160DN](/reference/uniden-bcd160dn/) | Handheld | DMR, NXDN, P25 — **conventional only, no trunking** | — | PC / manual | ~$250 |
 | [Uniden SR30C](/reference/uniden-sr30c/) | Handheld | Analog only | — | PC / manual | ~$120 |
 | [Uniden BC125AT](/reference/uniden-bc125at/) | Handheld | Analog only | — | PC / manual | ~$110 |
 | [Uniden BC75XLT](/reference/uniden-bc75xlt/) | Handheld | Analog only | — | PC / manual | ~$100 |
+| [Uniden BC355N](/reference/uniden-bc355n/) | Base/mobile | Analog only | — | Manual | ~$125 |
+| [Uniden BC365CRS](/reference/uniden-bc365crs/) | Desktop clock radio | Analog only | — | Manual | ~$130 |
 | **SDR + [GopherTrunk](/police-scanner-vs-sdr/)** | PC + dongle | **P25, DMR, NXDN, TETRA** | Software EQ | Config file | **~$30 (free SW)** |
 
 > **Read the systems, not the reviews.** A five-star scanner is worthless if your
@@ -115,14 +118,22 @@ here decodes [encryption](/police-scanner-encryption/).**
 
 - **Digital + simulcast metro?** [SDS100](/reference/uniden-sds100/) /
   [SDS200](/reference/uniden-sds200/). Nothing else decodes simulcast as well.
+  See [SDS100 vs SDS200](/uniden-sds100-vs-sds200/) to pick between them.
 - **Digital, no simulcast, want it easy?** [BCD436HP](/reference/uniden-bcd436hp/)
   (handheld) or [BCD536HP](/reference/uniden-bcd536hp/) (base) — ZIP-code start.
 - **Digital, no simulcast, save money?** [BCD996P2](/reference/uniden-bcd996p2/) /
   [BCD325P2](/reference/uniden-bcd325p2/).
 - **Want DMR + NXDN with no upgrade fee?** [Whistler TRX-1](/reference/whistler-trx-1/) /
   [TRX-2](/reference/whistler-trx-2/).
+- **Digital but conventional, not trunked?** The
+  [BCD160DN](/reference/uniden-bcd160dn/) decodes DMR, NXDN and P25 on
+  conventional channels for about $250. It does not follow trunked systems.
 - **Still analog?** [BC125AT](/reference/uniden-bc125at/) or
-  [SR30C](/reference/uniden-sr30c/). See [cheap police scanners](/cheap-police-scanner/).
+  [SR30C](/reference/uniden-sr30c/) to carry, the
+  [BC355N](/reference/uniden-bc355n/) for a vehicle or desk. See
+  [cheap police scanners](/cheap-police-scanner/).
+- **Already own a scanner?** The [scanner accessories](/scanner-accessories/)
+  page covers antennas, adapters, speakers and GPS.
 - **Have a PC and want everything recorded?** Skip the radio: a
   [$30 RTL-SDR](/reference/rtl-sdr/) + free [GopherTrunk](/downloads.html). Read
   [scanner vs GopherTrunk](/police-scanner-vs-sdr/) first.

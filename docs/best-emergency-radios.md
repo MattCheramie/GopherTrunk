@@ -8,7 +8,7 @@ nav_group: Hardware
 affiliate: true
 faq:
   - q: "What is the best emergency radio in 2026?"
-    a: "The Midland ER310. Its 2600 mAh replaceable battery, 6× AA backup, honest platform behavior, and huge retail footprint make it the crank radio we'd hand to anyone, at around $70. Pair it with a $30 plugged-in SAME desktop radio, which is what actually wakes you for warnings."
+    a: "The Midland ER310. Its 2600 mAh replaceable battery, 6× AA backup, honest platform behavior, and huge retail footprint make it the crank radio we'd hand to anyone, at around $70. Pair it with a $40–50 plugged-in SAME desktop radio, which is what actually wakes you for warnings."
   - q: "Do any hand-crank radios have SAME alerting?"
     a: "None in this guide — and effectively none on the market. Every crank radio marketed with 'weather alert' does 1050 Hz tone-alert standby: it wakes for any warning across the whole NOAA transmitter's multi-county footprint. SAME county filtering lives in dedicated desktop units like the Midland WR120."
   - q: "How long does a crank radio really run per minute of cranking?"
@@ -28,7 +28,8 @@ does **1050 Hz tone-alert standby**: it sits muted on a NOAA weather channel
 Service sends the attention tone before *any* watch or warning in the
 transmitter's whole footprint, which can span many counties. Real **SAME**
 radios decode the digital county code and alarm only for the counties you
-program — and they're $30 plugged-in desktop units, not crank gadgets. So for
+program — and they're $40–100 plugged-in desktop units, not crank gadgets (see
+our [NOAA weather alert radio guide](/best-noaa-weather-radios/)). So for
 *actually being woken for a tornado warning*, a SAME desktop radio beats
 everything here. The crank radio's job is different and still essential:
 **staying informed after the grid goes down**, plus flashlight and power-bank
@@ -51,7 +52,8 @@ crank radio with real shortwave, 5-way power). **Most affordable:**
 [FosPower A1](/reference/fospower-a1/) (~$27–35 — but no alert standby at
 all). **Best used/classic buy:** [Grundig FR200](/reference/grundig-fr200/)
 (~$19–52 — indestructible crank shortwave, **no weather band**). No crank
-radio does SAME — budget $30 for a plugged-in SAME desktop unit too.
+radio does SAME — budget $40–50 for a
+[plugged-in SAME desktop unit](/best-noaa-weather-radios/) too.
 </div>
 
 ## Quick picks
@@ -202,7 +204,8 @@ and the Eton sticky-coating cleanup.
 | [Grundig FR200](/reference/grundig-fr200/) | Basic — none | **Yes** | Fair | Good | ~$19–52 used |
 | [Eton FR500](/reference/eton-fr500/) | Good (tone) | **Yes** | Fair | Good | ~$30–70 used |
 
-> **Buy the system, not the gadget.** A $30 plugged-in SAME desktop radio does
+> **Buy the system, not the gadget.** A $40–50
+> [plugged-in SAME desktop radio](/best-noaa-weather-radios/) does
 > the waking; the crank radio does the aftermath; and a
 > [$30 RTL-SDR](/reference/rtl-sdr/) running free GopherTrunk covers the third
 > leg while the grid is up — monitoring and recording the local public-safety
@@ -234,8 +237,9 @@ The **[Midland ER310](/reference/midland-er310/)** is the emergency radio for
 most people in 2026, the **[KA500](/reference/kaito-ka500/)** buys the most
 capability per dollar, the **[FosPower A1](/reference/fospower-a1/)** is the
 honest budget floor, and a **[Grundig FR200](/reference/grundig-fr200/)** is
-the classic worth hunting used — alongside, always, a plugged-in SAME desktop
-radio doing the actual alerting. If the crank got you curious about what else
+the classic worth hunting used — alongside, always, a
+[plugged-in SAME desktop radio](/best-noaa-weather-radios/) doing the actual
+alerting. If the crank got you curious about what else
 is out there on the bands, the same rubric and honesty run our
 [best shortwave radios](/best-shortwave-radios/) and
 [best desktop shortwave receivers](/best-desktop-shortwave-receivers/) guides —

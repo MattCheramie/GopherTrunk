@@ -12,8 +12,8 @@ product:
   name: "Uniden SDS200"
   brand: Uniden
   category: Police scanner (base/mobile)
-  lowPrice: "599"
-  highPrice: "699"
+  lowPrice: "699"
+  highPrice: "799"
   url: https://www.amazon.com/dp/B07NGJGMS1?tag=gophertrunk-20
 infobox:
   - { label: Type, value: Digital base/mobile scanner }
@@ -21,13 +21,14 @@ infobox:
   - { label: Simulcast, value: "True I/Q — best in class" }
   - { label: Programming, value: "ZIP code / HomePatrol DB / SD card" }
   - { label: Extras, value: "Color LCD, GPS-ready, Wi-Fi (BCDx36 app)" }
-  - { label: Price, value: around $650 }
+  - { label: Price, value: around $750 }
   - { label: Buy, value: "<a class=\"btn btn--buy\" href=\"https://www.amazon.com/dp/B07NGJGMS1?tag=gophertrunk-20\" rel=\"nofollow sponsored noopener\">View on Amazon &rarr;</a>" }
 see_also: [uniden-sds100, uniden-sds150, uniden-bcd536hp, whistler-trx-2, police-scanner, p25-phase-2, simulcast]
 related_lessons:
   - { title: "What is trunked radio?", url: /learn/digital-trunking/ }
 related_reading:
   - { title: "Police scanner vs GopherTrunk", url: /police-scanner-vs-sdr/ }
+  - { title: "SDS100 vs SDS200", url: /uniden-sds100-vs-sds200/ }
 cite_urls:
   - https://uniden.com/products/sds200
 faq:
@@ -58,7 +59,7 @@ built-in USA/Canada database.
 processing decodes the distorted [Phase II simulcast](/reference/simulcast/)
 signals that defeat ordinary scanners. **Base/mobile form factor** — mains or 12 V,
 big color screen; the [SDS100](/reference/uniden-sds100/) is the handheld twin.
-**Programs from your ZIP.** **~$650.** **No encryption** — like every scanner (and
+**Programs from your ZIP.** **~$750.** **No encryption** — like every scanner (and
 every SDR), it can't decode [AES](/police-scanner-encryption/). For a free path,
 compare it to [GopherTrunk](/police-scanner-vs-sdr/).
 </div>
@@ -116,7 +117,7 @@ purpose-built front end** that edges out a cheap dongle on the hardest simulcast
 The honest, detailed head-to-head is in
 [police scanner vs GopherTrunk](/police-scanner-vs-sdr/); if you want to try the
 free path first, [download GopherTrunk](/downloads.html) and pair it with a $30
-dongle before spending $650.
+dongle before spending $750.
 
 ## Who it's for
 

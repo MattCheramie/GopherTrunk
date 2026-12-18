@@ -92,7 +92,8 @@ radios here have them, with one classic-Midland asterisk), programmable
 tones**, since many club repeaters encode a different tone than they decode,
 and a radio without split tones is locked out — and enough power and antenna
 to open the input reliably, which is where 50 W and a proper roof mount
-actually earn their money.
+actually earn their money. The [best GMRS antennas](/best-gmrs-antennas/)
+guide covers the antenna and the mount.
 
 One more honesty item: **every radio in this guide holds a genuine FCC Part
 95E grant**, imports included — Wouxun, Radioddity, and BTECH are certified

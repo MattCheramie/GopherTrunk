@@ -845,6 +845,9 @@ domains:
           - { slug: uniden-bc125at, title: Uniden BC125AT, type: hardware }
           - { slug: uniden-bc75xlt, title: Uniden BC75XLT, type: hardware }
           - { slug: uniden-bearcat-bct15x, title: Uniden BearTracker BCT15X, type: hardware }
+          - { slug: uniden-bcd160dn, title: Uniden BCD160DN, type: hardware }
+          - { slug: uniden-bc355n, title: Uniden BC355N, type: hardware }
+          - { slug: uniden-bc365crs, title: Uniden BC365CRS, type: hardware }
           - { slug: whistler-trx-1, title: Whistler TRX-1, type: hardware }
           - { slug: whistler-trx-2, title: Whistler TRX-2, type: hardware }
           - { slug: whistler-ws1088, title: Whistler WS1088, type: hardware }
@@ -877,12 +880,14 @@ domains:
           - { slug: kenwood-tm-v71a, title: Kenwood TM-V71A, type: hardware }
           - { slug: kenwood-th-d75a, title: Kenwood TH-D75A, type: hardware }
           - { slug: icom-id-52a, title: Icom ID-52A, type: hardware }
+          - { slug: icom-ic-705, title: Icom IC-705, type: hardware }
           - { slug: yaesu-ft-5dr, title: Yaesu FT-5DR, type: hardware }
           - { slug: yaesu-ft-60r, title: Yaesu FT-60R, type: hardware }
           - { slug: anytone-at-d878uvii-plus, title: AnyTone AT-D878UVII Plus, type: hardware }
           - { slug: btech-uv-pro, title: BTECH UV-PRO, type: hardware }
           - { slug: baofeng-bf-f8hp, title: Baofeng BF-F8HP, type: hardware }
           - { slug: baofeng-uv-5rm, title: Baofeng UV-5RM, type: hardware }
+          - { slug: quansheng-uv-k5, title: Quansheng UV-K5, type: hardware }
           - { slug: baofeng-uv-5r, title: Baofeng UV-5R, type: hardware }
           - { slug: kenwood-th-f6a, title: Kenwood TH-F6A, type: hardware }
           - { slug: yaesu-vx-8dr, title: Yaesu VX-8DR, type: hardware }
