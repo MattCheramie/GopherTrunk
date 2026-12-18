@@ -42,14 +42,30 @@ const p25p2VoiceIntermediateHz = 48_000
 const p25p2ChannelSelectHz = 6250.0
 
 // newP25P2VoiceFrontEnd builds the channel-select + decimation front end for
-// the P25 Phase 2 voice chain. Mirrors newP25P1VoiceFrontEnd: on the
-// dedicated-tuner path (iqHz well above the intermediate rate) the decimating
-// FIR already band-limits as it decimates; on the pass-through path (a wideband
-// DDC tap already at the intermediate rate, decim==1) the old front end applied
-// NO filter at all, so this channel-selects to ±min(bw, p25p2ChannelSelectHz)
-// before the receiver. Factored out so the selectivity is unit-testable.
+// the P25 Phase 2 voice chain. Mirrors newP25P1VoiceFrontEnd. On the
+// pass-through path (a wideband DDC tap already at the intermediate rate,
+// decim==1) the old front end applied NO filter at all, so this
+// channel-selects to ±min(bw, p25p2ChannelSelectHz) before the receiver. On
+// the dedicated-tuner path (iqHz well above the intermediate rate) the
+// decimating FIR's cutoff is the channel bandwidth at the INPUT rate, so at
+// 2.4 MS/s it is only about −3 dB at 25 kHz and passes the whole ±24 kHz
+// output: that path's channel select is the receiver's
+// (p25p2VoiceChannelSelectHz, issue #1438). Factored out so the selectivity
+// is unit-testable.
 func newP25P2VoiceFrontEnd(iqHz float64, bw uint32) *decimatingFIR {
 	return newVoiceFrontEnd(iqHz, bw, p25p2VoiceIntermediateHz, p25p2ChannelSelectHz)
+}
+
+// p25p2VoiceChannelSelectHz is the receiver channel select
+// (p25p2rx.Options.ChannelSelectHz) for a front end: p25p2ChannelSelectHz when
+// the front end decimates, since its filter does not select one channel
+// (see newP25P2VoiceFrontEnd), and 0 on the pass-through path, whose front
+// end already selects ±6.25 kHz around the tuned frequency.
+func p25p2VoiceChannelSelectHz(fe *decimatingFIR) float64 {
+	if fe.decim > 1 {
+		return p25p2ChannelSelectHz
+	}
+	return 0
 }
 
 // p25p2VoiceGardnerGain matches the value newP25Phase2Pipeline settled
@@ -376,7 +392,9 @@ func (c *Composer) runP25Phase2VoiceChain(ctx context.Context, serial string, sy
 		GardnerGain:   p25p2VoiceGardnerGain,
 		Equalizer:     macCfg.Equalizer,
 		EnableDCBlock: macCfg.DCBlock,
-		SoftDecision:  true,
+		// The dedicated-SDR path's channel select (issue #1438).
+		ChannelSelectHz: p25p2VoiceChannelSelectHz(fe),
+		SoftDecision:    true,
 		SoftSink: func(dibits []uint8, soft []complex64, baseIdx int) {
 			dibitsSeen.Add(uint64(len(dibits)))
 			rel = p25p2.SoftReliability(soft, rel)

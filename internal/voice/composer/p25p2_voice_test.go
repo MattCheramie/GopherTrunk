@@ -845,7 +845,13 @@ func runP25P2Grant(t *testing.T, dibits []uint8, timeslot uint8, min int) [][]by
 // runP25P2GrantIQ is runP25P2Grant on a 48 kHz IQ stream the caller built.
 func runP25P2GrantIQ(t *testing.T, iq []complex64, timeslot uint8, min int) [][]byte {
 	t.Helper()
-	const sampleRate = 48_000.0
+	return runP25P2GrantIQAt(t, iq, 48_000, timeslot, min)
+}
+
+// runP25P2GrantIQAt is runP25P2GrantIQ on a stream at sampleRate: above
+// the 48 kHz intermediate rate the chain runs the dedicated-SDR front end.
+func runP25P2GrantIQAt(t *testing.T, iq []complex64, sampleRate float64, timeslot uint8, min int) [][]byte {
+	t.Helper()
 	src := newFakeSource()
 	bus := events.NewBus(8)
 	sink := &recordingSink{}
