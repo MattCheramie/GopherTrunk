@@ -19,7 +19,7 @@ func TestDecodedFramesCountsCSBKs(t *testing.T) {
 		t.Fatalf("fresh DecodedFrames() = %d, want 0", got)
 	}
 
-	c := CSBK{LB: true, Opcode: OpAloha, FID: 0, Payload: [8]byte{0x12, 0x08, 0x12, 0x34, 0, 0, 0, 0}}
+	c := CSBK{LB: true, Opcode: OpAloha, FID: 0, Payload: Aloha{SystemID: 0x1234}.Payload()}
 	cc.IngestBurst(burstWithCSBK(c), dmr.SlotType{ColorCode: 1, DataType: dmr.DTCSBK})
 	cc.IngestBurst(burstWithCSBK(c), dmr.SlotType{ColorCode: 1, DataType: dmr.DTCSBK})
 	if got := cc.DecodedFrames(); got != 2 {

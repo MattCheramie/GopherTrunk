@@ -38,7 +38,7 @@ func TestControlChannelEmitsLockOnAloha(t *testing.T) {
 	defer sub.Close()
 
 	cc := NewControlChannel(bus, nil, 851_000_000)
-	c := CSBK{LB: true, Opcode: OpAloha, FID: 0, Payload: [8]byte{0x12, 0x08, 0x12, 0x34, 0, 0, 0, 0}}
+	c := CSBK{LB: true, Opcode: OpAloha, FID: 0, Payload: Aloha{SystemID: 0x1234}.Payload()}
 	cc.IngestBurst(burstWithCSBK(c), dmr.SlotType{ColorCode: 1, DataType: dmr.DTCSBK})
 
 	select {
@@ -88,7 +88,7 @@ func TestControlChannelIgnoresNonCSBK(t *testing.T) {
 	defer sub.Close()
 
 	cc := NewControlChannel(bus, nil, 851_000_000)
-	c := CSBK{LB: true, Opcode: OpAloha, Payload: [8]byte{0, 0x08, 0xCA, 0xFE, 0, 0, 0, 0}}
+	c := CSBK{LB: true, Opcode: OpAloha, Payload: Aloha{SystemID: 0xCAFE}.Payload()}
 	cc.IngestBurst(burstWithCSBK(c), dmr.SlotType{ColorCode: 1, DataType: dmr.DTVoiceLCHeader})
 
 	select {
@@ -332,7 +332,7 @@ func TestControlChannelMarkLost(t *testing.T) {
 	defer sub.Close()
 
 	cc := NewControlChannel(bus, nil, 851_000_000)
-	c := CSBK{LB: true, Opcode: OpAloha, Payload: [8]byte{0x00, 0x00, 0x42, 0x00, 0, 0, 0, 0}}
+	c := CSBK{LB: true, Opcode: OpAloha, Payload: Aloha{SystemID: 0x4200}.Payload()}
 	cc.IngestBurst(burstWithCSBK(c), dmr.SlotType{ColorCode: 7, DataType: dmr.DTCSBK})
 	<-sub.C
 
