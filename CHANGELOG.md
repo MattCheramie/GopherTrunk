@@ -200,6 +200,10 @@ for tagged releases.
   LDU only when the next frame sync follows exactly one LDU later, as it
   does for a real one. An LDU right after a terminator whose NID did not
   decode AND whose next unit was lost is now dropped too.
+- **Survey: the blind DCS scan tries all 105 standard codes.** It had 83,
+  so an analog carrier on one of the other 22 (036, 122, 645 and more) was
+  reported active with no `dcs_code`. 645 sends the same stream as 526 and
+  is reported as 526.
 
 ## [v1.5.1] — 2026-12-15
 
