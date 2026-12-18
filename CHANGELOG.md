@@ -626,6 +626,21 @@ for tagged releases.
   [Per-call voice diagnostics](docs/voice-diagnostics.md).
 
 ### Fixed
+- **P25 Phase 2: the first bursts after the carrier seed lands are kept**
+  (#1438). On a call whose carrier is more than about 750 Hz off, the framer
+  can lock on a turned copy of the frame sync before the receiver's coarse
+  carrier seed lands. The seed then turns the dibit stream back on the same
+  timeslot grid, and the framer cut garbage until the next sync word, moved
+  to it and waited for an I-ISCH to name a timeslot again: about three
+  bursts (90 ms) lost at the start of the call. The framer now reads a
+  missed ISCH under the other three rotations on its grid and carries on,
+  timeslot count included. And when the grid itself moves before a timeslot
+  has been named (a symbol slip while the loops settle), the framer starts
+  the new grid two packets behind the sync word it found, as a first lock
+  does. On the nine real calls of #1438: 4872 to 4879 CRC-valid signaling
+  bursts, 2031 to 2035 voice bursts. A carrier step is also no longer
+  counted as a break in the symbol stream (`GridChanges`). Not run on an
+  SDR.
 - **The History page no longer fails with a JSON parse error** (#1492,
   reported by @mmiller7). `GET /api/v1/calls/history` answered `200` with an
   empty body as soon as one call in the result had an infinite EVM, SNR or
