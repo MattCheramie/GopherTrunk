@@ -8,6 +8,9 @@ author: Matt Cheramie
 image: /assets/gophertrunk-logo.png
 series: "The Operator's Cookbook, Volume 2"
 series_part: 9
+affiliate: true
+feed:
+  excerpt_only: true
 ---
 
 *Part 9 of **The Operator's Cookbook, Volume 2**, a second 14-part run of
@@ -157,7 +160,7 @@ lockouts, and a pause.
 | Item | Price (rough) | Notes |
 |---|---|---|
 | A trunked rig | $0 if you built one | any Volume 1 system; this recipe uses a wideband P25 dongle with two voice taps |
-| A second RTL-SDR | ~$35 | a voice-role dongle for the scan list; skip it and the conventional half of this part does not apply |
+| A second RTL-SDR, such as the [RTL-SDR Blog V3](https://www.amazon.com/dp/B0BMKZCKTF?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} | ~$35 | a voice-role dongle for the scan list; skip it and the conventional half of this part does not apply |
 | `curl` | $0 | or the web console, or the TUI — all three call the same routes |
 
 ## The config

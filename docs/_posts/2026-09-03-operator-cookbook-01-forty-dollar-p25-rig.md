@@ -8,6 +8,9 @@ author: Matt Cheramie
 image: /assets/gophertrunk-logo.png
 series: "The Operator's Cookbook"
 series_part: 1
+affiliate: true
+feed:
+  excerpt_only: true
 ---
 
 *Part 1 of **The Operator's Cookbook**, a 14-part series of complete,
@@ -123,8 +126,8 @@ wider than 2.4 MHz, that's the two-dongle variation at the end.)
 
 | Item | Price (rough) | Notes |
 |---|---|---|
-| RTL-SDR Blog V3 or V4 | ~$35 | TCXO matters — `ppm: 0` actually holds. [V3 vs V4]({{ '/rtl-sdr-blog-v3-vs-v4/' | relative_url }}) |
-| Antenna | $0 | the kit's telescopic [whip]({{ '/reference/whip-antenna/' | relative_url }}) — extend ~one-quarter wavelength for your band |
+| [RTL-SDR Blog V3](https://www.amazon.com/dp/B0BMKZCKTF?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} or V4 | ~$35 | TCXO matters — `ppm: 0` actually holds. [V3 vs V4]({{ '/rtl-sdr-blog-v3-vs-v4/' | relative_url }}) |
+| Antenna | $0–$20 | the kit's telescopic [whip]({{ '/reference/whip-antenna/' | relative_url }}) — extend ~one-quarter wavelength for your band. A dongle bought alone has no antenna: the [RTL-SDR Blog dipole kit](https://www.amazon.com/dp/B075445JDF?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} (~$20) is the same antenna set, sold separately |
 | Computer | $0 | any laptop/desktop from the last decade; a Pi works too (Part 11) |
 
 That's it — about $40 shipped. A no-name dongle without a
