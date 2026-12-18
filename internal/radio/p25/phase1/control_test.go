@@ -132,21 +132,20 @@ func TestControlChannelEmitsLockOnTSDU(t *testing.T) {
 	}
 }
 
-// TestControlChannelLocksUnderDibitRotation feeds a TSDU stream whose
-// dibits have all been shifted by k — the residual quadrant ambiguity
-// the CQPSK/LSM demod leaves on simulcast P25 sites. The sync detector
-// recovers the rotation; parseFrame must undo it so the NID + TSBK
-// still decode. Before the rotateDibits fix, odd rotations (1, 3) —
-// exactly the π/4-DQPSK quadrant slips — corrupted every NID and the
-// control channel never locked.
+// TestControlChannelLocksUnderDibitRotation feeds a TSDU stream as each
+// physical rotation in the default set delivers it — the quarter turns a
+// CQPSK/LSM demod leaves when its carrier loop locks a multiple of
+// 1200 Hz off, and a polarity flip. The sync detector recovers the
+// rotation; parseFrame must undo it so the NID + TSBK still decode. The
+// stream used to be rotated with (d+k) mod 4, the detector's own old
+// table, which no carrier error produces (issue #1438).
 func TestControlChannelLocksUnderDibitRotation(t *testing.T) {
-	for k := uint8(0); k < 4; k++ {
+	for k, recv := range receivedUnder {
 		bus := events.NewBus(8)
 		sub := bus.Subscribe()
 		stream := buildLockedStream(10, 0x293, DUIDTrunkingSignaling, OpRFSSStatusBroadcast)
-		// received = canonical - k, so the detector reports rot == k.
 		for i := range stream {
-			stream[i] = (stream[i] + 4 - k) & 3
+			stream[i] = recv(stream[i])
 		}
 		cc := NewControlChannel(bus, nil, 851_000_000)
 		cc.Process(stream, 0)
@@ -1123,16 +1122,16 @@ func TestSearchNIDFailureDiagFlagsBoundary(t *testing.T) {
 // stream physically presents only rotations 0 and 2; the field retest
 // converged on a rot=3 NID miscorrection that crowded out the real
 // alignment. With RotationsC4FM the search must NOT lock on a
-// rot=1-shifted stream (it's not a real signal a C4FM front end can
+// quarter-turned stream (it's not a real signal a C4FM front end can
 // produce). With the default RotationsAll the same stream must lock —
 // proving the restriction is what's blocking the lock, not the stream.
 func TestControlChannelC4FMRejectsNonPhysicalRotation(t *testing.T) {
 	base := buildLockedStream(10, 0x293, DUIDTrunkingSignaling, OpRFSSStatusBroadcast)
-	// Rotate the stream by k=1: received = canonical - 1, so the FSW
-	// correlator finds the FSW under rotation 1.
+	// A quarter turn (a CQPSK carrier 1200 Hz off): the FSW correlator
+	// finds the FSW under RotQuarter, which C4FM cannot produce.
 	rotated := make([]uint8, len(base))
 	for i, d := range base {
-		rotated[i] = (d + 3) & 3
+		rotated[i] = receivedUnder[RotQuarter](d)
 	}
 
 	// With C4FM rotation restriction {0,2}, no FSW hit, no lock.
@@ -1152,7 +1151,7 @@ func TestControlChannelC4FMRejectsNonPhysicalRotation(t *testing.T) {
 		select {
 		case ev := <-sub.C:
 			if ev.Kind == events.KindCCLocked {
-				t.Fatalf("rot=1 stream locked under C4FM rotation restriction; should not")
+				t.Fatalf("quarter-turned stream locked under C4FM rotation restriction; should not")
 			}
 		case <-time.After(100 * time.Millisecond):
 			// No lock event — expected.
@@ -1177,7 +1176,7 @@ func TestControlChannelC4FMRejectsNonPhysicalRotation(t *testing.T) {
 				t.Errorf("NAC = %#x, want 0x293", ls.NAC)
 			}
 		case <-time.After(time.Second):
-			t.Errorf("rot=1 stream did not lock under RotationsAll — sanity check broken")
+			t.Errorf("quarter-turned stream did not lock under RotationsAll — sanity check broken")
 		}
 	})
 }

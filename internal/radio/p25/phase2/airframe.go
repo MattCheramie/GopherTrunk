@@ -380,9 +380,9 @@ const airLockLossDibits = 2 * AirSlotsPerSuperframe * AirPacketDibits
 const airReanchorMisses = 1
 
 // AirFramer frames a Phase 2 outbound dibit stream into timeslot bursts.
-// It hunts the S-ISCH under all four constant dibit rotations (a residual
-// carrier offset near ±1500 Hz rotates the differentially decoded stream,
-// issue #915), then cuts 180-dibit packets on that grid, naming each
+// It hunts the S-ISCH under all four constant quarter-turn rotations (a
+// residual carrier offset near a multiple of ±1500 Hz rotates the
+// differentially decoded stream, issue #915; see rotDibit), then cuts 180-dibit packets on that grid, naming each
 // packet's timeslot from its I-ISCH (or by counting from the last one,
 // across the S-ISCH pairs). Bursts before the first I-ISCH are dropped:
 // until then the timeslot, and so the logical channel, is unknown. Not
@@ -410,12 +410,26 @@ func NewAirFramer() *AirFramer {
 		var w uint64
 		for i := 0; i < AirISCHDibits; i++ {
 			d := uint8(SISCHSync>>(2*(AirISCHDibits-1-i))) & 3
-			w = w<<2 | uint64((d+uint8(r))&3)
+			w = w<<2 | uint64(rotDibit(d, uint8(r)))
 		}
 		f.sisch[r] = w
 	}
 	return f
 }
+
+// airRotRemap is the receiver's canonicalDibitRemap: canonical TIA dibits
+// (+π/4→0, +3π/4→1, −π/4→2, −3π/4→3) to the differential decoder's quadrant
+// order (+π/4, +3π/4, −3π/4, −π/4 = 0..3), and back (it is its own inverse).
+var airRotRemap = [4]uint8{0, 1, 3, 2}
+
+// rotDibit turns canonical dibit c by r quarter turns. A carrier error of
+// r·SymbolRate/4 (1500 Hz) turns every differential symbol by r quarter
+// turns: +r mod 4 in quadrant order, so in canonical dibits one quarter
+// turn is the cycle 0→1→3→2→0 and two are 3−c, not (c+r) mod 4 (issue
+// #1438; the S-ISCH uses only dibits 1 and 3, for which a half turn and
+// +1 mod 4 agree, which is how the wrong table still found a 3000 Hz
+// grid while de-rotating its data wrongly).
+func rotDibit(c, r uint8) uint8 { return airRotRemap[(airRotRemap[c&3]+r)&3] }
 
 // Locked reports whether the framer is on a timeslot grid.
 func (f *AirFramer) Locked() bool { return f.locked }
@@ -575,7 +589,7 @@ func (f *AirFramer) cut(raw []uint8) (AirBurst, bool) {
 	pkt := make([]uint8, AirPacketDibits)
 	derot := (4 - f.rot) & 3
 	for i, d := range raw {
-		pkt[i] = (d + derot) & 3
+		pkt[i] = rotDibit(d, derot)
 	}
 	start := f.next
 	slot := -1
