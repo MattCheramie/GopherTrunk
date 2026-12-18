@@ -958,6 +958,13 @@ for tagged releases.
   [Per-call voice diagnostics](docs/voice-diagnostics.md).
 
 ### Fixed
+- **P25 Status Update: user status and unit status were swapped.**
+  TIA-102.AABC-D section 2.3.29 puts User Status in the upper 8 bits of the
+  Status field and Unit Status in the lower 8; the parser read them the
+  other way round. The two values now swap places in `unit.status` events,
+  alert details (`unit status N, user status M`), the API and the CC
+  Activity panel, so an alert rule written against one of the values needs
+  to be checked.
 - **The History page no longer fails with a JSON parse error** (#1492,
   reported by @mmiller7). `GET /api/v1/calls/history` answered `200` with an
   empty body as soon as one call in the result had an infinite EVM, SNR or
