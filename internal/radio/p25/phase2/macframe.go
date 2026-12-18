@@ -87,6 +87,12 @@ type AirMAC struct {
 	Type    AirMACType
 	// Offset is the header's offset field (bursts to the first VOICE-4).
 	Offset uint8
+	// Protected is the header's P bit (bit 0 of the first octet): the
+	// PDU's contents are encrypted. TIA-102.BBAD-A section 4.3 says a
+	// receiver without the protection method shall discard such a PDU, so
+	// PTT, EndPTT and Messages return nothing for it. It is still a
+	// CRC-valid decode.
+	Protected bool
 	// Bytes is the PDU, header first: 18 bytes (FACCH), 21 (SACCH) or 23
 	// (LCCH, the last nibble padding).
 	Bytes []byte
@@ -281,6 +287,7 @@ func decodeAirMACWord(rx []byte, erasures []int, lay airMACLayout, ch AirMACChan
 		Channel:   ch,
 		Type:      AirMACType(pdu[0] >> 5),
 		Offset:    pdu[0] >> 2 & 7,
+		Protected: pdu[0]&1 != 0,
 		Bytes:     pdu,
 		Corrected: corrected,
 	}, true
@@ -333,7 +340,7 @@ type MACPTT struct {
 
 // PTT returns a MAC_PTT PDU's fields.
 func (m AirMAC) PTT() (MACPTT, bool) {
-	if m.Type != AirMACPTT || len(m.Bytes) < 18 {
+	if m.Type != AirMACPTT || m.Protected || len(m.Bytes) < 18 {
 		return MACPTT{}, false
 	}
 	var p MACPTT
@@ -354,7 +361,7 @@ type MACEndPTT struct {
 
 // EndPTT returns a MAC_END_PTT PDU's fields.
 func (m AirMAC) EndPTT() (MACEndPTT, bool) {
-	if m.Type != AirMACEndPTT || len(m.Bytes) < 18 {
+	if m.Type != AirMACEndPTT || m.Protected || len(m.Bytes) < 18 {
 		return MACEndPTT{}, false
 	}
 	return MACEndPTT{
@@ -400,9 +407,9 @@ func motorolaFixedLength(op, mfid uint8) bool {
 // Messages splits a message-carrying MAC PDU into its MAC messages (OP25
 // decode_mac_msg): Null (0x00) and Null-Avoid-Zero-Bias (0x08) fill is
 // skipped, and a message of unknown length ends the walk. MAC_PTT and
-// MAC_END_PTT carry no messages.
+// MAC_END_PTT carry no messages, and a protected PDU gives none.
 func (m AirMAC) Messages() []MACPDU {
-	if m.Type == AirMACPTT || m.Type == AirMACEndPTT || len(m.Bytes) < 2 {
+	if m.Type == AirMACPTT || m.Type == AirMACEndPTT || m.Protected || len(m.Bytes) < 2 {
 		return nil
 	}
 	n := len(m.Bytes)

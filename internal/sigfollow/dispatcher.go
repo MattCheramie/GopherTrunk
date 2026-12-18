@@ -61,6 +61,9 @@ type MACDispatcher struct {
 
 	motorolaAliasAsm *p25p2.MotorolaAliasAssembler
 	macSeen          map[uint32]struct{}
+	// protectedSeen latches the one log line for a discarded protected
+	// MAC PDU on this channel.
+	protectedSeen bool
 
 	onCallSource      func(p25p2.GroupVoiceChannelUser)
 	onCallEncryption  func(p25p2.EncryptionSync)
@@ -141,6 +144,18 @@ func (d *MACDispatcher) DispatchAir(bursts []p25p2.AirBurst, masks *p25p2.AirMas
 		decoded++
 		if m.Erased > 0 {
 			d.softDecoded.Add(1)
+		}
+		// A protected PDU (P = 1) has encrypted contents: it is discarded
+		// (TIA-102.BBAD-A section 4.3). It still counts as decoded, but it
+		// cannot end the transmission or name a talker, key or alias.
+		if m.Protected {
+			if !d.protectedSeen {
+				d.protectedSeen = true
+				d.log.Info(d.logPrefix+": p25p2 protected mac pdu discarded (encrypted contents)",
+					"system", d.system, "serial", d.serial,
+					"channel", m.Channel, "pdu_type", m.Type)
+			}
+			continue
 		}
 		if _, ok := m.EndPTT(); ok {
 			d.noteFirst(m, p25p2.MACPDU{}, "MAC_END_PTT", hex.EncodeToString(m.Bytes))
