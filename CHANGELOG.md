@@ -58,6 +58,41 @@ for tagged releases.
   with no FCS, when the rebuilt message is call control and not a release.
   Never for an encrypted chain, a failed FCS, or a D-RELEASE /
   D-DISCONNECT. Not seen on air: none of the available captures has one.
+- **DMR BPTC(196,96) blocks are accepted on whether they decoded, not on
+  how the decode went (#1444, by @atmatthewat).** Every CSBK, Voice LC
+  Header, Terminator with LC, PI header, data header and idle burst goes
+  through this decoder, and its accept rule was wrong at both ends. It
+  rejected a block if any row or column decode failed in any pass, even when
+  a later pass repaired it, and it never checked that the result was a
+  codeword, so it accepted 9.5 % of random noise as a valid block. A block is
+  now accepted when every data row checks, at most one column does not, and
+  the codeword of the decoded data is within 14 bits of what was received;
+  the returned count is that distance. Measured on 300,000 blocks per bit
+  error rate, right / wrong decodes at 1, 2, 3 and 5 %: 294,819 / 195,
+  278,731 / 2,799, 250,303 / 11,561 and 162,835 / 50,124 before;
+  299,623 / 72, 294,626 / 1,060, 277,476 / 4,211 and 194,347 / 12,917 after.
+  Random words accepted: none of 3 million. On the committed captures: one
+  wrong Voice LC Header and two noise blocks that main accepted are now
+  rejected, each direct-mode capture gains one right header, and nothing is
+  lost. Not measured on a live weak signal.
+- **DMR embedded Link Control decodes on weaker signals (#1443, by
+  @atmatthewat).** The embedded LC (talkgroup and radio ID carried across
+  voice bursts B to E) is seven Hamming rows and a row of column parity, and
+  the decoder used only part of that: one bit error in the parity row
+  rejected the whole LC, and a row with two errors was never rebuilt from
+  the column parity. All eight rows are now Hamming-decoded, and one row
+  with two errors is rebuilt from the other seven when they needed at most
+  two corrections between them and the rebuilt row differs from the received
+  one in at most two cells. That last test was added in review: without it a
+  row holding three errors was "corrected" to another codeword and copied
+  into the rebuilt row, and the block passed as a Link Control nobody sent
+  (on a real-air block with five flipped bits: talkgroup 99 kept, source
+  3024109 read as 5127405). Measured over 1,000,000 LCs per random bit error
+  rate, right / wrong decodes at 1, 2, 3 and 5 %: 789,137 / 0, 545,052 / 0,
+  338,112 / 0 and 101,192 / 1 before; 988,278 / 0, 888,769 / 4, 683,633 / 17
+  and 268,270 / 40 after. On the committed direct-mode capture: embedded LC
+  in 2 of 2 superframes, where main had 1 of 2. Not measured on a live weak
+  signal.
 - **TETRA: the downlink MAC-END header is read with its "position of grant"
   bit (#1531).** The bit (EN 300 392-2 Table 21.59) was missing, so the
   length indication, the slot-granting and channel-allocation flags and the

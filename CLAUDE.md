@@ -1263,6 +1263,23 @@ confirmation before any close-as-completed.
   carries csbko/fid/lb/pf + `info_hex`, the instrument for the next log; a capture of that
   frequency idle is what pins it. The CSBK/FEC failures that DID appear in these captures (7/120 s)
   were the same voice-burst forgery and are gone.
+- **The two DMR block decoders judge a block by its result (contributor PRs #1444 / #1443, 18 Dec).**
+  `framing.DecodeBPTC196_96` failed a block when any Hamming pass hit an invalid syndrome, even if a
+  later pass repaired it, and never checked that the result was a codeword: it accepted 9.5 % of
+  random 196-bit words, which is where the Golay-forged slot types' "BPTC-valid payload" came from.
+  It now accepts when the rows check, at most one column is dirty and the received block is within
+  14 bits of the rebuilt codeword; the count returned is that distance, and every caller reads only
+  its sign. `framing.DecodeEmbeddedLC` Hamming-decodes all eight rows (MMDVM only parity-checks the
+  eighth, so this departs from the reference) and rebuilds one double-error row from column parity.
+  **A rebuild needs a distance test, or it makes wrong LCs**: a row with three errors is always moved
+  by its Hamming decode to a codeword four cells away, the rebuild copies those cells into the row it
+  rebuilds, every column is even again and the 5-bit checksum passes 1 in 31 (the contributor's
+  version: 120 wrong LCs per million at 2 % bit errors, and a real-air block with five flipped bits
+  read source 3024109 as 5127405). Rejecting a rebuilt row more than 2 cells from the received row
+  cuts that to 4 per million for 0.1 % fewer right decodes (`embMaxRebuildDistance`). A wrong
+  embedded LC is acted on singly (talker and its encryption flag, a changed-source re-grant, slot
+  routing), the class the NXDN VCALL note records. Measure a decoder change as right AND wrong
+  decodes per error rate, never as yield alone. Committed captures only; not run on air.
 - **DMR group calls are no longer relabeled "individual."** The engine's known-radio →
   individual reclassification (`HandleGrant`, `internal/trunking/engine.go`) and `noteRadio`'s
   talkgroup retraction rest on a TETRA-only invariant (GSSIs and ISSIs never overlap). DMR shares

@@ -239,6 +239,61 @@ func TestEmbeddedLCRealAirRebuildCorrectionLimit(t *testing.T) {
 	}
 }
 
+// A row holding three errors is moved by its Hamming decode to a codeword
+// four cells from the one sent, and a rebuild then copies those four cells
+// into the row it rebuilds: every column is even again, and 1 such block in
+// about 31 passes the 5-bit checksum as an LC nobody sent. Here the block
+// keeps tg 99 and reads the source 3024109 as 5127405. The rebuilt row
+// differs from the row as received in four cells, where a double error
+// changes two, and that is what rejects it.
+func TestEmbeddedLCRealAirRebuildRejectsCopiedMiscorrection(t *testing.T) {
+	cells := [][2]int{{4, 7}, {4, 8}, {4, 10}, {5, 0}, {5, 1}}
+	if c, ok := decodeRealAir(t, cells...); ok {
+		t.Errorf("three errors in row 4 + two in row 5 accepted (corrected=%d)", c)
+	}
+}
+
+// Every way to put three errors in row 5 and two in row 6 of the real-air
+// block (both rows hold source-address bits). None can decode to the LC
+// sent. Without the distance test 1920 of the 67,200 decode to another LC;
+// with it only the patterns whose two row-6 errors fall inside the four
+// columns of row 5's mis-correction survive, 6 of the 120 column pairs.
+func TestEmbeddedLCRealAirWrongRebuildsAreRare(t *testing.T) {
+	base := realAirEmbeddedLCBits(t)
+	ch := make([]byte, EmbChannelBits)
+	var patterns, accepted int
+	for a := 0; a < 16; a++ {
+		for b := a + 1; b < 16; b++ {
+			for c := b + 1; c < 16; c++ {
+				for d := 0; d < 16; d++ {
+					for e := d + 1; e < 16; e++ {
+						copy(ch, base)
+						for _, cell := range [][2]int{{5, a}, {5, b}, {5, c}, {6, d}, {6, e}} {
+							ch[embOnAir(cell[0], cell[1])] ^= 1
+						}
+						patterns++
+						if _, corrected := DecodeEmbeddedLC(ch); corrected >= 0 {
+							accepted++
+						}
+					}
+				}
+			}
+		}
+	}
+	t.Logf("%d of %d patterns accepted", accepted, patterns)
+	if accepted > 96 {
+		t.Errorf("%d of %d patterns accepted as an LC that was not sent, want at most 96", accepted, patterns)
+	}
+}
+
+// The price of the distance test: four errors in one row, which the Hamming
+// code also reports as a double error, are no longer rebuilt.
+func TestEmbeddedLCRealAirFourErrorsInOneRowRejected(t *testing.T) {
+	if c, ok := decodeRealAir(t, [2]int{3, 0}, [2]int{3, 1}, [2]int{3, 2}, [2]int{3, 5}); ok {
+		t.Errorf("four errors in one row accepted (corrected=%d)", c)
+	}
+}
+
 // Uniformly random words must not pass. With the rebuild limit at 2 the
 // measured rate was 0 in 3,000,000 (no limit: 1 in 700).
 func TestEmbeddedLCRejectsRandomWords(t *testing.T) {
@@ -262,7 +317,7 @@ func TestEmbeddedLCRejectsRandomWords(t *testing.T) {
 
 // At 2 % random bit errors the row rebuild lifts right decodes from ~55 %
 // (seven rows Hamming-decoded, parity row only checked) to ~89 %, with
-// wrong decodes ~8 in 100,000.
+// wrong decodes ~4 in 1,000,000 (~120 without the rebuild distance test).
 func TestEmbeddedLCYieldAtTwoPercent(t *testing.T) {
 	const n = 20000
 	r := rand.New(rand.NewSource(5))
@@ -296,7 +351,7 @@ func TestEmbeddedLCYieldAtTwoPercent(t *testing.T) {
 	if right < n*85/100 {
 		t.Errorf("right decodes %d of %d, want at least 85 %%", right, n)
 	}
-	if wrong > 10 {
-		t.Errorf("wrong decodes %d of %d, want at most 10", wrong, n)
+	if wrong > 1 {
+		t.Errorf("wrong decodes %d of %d, want at most 1", wrong, n)
 	}
 }

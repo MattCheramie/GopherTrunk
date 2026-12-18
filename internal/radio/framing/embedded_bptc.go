@@ -166,6 +166,16 @@ func EncodeEmbeddedLC(lc []byte) []byte {
 // DecodeEmbeddedLC for the measurement behind it.
 const embMaxRebuildCorrections = 2
 
+// embMaxRebuildDistance is the most cells in which a rebuilt row may differ
+// from that row as received. A row the Hamming code flags as a double error
+// holds an even number of errors, so a rebuild that is right changes two
+// cells (or four, six: rare). A rebuild that is wrong — another row held
+// three errors and its Hamming decode moved it to a codeword four cells from
+// the one sent, which the rebuild then copies into this row — changes two
+// cells only when both of this row's errors sit in those same four columns
+// (6 of the 120 column pairs); otherwise it changes four or six.
+const embMaxRebuildDistance = 2
+
 // DecodeEmbeddedLC reverses EncodeEmbeddedLC: 128 channel bits → the 72-bit
 // Link Control. Returns (lc, corrected); corrected is the number of bit
 // errors the decode assumed, or -1 if the block was rejected.
@@ -178,7 +188,11 @@ const embMaxRebuildCorrections = 2
 //  2. If exactly one row has a detected double error and the other seven
 //     needed at most embMaxRebuildCorrections single-bit corrections in
 //     total, rebuilds that row as the XOR of the other seven. Two or more
-//     uncorrectable rows, or more corrections, reject.
+//     uncorrectable rows, or more corrections, reject. So does a rebuilt
+//     row that differs from the row as received in more than
+//     embMaxRebuildDistance cells: the Hamming code said that row held a
+//     double error, and a rebuild that changes four or six cells is far
+//     more often another row's mis-correction copied into this one.
 //  3. Requires every column to have even parity over the eight rows (always
 //     true after a rebuild). A row with three errors that the Hamming
 //     decode mis-corrected to another codeword fails here and is rejected;
@@ -188,20 +202,25 @@ const embMaxRebuildCorrections = 2
 // corrected counts each single-bit row fix as 1 and a rebuilt row as 2,
 // the fewest errors it can have held.
 //
-// Measured with 100,000 random LCs per random bit error rate (right / wrong
-// decodes; wrong = accepted but not the LC sent) and 3,000,000 uniformly
-// random 128-bit words (accepted):
+// Measured with 1,000,000 random LCs per random bit error rate (right /
+// wrong decodes; wrong = accepted but not the LC sent) and 30,000,000
+// uniformly random 128-bit words (accepted):
 //
-//	                              1 %          2 %          3 %          5 %       random
-//	old: seven rows only     78790/0      54582/0      33696/0      10177/1      0
-//	all eight rows only      91423/0      72336/0      50419/0      18845/1      0
-//	this rule (limit 2)      98863/3      89116/8      68454/38     27466/56     0
-//	limit 3 corrections      99223/3      92729/12     76430/73     35462/162    2
-//	no limit                 99286/3      94198/13     81799/107    46887/423    4273
+//	                                 1 %         2 %          3 %          5 %      random
+//	old: seven rows only         789137/0    545052/0     338112/0     101192/1      1
+//	all eight rows, no rebuild   916450/0    722988/0     505878/0     186773/2      4
+//	rebuild, limit 2             988383/9    889707/120   686025/391   271433/685    5
+//	this rule (+ distance 2)     988278/0    888769/4     683633/17    268270/40     4
+//	limit 3, distance 2          992293/0    925538/7     762684/38    346391/101    -
+//	no limit, distance 2         993024/0    940254/8     815549/50    456059/218    172
 //
-// The limit is kept at 2 because consumers treat a checksum-valid embedded
-// LC as strong evidence (late entry, talker ID, slot routing), and the
-// 5-bit checksum alone passes 1 in 31 wrong blocks.
+// The distance test is what keeps the rebuild honest: without it, of every
+// way to put three errors in one row and two in another of a real block
+// (3,763,200 patterns) 109,440 decode to an LC that was not sent; with it
+// 5,472. Both limits are kept tight because consumers treat a
+// checksum-valid embedded LC as strong evidence (late entry, talker ID and
+// its encryption flag, slot routing), and the 5-bit checksum alone passes
+// 1 in 31 wrong blocks.
 func DecodeEmbeddedLC(onair []byte) ([]byte, int) {
 	if len(onair) != EmbChannelBits {
 		panic("framing: DecodeEmbeddedLC requires 128 channel bits")
@@ -235,6 +254,7 @@ func DecodeEmbeddedLC(onair []byte) ([]byte, int) {
 		if corrected > embMaxRebuildCorrections {
 			return extractEmbLC(data[:]), -1
 		}
+		dist := 0
 		for c := 0; c < 16; c++ {
 			var par byte
 			for r := 0; r < 8; r++ {
@@ -242,7 +262,13 @@ func DecodeEmbeddedLC(onair []byte) ([]byte, int) {
 					par ^= data[c+r*16]
 				}
 			}
+			if data[c+bad*16] != par {
+				dist++
+			}
 			data[c+bad*16] = par
+		}
+		if dist > embMaxRebuildDistance {
+			return extractEmbLC(data[:]), -1
 		}
 		corrected += 2
 	}
