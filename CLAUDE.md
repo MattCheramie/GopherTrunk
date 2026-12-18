@@ -1781,6 +1781,22 @@ confirmation before any close-as-completed.
   sped-up FLAC" CANNOT be the setting (digital FLAC is 8 kHz in STREAMINFO and every frame at any setting,
   `TestRecorderForcesVocoderNativeRateFLAC`); their own log put a `host_drops=3873` overrun right before the
   bad audio — read IQ loss before believing a config "fix" (the `narrowband_filter` lesson again).
+- **An NXDN SACCH superframe is assembled only from four blocks in a row (contributor PRs #1536 /
+  #1535, 18 Dec).** `VoiceCipherTracker.observeSACCH` kept a partial superframe across a failed CRC
+  or a missed frame, so four lost blocks joined the first half of one superframe to the second half
+  of the next. Superframes are NOT all VCALL: the real-air clear Kenwood slice alternates a VCALL
+  (type 0x01) with a vendor message (0x3f), and a 160 ms hole there made main announce the clear
+  call as "scrambler, key id 13" (src 8804, dst 22066), the first VCALL of a call and so trusted at
+  once: the #1261 `skip_encrypted` deletion again, by another road. A CRC failure, a lost frame
+  (`TrafficFrame.Lost`, counted from the dibit position) or a non-superframe SACCH now starts the
+  assembly over (`sacch_splice_realair_test.go` fails on the old tracker). Cost, measured on the
+  two scrambler captures with random extra damage: none with no damage, 5.30 → 5.25 superframes
+  per call at 10 % extra CRC failures. One behaviour change: a CRC-valid non-superframe SACCH no
+  longer sets the scrambler phase (one voice frame wrong in a rare sequence). Same pass: a CAC is
+  decoded from RCCH frames only; RTCH_C (LICH RFCT 3) carries voice and SACCH, and
+  `AirLICH.IsTraffic()` said so already. Open, seen in review: in both scrambled captures every
+  other superframe's blocks 2 and 0 fail in a fixed pattern (16 of 17 and 17 of 18 failures), so
+  those blocks carry something the SACCH decoder does not handle; it is not noise. Not run on air.
 - **NXDN trunked voice IS ON-AIR VERIFIED (#1261, 21 Oct): lock, grant follow, Rdio upload with TG/RID,
   on the reporter's 10-channel 453 MHz system; NXDN48/96 conventional survives drift.** Their next blocker
   was CONFIG, not DSP: the TUI panicked opening `nxdn_band_plan`'s linear/table mode — `configtui.resolve`
