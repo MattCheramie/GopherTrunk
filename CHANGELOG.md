@@ -626,17 +626,6 @@ for tagged releases.
   [Per-call voice diagnostics](docs/voice-diagnostics.md).
 
 ### Fixed
-- **P25 Phase 2 and Phase 1 CQPSK decode a little deeper into the noise**
-  (#1438). The fine carrier loop on both paths stepped its de-rotation
-  phase by a proportional term every symbol, on top of its frequency
-  estimate. The detector after it is differential and needs no carrier
-  phase, so that step only added the noise of the last two symbols to the
-  next differential (about 5 % more noise variance at the receivers'
-  setting). The loop now tracks frequency only, with the same time constant.
-  On the real MMR Phase 2 carrier with white noise added to -1 dB SNR, 910
-  of 1800 signaling bursts decode against 786 before; the synthetic Phase 1
-  CQPSK sweep reaches 1 % symbol errors 0.23 dB sooner. Not yet confirmed on
-  a live call; Phase 1 CQPSK is measured on synthetic signals only.
 - **The History page no longer fails with a JSON parse error** (#1492,
   reported by @mmiller7). `GET /api/v1/calls/history` answered `200` with an
   empty body as soon as one call in the result had an infinite EVM, SNR or

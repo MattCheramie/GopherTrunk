@@ -35,13 +35,15 @@ func loadCS16(t *testing.T, path string) []complex64 {
 // firstSISCHSeconds runs a ClockGardner receiver (the voice chain's options)
 // over iq in 655-sample chunks, the chunk size the voice chain hands it at
 // 2.4 MS/s, and returns the stream time of the first S-ISCH (canonical
-// rotation, at most 4 bit errors) in its dibits, or -1.
-func firstSISCHSeconds(iq []complex64, arm bool) float64 {
+// rotation, at most 4 bit errors) in its dibits, or -1. alpha <= 0 is the
+// production roll-off.
+func firstSISCHSeconds(iq []complex64, arm bool, alpha float64) float64 {
 	var dibits []uint8
 	rx := New(Options{
 		SampleRateHz: 48_000,
 		ClockMode:    ClockGardner,
 		GardnerGain:  0.005,
+		Alpha:        alpha,
 		DibitSink:    func(d []uint8, _ int) { dibits = append(dibits, d...) },
 	})
 	if arm {
@@ -66,17 +68,26 @@ func firstSISCHSeconds(iq []complex64, arm bool) float64 {
 // at key-up. On this real carrier the Gardner loop alone found the first
 // S-ISCH 32 ms in at six of the eight start phases but 0.27 s and 0.99 s in
 // at the other two; armed, the feed-forward acquisition seeds it and every
-// phase syncs within the first superframe and a half.
+// phase syncs within the first superframe and a half. Those numbers are for
+// the old 0.20 receive roll-off; through the 1.0 filter the loop alone is
+// slow from one phase only (0.27 s), so the slow-start guard below runs at
+// 0.20, and the armed bound is checked at both.
 func TestRealAirTimingAcquisitionEveryStartPhase(t *testing.T) {
 	iq := loadCS16(t, mmrPhase2Fixture)
 	const maxAcq = 0.15 // seconds
+	const oldAlpha = 0.20
 	worstUnarmed := 0.0
 	for k := 0; k < 8; k++ {
-		armed := firstSISCHSeconds(iq[k:], true)
-		unarmed := firstSISCHSeconds(iq[k:], false)
-		t.Logf("start phase %d: first S-ISCH armed %.3f s, loop alone %.3f s", k, armed, unarmed)
+		armed := firstSISCHSeconds(iq[k:], true, 0)
+		armedOld := firstSISCHSeconds(iq[k:], true, oldAlpha)
+		unarmed := firstSISCHSeconds(iq[k:], false, oldAlpha)
+		t.Logf("start phase %d: first S-ISCH armed %.3f s (%.3f s at roll-off %.2f), loop alone at %.2f %.3f s",
+			k, armed, armedOld, oldAlpha, oldAlpha, unarmed)
 		if armed < 0 || armed > maxAcq {
 			t.Errorf("start phase %d: armed receiver's first S-ISCH at %.3f s, want within %.2f s", k, armed, maxAcq)
+		}
+		if armedOld < 0 || armedOld > maxAcq {
+			t.Errorf("start phase %d: armed receiver at roll-off %.2f: first S-ISCH at %.3f s, want within %.2f s", k, oldAlpha, armedOld, maxAcq)
 		}
 		if unarmed < 0 || unarmed > worstUnarmed {
 			worstUnarmed = unarmed

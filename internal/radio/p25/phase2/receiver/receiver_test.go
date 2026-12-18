@@ -74,6 +74,12 @@ func makeP2HDQPSKIQ(dibits []uint8) ([]complex64, int) {
 	return iq, sps
 }
 
+// synthTxAlpha is the synthetic transmitter's RRC roll-off. It stays at the
+// 0.20 these fixtures were written with while the receive filter is 1.0
+// (RolloffAlpha), so they exercise the mismatched case: a narrower
+// transmitter than the one real carrier measured.
+const synthTxAlpha = 0.20
+
 // makeP2HDQPSKIQWithOffset is stdModulateHDQPSK plus a constant carrier
 // rotation of offsetHz: every emitted sample n is additionally rotated
 // by e^{+j·2π·offsetHz·n/fs}, modelling the residual frequency error a
@@ -88,7 +94,7 @@ func makeP2HDQPSKIQWithOffset(dibits []uint8, offsetHz, fs float64) ([]complex64
 	// STANDARD π/4-DQPSK-family modulation (what a real base station transmits),
 	// deliberately not GopherTrunk's own (2↔3-transposed) modulator, so the IQ
 	// round-trips through the receiver's canonicalising dibit remap (issue #813).
-	iq := demod.ModulateHDQPSKSpec(dibits, sps, PulseSpanSymbols, RolloffAlpha)
+	iq := demod.ModulateHDQPSKSpec(dibits, sps, PulseSpanSymbols, synthTxAlpha)
 	if offsetHz != 0 {
 		w := 2 * math.Pi * offsetHz / fs
 		for n := range iq {

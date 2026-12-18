@@ -75,9 +75,13 @@ func TestSymbolClockReadsTheSampleClockError(t *testing.T) {
 
 // TestSymbolClockOnTheRealCarrierIsNotAReading: the committed real Phase 2
 // carrier (MMR, 420.650 MHz) is 1.09 s long. That is under the settling time
-// plus the shortest stretch the tracker reports, so it must report nothing:
-// fitted from the first block, a second of this loop reads a true 30 ppm as
-// about 24 (the standing lag a first-order loop needs is still building).
+// plus the shortest stretch the tracker reports, so it must report nothing.
+// Fitted from the first block, a second of this loop read a true 30 ppm as
+// about 24 through the 0.20 receive filter (the standing lag a first-order
+// loop needs was still building). Through the roll-off 1.0 filter it reads
+// 29.8: the Gardner detector's gain rises with the excess bandwidth the
+// filter passes, so the same loop gain pulls in sooner. The tracker's
+// settling time was set for the slower loop and still holds.
 func TestSymbolClockOnTheRealCarrierIsNotAReading(t *testing.T) {
 	iq, err := readSliceIQ(mmrPhase2Fixture)
 	if err != nil {
@@ -88,7 +92,8 @@ func TestSymbolClockOnTheRealCarrierIsNotAReading(t *testing.T) {
 	}
 
 	// What a naive fit of the same second says, on the capture as it is and
-	// resampled 30 ppm fast: the direction is right and the size is not.
+	// resampled 30 ppm fast: the direction is right, and the size is within
+	// a few ppm at best.
 	naive := func(x []complex64) float64 {
 		rx := New(Options{SampleRateHz: 48_000, ClockMode: ClockGardner, GardnerGain: 0.005, DibitSink: func([]uint8, int) {}})
 		rx.ArmTimingAcquisition()
@@ -114,8 +119,8 @@ func TestSymbolClockOnTheRealCarrierIsNotAReading(t *testing.T) {
 	if math.Abs(asIs) > 3 {
 		t.Errorf("the capture as it is read %+.2f ppm; an RTL-SDR that decodes this carrier is within a few ppm", asIs)
 	}
-	if d := fast - asIs; d < 15 || d > 29 {
-		t.Errorf("resampling +30 ppm moved the naive reading by %+.2f; want it short of 30 (the loop's lag is still building) but well over half", d)
+	if d := fast - asIs; d < 15 || d > 31 {
+		t.Errorf("resampling +30 ppm moved the naive reading by %+.2f; want it near 30 or short of it (the loop's lag may still be building), and well over half", d)
 	}
 }
 
