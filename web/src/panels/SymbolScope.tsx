@@ -271,7 +271,7 @@ export function SymbolScope() {
                 : effectiveProto === "tetra"
                   ? "π/4-DQPSK"
                   : effectiveProto === "p25-phase2"
-                    ? "π/8-DQPSK"
+                    ? "H-DQPSK"
                     : effectiveProto === "dmr" || effectiveProto === "nxdn"
                       ? "4FSK"
                       : "CQPSK"}

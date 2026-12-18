@@ -478,10 +478,11 @@ func TestPiOver4DQPSKConstructorPanicsOnBadParams(t *testing.T) {
 	}
 }
 
-// TestPiOver4DQPSKP25Phase2Rotation: with rotation = π/8 (the P25
-// Phase 2 H-DQPSK offset), a phase delta of +π/4 should land
-// squarely in the rotated 0b00 quadrant.
-func TestPiOver4DQPSKP25Phase2Rotation(t *testing.T) {
+// TestPiOver4DQPSKCustomRotation: the rotation argument is what Decode
+// subtracts before slicing, so with rotation = π/8 a phase delta of π/8
+// lands in the middle of the 0b00 quadrant. (P25 Phase 2 uses π/4: its
+// steps are ±π/4, ±3π/4.)
+func TestPiOver4DQPSKCustomRotation(t *testing.T) {
 	rx := NewPiOver4DQPSK(4, 4, 0.20, math.Pi/8)
 	iq := make([]complex64, 8)
 	for i := 0; i < 4; i++ {

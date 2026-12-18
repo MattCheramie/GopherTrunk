@@ -42,24 +42,21 @@ func TestReceiverConstructorPanicsOnBadParams(t *testing.T) {
 }
 
 // makeP2HDQPSKIQ synthesises a P25 Phase 2 H-DQPSK IQ stream by
-// walking the phase per-dibit through the standard encoding map
-// (with the π/8 rotation offset baked in) and emitting `sps`
-// constant complex samples per symbol. The matched filter rounds
-// the symbol edges; the naive decimation in the receiver picks
-// the centre sample of each symbol.
+// walking the phase per-dibit through the ±π/4, ±3π/4 step set and
+// emitting `sps` constant complex samples per symbol. The matched
+// filter rounds the symbol edges; the naive decimation in the
+// receiver picks the centre sample of each symbol.
 func makeP2HDQPSKIQ(dibits []uint8) ([]complex64, int) {
 	const sampleRate = 48_000.0
 	const sps = int(sampleRate / SymbolRate) // 8
 
-	// Encoding map for π/8-rotated H-DQPSK (matches the PiOver4DQPSK
-	// helper's decoder when rotation = π/8 is configured): each
-	// dibit contributes a phase delta which when reduced by π/8
-	// lands in one of the four quadrants.
+	// Raw quadrant k (DQPSK.Decode's numbering, before the receiver's
+	// 2↔3 canonical remap) is the step π/4 + k·π/2.
 	deltas := map[uint8]float64{
-		0b00: math.Pi/8 + 0,
-		0b01: math.Pi/8 + math.Pi/2,
-		0b10: math.Pi/8 + math.Pi,
-		0b11: math.Pi/8 - math.Pi/2,
+		0b00: math.Pi/4 + 0,
+		0b01: math.Pi/4 + math.Pi/2,
+		0b10: math.Pi/4 + math.Pi,
+		0b11: math.Pi/4 - math.Pi/2,
 	}
 
 	iq := make([]complex64, len(dibits)*sps)

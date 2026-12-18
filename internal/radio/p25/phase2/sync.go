@@ -12,9 +12,9 @@ package phase2
 type DibitSink func(dibits []uint8, baseIdx int)
 
 // SoftDibitSink is the soft-decision counterpart of DibitSink: alongside the
-// hard dibits it carries, per dibit, the complex differential rotated into the
-// diagonal frame where the two on-air bits are the signs of the real and
-// imaginary parts (b0 = Re<0, b1 = Im<0). This is the true per-bit soft
+// hard dibits it carries, per dibit, the complex differential, whose ideal
+// points sit on the diagonals so the two on-air bits are the signs of the
+// real and imaginary parts (b0 = Re<0, b1 = Im<0). This is the true per-bit soft
 // information the MAC trellis's soft Viterbi (framing.DecodeP25TrellisSoftC)
 // needs — a magnitude-weighted log-likelihood, which recovers ~1.5-2 dB the
 // hard slicer discards. soft has the same length as dibits. Used only when the
