@@ -626,6 +626,16 @@ for tagged releases.
   [Per-call voice diagnostics](docs/voice-diagnostics.md).
 
 ### Fixed
+- **P25 uplink frequencies from a 700/800/900 MHz band plan had the wrong
+  sign.** The Transmit Offset of the Identifier Update (TSBK 0x3D and
+  Phase 2 MAC 0x7D) is a high/low flag plus an 8-bit magnitude in
+  250 kHz steps (TIA-102.AABC-D 2.3.35), and was read as a two's complement
+  number. An 800 MHz site sending "45 MHz below" showed its uplinks 45 MHz
+  above the downlink, and a 700 MHz "+30 MHz" read as -34 MHz. Only the
+  transmit offset and the uplinks derived from it (network report, hunt
+  report and export, Systems and Hunt panels) change; downlink and voice
+  frequencies were never affected. The VHF/UHF and TDMA forms and
+  `p25_band_plan` entries were already right.
 - **The History page no longer fails with a JSON parse error** (#1492,
   reported by @mmiller7). `GET /api/v1/calls/history` answered `200` with an
   empty body as soon as one call in the result had an infinite EVM, SNR or
