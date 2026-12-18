@@ -198,6 +198,63 @@ for tagged releases.
   talkgroup: only the D-CONNECT was published. The walk follows a PDU only
   across a valid length indication and stops at a Null PDU, fill bits, a
   reserved or overlong length, or a MAC-FRAG / MAC-END.
+- **P25 uplink frequencies from a 700/800/900 MHz band plan had the wrong
+  sign (#1448, by @atmatthewat).** The Transmit Offset of the Identifier
+  Update (TSBK 0x3D and Phase 2 MAC 0x7D) is a high/low flag plus an 8-bit
+  magnitude in 250 kHz steps, and was read as a two's complement number. An
+  800 MHz site sending "45 MHz below" showed its uplinks 45 MHz above the
+  downlink, and a 700 MHz "+30 MHz" read as -34 MHz, which is no band's
+  split. Only the transmit offset and the uplinks derived from it (network
+  report, hunt report and export, Systems and Hunt panels) change; downlink
+  and voice frequencies were never affected. The VHF/UHF and TDMA forms and
+  `p25_band_plan` entries were already read this way. No committed capture
+  carries the message.
+- **A failed P25 Phase 1 TSBK block no longer throws away the blocks after
+  it (#1449, by @atmatthewat).** A trunking data unit carries up to three
+  TSBK blocks, each with its own CRC, but one bad block ended the decode of
+  the whole unit. The decoder now goes on to the next block positions. A
+  block reached after a failure may not exist (the failed block's Last Block
+  flag is lost), so it must pass its CRC with no more than 20 trellis
+  corrections, which none of 3,000,000 random blocks did, and its failure is
+  not counted in the frame-error figures (so that figure reads lower on a
+  bad channel). On the nine real-air MMR captures with white noise added,
+  TSBKs before / after: 318 / 327 at -6 dB, 212 / 248 at -4 dB, 75 / 128 at
+  -3 dB; unchanged on the clean captures.
+- **Encrypted P25 control messages are no longer read as clear ones (#1450,
+  by @atmatthewat).** A Phase 1 TSBK and a Phase 2 MAC PDU carry a Protected
+  (P) bit that says their contents are encrypted. GopherTrunk ignored it and
+  parsed the ciphertext by opcode, so a protected message could become a
+  grant, a band plan entry, a neighbor site, a talker or the end of a
+  transmission. A protected message is now discarded: it still counts as a
+  decoded frame and keeps the lock alive, and each control channel or call
+  logs the first one at INFO. Phase 1 adds a `TSBKProtected` counter. None
+  of the 1783 TSBKs and 1464 MAC PDUs in the committed real-air captures is
+  protected, so nothing there changes. The Phase 2 bit (bit 0 of the PDU
+  header) is read as the contributor reads TIA-102.BBAD-A; no capture here
+  has it set. If a Phase 2 control channel holds its lock and grants
+  nothing after this change, look for that INFO line.
+- **P25 Phase 2 Motorola talker aliases sent with a non-zero sequence number
+  now decode (#1461, by @atmatthewat; refs #773, #1438).** The alias
+  header's 4-bit sequence sits in the high nibble of its ninth octet; GT
+  read it from the octet before, which is always zero, so every header
+  looked like sequence 0 and the data blocks of any other sequence were
+  dropped. Sites step the sequence with each alias they send, so most
+  aliases never completed; the capture GT was pinned on happens to be
+  sequence 0. A committed on-air alias with sequence 9 is not published on
+  main and is published, CRC-valid, here. The contributor measured 2 alias
+  events from 72 headers before and 68 after on nine live call slices
+  (attachments not reachable from here).
+- **P25 Phase 1: a frame header naming a data unit no P25 frame carries is
+  rejected (from #1157, by @spinkham).** The NID's BCH(63,16) code corrects
+  a mis-aligned or noise-filled candidate into some codeword, and the
+  per-DUID flag bit rejects only half of those. Nine of the sixteen DUID
+  values belong to no Phase 1 data unit; a NID carrying one is now refused
+  (`ErrNIDReservedDUID`) before a block's worth of trellis work is spent on
+  it. Equal to main within one TSBK per run on the real-air MMR control
+  channel at every noise level tried. The rest of #1157 (the
+  decision-directed AFC on the control channel) is not taken: it gains
+  about 5 % at the weak edge and loses about two seconds of control channel
+  after a 100 Hz carrier step.
 - **TETRA: fragmented messages on two control timeslots no longer get mixed
   up (#1530).** GT kept one reassembly for the whole carrier, so a start
   fragment on a common SCCH discarded the MCCH's half-built message, and the

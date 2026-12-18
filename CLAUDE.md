@@ -96,6 +96,23 @@ confirmation before any close-as-completed.
   through the standard `Opcode.String()` OSP map (it mislabels — MFID 0x90 opcode
   0x00 reads GRP_V_CH_GRANT); `ambtOpcodeLabel` names only the decoded AMBT forms.
 
+- **Three P25 control-channel rules from contributor PRs #1448 / #1449 / #1450 (18 Dec).** (1) The
+  IDEN_UP transmit offset (TSBK 0x3D, P2 MAC 0x7D) is a sign flag (bit 8, 0 = uplink BELOW) + an
+  8-bit magnitude x 250 kHz, as GT's own 0x34 / 0x33 parsers already read theirs; two's complement
+  turned 800 MHz "-45 MHz" into +45 and 700 MHz "+30" into -34. `TxOffsetHz` feeds reports and
+  uplinks only, never a downlink. Pinned with `tsbkBits` / `macMessage`; no capture carries the
+  message. (2) `resumeTSBKBlocks` goes on past a failed block. A block after a failure is
+  SPECULATIVE (the failed block's Last Block flag is lost, so the block may not exist): hard decode
+  only, CRC-clean AND at most 20 Viterbi corrections (`tsbkSpeculativeMaxMetric`; of 3,000,000
+  random blocks 51 pass the CRC, all with 22-31 corrections), and its failure is neither counted nor
+  published, so the TSBK error rate reads lower on a bad channel. (3) A TSBK with P = 1 (octet 0
+  bit 6, which `ParseTSBK` already read) and a P2 MAC PDU with header bit 0 set are discarded
+  before dispatch but still count as decoded and refresh the heartbeat (`TSBKProtected`,
+  `AirMAC.Protected`). The P2 position is the contributor's reading of BBAD-A Figure 2 and has NO
+  pin: every real PDU in the repo is 0x7C (MAC_IDLE), where bits 1 and 0 are both 0. If a P2
+  system ever locks and grants nothing, the INFO line `protected mac pdu discarded` is the first
+  thing to look for. Held back from the same batch: #1455 (STS_UPDT user status first), which
+  reverses a layout pinned to SDRTrunk's bit indexes on a quotation nobody here could check.
 - **P25 opcode 0x03 (Group Voice Channel Update – Explicit) is NOT the 0x00 grant layout
   (#1242).** It is `svc opts | reserved | downlink chan | uplink chan | group` (SDRTrunk bits
   16-79, OP25 `tk_p25.py`) with no source unit; GT reused `ParseGroupVoiceChannelGrant`, read
