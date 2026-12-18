@@ -54,10 +54,12 @@ func decodeMMRSignalling(iq []complex64, soft bool) (pdus [][]byte, erased int, 
 // Reed-Solomon decode cannot correct with the burst's least reliable symbols
 // erased (issue #1364). Measured on the real MMR carrier with white noise
 // added so the wideband SNR (48 kHz) is -1.5 dB, over 30 noise draws: the hard
-// decode recovers 64 signalling bursts, the soft retry 86 (22 by the retry).
-// With the old 0.20 receive roll-off the same draws gave 22 and 37; at -1 dB,
-// where this test used to run, the 1.0 filter's hard decode (114) already
-// beats the old soft one (77) and leaves the retry only 19 more. Every soft-decoded PDU must also be one
+// decode recovers 111 signalling bursts, the soft retry 136 (25 by the retry).
+// Those are the figures with the 1.0 receive roll-off and the carrier loop
+// that tracks frequency only; with the 1.0 roll-off alone the same draws gave
+// 64 and 86, and with the old 0.20 roll-off 22 and 37. The test runs at -1.5 dB
+// because at -1 dB, where it used to run, the hard decode already recovers
+// most bursts and leaves the retry little to add. Every soft-decoded PDU must also be one
 // the clean capture decodes: the idle carrier repeats a handful of PDUs, so a
 // wrong decode would show up as bytes the clean capture never carries.
 //
