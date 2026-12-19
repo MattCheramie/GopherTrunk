@@ -1361,10 +1361,12 @@ scanner:
   signal on the frequency is skipped. Joining a transmission already under
   way takes two of those syncs, so the scanner may stay on a `dstar`
   channel whose carrier is up for just over a second while it checks.
-- **D-STAR is experimental.** The D-STAR decoder was rebuilt to the format
-  real radios send (it could not decode a real transmission before) and is
-  checked against the reference firmware D-STAR hotspots run, but it has
-  not yet been confirmed on a real D-STAR recording.
+- **D-STAR has been heard on air once.** The D-STAR decoder was rebuilt to
+  the format real radios send (it could not decode a real transmission
+  before) and is checked against the reference firmware D-STAR hotspots
+  run. One user has heard a live D-STAR call through it (December 2026:
+  "muffled but intelligible"); no D-STAR recording has been checked frame
+  by frame yet, so please report what you hear.
 - **dPMR channels open only on a dPMR transmission.** A `dpmr` channel
   (6.25 kHz dPMR, such as a licence-free dPMR446 handheld on
   446.1–446.2 MHz) opens once the dPMR framer locks onto a transmission:

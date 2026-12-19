@@ -48,10 +48,10 @@ func newDStarVoiceFrontEnd(iqHz float64, bw uint32) *decimatingFIR {
 // The chain runs two receivers half a symbol apart (dstarVoiceLanes), so
 // a call joined at any symbol phase decodes from its first frames.
 //
-// ⚠️ UNVERIFIED ON AIR. The DV cadence, syncs and AMBE FEC follow the
-// MMDVM firmware and are pinned by its constants (#1261), but no real
-// D-STAR capture has been decoded yet. Treat live D-STAR audio as
-// experimental until then.
+// The DV cadence, syncs and AMBE FEC follow the MMDVM firmware and are
+// pinned by its constants (#1261). Decoded on air on 18 Dec 2026 (#1261:
+// a reporter's handheld, 278 voice frames with no lane hand-over,
+// "muffled but intelligible"); no D-STAR capture is in the repository.
 func (c *Composer) runDStarVoiceChain(ctx context.Context, serial, system string, iqCh <-chan []complex64, iqHz float64, groupID uint32, done chan<- struct{}) {
 	defer close(done)
 	defer gtlog.Recover(c.log, "voice-chain-dstar:"+serial, nil)
@@ -62,7 +62,7 @@ func (c *Composer) runDStarVoiceChain(ctx context.Context, serial, system string
 	bt := c.newBoundaryTracker(serial, 0, nil)
 	go bt.run(ctx)
 
-	c.log.Info("composer: dstar voice chain started (DV decode is unverified on air — experimental)",
+	c.log.Info("composer: dstar voice chain started",
 		"serial", serial, "system", system, "group", groupID)
 
 	fe := newDStarVoiceFrontEnd(iqHz, c.bw)

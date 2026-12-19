@@ -29,6 +29,12 @@ func (b *syncBuffer) Len() int {
 	return b.buf.Len()
 }
 
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 // TestPCMStreamWriterEncodesS16LE pins the -audio-out wire format: raw signed
 // 16-bit little-endian mono, sample order preserved, no framing.
 func TestPCMStreamWriterEncodesS16LE(t *testing.T) {

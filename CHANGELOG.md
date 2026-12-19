@@ -6,6 +6,30 @@ The project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 for tagged releases.
 
 ## [Unreleased]
+### Changed
+- **Single-channel decoders log a line when their stream opens (#1329).**
+  `<decoder>: receiving` names the SDR, the channel, where the SDR is tuned
+  and the sample rate, and `receiving again` follows a restart. ADS-B and
+  LoRa, which run on the SDR's whole stream, used to start with no line at
+  all, so a log could not show whether they were running.
+- **The D-STAR voice chain's start line no longer calls it unverified on
+  air (#1261).** A live D-STAR call has been decoded (278 voice frames,
+  "muffled but intelligible"); the docs say so too.
+
+### Fixed
+- **`power -iio`: a sweep no longer files another program's frequencies
+  under its own (#1230).** The iiod on a Pluto / PlutoSky takes a retune
+  from every program connected to it and tells none of the others: two
+  `power` runs on one PlutoSky each wrote the other's spectra into their CSV
+  (hop *k* of one matched hop *k*−1 of the other). `power` now reads the
+  board's receiver frequency back after each hop and its second look
+  (`-dc-check`). A hop the board was moved under is measured again, with a
+  note on stderr once per run. Found moved after three measurements of one
+  hop, the sweep stops with an error rather than write the other program's
+  frequencies. Local SDRs and `-rtltcp` cannot be read back and are not
+  checked; neither are the daemon and `capture`. Not run on a board.
+
+## [v1.5.3] — 2026-12-19
 ### Added
 - **P25 Phase 1: Motorola extended function, queued and acknowledge TSBKs
   are decoded (#1532).** MFID 0x90 opcodes 0x04, 0x06 and 0x08 were logged

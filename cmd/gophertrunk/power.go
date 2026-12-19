@@ -210,6 +210,7 @@ FLAGS:`)
 	integ := powerIntegration(every, uint32(*rate), len(plan.Hops), deadTime)
 	integ.KeepDC = *keepDC
 	integ.FillDC = *fillDC
+	integ.Retuned = powerRetunedNote(os.Stderr)
 	if *checkDC {
 		if plan.CanCheckDC() {
 			integ = powerReserveSecondLook(integ, uint32(*rate), settleFor)
@@ -240,6 +241,24 @@ FLAGS:`)
 	if err != nil && !errors.Is(err, context.Canceled) {
 		_ = bw.Flush()
 		rep.Fatal(1, err)
+	}
+}
+
+// powerRetunedNote returns the Integration.Retuned callback `power` uses: the
+// first time a hop is measured again because the radio was found tuned
+// elsewhere, it says why, once per run (#1230: two `power` runs on one
+// PlutoSky each filed the other's frequencies under their own).
+func powerRetunedNote(notes io.Writer) func(wantHz, gotHz float64) {
+	noted := false
+	return func(wantHz, gotHz float64) {
+		if noted || notes == nil {
+			return
+		}
+		noted = true
+		fmt.Fprintf(notes, "power: note — the radio was tuned to %.0f Hz, not %.0f Hz, when a hop ended: another program "+
+			"connected to this board retuned it. A hop this happens to is measured again. A board served over the "+
+			"network (iiod) takes a retune from every program using it, so give each program its own board\n",
+			gotHz, wantHz)
 	}
 }
 
@@ -364,6 +383,10 @@ func (g *gainHoldSource) Capture(ctx context.Context, n int) ([]complex64, error
 	return g.src.Capture(ctx, n)
 }
 
+func (g *gainHoldSource) TunedFrequency() (float64, error) {
+	return g.src.TunedFrequency()
+}
+
 // gainAt is the gain held for the hop tuned to centerHz, for -dc-report.
 func (g *gainHoldSource) gainAt(centerHz uint32) (int, bool) {
 	t, ok := g.held[centerHz]
@@ -406,6 +429,9 @@ func newPowerIQSource(ctx context.Context, dev sdr.Device, rate uint32, settle t
 	}
 	src.settle = settle
 	src.quietDrops = true
+	if tr, ok := dev.(sdr.TuneReader); ok {
+		src.readTune = tr.TunedFrequency
+	}
 	return src, nil
 }
 
