@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/MattCheramie/GopherTrunk/internal/powersweep"
 	"github.com/MattCheramie/GopherTrunk/internal/sdr"
 	"github.com/MattCheramie/GopherTrunk/internal/sdr/iqtap"
 )
@@ -43,6 +44,9 @@ type streamIQSource struct {
 	// whose FFT may run below real time on a slow CPU and which integrates
 	// whatever it can within each hop's time budget).
 	quietDrops bool
+	// readTune reads the radio's tuning back (sdr.TuneReader); nil where the
+	// device cannot. Set by newPowerIQSource only.
+	readTune func() (float64, error)
 }
 
 // logger returns the configured structured logger, falling back to the slog
@@ -124,6 +128,15 @@ func (s *streamIQSource) Tune(centerHz uint32) error {
 			return nil
 		}
 	}
+}
+
+// TunedFrequency reads the radio's tuning back (powersweep.TuneReader), so a
+// sweep can tell when another program retuned a board it shares (#1230).
+func (s *streamIQSource) TunedFrequency() (float64, error) {
+	if s.readTune == nil {
+		return 0, powersweep.ErrNoTuneReadback
+	}
+	return s.readTune()
 }
 
 // flush discards what is queued and what arrives for d, without retuning:

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -44,6 +45,15 @@ type fakeIIODBoard struct {
 	agcJumpFrames float64
 	agcFFT        int
 	agcGainDB     int
+	// otherHz, when set, is a second client of the board: on the first
+	// READBUF after this program's tune number otherAfterTune (1-based), or
+	// after every tune when otherEveryTune is set, it retunes the RX LO to
+	// otherHz, as the second of two `power` runs on one PlutoSky did
+	// (#1230). iiod takes a retune from any client and tells no other.
+	otherHz        float64
+	otherAfterTune int
+	otherEveryTune bool
+	otherPending   bool
 
 	mu    sync.Mutex
 	freq  float64
@@ -120,6 +130,14 @@ func (s *fakeIIODBoard) handle(c net.Conn) {
 				s.mu.Lock()
 				v = fmt.Sprintf("%d.000000 dB", s.agcGainDB)
 				s.mu.Unlock()
+			case "frequency":
+				if tok[3] != "altvoltage0" {
+					io.WriteString(c, "-2\n")
+					continue
+				}
+				s.mu.Lock()
+				v = strconv.Itoa(int(s.freq))
+				s.mu.Unlock()
 			default:
 				io.WriteString(c, "-2\n")
 				continue
@@ -138,6 +156,9 @@ func (s *fakeIIODBoard) handle(c net.Conn) {
 				s.mu.Lock()
 				s.freq = hz
 				s.tunes = append(s.tunes, uint32(hz))
+				if s.otherHz != 0 && (s.otherEveryTune || len(s.tunes) == s.otherAfterTune) {
+					s.otherPending = true
+				}
 				s.mu.Unlock()
 			case tok[1] == "iio:device0" && tok[3] == "voltage0" && tok[4] == "gain_control_mode":
 				s.mu.Lock()
@@ -168,6 +189,10 @@ func (s *fakeIIODBoard) handle(c net.Conn) {
 		case "READBUF":
 			nbytes, _ := strconv.Atoi(tok[2])
 			s.mu.Lock()
+			if s.otherPending {
+				s.otherPending = false
+				s.freq = s.otherHz
+			}
 			freq, rate := s.freq, s.rate
 			off := s.toneHz - freq
 			inBand := math.Abs(off) < rate/2
@@ -291,6 +316,109 @@ func TestPowerSweepOverIIO(t *testing.T) {
 	// Hann window). Read at the 16-bit scale it would be 24 dB lower (#1331).
 	if bestDB < -11 || bestDB > -6 {
 		t.Fatalf("loudest bin %.1f dBFS, want about −8 (the 12-bit full scale)", bestDB)
+	}
+}
+
+// powerSweepIIOWithAnotherClient runs one TestPowerSweepOverIIO sweep on a
+// board another client also tunes (srv.other*), and returns the CSV, the
+// notes and the sweep's error.
+func powerSweepIIOWithAnotherClient(t *testing.T, srv *fakeIIODBoard, plan powersweep.Plan) (csv, notes string, err error) {
+	t.Helper()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	dev, _, err := openPowerDevice("", srv.ln.Addr().String(), "", log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dev.Close()
+	if err := dev.SetSampleRate(uint32(plan.SampleRateHz)); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	src, err := newPowerIQSource(ctx, dev, uint32(plan.SampleRateHz), 60*time.Millisecond, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out, note bytes.Buffer
+	w := bufio.NewWriter(&out)
+	in := powersweep.Integration{Samples: 4 * plan.FFTSize, Retuned: powerRetunedNote(&note)}
+	err = runPowerSweeps(ctx, src, plan, in, powerSchedule{every: time.Second, single: true}, w, nil, time.Now, sleepCtx, nil)
+	return out.String(), note.String(), err
+}
+
+// TestPowerSweepOverIIOMeasuresAgainWhenAnotherClientRetunes is the #1230
+// report of 18 Dec: two `power` runs on one PlutoSky, two minutes apart in
+// start, each filed the other's spectra under its own frequencies (hop k of
+// one matched hop k−1 of the other at 0.87-0.97 correlation; the same hop
+// matched at 0.26-0.45). iiod takes a retune from every client, so nothing
+// told either run. Here a second client retunes the board to 200 MHz right
+// after `power` tunes it for the hop that holds the only carrier: read the
+// old way, the carrier is lost. Reading the LO back after the hop, `power`
+// measures the hop again and says once why.
+func TestPowerSweepOverIIOMeasuresAgainWhenAnotherClientRetunes(t *testing.T) {
+	const (
+		rate   = 600_000
+		toneHz = 100_333_000.0
+	)
+	r, _ := powersweep.ParseRange("100.0M:100.9M:5k")
+	plan, err := powersweep.NewPlan(r, rate, 0.25)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := newFakeIIODBoard(t, toneHz)
+	srv.otherHz, srv.otherAfterTune = 200e6, 1
+	csv, notes, err := powerSweepIIOWithAnotherClient(t, srv, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []uint32{plan.Hops[0].CenterHz, plan.Hops[0].CenterHz, plan.Hops[1].CenterHz}
+	if got := srv.tuned(); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("board saw tunes %v, want %v: the first hop measured again", got, want)
+	}
+	bestDB, bestHz := -999.0, 0.0
+	for _, line := range strings.Split(strings.TrimSpace(csv), "\n") {
+		f := strings.Split(line, ", ")
+		low, _ := strconv.ParseFloat(f[2], 64)
+		step, _ := strconv.ParseFloat(f[4], 64)
+		for j, v := range f[6:] {
+			if db, _ := strconv.ParseFloat(v, 64); db > bestDB {
+				bestDB, bestHz = db, low+float64(j)*step
+			}
+		}
+	}
+	if math.Abs(bestHz-toneHz) > plan.BinHz || bestDB < -11 {
+		t.Fatalf("loudest bin %.1f dBFS at %.0f Hz, want the carrier at %.0f", bestDB, bestHz, toneHz)
+	}
+	if strings.Count(notes, "power: note") != 1 || !strings.Contains(notes, "tuned to 200000000 Hz") {
+		t.Fatalf("notes %q, want one note naming the other client's 200 MHz", notes)
+	}
+}
+
+// TestPowerSweepOverIIOStopsWhenAnotherClientKeepsRetuning: a client that
+// retunes the board after every tune leaves nothing `power` can measure;
+// it stops with an error that says so instead of writing the other
+// program's frequencies to the CSV.
+func TestPowerSweepOverIIOStopsWhenAnotherClientKeepsRetuning(t *testing.T) {
+	const rate = 600_000
+	r, _ := powersweep.ParseRange("100.0M:100.9M:5k")
+	plan, err := powersweep.NewPlan(r, rate, 0.25)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := newFakeIIODBoard(t, 100_333_000)
+	srv.otherHz, srv.otherEveryTune = 200e6, true
+	csv, _, err := powerSweepIIOWithAnotherClient(t, srv, plan)
+	if !errors.Is(err, powersweep.ErrRetuned) {
+		t.Fatalf("err = %v, want powersweep.ErrRetuned", err)
+	}
+	if !strings.Contains(err.Error(), "give each program its own board") {
+		t.Errorf("error %q does not say what to do", err)
+	}
+	if csv != "" {
+		t.Errorf("CSV written from another program's frequencies:\n%s", csv)
+	}
+	if got := len(srv.tuned()); got != 3 {
+		t.Errorf("board saw %d tunes, want the first hop tried 3 times", got)
 	}
 }
 

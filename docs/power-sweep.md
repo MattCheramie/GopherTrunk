@@ -308,6 +308,19 @@ Each sweep's lines are flushed as soon as the sweep finishes, so you can
   and 64-bit x86). Measured on phones in #1230: a Galaxy S5 kept up at
   2.4 MS/s from its fourth hop on, while a Galaxy S5 Neo managed about 38 %
   and needs a lower `-rate`.
+- **One board, one program.** The iiod on a Pluto / PlutoSky takes a
+  retune from every program connected to it and tells none of the others,
+  so two programs sweeping one board file each other's spectra under their
+  own frequencies. In #1230 two `power` runs on one PlutoSky did exactly
+  that: hop *k* of one run matched hop *k*−1 of the other. With `-iio`,
+  `power` now reads the board's receiver frequency back after each hop. If
+  another program moved it, the hop is measured again and a note on stderr
+  says so, once. If the board is found moved at the end of three
+  measurements of one hop, `power` stops with an error rather than write
+  the other program's frequencies to the CSV. Give each program its own
+  board, or stop the other one. The daemon and `capture` do not check
+  this. Local SDRs and `-rtltcp` cannot be read back, and are not checked
+  either.
 - **Differences from rtl_power:** the default crop is 0.25 (rtl_power's is
   0), gain is in tenths of a dB, and there is no `-w` window choice (Hann is
   used) or `-F` downsampling filter.

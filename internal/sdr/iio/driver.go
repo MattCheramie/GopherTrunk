@@ -382,6 +382,28 @@ func (d *device) SetCenterFreq(hz uint32) error {
 	})
 }
 
+// TunedFrequency reads the RX LO back from the board. iiod takes a retune
+// from every client connected to the board, so this can differ from the
+// last SetCenterFreq: another program moved it (#1230). The AD9361 reports
+// the frequency its synthesiser landed on, a few hertz from the request.
+func (d *device) TunedFrequency() (float64, error) {
+	var hz float64
+	err := d.control(func(c *client) error {
+		v, err := c.ReadChnAttr(d.phy.ID, true, rxLOChan, attrFreq)
+		if err != nil {
+			return err
+		}
+		hz, err = strconv.ParseFloat(strings.TrimSpace(v), 64)
+		if err != nil {
+			return fmt.Errorf("iio: %s: unparseable frequency %q", rxLOChan, v)
+		}
+		return nil
+	})
+	return hz, err
+}
+
+var _ sdr.TuneReader = (*device)(nil)
+
 // SampleRatePlan is how a rate maps onto the AD9361: the PHY rate and
 // whether the RX core's x8 decimator runs.
 func SampleRatePlan(hz uint32) (phyHz uint32, decimate bool, err error) {
