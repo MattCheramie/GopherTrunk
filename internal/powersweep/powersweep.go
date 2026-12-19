@@ -186,6 +186,37 @@ type SameGainTuner interface {
 	TuneSameGain(centerHz uint32) error
 }
 
+// TuneReader is a Source that can read back from the hardware where its
+// receiver is tuned now. A board that several programs can reach at once
+// (an AD9361 board served by iiod over the network) takes a retune from any
+// of them, at any time, and nothing tells the others: a sweep that went on
+// measuring would file another program's frequencies under its own (#1230,
+// two `power` runs on one PlutoSky). Sweep reads the tuning back after each
+// measurement and measures a hop again when it moved. A Source that cannot
+// read its tuning back returns ErrNoTuneReadback, and is not asked again in
+// that sweep.
+type TuneReader interface {
+	TunedFrequency() (hz float64, err error)
+}
+
+// ErrNoTuneReadback is what a TuneReader returns when the hardware under it
+// cannot report its tuning.
+var ErrNoTuneReadback = errors.New("powersweep: the source cannot read its tuning back")
+
+// ErrRetuned is the error a sweep ends with when a hop's receiver was found
+// tuned elsewhere at the end of every measurement of it: another program is
+// retuning the radio.
+var ErrRetuned = errors.New("another program is retuning this radio")
+
+// retuneAttempts is how many times a hop is measured before a receiver
+// found tuned elsewhere every time ends the sweep.
+const retuneAttempts = 3
+
+// retuneMinToleranceHz is the smallest difference between the tuning asked
+// for and the tuning read back that counts as a retune. The AD9361 reads its
+// LO back from the synthesiser's divider, a few hertz from the request.
+const retuneMinToleranceHz = 100
+
 // Row is one hop's averaged power, in rtl_power's CSV fields.
 type Row struct {
 	Time    time.Time
@@ -347,6 +378,10 @@ type Integration struct {
 	// more; below that FillDC applies as without it. KeepDC switches it
 	// off with the removal.
 	CheckDC bool
+	// Retuned, when set, is told each time a measurement is thrown away
+	// because the receiver was found tuned to gotHz, not wantHz, when it
+	// ended (see TuneReader). The hop is then measured again.
+	Retuned func(wantHz, gotHz float64)
 }
 
 // CanCheckDC reports whether p's hops are wide enough for
@@ -404,16 +439,46 @@ func Sweep(ctx context.Context, src Source, p Plan, in Integration, stamp time.T
 		}
 		return nil
 	}
-	rows := make([]Row, 0, len(p.Hops))
-	for _, h := range p.Hops {
+	// Where the receiver is tuned once a measurement ends; a moved tuning
+	// throws the measurement away (TuneReader).
+	reader, readBack := src.(TuneReader)
+	tolerance := math.Max(retuneMinToleranceHz, p.BinHz/2)
+	var moved struct{ want, got float64 }
+	stillTuned := func(wantHz float64) (bool, error) {
+		if !readBack {
+			return true, nil
+		}
+		got, err := reader.TunedFrequency()
+		if errors.Is(err, ErrNoTuneReadback) {
+			readBack = false
+			return true, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("read back the tuning at %.0f Hz: %w", wantHz, err)
+		}
+		if math.Abs(got-wantHz) > tolerance {
+			moved.want, moved.got = wantHz, got
+			if in.Retuned != nil {
+				in.Retuned(wantHz, got)
+			}
+			return false, nil
+		}
+		return true, nil
+	}
+	// measure is one measurement of hop h; ok false means the receiver was
+	// retuned under it and the row is not to be used.
+	measure := func(h Hop) (row Row, ok bool, err error) {
 		if err := src.Tune(h.CenterHz); err != nil {
-			return rows, fmt.Errorf("tune %d Hz: %w", h.CenterHz, err)
+			return row, false, fmt.Errorf("tune %d Hz: %w", h.CenterHz, err)
 		}
 		acc.reset()
 		if err := integrate(acc, frames, in.Budget); err != nil {
-			return rows, err
+			return row, false, err
 		}
-		row := Row{
+		if ok, err := stillTuned(float64(h.CenterHz)); !ok || err != nil {
+			return row, false, err
+		}
+		row = Row{
 			Time:    stamp,
 			LowHz:   h.LowHz,
 			HighHz:  h.LowHz + float64(h.Bins)*p.BinHz,
@@ -441,12 +506,15 @@ func Sweep(ctx context.Context, src Source, p Plan, in Integration, stamp time.T
 					err = src.Tune(uint32(math.Round(to)))
 				}
 				if err != nil {
-					return rows, fmt.Errorf("tune %.0f Hz for a second look: %w", to, err)
+					return row, false, fmt.Errorf("tune %.0f Hz for a second look: %w", to, err)
 				}
 				second.reset()
 				want := min(frames, max(frames/secondLookShare, secondLookMinFrames))
 				if err := integrate(second, want, in.Budget/secondLookShare); err != nil {
-					return rows, err
+					return row, false, err
+				}
+				if ok, err := stillTuned(math.Round(to)); !ok || err != nil {
+					return row, false, err
 				}
 				trio, look := acc.secondLook(second, off)
 				look.SecondShiftHz = float64(off) * p.BinHz
@@ -464,7 +532,26 @@ func Sweep(ctx context.Context, src Source, p Plan, in Integration, stamp time.T
 				}
 			}
 		}
-		rows = append(rows, row)
+		return row, true, nil
+	}
+	rows := make([]Row, 0, len(p.Hops))
+	for _, h := range p.Hops {
+		for attempt := 1; ; attempt++ {
+			row, ok, err := measure(h)
+			if err != nil {
+				return rows, err
+			}
+			if ok {
+				rows = append(rows, row)
+				break
+			}
+			if attempt == retuneAttempts {
+				return rows, fmt.Errorf("the hop at %d Hz was measured %d times and each time the receiver was tuned to %.0f Hz, not %.0f Hz, "+
+					"when the measurement ended: %w. A board served over the network (iiod) takes a retune from every program "+
+					"connected to it, and their sweeps file each other's frequencies; give each program its own board, or stop the other one",
+					h.CenterHz, attempt, moved.got, moved.want, ErrRetuned)
+			}
+		}
 	}
 	return rows, nil
 }

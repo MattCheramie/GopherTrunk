@@ -151,6 +151,16 @@ type GainHolder interface {
 	HoldGain() (tenthDB int, err error)
 }
 
+// TuneReader is an optional Device extension for a receiver that can read
+// back from the hardware where it is tuned now. A board several programs
+// can reach at once (an AD9361 board served by iiod over the network) takes
+// a retune from any of them and tells none of the others; `gophertrunk
+// power` reads the tuning back after each hop and measures the hop again
+// when another program moved it (#1230). Callers type-assert for it.
+type TuneReader interface {
+	TunedFrequency() (hz float64, err error)
+}
+
 // TunerDiagnoser is an optional Device extension that surfaces tuner
 // detection state for boot-time diagnostics. Callers type-assert for it
 // (like ActualSampleRate / SettleAfterRetune) so backends that don't

@@ -71,6 +71,34 @@ func TestSetCenterFreqLiteral(t *testing.T) {
 	})
 }
 
+// TestTunedFrequencyReadsTheRXLO: the read-back `power` uses to find a
+// retune by another client of the board (#1230) is the PHY's RX LO
+// (altvoltage0, an OUTPUT channel), not the TX LO (altvoltage1).
+func TestTunedFrequencyReadsTheRXLO(t *testing.T) {
+	f := newFakeIIOD(t)
+	dev := openFake(t, f, Spec{})
+	f.mu.Lock()
+	f.attrs["iio:device0 altvoltage0 frequency"] = "91599998"
+	f.attrs["iio:device0 altvoltage1 frequency"] = "2450000000"
+	f.mu.Unlock()
+	n := len(f.commands())
+	got, err := dev.TunedFrequency()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != 91_599_998 {
+		t.Errorf("TunedFrequency = %.0f, want 91599998", got)
+	}
+	assertCommands(t, f.commands()[n:], []string{"READ iio:device0 OUTPUT altvoltage0 frequency\r\n"})
+
+	f.mu.Lock()
+	f.attrs["iio:device0 altvoltage0 frequency"] = "garbage"
+	f.mu.Unlock()
+	if _, err := dev.TunedFrequency(); err == nil {
+		t.Error("an unparseable frequency was accepted")
+	}
+}
+
 func TestSetSampleRateLiterals(t *testing.T) {
 	cases := []struct {
 		rate uint32

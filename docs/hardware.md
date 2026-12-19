@@ -729,8 +729,9 @@ message that names the offending entry.
   2.048 MS/s, 3.2 MS/s and 10 MS/s all fit). A rate that does not fit
   gets a warning in the log and among the startup warnings, and the
   device runs `ddc` (its voice taps then keep their own down-converters).
-  `ols` has had only a short on-air run so far (P25 Phase 1 on an
-  Airspy R2); please report what you see.
+  `ols` has had one overnight on-air run so far (four P25 Phase 1 sites
+  on an Airspy R2 at 10 MS/s, no IQ dropped on any call); please report
+  what you see.
 
 ### Limits
 

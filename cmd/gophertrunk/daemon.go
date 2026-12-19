@@ -6035,6 +6035,7 @@ func (d *Daemon) runSingleChannelDecoder(ctx context.Context, name, serial strin
 			return true
 		}
 	}
+	receiving := false
 	for attempt := 0; ctx.Err() == nil; attempt++ {
 		if err := tuneWithRetry(ctx, d.log, name, br, loHz); err != nil {
 			return nil // ctx ended
@@ -6052,6 +6053,16 @@ func (d *Daemon) runSingleChannelDecoder(ctx context.Context, name, serial strin
 			}
 			continue
 		}
+		// The one line every decoder gets when its stream opens. ADS-B and
+		// LoRa have no channel front end to announce, and used to start
+		// with no line at all, so a log could not show whether they ran
+		// (#1329).
+		msg := name + ": receiving"
+		if receiving {
+			msg = name + ": receiving again"
+		}
+		receiving = true
+		d.log.Info(msg, "serial", serial, "freq_hz", freq, "tuned_hz", loHz, "sample_rate_hz", br.SampleRateHz())
 		started := time.Now()
 		in := iqCh
 		if fe != nil {
