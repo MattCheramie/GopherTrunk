@@ -41,6 +41,14 @@ for tagged releases.
   correct one error. Faults built on a real capture; not run on air.
 
 ### Changed
+- **Single-channel decoders log a line when their stream opens (#1329).**
+  `<decoder>: receiving` names the SDR, the channel, where the SDR is tuned
+  and the sample rate, and `receiving again` follows a restart. ADS-B and
+  LoRa, which run on the SDR's whole stream, used to start with no line at
+  all, so a log could not show whether they were running.
+- **The D-STAR voice chain's start line no longer calls it unverified on
+  air (#1261).** A live D-STAR call has been decoded (278 voice frames,
+  "muffled but intelligible"); the docs say so too.
 - **A scan-list channel's `label` is its alpha tag when the talkgroup
   catalogue has no entry for it (from #1248, by @LinuxBozo).** The Active
   calls panel and the call log read a call's name from the talkgroup
@@ -101,6 +109,17 @@ for tagged releases.
   flips between them. Not seen on air.
 
 ### Fixed
+- **`power -iio`: a sweep no longer files another program's frequencies
+  under its own (#1230).** The iiod on a Pluto / PlutoSky takes a retune
+  from every program connected to it and tells none of the others: two
+  `power` runs on one PlutoSky each wrote the other's spectra into their CSV
+  (hop *k* of one matched hop *k*−1 of the other). `power` now reads the
+  board's receiver frequency back after each hop and its second look
+  (`-dc-check`). A hop the board was moved under is measured again, with a
+  note on stderr once per run. Found moved after three measurements of one
+  hop, the sweep stops with an error rather than write the other program's
+  frequencies. Local SDRs and `-rtltcp` cannot be read back and are not
+  checked; neither are the daemon and `capture`. Not run on a board.
 - **Survey: the blind DCS scan tries the 104 codes most radios offer, and
   645 (#1533, by @atmatthewat).** It had the 83 of the TIA-603 table, so an
   analog carrier on one of the other 22 (036, 122, 645 and more) was reported

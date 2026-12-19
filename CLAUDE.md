@@ -3360,7 +3360,12 @@ confirmation before any close-as-completed.
   after 5 owner-less frames). `dstar.VoiceChannel` also decodes the frames BEFORE its first slow-data
   sync from history (late entry, up to 0.42 s per join), gated on re-encode distance ≤ 2: do NOT
   gate on `DecodeDVVoiceBits`' error count, which is mbelib's corrected-DATA-bit count and passes a
-  third of random frames. A real D-STAR capture is the gate (#764/#771).
+  third of random frames. A real D-STAR capture is the gate (#764/#771). **D-STAR DECODED ON AIR
+  (18 Dec, #1261, v2maldo's handheld, live daemon):** `voice_frames=278 lane_switches=0`, audio
+  "muffled but intelligible". No capture came with it, so nothing is pinned on real air and
+  "muffled" is not looked into; the chain's start line no longer says "experimental". The same
+  reporter's YSF (DN mode) radio never opened the scan-list gate at all (no `call gate opened`
+  line): a `ysf` channel `voice_iq_debug` capture of a DN transmission was asked for on the issue.
 - **The dPMR voice path was a model that matched nothing on the air, and is rebuilt to ETSI
   TS 102 658 (#1374, 21 Nov); it has still never decoded a real transmission, and nothing on the
   air can start a dPMR call.** Three separate defects, each fatal alone. (1) The 72-bit vocoder
@@ -3721,6 +3726,20 @@ confirmation before any close-as-completed.
   look's, except clean + nothing on the air (the first look's longer measurement stays). Pinned by
   `dcsecond_test.go` (incl. the `samples/mmr` channel on the centre: found again and kept, where
   fill erases it). Not run on a PlutoSky (#764/#771).
+- **Two programs on one iio board file each other's spectra, and nothing told either (#1230, 18 Dec).**
+  The reporter ran two `power -iio` sweeps of 88-108 MHz on one PlutoSky (fm.csv / fm2.csv); hop k of
+  one correlated 0.87-0.97 with hop k-1 of the other and 0.26-0.45 with its own hop k: iiod takes a
+  WRITE of the RX LO from any client and tells no other. `powersweep.TuneReader` (`TunedFrequency`)
+  reads the tuning back after each measurement and its `-dc-check` second look; a board found moved
+  more than max(100 Hz, half a bin) away throws the measurement away (`Integration.Retuned` note,
+  once per run) and the hop is measured again; three in a row end the sweep with `ErrRetuned`.
+  `sdr.TuneReader` is implemented by the iio driver only (`altvoltage0 frequency`, an OUTPUT
+  channel); a TuneReader that returns `ErrNoTuneReadback` is not asked again. The daemon and
+  `capture` do not check, and the AD9361's LO read-back tolerance (100 Hz) is reasoned, not measured
+  on a board. Fake second client: `fakeIIODBoard.other*` (`power_iio_test.go`). Same comment: the
+  PlutoSky decodes ADS-B with `gain: auto` (#1329), and its log had no line at all saying the
+  ADS-B receiver started: `runSingleChannelDecoder` now logs `<name>: receiving` for every decoder
+  when its stream opens (ADS-B and LoRa have no front-end line).
 - **A detector threshold in radians-per-sample is a SAMPLE-RATE trap (#1184 CTCSS).** The
   conventional scanner's CTCSS gate never opened on air: its Goertzel threshold was calibrated
   on 48 kHz unit tests, but the scanner feeds 2.4 MS/s, where the same deviation is 50x smaller
