@@ -6,6 +6,8 @@ The project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 for tagged releases.
 
 ## [Unreleased]
+
+## [v1.5.3] — 2026-12-19
 ### Added
 - **P25 Phase 1: Motorola extended function, queued and acknowledge TSBKs
   are decoded (#1532).** MFID 0x90 opcodes 0x04, 0x06 and 0x08 were logged
