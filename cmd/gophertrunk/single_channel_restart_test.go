@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"log/slog"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -76,5 +78,53 @@ func TestWidebandPagingDecodesAfterStreamDeath(t *testing.T) {
 		"the group did not come back after its SDR's stream ended")
 	if got := dev.streams.Load(); got != 2 {
 		t.Fatalf("StreamIQ sessions = %d, want 2", got)
+	}
+}
+
+// TestSingleChannelDecoderSaysItIsReceiving is #1329: a PlutoSky decoding
+// ADS-B had nothing in its log that said the ADS-B receiver had started.
+// ADS-B and LoRa run on the SDR's whole stream, with no channel front end
+// whose line would say so. Every decoder now logs once its stream is open,
+// and again after a restart reopens it.
+func TestSingleChannelDecoderSaysItIsReceiving(t *testing.T) {
+	withFastRetryBackoff(t)
+	dev := &pagingAirFake{serial: pagingTestSerial, rateHz: pagingTestRateHz,
+		txHz: pagingTestTxHz, syms: pagingTestFrame(t), dieAfter: 5}
+	d, _ := newPagingRunDaemon(t, dev, pagingTestRateHz, pagingTestRateHz)
+	var logs syncBuffer
+	d.log = slog.New(slog.NewTextHandler(&logs, nil))
+
+	var passes atomic.Int32
+	decode := func(ctx context.Context, in <-chan []complex64) error {
+		passes.Add(1)
+		for {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case _, ok := <-in:
+				if !ok {
+					return nil
+				}
+			}
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = d.runSingleChannelDecoder(ctx, "adsb/ppm", pagingTestSerial, pagingTestTxHz, nil, decode)
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for passes.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	out := logs.String()
+	if !strings.Contains(out, `msg="adsb/ppm: receiving" serial=`+pagingTestSerial) {
+		t.Fatalf("no line saying the ADS-B receiver started:\n%s", out)
+	}
+	if passes.Load() >= 2 && !strings.Contains(out, `msg="adsb/ppm: receiving again"`) {
+		t.Fatalf("the restarted receiver did not say it is receiving again:\n%s", out)
 	}
 }
