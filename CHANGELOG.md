@@ -65,6 +65,14 @@ for tagged releases.
   warning instead of a silent channel; there is no setting for such a key.
   `ras_blocks` in the DMR decode-activity line counts what this accepts.
   Built from a reference decoder's source, not checked against a capture.
+- **P25 Status Update: user status and unit status were swapped (#1455,
+  by @atmatthewat).** TIA-102.AABC-D section 2.3.29 puts User Status in the
+  upper 8 bits of the Status field and Unit Status in the lower 8, and
+  SDRTrunk's current decoder reads them in that order too; the parser read
+  them the other way round. The two values now swap places in `unit.status`
+  events, alert details (`unit status N, user status M`), the API and the
+  CC Activity panel, so an alert rule written against one of the values
+  needs to be checked.
 
 ## [v1.5.3] — 2026-12-19
 ### Added

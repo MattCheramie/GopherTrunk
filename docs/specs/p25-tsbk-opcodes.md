@@ -44,16 +44,16 @@ walk-throughs (e.g. UU_V_REQ → UU_ANS_REQ → UU_ANS_RSP call setup).
 | 0x14 | `SNDCP_DAT_CH_GRANT` | SNDCP Data Channel Grant | ✅ grant |
 | 0x15 | `SNDCP_DAT_PAGE_REQ` | SNDCP Data Channel Page Request | — |
 | 0x16 | `SNDCP_DAT_CH_ANN_EXP` | SNDCP Data Channel Announcement — Explicit | — |
-| 0x18 | `STS_UPDT` | Status Update | — |
+| 0x18 | `STS_UPDT` | Status Update | ✅ `unit.status` |
 | 0x1A | `STS_Q` | Status Query | — |
-| 0x1C | `MSG_UPDT` | Message Update | — |
-| 0x1D | `RAD_MON_CMD` | Radio Unit Monitor Command | — |
+| 0x1C | `MSG_UPDT` | Message Update | ✅ `unit.message` |
+| 0x1D | `RAD_MON_CMD` | Radio Unit Monitor Command | ✅ `unit.monitor` |
 | 0x1E | `RAD_MON_ENH_CMD` | Radio Unit Monitor Enhanced Command | — |
-| 0x1F | `CALL_ALRT` | Call Alert | — |
-| 0x20 | `ACK_RSP_FNE` | Acknowledge Response — FNE | — |
-| 0x21 | `QUE_RSP` | Queued Response | — |
-| 0x24 | `EXT_FNCT_CMD` | Extended Function Command | — |
-| 0x27 | `DENY_RSP` | Deny Response | — |
+| 0x1F | `CALL_ALRT` | Call Alert | ✅ `call.alert` |
+| 0x20 | `ACK_RSP_FNE` | Acknowledge Response — FNE | ✅ `unit.ack` |
+| 0x21 | `QUE_RSP` | Queued Response | ✅ `unit.queued` |
+| 0x24 | `EXT_FNCT_CMD` | Extended Function Command | ✅ `unit.function` |
+| 0x27 | `DENY_RSP` | Deny Response | ✅ `unit.deny` |
 | 0x28 | `GRP_AFF_RSP` | Group Affiliation Response | ✅ affiliation |
 | 0x29 | `SCCB_EXP` | Secondary Control Channel Broadcast — Explicit | ✅ topology |
 | 0x2A | `GRP_AFF_Q` | Group Affiliation Query | — |

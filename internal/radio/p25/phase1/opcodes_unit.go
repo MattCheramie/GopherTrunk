@@ -21,10 +21,17 @@ import "fmt"
 // StatusUpdate (opcode 0x18, STS_UPDT): a radio's unit status and the
 // user-selected status it announced.
 //
-//	byte 0    : unit status (bits 16-23)
-//	byte 1    : user status (bits 24-31)
+//	byte 0    : user status (bits 16-23)
+//	byte 1    : unit status (bits 24-31)
 //	bytes 2-4 : target address (bits 32-55)
 //	bytes 5-7 : source address (bits 56-79)
+//
+// Pinned to TIA-102.AABC-D: section 2.3.29 makes User Status the upper 8
+// bits of the Status field and Unit Status the lower 8, and Figure 6.2.18-1
+// puts that field in TSBK octets 2-3. SDRTrunk's StatusUpdate.java reads
+// them in that order too (USER_STATUS bits 16-23, UNIT_STATUS 24-31), as do
+// its AMBTC, link control and Phase 2 MAC forms. GT's earlier layout test
+// cited SDRTrunk for the opposite order (#1455).
 type StatusUpdate struct {
 	UnitStatus uint8
 	UserStatus uint8
@@ -33,13 +40,13 @@ type StatusUpdate struct {
 }
 
 func ParseStatusUpdate(p [8]byte) StatusUpdate {
-	return StatusUpdate{UnitStatus: p[0], UserStatus: p[1], TargetID: u24(p[2:5]), SourceID: u24(p[5:8])}
+	return StatusUpdate{UserStatus: p[0], UnitStatus: p[1], TargetID: u24(p[2:5]), SourceID: u24(p[5:8])}
 }
 
 // AssembleStatusUpdate is the inverse; used by tests.
 func AssembleStatusUpdate(s StatusUpdate) [8]byte {
 	var p [8]byte
-	p[0], p[1] = s.UnitStatus, s.UserStatus
+	p[0], p[1] = s.UserStatus, s.UnitStatus
 	put24(p[2:5], s.TargetID)
 	put24(p[5:8], s.SourceID)
 	return p
