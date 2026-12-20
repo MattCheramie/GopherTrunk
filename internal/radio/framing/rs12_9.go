@@ -109,21 +109,28 @@ func gfMul(a, b byte) byte {
 // 3-byte parity fills cw[9..11] with cw[9]=r_2, cw[10]=r_1,
 // cw[11]=r_0.
 func EncodeRS12_9(data [9]byte) [12]byte {
+	par := rs129Parity(data[:])
+	var cw [12]byte
+	copy(cw[0:9], data[:])
+	copy(cw[9:12], par[:])
+	return cw
+}
+
+// rs129Parity runs DMR's RS(12,9) generator over any number of data octets
+// (RS(16,13) for the Capacity Max RAS MAC, dmr_ras.go) and returns the
+// three parity octets in codeword order.
+func rs129Parity(data []byte) [3]byte {
 	// LFSR shift register: p[k] indexed by polynomial degree, so p[0]
 	// is the constant term r_0 and p[2] is r_2.
 	var p [3]byte
-	for i := 0; i < 9; i++ {
+	for i := range data {
 		fb := data[i] ^ p[2]
 		p[2] = p[1] ^ gfMul(fb, rs129Gen[2])
 		p[1] = p[0] ^ gfMul(fb, rs129Gen[1])
 		p[0] = gfMul(fb, rs129Gen[0])
 	}
-	var cw [12]byte
-	copy(cw[0:9], data[:])
-	cw[9] = p[2]  // r_2 → highest-degree parity slot
-	cw[10] = p[1] // r_1
-	cw[11] = p[0] // r_0 → constant term slot
-	return cw
+	// r_2 → highest-degree parity slot, r_0 → constant term slot.
+	return [3]byte{p[2], p[1], p[0]}
 }
 
 // VerifyRS12_9 takes a 12-byte codeword whose trailing 3 octets were

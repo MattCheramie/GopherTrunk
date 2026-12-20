@@ -28,6 +28,22 @@ for tagged releases.
   hop, the sweep stops with an error rather than write the other program's
   frequencies. Local SDRs and `-rtltcp` cannot be read back and are not
   checked; neither are the daemon and `capture`. Not run on a board.
+- **DMR: a Motorola Capacity Max site with RAS on decodes (#1567).** The
+  site authenticates its signalling: each CSBK's CRC, the RS(12,9) parity
+  of each Voice LC Header and Terminator, and each embedded link control's
+  checksum is replaced by a MAC from a site key, and the block says so in
+  its BPTC reserved bits. GopherTrunk threw all of them away, so the
+  control channel never locked and the traffic channels logged
+  `voiceheader-rs` errors instead of calls. Blocks are now checked against
+  the key Capacity Max ships with (dsd-fme's `{RAS Okay}`, on a run
+  given no key of your own, means the site uses it), following dsd-fme's construction; voice links with the
+  Capacity Max opcodes (`0x10`, `0x20`, `0x23` under FID `0x10`) are read
+  as voice calls; and a FID `0x10` `C_ALOHA` / `C_BCAST` is parsed with the
+  standard layout (it was read through an invented one that took the
+  backoff for the system identity). A site with a key of its own gets a
+  warning instead of a silent channel; there is no setting for such a key.
+  `ras_blocks` in the DMR decode-activity line counts what this accepts.
+  Built from a reference decoder's source, not checked against a capture.
 
 ## [v1.5.3] — 2026-12-19
 ### Added

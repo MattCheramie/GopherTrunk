@@ -60,9 +60,29 @@ as standard ETSI:
 The handling deliberately differs by how much of each vendor's signalling has been validated
 against real signals. **Capacity Plus / Capacity Max** (FID `0x10`) carry their voice grants in the
 same ETSI-shaped 8-octet payload as standard trunking, so those blocks decode straight through the
-standard `ParseTVGrant` / `ParsePVGrant` parsers and publish normally; the
-[Capacity Plus](/reference/capacity-plus/) rest channel is tracked from its system-info CSBK, whose
-site-ID field doubles as a pointer to the current [rest channel](/reference/rest-channel/)'s LCN.
+standard `ParseTVGrant` / `ParsePVGrant` parsers and publish normally. A Capacity Max `C_ALOHA` or
+`C_BCAST` under FID `0x10` has the standard layout too (SDRTrunk's `CapacityMaxAloha`; dsd-fme
+decodes both opcodes whatever the FID), so the lock takes its site identity from the same bits as a
+standard site. Until issue #1567 GopherTrunk read those two through a "system info" layout no
+reference has, with the identity in octets the standard puts the backoff in.
+
+### Capacity Max with Restricted Access to System (RAS)
+
+A Capacity Max site can authenticate its signalling ("RAS"). Nothing is enciphered: the blocks read
+as usual, but each CSBK's CRC, the RS parity of each Voice LC Header and Terminator, and the checksum
+of each embedded link control is replaced by a value computed with a 56-bit site key, and the block
+is flagged in the BPTC reserved bits. A decoder that does not know the scheme throws every block
+away, so the control channel never locks and the traffic channels log `voiceheader-rs` decode errors
+instead of calls. GopherTrunk checks these blocks against the key Capacity Max ships with (the one
+dsd-fme tries, which reports `{RAS Okay}` when it fits), following dsd-fme's construction. Voice
+links on such a site use opcode `0x10` (or `0x20` / `0x23`) under FID `0x10`, which GopherTrunk
+reads as a voice channel user like the standard `0x00` / `0x03`.
+
+The decode-activity line counts the blocks accepted this way (`ras_blocks`), and the Tier III
+control channel says once in the log that it is decoding a RAS site. A site programmed with a key of
+its own cannot be decoded: after 64 flagged blocks with none matching the default key, the control
+channel logs a warning saying so. GopherTrunk has no setting for a site key, and the RAS MAC is not
+checked on a Privacy Indicator header. This has not yet been run against a real Capacity Max site.
 
 **Connect Plus** (FID `0x06`) and **Hytera XPT** (FID `0x08` / `0x68`) use materially different
 proprietary signalling. Their CSBKs are recognised and logged at debug level, but they are **not**

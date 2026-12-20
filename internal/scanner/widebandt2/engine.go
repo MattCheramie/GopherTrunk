@@ -1928,6 +1928,7 @@ func (e *Engine) maybeLogDiagnostics(now time.Time) {
 						"late_entries", c.LateEntries-ec.lastLogCnt.LateEntries,
 						"csbk_crc_fail", c.CSBKCRCFail-ec.lastLogCnt.CSBKCRCFail,
 						"rekeys", c.Rekeys-ec.lastLogCnt.Rekeys,
+						"ras_blocks", c.RASBlocks-ec.lastLogCnt.RASBlocks,
 						"locks_total", c.Locks,
 						"deaf_heals", ec.deafHeals)
 					ec.activityLogAt = now

@@ -145,6 +145,10 @@ type Counters struct {
 	// Terminator-with-LC never decoded here. Each one is a reply that would
 	// have been missed before the re-key rule (see headerRekeyDibits).
 	Rekeys uint64
+	// RASBlocks counts blocks (Voice LC Header, Terminator with LC, CSBK)
+	// accepted on a Motorola Capacity Max RAS MAC instead of their standard
+	// check (#1567). Non-zero only on a Capacity Max site with RAS on.
+	RASBlocks uint64
 }
 
 // LockedFrequencyHz / LockedNAC make LockState satisfy
@@ -282,6 +286,7 @@ type ConventionalChannel struct {
 		lateEntries  atomic.Uint64
 		csbkCRCFail  atomic.Uint64
 		rekeys       atomic.Uint64
+		rasBlocks    atomic.Uint64
 	}
 
 	// beaconLogAt is the last time handleCSBK emitted an Info "site alive"
@@ -321,6 +326,7 @@ func (c *ConventionalChannel) Counters() Counters {
 		LateEntries:  c.cnt.lateEntries.Load(),
 		CSBKCRCFail:  c.cnt.csbkCRCFail.Load(),
 		Rekeys:       c.cnt.rekeys.Load(),
+		RASBlocks:    c.cnt.rasBlocks.Load(),
 	}
 }
 
@@ -502,13 +508,19 @@ func (c *ConventionalChannel) handleIdle(b *dmr.Burst, slot dmr.SlotType) {
 // symptom #1036 reports.
 func (c *ConventionalChannel) handleCSBK(b *dmr.Burst, slot dmr.SlotType) {
 	payload := b.PayloadBits()
-	bits, errs := framing.DecodeBPTC196_96(payload)
+	bits, res, errs := framing.DecodeBPTC196_96Reserved(payload)
 	if errs < 0 {
 		c.logCSBKFailure("dmr/tier2: CSBK BPTC uncorrectable (between-beacon noise)", slot, nil, nil)
 		return
 	}
 	info := infoBitsToBytes(bits)
 	csbk, err := tier3.ParseCSBK(info)
+	if err != nil && res.RAS() && tier3.CSBKRASValid(info) {
+		// A Capacity Max traffic channel with RAS (#1567): the trailer is
+		// the default-key MAC, not the CRC.
+		c.cnt.rasBlocks.Add(1)
+		err = nil
+	}
 	if err != nil {
 		// BPTC(196,96) passed — the burst is well received — but the 16-bit
 		// CSBK CRC (ETSI mask, pinned by real Tier III vectors) does not check.
@@ -763,7 +775,7 @@ func (c *ConventionalChannel) ResyncReset() {
 
 func (c *ConventionalChannel) handleVoiceHeader(b *dmr.Burst, slot dmr.SlotType) {
 	payload := b.PayloadBits()
-	bits, errs := framing.DecodeBPTC196_96(payload)
+	bits, res, errs := framing.DecodeBPTC196_96Reserved(payload)
 	if errs < 0 {
 		// Dump the exact on-air bits so a single real failing burst can
 		// be replayed through a reference decoder (DSD-FME / MMDVMHost)
@@ -789,7 +801,13 @@ func (c *ConventionalChannel) handleVoiceHeader(b *dmr.Burst, slot dmr.SlotType)
 	// systematic FEC misses — the RS layer above gives that
 	// confidence. ETSI applies a per-context XOR seed to the parity
 	// before transmission; for Voice LC Header it's 0x96 0x96 0x96.
-	if !framing.VerifyRS12_9(infoBytes, framing.RS129SeedVoiceLCHeader) {
+	// A Capacity Max site with RAS (#1567) sends a MAC in place of the
+	// parity; VerifyDMRFullLC takes either.
+	rsOK, ras := framing.VerifyDMRFullLC(infoBytes, framing.RS129SeedVoiceLCHeader, res)
+	if ras {
+		c.cnt.rasBlocks.Add(1)
+	}
+	if !rsOK {
 		// BPTC succeeded but the RS(12,9) parity disagrees: the recovered
 		// 12 octets (9 FLC + 3 seeded parity) are dumped so the exact
 		// bytes can be checked against a reference decoder. Our RS(12,9)
@@ -986,13 +1004,17 @@ func (c *ConventionalChannel) releaseCall(dest uint32) {
 // the caller can tell a weak-but-real terminator (BPTC ok, RS/FLC mismatch)
 // from a forged slot type on a non-BPTC payload.
 func (c *ConventionalChannel) terminatorDest(b *dmr.Burst) (dest uint32, ok bool, bptcOK bool) {
-	bits, errs := framing.DecodeBPTC196_96(b.PayloadBits())
+	bits, res, errs := framing.DecodeBPTC196_96Reserved(b.PayloadBits())
 	if errs < 0 {
 		return 0, false, false
 	}
 	infoBytes := infoBitsToBytes(bits)
-	if !framing.VerifyRS12_9(infoBytes, framing.RS129SeedTerminatorLC) {
+	rsOK, ras := framing.VerifyDMRFullLC(infoBytes, framing.RS129SeedTerminatorLC, res)
+	if !rsOK {
 		return 0, false, true
+	}
+	if ras {
+		c.cnt.rasBlocks.Add(1)
 	}
 	flc, err := dmr.ParseFLC(infoBytes)
 	if err != nil {

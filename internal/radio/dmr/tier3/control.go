@@ -78,14 +78,21 @@ type ControlChannel struct {
 	csbkLogAt   time.Time
 	csbkRepeats int
 
+	// Capacity Max RAS (ras.go): CSBKs accepted on the default-key MAC,
+	// RAS-flagged CSBKs that failed it, and the one-shot log lines.
+	// rasAccepted is read by tests from another goroutine.
+	rasAccepted  atomic.Uint64
+	rasRejected  uint64
+	rasNoted     bool
+	rasKeyWarned bool
+
+	// CSBK CRC-failure debug lines, parked like the repeats above.
+	crcFailLogAt time.Time
+	crcFails     int
+
 	// topo accumulates the system topology (identity + adjacent sites) for the
 	// hunt/discovery layer; read via Topology().
 	topo topologyModel
-
-	// restChannel tracks the LCN a Capacity Plus system currently
-	// advertises as its rest (control) channel. Zero until a
-	// Motorola vendor system-info CSBK has been seen.
-	restChannel uint8
 
 	// mbc accumulates Multi Block Control (MBC) messages mid-assembly,
 	// keyed by color code: a header burst (DTMBCHeader) opens an entry and
@@ -186,13 +193,13 @@ func NewControlChannel(bus *events.Bus, log *slog.Logger, freqHz uint32) *Contro
 func (c *ControlChannel) IngestBurst(b *dmr.Burst, slot dmr.SlotType) {
 	switch slot.DataType {
 	case dmr.DTCSBK:
-		info, ok := c.decodeInfoBlock(b)
+		info, res, ok := c.decodeInfoBlock(b)
 		if !ok {
 			return
 		}
 		csbk, err := ParseCSBK(info)
-		if err != nil {
-			c.log.Debug("dmr/tier3: CSBK CRC failed")
+		if err != nil && !c.acceptRAS(info, res, slot.ColorCode) {
+			c.noteCSBKCRCFail(info, res, slot.ColorCode)
 			return
 		}
 		c.csbkDecoded.Add(1)
@@ -209,13 +216,13 @@ func (c *ControlChannel) IngestBurst(b *dmr.Burst, slot dmr.SlotType) {
 // 96 corrected information bits into the 12-byte block the CSBK / MBC
 // parsers consume. Reports false when the block is uncorrectable. Shared
 // by the CSBK and MBC paths.
-func (c *ControlChannel) decodeInfoBlock(b *dmr.Burst) ([]byte, bool) {
-	bits, errs := framing.DecodeBPTC196_96(b.PayloadBits())
+func (c *ControlChannel) decodeInfoBlock(b *dmr.Burst) ([]byte, framing.BPTCReserved, bool) {
+	bits, res, errs := framing.DecodeBPTC196_96Reserved(b.PayloadBits())
 	if errs < 0 {
 		c.log.Debug("dmr/tier3: BPTC uncorrectable")
-		return nil, false
+		return nil, res, false
 	}
-	return InfoBitsToBytes(bits), true
+	return InfoBitsToBytes(bits), res, true
 }
 
 // csbkLogKey identifies a CSBK for debug-log parking: the same
@@ -261,9 +268,7 @@ func (c *ControlChannel) handleCSBK(cc uint8, csbk CSBK) {
 	}
 	switch csbk.Opcode {
 	case OpAloha:
-		sysID := ParseAloha(csbk.Payload).SystemID
-		c.topo.applyIdentity(sysID, cc)
-		c.maybeLock(LockState{FrequencyHz: c.freqHz, ColorCode: cc, SystemID: sysID})
+		c.handleAloha(cc, csbk)
 	case OpBcast:
 		c.handleBroadcast(cc, ParseBroadcast(csbk.Payload))
 	case OpTVGrant:
@@ -291,6 +296,14 @@ func (c *ControlChannel) handleCSBK(cc uint8, csbk CSBK) {
 		c.log.Debug("dmr/tier3: ack",
 			"opcode", a.Opcode, "service", a.Service, "target", a.TargetID, "src", a.SourceID, "cc", cc)
 	}
+}
+
+// handleAloha takes the site identity from a C_ALOHA and locks on it.
+// Shared by the standard and Motorola (FID 0x10) paths.
+func (c *ControlChannel) handleAloha(cc uint8, csbk CSBK) {
+	sysID := ParseAloha(csbk.Payload).SystemID
+	c.topo.applyIdentity(sysID, cc)
+	c.maybeLock(LockState{FrequencyHz: c.freqHz, ColorCode: cc, SystemID: sysID})
 }
 
 // handleBroadcast folds a C_BCAST announcement into the topology model.

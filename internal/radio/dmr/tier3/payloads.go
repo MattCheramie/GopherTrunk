@@ -242,28 +242,6 @@ func ParseGenSiteParams(p [8]byte) GenSiteParams {
 	}
 }
 
-// SystemInfoBroadcast is the identity the vendor CSBK path (vendor.go)
-// reads from a raw 8-octet payload (ParseSystemInfoBroadcast). The
-// standard Gen_Site_Params announcement does not use it.
-type SystemInfoBroadcast struct {
-	SystemID uint16
-	RFSSID   uint8
-	SiteID   uint8
-	NetMask  uint8
-}
-
-// ParseSystemInfoBroadcast reads a vendor (Motorola Cap+) system-info
-// payload where the identity begins at octet 0. The SiteID octet doubles
-// as the Capacity Plus rest-channel LCN pointer.
-func ParseSystemInfoBroadcast(p [8]byte) SystemInfoBroadcast {
-	return SystemInfoBroadcast{
-		SystemID: binary.BigEndian.Uint16(p[0:2]),
-		RFSSID:   p[2],
-		SiteID:   p[3],
-		NetMask:  p[4],
-	}
-}
-
 // DataGrant is the parsed content of a data-channel grant CSBK —
 // PD_GRANT (CSBKO 0x33, private data) or TD_GRANT (CSBKO 0x34, talkgroup
 // data). The on-air content matches the voice channel-grant layout

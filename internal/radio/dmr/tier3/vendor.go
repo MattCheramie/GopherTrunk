@@ -55,8 +55,8 @@ func VendorFromFID(fid uint8) Vendor {
 // handleVendorCSBK dispatches a CSBK that carries a recognised vendor
 // FID. Capacity Plus / Capacity Max (Motorola FID 0x10) carry voice
 // grants in the ETSI-shaped 8-octet payload, so those decode through
-// the standard TVGrant / PVGrant parsers; the Capacity Plus rest
-// channel is tracked from its system-info CSBK. Connect Plus and
+// the standard TVGrant / PVGrant parsers, and a Capacity Max C_ALOHA /
+// C_BCAST through the standard ones. Connect Plus and
 // Hytera XPT use materially different proprietary signaling — their
 // CSBKs are recognised and logged here but NOT force-parsed as
 // standard grants, which would emit garbage. On-air capture
@@ -74,13 +74,17 @@ func (c *ControlChannel) handleVendorCSBK(vendor Vendor, cc uint8, csbk CSBK) {
 			c.observeDataGrant(cc, ParseDataGrant(csbk.Payload, true))
 		case OpTDGrant:
 			c.observeDataGrant(cc, ParseDataGrant(csbk.Payload, false))
-		case OpBcast, OpAloha:
-			// Capacity Plus advertises its current rest channel in
-			// the system-info / broadcast CSBK; the LCN field doubles
-			// as the rest-channel pointer.
-			rest := ParseSystemInfoBroadcast(csbk.Payload)
-			c.restChannel = rest.SiteID // LCN of the rest channel
-			c.maybeLock(LockState{FrequencyHz: c.freqHz, ColorCode: cc, SystemID: rest.SystemID})
+		case OpAloha:
+			// A Capacity Max C_ALOHA has the standard layout (SDRTrunk
+			// CapacityMaxAloha, dsd-fme decodes opcode 25 whatever the
+			// FID), System Identity Code at bits 40-55 (#1567). This
+			// path used to read a 16-bit "system id" from payload octets
+			// 0-1, which on the standard layout is Version / Mask /
+			// Backoff, so a lock key that moved with the backoff.
+			c.handleAloha(cc, csbk)
+		case OpBcast:
+			// Same for C_BCAST: dsd-fme decodes opcode 40 whatever the FID.
+			c.handleBroadcast(cc, ParseBroadcast(csbk.Payload))
 		default:
 			c.log.Debug("dmr/tier3: motorola vendor csbk",
 				"opcode", csbk.Opcode, "cc", cc)

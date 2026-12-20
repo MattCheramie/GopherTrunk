@@ -16,11 +16,17 @@ func burstWithCSBK(c CSBK) *dmr.Burst { return burstWithInfoBlock(AssembleCSBK(c
 // burstWithInfoBlock BPTC(196,96)-encodes a 12-byte information block into a
 // DMR burst's two payload halves. Shared by the CSBK and MBC tests.
 func burstWithInfoBlock(info []byte) *dmr.Burst {
+	return burstWithInfoBlockReserved(info, framing.BPTCReserved{})
+}
+
+// burstWithInfoBlockReserved is burstWithInfoBlock with the BPTC reserved
+// bits set (R(2) = 1 flags a Capacity Max RAS block).
+func burstWithInfoBlockReserved(info []byte, res framing.BPTCReserved) *dmr.Burst {
 	bits := make([]byte, 96)
 	for i := 0; i < 96; i++ {
 		bits[i] = (info[i>>3] >> uint(7-(i&7))) & 1
 	}
-	channel := framing.EncodeBPTC196_96(bits)
+	channel := framing.EncodeBPTC196_96Reserved(bits, res)
 	var b dmr.Burst
 	for i := 0; i < dmr.HalfPayloadDibits; i++ {
 		b.Dibits[i] = (channel[2*i] << 1) | channel[2*i+1]

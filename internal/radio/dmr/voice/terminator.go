@@ -110,12 +110,13 @@ func decodeTerminator(burstDibits []uint8) (dmr.FLC, bool) {
 		if err != nil || slot.DataType != dmr.DTTerminatorWithLC {
 			continue
 		}
-		bits, errs := framing.DecodeBPTC196_96(b.PayloadBits())
+		bits, res, errs := framing.DecodeBPTC196_96Reserved(b.PayloadBits())
 		if errs < 0 {
 			continue
 		}
 		info := infoBitsToBytes96(bits)
-		if !framing.VerifyRS12_9(info, framing.RS129SeedTerminatorLC) {
+		// RS(12,9), or a Capacity Max RAS MAC (#1567).
+		if ok, _ := framing.VerifyDMRFullLC(info, framing.RS129SeedTerminatorLC, res); !ok {
 			continue
 		}
 		if flc, err := dmr.ParseFLC(info); err == nil {
