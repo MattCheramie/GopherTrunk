@@ -1340,6 +1340,15 @@ scanner:
   diagnostic log says so (`composer: ysf call carried no YSF frame sync`)
   with the share of samples at the ADC rail; a high share means the gain
   is far too high for a radio that close.
+- **A digital channel says when a signal never opens it.** If a signal
+  holds a `dmr`, `ysf`, `nxdn`, `dstar` or `dpmr` channel above its
+  squelch for two seconds and its gate never hears its mode, the log
+  says so once (then at most every ten minutes): `conv: a signal held
+  this channel above squelch with no System Fusion frame sync heard …`,
+  with the channel, the gate, the signal time and the level. A
+  transmitter in another mode, one on a nearby frequency, or a front end
+  the transmitter is overloading reads this way; a `gophertrunk capture`
+  of the channel shows which.
 - **NXDN channels open only on an NXDN call.** An `nxdn` or `nxdn48`
   channel opens when it hears NXDN voice or data frames, not on any
   carrier: an analog FM signal on the frequency, or an NXDN *control*

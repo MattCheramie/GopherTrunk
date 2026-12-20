@@ -142,4 +142,5 @@ func (d *DPMRCallDetector) Reset() {
 }
 
 func (d *DPMRCallDetector) gateName() string        { return "dPMR" }
+func (d *DPMRCallDetector) gateWants() string       { return "dPMR payload frame" }
 func (d *DPMRCallDetector) minDwell() time.Duration { return dpmrGateMinDwell }

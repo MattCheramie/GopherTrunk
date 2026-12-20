@@ -6,6 +6,22 @@ The project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 for tagged releases.
 
 ## [Unreleased]
+### Added
+- **`capture` names the strongest signal in the span when it records a slice
+  (#1261).** With `-center` / `-bandwidth` (or `-centers`) the file keeps one
+  channel and cannot show the rest. `capture` now looks at the whole span
+  every 100 ms while it records, prints the strongest signal it saw and its
+  level over the noise floor, and warns when that signal is outside the slice
+  and the slice holds nothing within 10 dB of it. The #1261 YSF capture was
+  such a file: the slice rose 19 dB, evenly, with no carrier in it. The
+  sidecar records the same checks as `capture_check`.
+- **A digital scan-list channel says when a signal never opens it (#1261).**
+  A `dmr`, `ysf`, `nxdn`, `dstar` or `dpmr` channel held above its squelch
+  for two seconds with its call gate shut logs `conv: a signal held this
+  channel above squelch with no <evidence> heard …` once, then at most every
+  ten minutes. A keyed radio that never opened a `ysf` channel used to leave
+  nothing in the log at all.
+
 ### Changed
 - **Single-channel decoders log a line when their stream opens (#1329).**
   `<decoder>: receiving` names the SDR, the channel, where the SDR is tuned
@@ -17,6 +33,11 @@ for tagged releases.
   "muffled but intelligible"); the docs say so too.
 
 ### Fixed
+- **`capture` warns about overload on a slice capture (#1261).** It counted
+  ADC-rail samples on the slice it wrote, and a slice is filtered and
+  decimated, so its samples never sit at the rail however hard the front end
+  clipped: `-center` / `-bandwidth` captures could never warn. The share is
+  now counted on the SDR's own stream, for every capture.
 - **`power -iio`: a sweep no longer files another program's frequencies
   under its own (#1230).** The iiod on a Pluto / PlutoSky takes a retune
   from every program connected to it and tells none of the others: two

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/MattCheramie/GopherTrunk/internal/dsp/demod"
+	"github.com/MattCheramie/GopherTrunk/internal/dsp/fft"
 	"github.com/MattCheramie/GopherTrunk/internal/dsp/filter"
 	dspsync "github.com/MattCheramie/GopherTrunk/internal/dsp/sync"
 	"github.com/MattCheramie/GopherTrunk/internal/radio/ysf"
@@ -172,7 +173,21 @@ func TestYSFReplay(t *testing.T) {
 	pct := func(p float64) float64 { return norm[int(p*float64(len(norm)-1))] }
 	t.Logf("4-level eye (±1 inner / ±3 outer): 5%%=%.2f 25%%=%.2f 50%%=%.2f 75%%=%.2f 95%%=%.2f", pct(0.05), pct(0.25), pct(0.5), pct(0.75), pct(0.95))
 
+	// Is there a carrier in this file at all? The #1261 capture of 19 Dec
+	// rose 19 dB while the radio transmitted, flat across the whole 48 kHz
+	// slice, with no carrier in it: the transmission was elsewhere in the
+	// SDR's span (or splatter from an overloaded front end). A C4FM carrier
+	// puts its power within ±6.25 kHz of the channel; compare the active
+	// stretch's in-channel and out-of-channel rise over the quiet stretch.
+	inRise, outRise, active := sliceCarrierRise(nb, outRate)
+	if active {
+		t.Logf("while active the slice rose %.1f dB within ±6.25 kHz of centre and %.1f dB beyond ±9 kHz", inRise, outRise)
+	}
+	noCarrier := active && inRise-outRise < 6
+
 	switch {
+	case noCarrier && frames == 0:
+		t.Logf("VERDICT: no carrier in this file — while something transmitted, the whole slice rose evenly (%.1f dB in the channel, %.1f dB outside it). The transmitter was not on this frequency, or a front end it overloaded spread its energy across the span; capture the whole span (no -center / -bandwidth) to see where it was", inRise, outRise)
 	case railPct > 50:
 		t.Logf("VERDICT: the front end is overloaded — %.0f%% of samples sit at the ADC rail; lower the gain or move the antenna away from the radio", railPct)
 	case frames == 0:
@@ -182,4 +197,79 @@ func TestYSFReplay(t *testing.T) {
 	default:
 		t.Logf("VERDICT: %d V/D mode 2 frames (%d AMBE+2 frames) decoded", vd2, voiceFrames)
 	}
+}
+
+// sliceCarrierRise splits iq into 50 ms blocks, takes the blocks at least
+// 10 dB over the quietest as active, and returns how far the active blocks'
+// power rose over the quiet ones within ±6.25 kHz of centre (inRise) and
+// beyond ±9 kHz (outRise), in dB. active is false when nothing rose.
+func sliceCarrierRise(iq []complex64, rate float64) (inRise, outRise float64, active bool) {
+	const n = 1024
+	blk := int(rate * 0.05)
+	if blk < n || len(iq) < 4*blk {
+		return 0, 0, false
+	}
+	var pw []float64
+	for i := 0; i+blk <= len(iq); i += blk {
+		var p float64
+		for _, s := range iq[i : i+blk] {
+			p += float64(real(s))*float64(real(s)) + float64(imag(s))*float64(imag(s))
+		}
+		pw = append(pw, p/float64(blk))
+	}
+	lo := pw[0]
+	for _, p := range pw {
+		lo = min(lo, p)
+	}
+	if lo <= 0 {
+		return 0, 0, false
+	}
+	plan := fft.New32(n)
+	win := make([]float32, n)
+	for i := range win {
+		win[i] = float32(0.5 - 0.5*math.Cos(2*math.Pi*float64(i)/n))
+	}
+	spec := make([]complex64, n)
+	band := func(sel func(p float64) bool) (in, out float64, ok bool) {
+		var cnt int
+		for b, p := range pw {
+			if !sel(p) {
+				continue
+			}
+			for j := b * blk; j+n <= (b+1)*blk; j += n {
+				plan.ForwardWindowed(spec, iq[j:j+n], win)
+				for k, v := range spec {
+					f := float64(k) * rate / n
+					if k >= n/2 {
+						f -= rate
+					}
+					e := float64(real(v))*float64(real(v)) + float64(imag(v))*float64(imag(v))
+					switch {
+					case math.Abs(f) <= 6250:
+						in += e
+					case math.Abs(f) >= 9000:
+						out += e
+					}
+				}
+				cnt++
+			}
+		}
+		return in, out, cnt > 0
+	}
+	hotIn, hotOut, okHot := band(func(p float64) bool { return p >= 10*lo })
+	coldIn, coldOut, okCold := band(func(p float64) bool { return p <= 2*lo })
+	if !okHot || !okCold || coldIn <= 0 || coldOut <= 0 {
+		return 0, 0, false
+	}
+	nHot, nCold := 0, 0
+	for _, p := range pw {
+		if p >= 10*lo {
+			nHot++
+		}
+		if p <= 2*lo {
+			nCold++
+		}
+	}
+	scale := float64(nCold) / float64(nHot)
+	return 10 * math.Log10(hotIn*scale/coldIn), 10 * math.Log10(hotOut*scale/coldOut), true
 }

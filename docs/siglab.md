@@ -144,6 +144,28 @@ slice, bandwidth, format, requested seconds, staged path) and `siglab: capture
 ended` (samples, `recorded_seconds`, elapsed) — or `siglab: capture aborted` with
 the error when the tuner stopped streaming or the request was cancelled.
 
+### What a slice cannot show (`gophertrunk capture -center … -bandwidth …`)
+
+A slice keeps a narrow channel of what the SDR delivers, so the file alone
+cannot show two things, and `capture` checks both on the SDR's own stream while
+it records:
+
+- **Overload.** The share of the SDR's samples at the ADC rail is counted
+  before the slice is cut. A slice is filtered and decimated, so its own samples
+  never reach the rail however hard the front end clipped; until #1261 a slice
+  capture counted those and could never warn.
+- **Where the signal was.** The whole span is looked at every 100 ms, and
+  `capture` prints the strongest signal in it (frequency and level over the
+  span's noise floor). When that signal is outside the slice and the slice holds
+  nothing within 10 dB of it, it warns: the file does not contain the
+  transmission, so check the radio's frequency or set `-center` to it. A
+  transmitter close enough to overload the SDR spreads energy across the whole
+  span, which raises the slice's level evenly with no carrier in it.
+
+Both go into the sidecar as `capture_check` (`adc_clip_pct`, `span_peak_hz`,
+`span_peak_db`, `slice_peak_db`, `span_peak_in_slice`), so a file sent on for
+analysis carries them even when the console output does not travel with it.
+
 ## Demod benchmark: `gophertrunk siglab sweep`
 
 Synthesizes P25 Phase 1 at a ladder of injected SNRs on both demod paths,

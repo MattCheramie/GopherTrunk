@@ -2,6 +2,7 @@ package conventional
 
 import (
 	"context"
+	"log/slog"
 	"math/rand"
 	"testing"
 	"time"
@@ -208,6 +209,13 @@ func runDMRChannel(t *testing.T, iq []complex64) *fakeEngine {
 // silence) has played.
 func runModeChannel(t *testing.T, mode string, iq []complex64) *fakeEngine {
 	t.Helper()
+	return runModeChannelLogged(t, mode, iq, nil)
+}
+
+// runModeChannelLogged is runModeChannel with the scanner's log sent to log
+// (nil: discarded).
+func runModeChannelLogged(t *testing.T, mode string, iq []complex64, log *slog.Logger) *fakeEngine {
+	t.Helper()
 	const freq = 442_387_500
 	tuner := &fakeTuner{}
 	eng := &fakeEngine{}
@@ -235,6 +243,7 @@ func runModeChannel(t *testing.T, mode string, iq []complex64) *fakeEngine {
 		// and a window longer than the stream make the outcome depend on
 		// the IQ alone.
 		MinDwellPerChannel: 10 * time.Minute,
+		Log:                log,
 	})
 	if err != nil {
 		t.Fatal(err)
