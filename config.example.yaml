@@ -1376,7 +1376,10 @@ trunking:
       #                captured, then release the voice SDR. The release
       #                fires as soon as the talker alias completes, or after
       #                metadata_follow_ms, whichever comes first.
-      #     ignore   — never tie up a voice SDR on an encrypted call.
+      #     ignore   — never tie up a voice SDR on an encrypted call. On a
+      #                system with encryption_keys, a call flagged encrypted
+      #                is followed until its voice channel names the key,
+      #                and ended then unless the key is one of yours.
       #   metadata_follow_ms: metadata mode only — how long (ms) to follow an
       #     encrypted call after it is known encrypted before releasing the
       #     voice SDR. 0 uses the engine default (1500 ms). On P25 Phase 2 the

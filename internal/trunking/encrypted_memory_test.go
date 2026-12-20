@@ -469,26 +469,28 @@ func TestEngineClearCallLeavesNoMemory(t *testing.T) {
 }
 
 // TestEngineEncryptedMemoryWaitsForTheKeyOnAKeyedSystem: on a system the
-// operator holds keys for, a call ended on the grant's flag alone is not
-// remembered. The engine does not know yet which key the call uses, and
-// skipping its repeats could skip a call the operator can decrypt. Once
-// the voice channel has named a key the operator does not hold, the
-// transmission is remembered like any other.
+// operator holds keys for, a call flagged encrypted is not ended on the
+// grant's flag alone, and so not remembered. The engine does not know yet
+// which key the call uses, and skipping its repeats could skip a call the
+// operator can decrypt. Once the voice channel has named a key the
+// operator does not hold, the transmission is ended and remembered like
+// any other.
 func TestEngineEncryptedMemoryWaitsForTheKeyOnAKeyedSystem(t *testing.T) {
 	keys := map[string]map[uint16]bool{"X": {0x2B: true}}
 	e, bus, clock := mkMemEngine(t, EncryptedIgnore, 0, 0, keys)
 	defer bus.Close()
 
-	// Flagged, no key named: started and ended on the flag.
+	// Flagged, no key named: followed until the voice channel names the key
+	// (it used to be started and ended on the flag in the same instant).
 	e.HandleGrant(fullGrant(1001, true))
-	if got := e.ActiveCalls(); len(got) != 0 {
-		t.Fatalf("active = %+v", got)
+	if got := e.ActiveCalls(); len(got) != 1 {
+		t.Fatalf("a call flagged encrypted on a system with keys must wait for its key; active = %+v", got)
 	}
 	clock.t = clock.t.Add(time.Second)
 	e.HandleGrant(updateGrant())
 	actives := e.ActiveCalls()
 	if len(actives) != 1 {
-		t.Fatal("the repeat must be followed: the call may use the key the operator holds")
+		t.Fatal("the repeat must keep the call: it may use the key the operator holds")
 	}
 	dev := actives[0].Device.Serial
 
