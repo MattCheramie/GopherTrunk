@@ -123,34 +123,34 @@ func TestVendorCSBKNotMisparsedAsStandard(t *testing.T) {
 	}
 }
 
-func TestMotorolaVendorSysInfoLocks(t *testing.T) {
+// A Motorola (FID 0x10) C_ALOHA has the standard layout (#1567): the lock
+// takes the System Identity Code from bits 40-55. The vendor path read a
+// "system id" from payload octets 0-1 (Version / Mask / Backoff), 0x4901
+// for this block.
+func TestMotorolaAlohaLocksOnTheStandardSystemIdentity(t *testing.T) {
 	bus := events.NewBus(8)
 	defer bus.Close()
 	sub := bus.Subscribe()
 	defer sub.Close()
 
-	cc := New(Options{Bus: bus, FrequencyHz: 851_000_000})
+	cc := New(Options{Bus: bus, FrequencyHz: 466_000_000})
 	csbk := CSBK{
 		LB:      true,
-		Opcode:  OpBcast,
+		Opcode:  OpAloha,
 		FID:     FIDMotorola,
-		Payload: [8]byte{0xCA, 0xFE, 0x01, 0x07, 0xFF, 0, 0, 0},
+		Payload: [8]byte{0x49, 0x01, 0x16, 0x00, 0x29, 0x00, 0x00, 0x00},
 	}
-	cc.IngestBurst(burstWithCSBK(csbk), dmr.SlotType{ColorCode: 3, DataType: dmr.DTCSBK})
+	cc.IngestBurst(burstWithCSBK(csbk), dmr.SlotType{ColorCode: 1, DataType: dmr.DTCSBK})
 
 	select {
 	case ev := <-sub.C:
 		if ev.Kind != events.KindCCLocked {
 			t.Fatalf("kind = %s, want cc.locked", ev.Kind)
 		}
-		if ls := ev.Payload.(LockState); ls.SystemID != 0xCAFE {
-			t.Errorf("system id = %#x, want 0xCAFE", ls.SystemID)
+		if ls := ev.Payload.(LockState); ls.SystemID != 0x0029 {
+			t.Errorf("system id = %#x, want 0x0029 (bits 40-55)", ls.SystemID)
 		}
 	case <-time.After(time.Second):
-		t.Fatal("no lock event from a Motorola vendor system-info CSBK")
-	}
-	// The rest channel is taken from the system-info SiteID octet.
-	if cc.restChannel != 0x07 {
-		t.Errorf("rest channel = %d, want 7", cc.restChannel)
+		t.Fatal("no lock event from a Motorola C_ALOHA")
 	}
 }

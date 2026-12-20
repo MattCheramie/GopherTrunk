@@ -72,7 +72,7 @@ type mbcAssembly struct {
 // continuations append, and the LB=1 block closes and dispatches the
 // message.
 func (c *ControlChannel) handleMBC(cc uint8, dt dmr.DataType, b *dmr.Burst) {
-	info, ok := c.decodeInfoBlock(b)
+	info, _, ok := c.decodeInfoBlock(b)
 	if !ok {
 		return
 	}

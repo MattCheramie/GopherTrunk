@@ -112,3 +112,34 @@ func TestFLCOStringCoversKnownAndUnknown(t *testing.T) {
 		}
 	}
 }
+
+// Capacity Max voice channel user LCs (#1567): opcodes 0x10 / 0x20 are group
+// calls and 0x13 / 0x23 private calls under FID 0x10, with the standard
+// layout; under FID 0x00 they are not voice users.
+func TestCapacityMaxVoiceUserOpcodes(t *testing.T) {
+	for _, tc := range []struct {
+		flco       FLCO
+		fid        uint8
+		group, u2u bool
+	}{
+		{FLCOGroupVoiceUser, 0x00, true, false},
+		{FLCOUnitToUnitVoice, 0x00, false, true},
+		{FLCOCapMaxGroupVoice, FIDMotorola, true, false},
+		{FLCORASGroupVoice, FIDMotorola, true, false},
+		{FLCOCapMaxUnitToUnitVoice, FIDMotorola, false, true},
+		{FLCORASUnitToUnitVoice, FIDMotorola, false, true},
+		{FLCOCapMaxGroupVoice, 0x00, false, false},
+		{FLCORASUnitToUnitVoice, 0x00, false, false},
+		{FLCOTalkerAlias, FIDMotorola, false, false},
+	} {
+		f := FLC{FLCO: tc.flco, FID: tc.fid, ServiceOptions: 0x40, DstAddr: 100, SrcAddr: 1234}
+		gv, gok := f.AsGroupVoiceUser()
+		_, uok := f.AsUnitToUnitVoice()
+		if gok != tc.group || uok != tc.u2u {
+			t.Errorf("FLCO %#x FID %#x: group %v u2u %v, want %v / %v", tc.flco, tc.fid, gok, uok, tc.group, tc.u2u)
+		}
+		if gok && (gv.GroupAddress != 100 || gv.SourceID != 1234 || !gv.Encrypted) {
+			t.Errorf("FLCO %#x: group user %+v", tc.flco, gv)
+		}
+	}
+}

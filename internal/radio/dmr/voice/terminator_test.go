@@ -78,3 +78,35 @@ func TestTerminatorDetectorRejectsCorruptedPayload(t *testing.T) {
 		t.Fatalf("reported a terminator from a corrupted burst (got %d)", len(got))
 	}
 }
+
+// A Motorola Capacity Max site with RAS sends a MAC where the RS(12,9) parity
+// goes and flags the block in the BPTC reserved bits (#1567); the detector
+// still finds the terminator, so the composer ends the call at release.
+func TestTerminatorDetectorFindsCapacityMaxRASTerminator(t *testing.T) {
+	flc := dmr.FLC{FLCO: dmr.FLCOCapMaxGroupVoice, FID: dmr.FIDMotorola, DstAddr: 100, SrcAddr: 1234}
+	data := dmr.AssembleFLC(flc)
+	par := framing.DefaultDMRRAS().LCParity(data)
+	cw := append(append([]byte{}, data...), par[0]^0x99, par[1]^0x99, par[2]^0x99)
+	bits := make([]byte, 96)
+	for i := 0; i < 96; i++ {
+		bits[i] = (cw[i>>3] >> uint(7-(i&7))) & 1
+	}
+	payloadDibits := framing.BitsToDibits(framing.EncodeBPTC196_96Reserved(bits, framing.BPTCReserved{R2: 1}))
+	slotDibits := framing.BitsToDibits(dmr.AssembleSlotType(dmr.SlotType{ColorCode: 1, DataType: dmr.DTTerminatorWithLC}))
+	burst := make([]uint8, 0, dmr.BurstDibits)
+	burst = append(burst, payloadDibits[:dmr.HalfPayloadDibits]...)
+	burst = append(burst, slotDibits[:dmr.SlotTypeDibits]...)
+	burst = append(burst, dmr.BSData.Dibits[:]...)
+	burst = append(burst, slotDibits[dmr.SlotTypeDibits:]...)
+	burst = append(burst, payloadDibits[dmr.HalfPayloadDibits:]...)
+	stream := append(make([]uint8, 60), burst...)
+	stream = append(stream, make([]uint8, 40)...)
+
+	got := NewTerminatorDetector().Process(stream, 0)
+	if len(got) != 1 {
+		t.Fatalf("expected 1 terminator, got %d", len(got))
+	}
+	if gv, ok := got[0].AsGroupVoiceUser(); !ok || gv.GroupAddress != 100 || gv.SourceID != 1234 {
+		t.Fatalf("recovered FLC wrong: %+v", got[0])
+	}
+}

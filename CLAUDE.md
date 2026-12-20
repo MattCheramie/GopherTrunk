@@ -2681,6 +2681,31 @@ confirmation before any close-as-completed.
   dropped with a rate-limited WARN (main tuned it to base + 4094 x spacing and fed the learner).
   Fixtures build an Aloha with `Aloha{…}.Payload()`; one with no Version / ActiveConnection trips
   the identical-burst AFC bias in `TestReplayDMRConjugateDDCLocks`. Not run on a live site.
+- **A Motorola Capacity Max site with RAS ("Restricted Access to System") replaces every check
+  value with a keyed MAC, so GT dropped all of it (#1567): control channel never locked, traffic
+  channels logged `voiceheader-rs` and no calls, while dsd-fme printed `Capacity Max {RAS Okay}`.**
+  Nothing is enciphered. Construction (dsd-fme `crypt-md5.c` / `dmr_dburst.c` / `bptc.c`, read,
+  `framing/dmr_ras.go`): 13-byte input = block data (CSBK 10 octets, full LC 9) + key bytes from
+  key>>48 down; its 104 bits permuted by an order walked from the key's low 32 bits (seed mod count
+  over a shrinking list); a CSBK sends CRC-CCITT of that with the usual 0x5A5A mask, a full LC sends
+  RS(16,13) parity (DMR's RS(12,9) generator over 13 bytes) with the usual 0x96 / 0x99 mask, an
+  embedded LC sends (checksum + key mod 32) mod 31. A RAS block sets the BPTC reserved bits R(2) = 1,
+  R(1) = R(0) = 0 (`BPTCReserved.RAS`, which also needs R(2) = 1 AS RECEIVED, dsd-fme's rule); the MAC
+  is tried only then, so a non-RAS site keeps its 16-bit check. An embedded LC has no reserved bits:
+  RAS form = PF / R clear, FID 0x10, FLCO with exactly one of 0x10 / 0x20 set. Only the default key
+  (`^0x920DBE43B51D13`, 56 bits) is built; dsd-fme prints `{RAS Okay}` only when the key it holds
+  checks, and it holds this one unless given a key, so a reporter's dsd-fme line tells you which case. A site key is a WARN after 64 flagged blocks
+  (`rasKeyWarnAfter`); there is no config for one (dsd-fme derives it from a password by MD5). The
+  vectors (Aloha `99 10 49 01 16 00 29 00 00 00` → trailer `4E C2`, standard would be `18 EC`;
+  embedded checksum 17 for `10 10 00 00 00 64 00 04 D2`) come from two separate transcriptions of
+  dsd-fme, NOT from running it and NOT from a capture: the reporter's site is the gate (#764/#771).
+  Also in the PR: Capacity Max voice LCs are FLCO 0x10 / 0x20 (group) and 0x13 / 0x23 (unit to unit)
+  under FID 0x10 with the standard layout (SDRTrunk `LCOpcode`, dsd-fme `dmr_flco.c`), now voice
+  users; and a FID 0x10 `C_ALOHA` / `C_BCAST` takes the standard parsers. The old vendor path read
+  them through an invented "system info" layout (octets 0-1 = system id, 3 = Capacity Plus rest
+  channel), pinned only by its own round-trip test: the lock key was Version / Mask / Backoff (0x4901
+  on the issue's Aloha, 0x0029 is right). Not covered: the PI header (encrypted calls on a RAS site),
+  FID 0x10 talker alias / GPS LCs, Capacity Max channel-update CSBKs (0x21 / 0x22).
 - **The IPSC "camp / idle beacon" is the ETSI DMR Idle burst (slot type 9), not a CSBK, and
   `beacons=0` was because `IngestBurst` dropped Idle on the floor.** On the operator's 10 Sep
   beacon-only capture a keyed-but-idle Motorola/Hytera repeater fills BOTH slots with

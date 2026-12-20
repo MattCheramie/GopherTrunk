@@ -54,12 +54,20 @@ func DeinterleaveBPTC(in []byte) []byte {
 // EncodeBPTC196_96 takes 96 information bits (each entry 0/1) and returns
 // the 196 channel bits post-interleave.
 func EncodeBPTC196_96(info []byte) []byte {
+	return EncodeBPTC196_96Reserved(info, BPTCReserved{})
+}
+
+// EncodeBPTC196_96Reserved is EncodeBPTC196_96 with the reserved bits R(2),
+// R(1), R(0) set from res (ReceivedR2 is ignored). It exists for synthetic
+// fixtures of Capacity Max RAS blocks, which set R(2).
+func EncodeBPTC196_96Reserved(info []byte, res BPTCReserved) []byte {
 	if len(info) != 96 {
 		panic("framing: EncodeBPTC196_96 requires 96 info bits")
 	}
 	var m [13][15]byte
+	m[0][0], m[0][1], m[0][2] = res.R2&1, res.R1&1, res.R0&1
 	// Place the 96 info bits: row 0 cols 3..10 (8 bits), then rows 1..8
-	// cols 0..10 (11 bits each). Row 0 cols 0..2 stay reserved zero.
+	// cols 0..10 (11 bits each). Row 0 cols 0..2 are the reserved bits.
 	idx := 0
 	for c := 3; c <= 10; c++ {
 		m[0][c] = info[idx] & 1
@@ -163,12 +171,37 @@ const bptcMaxCorrections = 14
 // column: 180 of the 1170 such patterns on one codeword), and never checked
 // that the result was a codeword.
 func DecodeBPTC196_96(channel []byte) ([]byte, int) {
+	info, _, n := DecodeBPTC196_96Reserved(channel)
+	return info, n
+}
+
+// BPTCReserved holds a BPTC(196,96) block's three reserved bits: R(2), R(1)
+// and R(0) sit in row 0, columns 0, 1 and 2 of the matrix, ahead of the 96
+// information bits, and are covered by the row and column codes.
+type BPTCReserved struct {
+	R0, R1, R2 byte // after correction
+	ReceivedR2 byte // R(2) as it was received, before correction
+}
+
+// RAS reports whether the reserved bits carry Motorola's Restricted Access
+// to System flag (dmr_ras.go): R(2) = 1 and R(1) = R(0) = 0, with R(2)
+// already 1 as received. dsd-fme (src/bptc.c) applies the same test, so a
+// block that only becomes RAS-flagged through a correction is not one.
+func (r BPTCReserved) RAS() bool {
+	return r.R2 == 1 && r.R1 == 0 && r.R0 == 0 && r.ReceivedR2 == 1
+}
+
+// DecodeBPTC196_96Reserved is DecodeBPTC196_96 that also returns the
+// block's reserved bits. They are meaningful only when the block decoded
+// (corrections >= 0).
+func DecodeBPTC196_96Reserved(channel []byte) ([]byte, BPTCReserved, int) {
 	if len(channel) != bptcN {
 		panic("framing: DecodeBPTC196_96 requires 196 bits")
 	}
 	// Deinterleave: deInter[a] = channel[(a*181) mod 196]. deInter[0] is
 	// the reserved R bit; cell (r,c) sits at deInter[r*15+c+1].
 	deInter := InterleaveBPTC(channel)
+	res := BPTCReserved{ReceivedR2: deInter[1] & 1}
 	var m [13][15]byte
 	for r := 0; r < 13; r++ {
 		for c := 0; c < 15; c++ {
@@ -238,7 +271,7 @@ func DecodeBPTC196_96(channel []byte) ([]byte, int) {
 		}
 		cw |= uint16(m[r][11]) | uint16(m[r][12])<<1 | uint16(m[r][13])<<2 | uint16(m[r][14])<<3
 		if HammingEncode15_11(cw>>4) != cw {
-			return extractBPTCInfo(&m), -1
+			return extractBPTCInfo(&m), BPTCReserved{}, -1
 		}
 	}
 	dirty := 0
@@ -254,7 +287,7 @@ func DecodeBPTC196_96(channel []byte) ([]byte, int) {
 	}
 	info := extractBPTCInfo(&m)
 	if dirty > 1 {
-		return info, -1
+		return info, BPTCReserved{}, -1
 	}
 	// Distance from the received block to the codeword of the decoded data
 	// cells: the rows are codewords already, so rebuilding the column
@@ -274,9 +307,10 @@ func DecodeBPTC196_96(channel []byte) ([]byte, int) {
 		}
 	}
 	if corrections > bptcMaxCorrections {
-		return info, -1
+		return info, BPTCReserved{}, -1
 	}
-	return info, corrections
+	res.R2, res.R1, res.R0 = m[0][0], m[0][1], m[0][2]
+	return info, res, corrections
 }
 
 // extractBPTCInfo reads the 96 info bits: row 0 cols 3..10, then rows 1..8

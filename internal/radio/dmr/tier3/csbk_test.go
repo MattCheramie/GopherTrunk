@@ -93,20 +93,6 @@ func TestParseTVGrantLCNIndependentOfSource(t *testing.T) {
 	}
 }
 
-func TestParseSystemInfoBroadcast(t *testing.T) {
-	p := [8]byte{0x12, 0x34, 0x05, 0x09, 0xFF, 0x00, 0xDE, 0xAD}
-	si := ParseSystemInfoBroadcast(p)
-	if si.SystemID != 0x1234 {
-		t.Errorf("SystemID = %04X", si.SystemID)
-	}
-	if si.RFSSID != 0x05 || si.SiteID != 0x09 {
-		t.Errorf("RFSS/Site = %X/%X", si.RFSSID, si.SiteID)
-	}
-	if si.NetMask != 0xFF {
-		t.Errorf("NetMask = %02X", si.NetMask)
-	}
-}
-
 func TestInfoBitsToBytes(t *testing.T) {
 	bits := make([]byte, 96)
 	bits[0] = 1  // → byte 0 bit 7

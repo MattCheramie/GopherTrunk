@@ -22,6 +22,38 @@ const (
 	FLCOTerminator      FLCO = 0x30 // Terminator
 )
 
+// Motorola (FID 0x10) voice channel user LCs on Capacity Max (#1567). They
+// have the 0x00 / 0x03 layout: SDRTrunk's LCOpcode names 0x10 "CAPMAX GROUP
+// VOICE CHANNEL USER", 0x20 / 0x23 "RAS GROUP / UNIT-TO-UNIT VOICE CHANNEL
+// USER" and parses all three like the standard ones; dsd-fme's dmr_flco.c
+// treats 0x03 / 0x13 / 0x23 as private calls and the rest as group calls.
+// A FID 0x00 LC with these opcodes is not a voice user.
+const (
+	FIDMotorola               uint8 = 0x10
+	FLCOCapMaxGroupVoice      FLCO  = 0x10
+	FLCOCapMaxUnitToUnitVoice FLCO  = 0x13
+	FLCORASGroupVoice         FLCO  = 0x20
+	FLCORASUnitToUnitVoice    FLCO  = 0x23
+)
+
+// isGroupVoiceUser reports whether the LC is a group voice channel user:
+// the standard opcode, or a Motorola Capacity Max one.
+func (f FLC) isGroupVoiceUser() bool {
+	if f.FLCO == FLCOGroupVoiceUser {
+		return true
+	}
+	return f.FID == FIDMotorola && (f.FLCO == FLCOCapMaxGroupVoice || f.FLCO == FLCORASGroupVoice)
+}
+
+// isUnitToUnitVoice reports whether the LC is a unit-to-unit voice channel
+// user: the standard opcode, or a Motorola Capacity Max one.
+func (f FLC) isUnitToUnitVoice() bool {
+	if f.FLCO == FLCOUnitToUnitVoice {
+		return true
+	}
+	return f.FID == FIDMotorola && (f.FLCO == FLCOCapMaxUnitToUnitVoice || f.FLCO == FLCORASUnitToUnitVoice)
+}
+
 func (o FLCO) String() string {
 	switch o {
 	case FLCOGroupVoiceUser:
@@ -124,11 +156,12 @@ type GroupVoiceChannelUser struct {
 }
 
 // AsGroupVoiceUser decodes the FLC into the typed group-voice payload
-// when its FLCO matches; otherwise (zero, false). ServiceOptions bit 7
+// when its FLCO matches (the standard 0x00, or a Motorola Capacity Max
+// opcode under FID 0x10); otherwise (zero, false). ServiceOptions bit 7
 // is the emergency flag and bit 6 is the privacy/encrypted flag, per
 // §7.2.1 Table 7.13.
 func (f FLC) AsGroupVoiceUser() (GroupVoiceChannelUser, bool) {
-	if f.FLCO != FLCOGroupVoiceUser {
+	if !f.isGroupVoiceUser() {
 		return GroupVoiceChannelUser{}, false
 	}
 	return GroupVoiceChannelUser{
@@ -157,7 +190,7 @@ type UnitToUnitVoiceChannelUser struct {
 // Table 7.13); the only difference is the destination is a subscriber, not
 // a talkgroup.
 func (f FLC) AsUnitToUnitVoice() (UnitToUnitVoiceChannelUser, bool) {
-	if f.FLCO != FLCOUnitToUnitVoice {
+	if !f.isUnitToUnitVoice() {
 		return UnitToUnitVoiceChannelUser{}, false
 	}
 	return UnitToUnitVoiceChannelUser{

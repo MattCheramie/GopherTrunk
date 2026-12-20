@@ -115,6 +115,23 @@ func EncodeEmbeddedLC(lc []byte) []byte {
 	if len(lc) != EmbLCBits {
 		panic("framing: EncodeEmbeddedLC requires 72 LC bits")
 	}
+	return encodeEmbeddedLC(lc, embFiveBit(lc))
+}
+
+// EncodeEmbeddedLCRAS is EncodeEmbeddedLC for a Capacity Max RAS site: the
+// checksum is r's (dmr_ras.go). It exists for synthetic fixtures.
+func EncodeEmbeddedLCRAS(lc []byte, r *DMRRAS) []byte {
+	if len(lc) != EmbLCBits {
+		panic("framing: EncodeEmbeddedLC requires 72 LC bits")
+	}
+	var oct [9]byte
+	for i := 0; i < EmbLCBits; i++ {
+		oct[i/8] |= (lc[i] & 1) << (7 - uint(i%8))
+	}
+	return encodeEmbeddedLC(lc, r.EmbeddedChecksum(oct[:]))
+}
+
+func encodeEmbeddedLC(lc []byte, crc byte) []byte {
 	var data [128]byte
 	// LC bits into the data cells.
 	idx := 0
@@ -125,7 +142,6 @@ func EncodeEmbeddedLC(lc []byte) []byte {
 		}
 	}
 	// 5-bit checksum into col 10 of rows 2..6 (weights 16..1).
-	crc := embFiveBit(lc)
 	data[42] = (crc >> 4) & 1
 	data[58] = (crc >> 3) & 1
 	data[74] = (crc >> 2) & 1
@@ -290,8 +306,22 @@ func DecodeEmbeddedLC(onair []byte) ([]byte, int) {
 			crc |= 1 << uint(4-i)
 		}
 	}
-	if embFiveBit(lc) != crc {
+	if embFiveBit(lc) != crc && !embRASChecksum(lc, crc) {
 		return lc, -1
 	}
 	return lc, corrected
+}
+
+// embRASChecksum reports whether a Capacity Max RAS embedded LC (#1567,
+// dmr_ras.go) carries crc as its default-key checksum. Only an LC of the RAS
+// form is tried, so every other LC keeps the plain 1-in-31 check.
+func embRASChecksum(lc []byte, crc byte) bool {
+	var oct [9]byte
+	for i := 0; i < EmbLCBits; i++ {
+		oct[i/8] |= (lc[i] & 1) << (7 - uint(i%8))
+	}
+	if !DMRRASEmbeddedLC(oct[:]) {
+		return false
+	}
+	return DefaultDMRRAS().EmbeddedChecksum(oct[:]) == crc
 }
