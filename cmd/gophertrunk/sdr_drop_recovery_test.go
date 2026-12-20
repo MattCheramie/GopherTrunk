@@ -29,12 +29,13 @@ import (
 type dropSDRDevice struct {
 	info sdr.Info
 
-	mu      sync.Mutex
-	closed  bool
-	tuned   []uint32
-	streams int
-	gone    chan struct{} // closed by drop() or Close(): ends every stream
-	once    sync.Once
+	mu        sync.Mutex
+	closed    bool
+	failTunes int // SetCenterFreq calls still to fail, as a control-pipe stall does
+	tuned     []uint32
+	streams   int
+	gone      chan struct{} // closed by drop() or Close(): ends every stream
+	once      sync.Once
 }
 
 func newDropSDRDevice(info sdr.Info) *dropSDRDevice {
@@ -52,6 +53,10 @@ func (d *dropSDRDevice) SetCenterFreq(hz uint32) error {
 	defer d.mu.Unlock()
 	if d.closed {
 		return errors.New("rtlsdr: device closed")
+	}
+	if d.failTunes > 0 {
+		d.failTunes--
+		return errors.New("rtlsdr: control transfer: broken pipe")
 	}
 	d.tuned = append(d.tuned, hz)
 	return nil

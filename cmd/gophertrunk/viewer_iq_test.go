@@ -188,7 +188,7 @@ func TestSingleChannelDecoderPreemptsViewerPump(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	ch, cleanup, err := d.openSingleChannelIQ(ctx, br, serial)
+	ch, _, cleanup, err := d.openSingleChannelIQ(ctx, br, serial)
 	if err != nil {
 		t.Fatalf("openSingleChannelIQ after a viewer pump: %v", err)
 	}

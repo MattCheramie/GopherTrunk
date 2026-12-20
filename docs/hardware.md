@@ -1517,7 +1517,7 @@ A dongle that physically disconnects from the USB bus mid-run (flaky
 cable, marginal hub power, EMI burst, a brief brown-out on a laptop
 running on battery) no longer takes the daemon down: the disconnect is
 recoverable in-process when the device re-enumerates under the same
-serial. Four independent paths cover the states a device can be in when
+serial. Five independent paths cover the states a device can be in when
 the disconnect lands.
 
 ### 1. Control SDR — in-stream IQ death
@@ -1587,6 +1587,30 @@ restarted engine waited forever on worker threads it had stopped on its
 way out, and a shutdown waited on it in turn (#1487). If a wideband SDR
 logs `SDR reacquired` and its channels stay silent on an older build,
 restart the daemon.
+
+### 1c. Single-channel decoder SDR — in-stream IQ death
+
+An SDR reserved for a single-channel decoder (APRS, AIS, DSC, POCSAG,
+FLEX, M17, MDC1200, FleetSync, LoRa, ADS-B, a `paging.wideband` group:
+`role: dedicated`) is reopened by the decoder that drives its stream
+when that stream ends on its own. A decoder that finds the SDR's tuning
+failing three times in a row while nothing streams it reopens it too.
+Every decoder on the SDR then receives IQ from the reopened handle:
+
+```text
+WARN  aprs: decoder stopped — restarting serial=00000003 freq_hz=144390000 err=<nil> ran_for=41m2.3s stream_ended=true retry_in=500ms
+WARN  aprs: SDR reopen failed — retrying serial=00000003 freq_hz=144390000 retry_in=1s
+       err="sdr: Reacquire: serial \"00000003\" not present after rtlsdr re-enumerate"
+INFO  sdr: reacquired driver=rtlsdr serial=00000003 role=dedicated old_index=2 new_index=2
+INFO  aprs: SDR reopened serial=00000003
+INFO  aprs: receiving again serial=00000003 freq_hz=144390000
+```
+
+Unlike the control and wideband paths there is no retry budget and no
+fatal: the decoder keeps trying, its wait growing to 30 s, for as long
+as the daemon runs. Up to v1.5.3 these decoders restarted on the
+dropped handle, which can never stream again, and decoded nothing until
+the daemon was restarted.
 
 ### 2. Voice SDR — stale at next call
 

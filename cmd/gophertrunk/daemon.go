@@ -711,6 +711,10 @@ type Daemon struct {
 	// claim concurrently from their spawn goroutines.
 	iqPrimaryMu sync.Mutex
 	iqPrimary   map[string]bool
+	// singleChannelReopenMu makes a single-channel decoder's SDR reopen
+	// (reopenSingleChannelSDR) one at a time, so two decoders on one
+	// dedicated dongle that both find its handle dead reopen it once.
+	singleChannelReopenMu sync.Mutex
 	// viewerPumps holds the on-demand StreamIQ sessions the daemon drives
 	// for live viewers (spectrum, scopes, Signal Lab capture) on an SDR
 	// that no decoder streams — see acquireViewerIQ. Guarded by iqPrimaryMu
@@ -5968,6 +5972,21 @@ type centerTuner interface {
 // RTL-SDR control-pipe stall the driver recovers from in-place a moment
 // later), so a receiver that was fine on the next attempt never ran.
 func tuneWithRetry(ctx context.Context, log *slog.Logger, name string, t centerTuner, freq uint32) error {
+	return tuneOrReopen(ctx, log, name, t, freq, nil)
+}
+
+// singleChannelReopenAfter is how many SetCenterFreq failures in a row make a
+// single-channel decoder reopen its SDR (the reopen argument of tuneOrReopen).
+// The #1184 start-up stall recovers in place on the second attempt, so it
+// never gets this far; a handle that has gone with the USB device fails every
+// call and does, 1.5 s in at the production backoff (0.5 s, then 1 s).
+const singleChannelReopenAfter = 3
+
+// tuneOrReopen is tuneWithRetry with a way out for a dead handle: reopen,
+// when non-nil, is called after every singleChannelReopenAfter consecutive
+// failures, and the retries go on against whatever device the tuner wraps
+// afterwards.
+func tuneOrReopen(ctx context.Context, log *slog.Logger, name string, t centerTuner, freq uint32, reopen func()) error {
 	for attempt := 0; ; attempt++ {
 		err := t.SetCenterFreq(freq)
 		if err == nil {
@@ -5975,6 +5994,9 @@ func tuneWithRetry(ctx context.Context, log *slog.Logger, name string, t centerT
 				log.Info(name+": SetCenterFreq recovered", "freq_hz", freq, "attempts", attempt+1)
 			}
 			return nil
+		}
+		if reopen != nil && (attempt+1)%singleChannelReopenAfter == 0 {
+			reopen()
 		}
 		wait := singleChannelRetryBackoff(attempt)
 		if attempt == 0 {
@@ -6002,6 +6024,13 @@ func tuneWithRetry(ctx context.Context, log *slog.Logger, name string, t centerT
 // the broker's device underneath it) all come back on the next pass. Only
 // a serial with no broker at all is a permanent skip, logged once. Returns
 // nil when ctx ends.
+//
+// A dongle that drops off USB leaves a handle that can never stream again,
+// so retrying on it was not a recovery: the decoder that drives the stream
+// reopens the SDR (reopenSingleChannelSDR) when its stream ends while ctx is
+// live, and any decoder on an unstreamed serial does after
+// singleChannelReopenAfter failed tunes in a row. The control and wideband
+// paths have done this since #345 / #1487.
 //
 // fe, when non-nil, is the channel front end (#1316): the dongle is tuned
 // fe.OffsetHz() BELOW the channel so the tuner's DC spur lands outside it,
@@ -6036,16 +6065,60 @@ func (d *Daemon) runSingleChannelDecoder(ctx context.Context, name, serial strin
 		}
 	}
 	receiving := false
+	// stale is the device the broker wrapped when this decoder last found
+	// it dead, or about to be tried: a reopen is skipped when the broker
+	// already wraps another (a sibling decoder on the serial reopened it).
+	stale := br.Inner()
+	reopen := false // the handle is dead: reopen the SDR before the next pass
+	openFails := 0  // StreamIQ failures in a row while driving the stream
+	tuneStuck := func() {
+		// A tune that keeps failing is a dead handle only when nothing is
+		// streaming the serial: a sibling decoder that is would have seen
+		// its stream end and reopened the SDR itself, and a reopen here
+		// would cut a stream that works.
+		d.iqPrimaryMu.Lock()
+		owned := d.iqPrimary[serial]
+		d.iqPrimaryMu.Unlock()
+		if owned {
+			return
+		}
+		if _, err := d.reopenSingleChannelSDR(name, serial, br, stale); err != nil {
+			d.log.Warn(name+": SDR reopen after failed tunes did not work — retrying",
+				"serial", serial, "err", err)
+		}
+		stale = br.Inner()
+	}
 	for attempt := 0; ctx.Err() == nil; attempt++ {
-		if err := tuneWithRetry(ctx, d.log, name, br, loHz); err != nil {
+		if reopen {
+			if _, err := d.reopenSingleChannelSDR(name, serial, br, stale); err != nil {
+				d.log.Warn(name+": SDR reopen failed — retrying",
+					"serial", serial, "freq_hz", freq, "err", err, "retry_in", singleChannelRetryBackoff(attempt))
+				if !wait(attempt) {
+					return nil
+				}
+				continue
+			}
+			reopen = false
+			stale = br.Inner()
+		}
+		if err := tuneOrReopen(ctx, d.log, name, br, loHz, tuneStuck); err != nil {
 			return nil // ctx ended
 		}
 		// The stream runs on its own context so this pass can be sure it
 		// has stopped before cleanup gives the SDR up for the next one.
 		streamCtx, stopStream := context.WithCancel(ctx)
-		iqCh, cleanup, err := d.openSingleChannelIQ(streamCtx, br, serial)
+		inner := br.Inner()
+		iqCh, primary, cleanup, err := d.openSingleChannelIQ(streamCtx, br, serial)
 		if err != nil {
 			stopStream()
+			// A handle that cannot open a stream again and again is dead
+			// in the same way as one that cannot tune.
+			if primary {
+				if openFails++; openFails%singleChannelReopenAfter == 0 {
+					reopen = true
+					stale = inner
+				}
+			}
 			d.log.Warn(name+": open IQ failed — retrying",
 				"serial", serial, "freq_hz", freq, "err", err, "retry_in", singleChannelRetryBackoff(attempt))
 			if !wait(attempt) {
@@ -6062,6 +6135,7 @@ func (d *Daemon) runSingleChannelDecoder(ctx context.Context, name, serial strin
 			msg = name + ": receiving again"
 		}
 		receiving = true
+		openFails = 0
 		d.log.Info(msg, "serial", serial, "freq_hz", freq, "tuned_hz", loHz, "sample_rate_hz", br.SampleRateHz())
 		started := time.Now()
 		in := iqCh
@@ -6069,6 +6143,20 @@ func (d *Daemon) runSingleChannelDecoder(ctx context.Context, name, serial strin
 			in = fe.Pump(ctx, iqCh)
 		}
 		err = decode(ctx, in)
+		// The stream ended on its own when its channel is closed now:
+		// decode drained it to the close (the front end's pump closes its
+		// output only after its input closed), while a decoder that
+		// stopped for its own reason leaves it open. Only the decoder that
+		// drives the stream can see this; a subscriber's channel stays
+		// open across the primary's restarts.
+		died := false
+		if primary && ctx.Err() == nil {
+			select {
+			case _, ok := <-iqCh:
+				died = !ok
+			default:
+			}
+		}
 		stopStream()
 		cleanup()
 		if ctx.Err() != nil {
@@ -6077,14 +6165,54 @@ func (d *Daemon) runSingleChannelDecoder(ctx context.Context, name, serial strin
 		if time.Since(started) > time.Minute {
 			attempt = 0 // it ran: a fresh failure starts the backoff over
 		}
+		if died {
+			reopen = true
+			stale = inner
+		}
 		d.log.Warn(name+": decoder stopped — restarting",
 			"serial", serial, "freq_hz", freq, "err", err, "ran_for", time.Since(started).Round(time.Millisecond),
-			"retry_in", singleChannelRetryBackoff(attempt))
+			"stream_ended", died, "retry_in", singleChannelRetryBackoff(attempt))
 		if !wait(attempt) {
 			return nil
 		}
 	}
 	return nil
+}
+
+// reopenSingleChannelSDR re-opens a single-channel decoder's SDR after its
+// handle went with the USB device (pool.Reacquire: close, re-enumerate by
+// serial, open, re-apply the sample rate, ppm, gain and bias-tee, and the
+// pool's Device wrapper such as the input_sample_rate decimator) and points
+// the serial's broker at the fresh handle, so every decoder on the serial
+// streams from it. As on the control and wideband paths, a baseband
+// recording wrapper is not put back (see wrapIQBrokers).
+//
+// It reopens only an SDR the pool reserved for single-channel decoders
+// (role: dedicated); every other role has an owner that reopens it itself
+// (the control and wideband retry loops, the voice pool), and a pool-less
+// daemon (tests) keeps the old handle. stale is the device the caller found
+// dead: when the broker already wraps another, a sibling decoder reopened it
+// first and nothing is done. Reports whether it reopened the SDR.
+func (d *Daemon) reopenSingleChannelSDR(name, serial string, br *iqtap.Broker, stale sdr.Device) (bool, error) {
+	if d.pool == nil {
+		return false, nil
+	}
+	e := d.pool.FindBySerial(serial)
+	if e == nil || e.Role != sdr.RoleDedicated {
+		return false, nil
+	}
+	d.singleChannelReopenMu.Lock()
+	defer d.singleChannelReopenMu.Unlock()
+	if br.Inner() != stale {
+		return false, nil
+	}
+	newEntry, err := d.pool.Reacquire(serial, e.SampleRateHz(d.cfg.SDR.SampleRate))
+	if err != nil {
+		return false, err
+	}
+	br.SetInner(newEntry.Device)
+	d.log.Info(name+": SDR reopened", "serial", serial)
+	return true, nil
 }
 
 // openSingleChannelIQ returns an IQ channel for a single-channel decoder
@@ -6106,8 +6234,8 @@ func (d *Daemon) runSingleChannelDecoder(ctx context.Context, name, serial strin
 // so the caller's next open — or another decoder's — drives StreamIQ again.
 // Without that a decoder restarting after its stream died found the serial
 // still "owned", only Subscribed, and waited for ever on a broker nothing
-// was streaming.
-func (d *Daemon) openSingleChannelIQ(ctx context.Context, br *iqtap.Broker, serial string) (<-chan []complex64, func(), error) {
+// was streaming. primary reports which of the two the caller got.
+func (d *Daemon) openSingleChannelIQ(ctx context.Context, br *iqtap.Broker, serial string) (<-chan []complex64, bool, func(), error) {
 	d.iqPrimaryMu.Lock()
 	primary := !d.iqPrimary[serial]
 	var pump *viewerPump
@@ -6135,16 +6263,16 @@ func (d *Daemon) openSingleChannelIQ(ctx context.Context, br *iqtap.Broker, seri
 			d.iqPrimaryMu.Lock()
 			delete(d.iqPrimary, serial)
 			d.iqPrimaryMu.Unlock()
-			return nil, func() {}, err
+			return nil, true, func() {}, err
 		}
-		return ch, func() {
+		return ch, true, func() {
 			d.iqPrimaryMu.Lock()
 			delete(d.iqPrimary, serial)
 			d.iqPrimaryMu.Unlock()
 		}, nil
 	}
 	sub := br.Subscribe()
-	return sub.C, sub.Close, nil
+	return sub.C, false, sub.Close, nil
 }
 
 // convFanoutRecorder lets the conventional scanner drive both the

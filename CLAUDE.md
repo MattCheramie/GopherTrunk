@@ -1486,8 +1486,10 @@ confirmation before any close-as-completed.
   SDR (`pagingAirFake`) delivers IQ only while streamed, refuses a second session, and places
   its FLEX transmitter relative to the PROGRAMMED centre: a fake that streams unasked cannot
   see this class. Any new always-on broker consumer must go through `openSingleChannelIQ`.
-  Not built: the single-channel decoders still do not `pool.Reacquire` after an unplug (the CC
-  decoder and wideband engines do), and a wideband paging group puts a channel on the tuner's
+  After an unplug the decoder driving the stream now reopens its SDR (`reopenSingleChannelSDR`:
+  on a stream that ended with ctx live, or 3 failed tunes in a row on an unstreamed serial;
+  `role: dedicated` SDRs only, one reopen per drop via the broker's stale inner;
+  `single_channel_reopen_test.go`). Not built: a wideband paging group puts a channel on the tuner's
   DC spike when it sits at the group centre (an odd count of evenly spaced channels
   auto-centres on the middle one). Not run on a real dongle (#764/#771).
 - **Listen (#1483) is one more reader of an SDR's IQ broker; it never retunes, and where its
