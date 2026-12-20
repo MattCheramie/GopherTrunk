@@ -51,15 +51,20 @@ func ParseNAC(s string) (uint16, error) {
 	return uint16(v), nil
 }
 
-// NACDetector is the P25 analogue of the CTCSS gate (#1262): it runs the
-// production P25 Phase 1 receiver on the channel's own narrowband IQ, finds
-// each frame sync, decodes the NID that follows it, and reports present
-// while a NID carrying the wanted NAC was decoded within nacHold. A NID with
-// any other NAC closes it at once, so a different system's transmission on
-// the same frequency neither opens the scanner's squelch nor holds a dwell.
+// NACDetector is a p25 channel's call gate (#1262): it runs the production
+// P25 Phase 1 receiver on the channel's own narrowband IQ, finds each frame
+// sync, decodes the NID that follows it, and reports present while a NID
+// carrying the wanted NAC was decoded within nacHold. A NID with any other
+// NAC closes it at once, so a different system's transmission on the same
+// frequency neither opens the scanner's squelch nor holds a dwell.
 //
-// It satisfies toneDetector, so the scanner gates on it exactly as on a
-// CTCSS / DCS tone: carrier power AND a matching NAC.
+// Every p25 channel has one. A channel with no nac gets the receive-any gate
+// (NACReceiveAny): any NAC, but only P25, so an analog carrier, a DMR
+// repeater or an AGC-raised noise floor above squelch_dbfs no longer opens a
+// "p25" call. It is a callGate like the other digital modes' gates: the
+// scanner gates on carrier power AND a decoded NID, feeds it every chunk of
+// the window, and extends only this channel's scan window (to nacMinDwell)
+// once its power squelch has broken.
 type NACDetector struct {
 	fe   *toneFrontEnd
 	rx   *p25p1rx.Receiver
@@ -73,8 +78,9 @@ type NACDetector struct {
 	lastMatch   int64 // input-sample index of the last matching NID; -1 = none
 	holdSamples int64
 
-	lastNAC    uint16 // most recent NAC decoded, for the gate's log lines
-	sawForeign bool   // a NID with another NAC was decoded since the last TakeForeign
+	lastNAC     uint16 // most recent NAC decoded, for the gate's log lines
+	sawForeign  bool   // a NID with another NAC was decoded since the last TakeForeign
+	lastForeign int64  // input-sample index of the last NID with another NAC; -1 = none
 }
 
 // NewNACDetector builds a NAC gate for IQ at sampleHz. demodMode is the
@@ -91,6 +97,7 @@ func NewNACDetector(sampleHz float64, nac uint16, demodMode string) *NACDetector
 		any:         nac == NACReceiveAny || nac == NACReceiveAnyRepeat,
 		inRate:      sampleHz,
 		lastMatch:   -1,
+		lastForeign: -1,
 		holdSamples: int64(nacHold.Seconds() * sampleHz),
 	}
 	d.rx = p25p1rx.New(p25p1rx.Options{
@@ -131,6 +138,7 @@ func (d *NACDetector) scan() {
 			// not when the hold runs out.
 			d.lastMatch = -1
 			d.sawForeign = true
+			d.lastForeign = d.samples
 		}
 		pos += phase1.FrameNIDDibits - 1
 	}
@@ -161,6 +169,7 @@ func (d *NACDetector) Reset() {
 	d.samples = 0
 	d.lastMatch = -1
 	d.sawForeign = false
+	d.lastForeign = -1
 }
 
 // TakeForeign reports (and clears) whether a NID with a NAC other than the
@@ -174,18 +183,39 @@ func (d *NACDetector) TakeForeign() (uint16, bool) {
 // Want returns the NAC the gate opens on.
 func (d *NACDetector) Want() uint16 { return d.want }
 
-// buildNACDetector returns the NAC gate for a p25 channel with a NAC set,
-// or nil (no gate) otherwise.
+// foreignHeld reports whether a NID with another NAC was decoded within
+// nacHold: the channel is busy with another system, which is not what the
+// gate-shut note is for.
+func (d *NACDetector) foreignHeld() bool {
+	return d.lastForeign >= 0 && d.samples-d.lastForeign <= d.holdSamples
+}
+
+func (d *NACDetector) gateName() string        { return "P25" }
+func (d *NACDetector) minDwell() time.Duration { return nacMinDwell }
+func (d *NACDetector) gateWants() string {
+	if d.any {
+		return "P25 frame sync and NID"
+	}
+	return fmt.Sprintf("P25 frame sync and NID with NAC %03X", d.want)
+}
+
+// buildNACDetector returns a p25 channel's gate: its own NAC filter, or the
+// receive-any gate when it has none. nil for any other mode, or when the
+// scanner's sample rate is not set.
 func buildNACDetector(ch Channel, sampleHz float64, log *slog.Logger) toneDetector {
-	if ch.Mode != ModeP25 || !ch.NACSet {
+	if ch.Mode != ModeP25 {
 		return nil
 	}
-	if d := NewNACDetector(sampleHz, ch.NAC, ch.P25Phase1DemodMode); d != nil {
+	nac := ch.NAC
+	if !ch.NACSet {
+		nac = NACReceiveAny
+	}
+	if d := NewNACDetector(sampleHz, nac, ch.P25Phase1DemodMode); d != nil {
 		return d
 	}
 	if log != nil {
-		log.Warn("conv: NAC filter configured but scanner sample rate is zero; NAC gate disabled — every P25 carrier passes",
-			"freq_hz", ch.FrequencyHz, "nac", fmt.Sprintf("%03X", ch.NAC))
+		log.Warn("conv: scanner sample rate is zero; P25 gate disabled — the channel opens on any carrier above squelch_dbfs",
+			"freq_hz", ch.FrequencyHz, "nac", fmt.Sprintf("%03X", nac))
 	}
 	return nil
 }

@@ -1206,9 +1206,8 @@ in a ±8 kHz channel (the scan list has no wide-FM mode; deviations up to
 the level-only squelch.
 
 AM channels squelch on carrier-to-noise and the digital modes on their own
-frames, so neither has this setting. The exception is a `p25` channel
-without a `nac` filter, which opens on `squelch_dbfs` alone; under
-automatic gain give it `nac: F7E` (any NAC, but only P25).
+frames, so neither has this setting. A `p25` channel opens only on decoded
+P25 frames, with or without a `nac` filter.
 
 #### AM channels (VHF air band)
 
@@ -1275,9 +1274,14 @@ scanner:
   traffic on the same frequency is skipped, and when a radio with a
   different NAC keys up mid-call the channel lets go at once instead of
   recording it. `nac: "F7E"` accepts any NAC but still only P25, so
-  analog interference is skipped too. Without `nac`, any carrier above
-  the squelch opens the channel. A filtered channel needs about half a
-  second per visit to hear a NAC, so the scan slows slightly.
+  analog interference is skipped too. Without `nac` the channel works the
+  same as `F7E`: any NAC, but only P25. Earlier versions opened it on any
+  carrier above the squelch, so an analog carrier, a DMR repeater or an
+  automatic-gain noise floor opened a "p25" call and recorded it. When a
+  carrier holds the channel above the squelch for a couple of seconds with
+  no P25 frame heard, the log says so. A p25 channel that hears a carrier
+  stays on it up to half a second to hear a NAC; a quiet one costs the
+  scan nothing extra.
 - **Linear (CQPSK/LSM) transmitters.** `p25_phase1_demod_mode: cqpsk`
   selects the linear demod for a channel whose transmitter uses linear
   simulcast modulation, as on a trunked system. Leave it at the

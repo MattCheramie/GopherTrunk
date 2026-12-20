@@ -605,8 +605,8 @@ export function ScannerSection() {
                       label="P25 NAC filter"
                       value={ch.NAC ?? ""}
                       onChange={(x) => setCh({ ...ch, NAC: x })}
-                      placeholder="any carrier"
-                      help="Three hex digits (e.g. 293): the channel opens only on P25 frames with this NAC, so another system on the frequency is skipped. F7E = any NAC, P25 only. Empty = no filter."
+                      placeholder="any NAC"
+                      help="Three hex digits (e.g. 293): the channel opens only on P25 frames with this NAC, so another system on the frequency is skipped. F7E = any NAC, P25 only. Empty = the same as F7E: P25 frames only, never a carrier alone."
                     />
                     <SelectField
                       label="P25 demod"

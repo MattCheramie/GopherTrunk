@@ -291,7 +291,7 @@ depends on the path:
 
   The digital modes work as they do on the scan list, only continuously: a
   `p25` channel takes `nac` and `p25_phase1_demod_mode` and opens only on its
-  own NAC (#1262), a `dmr` channel opens only on a call, not on a repeater's
+  own NAC (#1262), or on any P25 frame when it has no `nac`, a `dmr` channel opens only on a call, not on a repeater's
   idle beacons, a `ysf` channel only on a System Fusion frame sync, not on an
   analog carrier (#1261), a `dpmr` channel only once its frames decode (#1374), and each call runs the same voice chain as a scan-list
   call. P25 channels may share one frequency when each sets its own `nac`

@@ -7,7 +7,7 @@ import (
 
 // A digital channel that hears a signal and never opens (#1261).
 //
-// A dmr / ysf / nxdn / dstar / dpmr scan-list channel opens on its mode's
+// A p25 / dmr / ysf / nxdn / dstar / dpmr scan-list channel opens on its mode's
 // evidence, not on a carrier. The #1261 reporter keyed a System Fusion radio
 // beside a `ysf` channel and the log said nothing at all: no "call gate
 // opened", and no line saying a signal had been there. Their capture then
@@ -43,11 +43,13 @@ var (
 	_ gateDescriber = (*NXDNCallDetector)(nil)
 	_ gateDescriber = (*DStarCallDetector)(nil)
 	_ gateDescriber = (*DPMRCallDetector)(nil)
+	_ gateDescriber = (*NACDetector)(nil)
 	_ callGate      = (*DMRCallDetector)(nil)
 	_ callGate      = (*YSFCallDetector)(nil)
 	_ callGate      = (*NXDNCallDetector)(nil)
 	_ callGate      = (*DStarCallDetector)(nil)
 	_ callGate      = (*DPMRCallDetector)(nil)
+	_ callGate      = (*NACDetector)(nil)
 )
 
 // gateWants names what a gate waits for: its own description, or its name.
