@@ -38,6 +38,7 @@ func runCapture(args []string) {
 	serial := fs.String("serial", "", "SDR serial to capture from (default: the sole enumerated device)")
 	rtlTCP := fs.String("rtltcp", "", "host:port of an rtl_tcp server to capture from instead of a local SDR (e.g. an rtl_tcp driver app on a phone)")
 	iioAddr := fs.String("iio", "", "address of a Pluto / PlutoSky board's iiod (e.g. 192.168.2.1) to capture from instead of a local SDR")
+	espsdrPort := fs.String("espsdr", "", espsdrFlagHelp)
 	freq := fs.Uint("freq", 0, "centre frequency in Hz (required)")
 	sampleRate := fs.Uint("sample-rate", 2_400_000, "sample rate in Hz")
 	gain := fs.Int("gain", -1, "tuner gain in tenths of a dB (-1 selects automatic gain control)")
@@ -63,7 +64,7 @@ func runCapture(args []string) {
 		fmt.Fprintln(fs.Output(), `gophertrunk capture — record raw IQ off a live SDR to a .cfile + metadata sidecar.
 
 USAGE:
-  gophertrunk capture -freq <hz> [-serial <s> | -rtltcp <host:port> | -iio <addr>] [-sample-rate <hz>] -seconds <n> -out <path>
+  gophertrunk capture -freq <hz> [-serial <s> | -rtltcp <host:port> | -iio <addr> | -espsdr <port>] [-sample-rate <hz>] -seconds <n> -out <path>
 
 EXAMPLES:
   # 30 s of P25 control-channel IQ at 2.4 MS/s → cfile + sidecar
@@ -91,6 +92,11 @@ EXAMPLES:
   # Through an rtl_tcp server, e.g. an rtl_tcp driver app on an Android phone
   gophertrunk capture -rtltcp 127.0.0.1:1234 -freq 868950000 -sample-rate 1600000 \
     -seconds 30 -format u8 -out meters.cu8
+
+  # 64 bursts at 2440 MHz from an ESP32 board running the ESP-SDR firmware: the
+  # file holds the bursts back to back, not a continuous recording (the sidecar's
+  # burst_samples says how long each is; not tested on hardware yet)
+  gophertrunk capture -espsdr /dev/ttyACM0 -freq 2440000000 -format cs16 -out ism.raw
 
   # List the SDRs this binary can capture from
   gophertrunk capture -list
@@ -133,12 +139,13 @@ FLAGS:`)
 		dev  sdr.Device
 		info sdr.Info
 	)
-	if *rtlTCP != "" || *iioAddr != "" {
+	if *rtlTCP != "" || *iioAddr != "" || *espsdrPort != "" {
 		// Same opener as `power` / `wmbus`: on a phone the dongle is only
-		// reachable through an rtl_tcp driver app (#1256), and a Pluto /
-		// PlutoSky only through its own iiod (#1329).
+		// reachable through an rtl_tcp driver app (#1256), a Pluto /
+		// PlutoSky only through its own iiod (#1329), an ESP-SDR board
+		// through its serial port.
 		log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
-		dev, _, err = openPowerDevice(*rtlTCP, *iioAddr, *serial, log)
+		dev, _, err = openSourceDevice(sdrSource{rtlTCP: *rtlTCP, iio: *iioAddr, espsdr: *espsdrPort, serial: *serial}, log)
 		if err == nil {
 			info = dev.Info()
 		}
@@ -150,6 +157,16 @@ FLAGS:`)
 		rep.Fatal(1, err)
 	}
 	defer closeSDRBounded(dev, sdrCloseTimeout, os.Stderr, "capture")
+
+	burst, isBurst := dev.(burstSource)
+	if isBurst {
+		if err := burstCaptureSettings(explicitFlags(fs), burst, sampleRate, seconds,
+			*bandwidthHz > 0 || *decimate > 1 || *centersList != "" || *bundleOut != ""); err != nil {
+			rep.Fatal(2, err)
+		}
+		fmt.Fprint(os.Stderr, burstBanner("capture", burst.BurstSamples(), uint32(*sampleRate)))
+		fmt.Fprint(os.Stderr, burstGainNote("capture", *gain))
+	}
 
 	if err := dev.SetSampleRate(uint32(*sampleRate)); err != nil {
 		rep.Fatal(1, fmt.Errorf("set sample rate: %w", err))
@@ -276,7 +293,11 @@ FLAGS:`)
 		paths[i], ddcs[i] = sl.path, sl.ddc
 	}
 	started := time.Now()
-	writtenAll, probe, capErr := captureToFiles(ctx, paths, sampleFormat, stream, hwRate, *seconds, ddcs)
+	var idle time.Duration
+	if isBurst {
+		idle = captureBurstStall
+	}
+	writtenAll, probe, capErr := captureToFilesIdle(ctx, paths, sampleFormat, stream, hwRate, *seconds, ddcs, idle)
 	written := writtenAll[0]
 	if errors.Is(capErr, errCaptureStreamEnded) {
 		if se := sdr.StreamErr(dev); se != nil {
@@ -286,7 +307,7 @@ FLAGS:`)
 	if capErr != nil && !errors.Is(capErr, context.Canceled) {
 		rep.Fatal(1, fmt.Errorf("capture: %w (wrote %d samples to %s)", capErr, written, *out))
 	}
-	if note := captureDeliveredNote(written, time.Since(started), recRate); note != "" {
+	if note := captureDeliveredNote(written, time.Since(started), recRate); note != "" && !isBurst {
 		fmt.Fprintln(os.Stderr, note)
 	}
 	// Report the measured carrier offset (a ppm-measurement instrument in its
@@ -360,6 +381,9 @@ FLAGS:`)
 			TuneHz:       *tune,
 			AutoTune:     *autoTune,
 			Conjugate:    *conjugate,
+		}
+		if isBurst {
+			m.BurstSamples = burst.BurstSamples()
 		}
 		if *bandwidthHz > 0 {
 			// The slice cannot show these, so the sidecar carries them
@@ -560,6 +584,12 @@ func captureSlicePath(out string, centerHz uint32) string {
 // rather than a mislabeled headerless body; the headerless formats keep the
 // historical byte-stream path. Returns the samples written per output.
 func captureToFiles(ctx context.Context, paths []string, format siglab.SampleFormat, src <-chan []complex64, rate uint32, seconds float64, ddcs []*ccdecoder.Downconverter) ([]int64, *carrierProbe, error) {
+	return captureToFilesIdle(ctx, paths, format, src, rate, seconds, ddcs, 0)
+}
+
+// captureToFilesIdle is captureToFiles with a stall timeout in place of the
+// overall deadline when idle > 0 (see captureStreamSinks).
+func captureToFilesIdle(ctx context.Context, paths []string, format siglab.SampleFormat, src <-chan []complex64, rate uint32, seconds float64, ddcs []*ccdecoder.Downconverter, idle time.Duration) ([]int64, *carrierProbe, error) {
 	isContainer := format == siglab.FormatWAV || format == siglab.FormatFLAC
 	outs := make([]captureOutput, len(paths))
 	files := make([]*os.File, len(paths))
@@ -622,7 +652,7 @@ func captureToFiles(ctx context.Context, paths []string, format siglab.SampleFor
 			}
 		}
 	}
-	written, probe, loopErr := captureStreamSinks(ctx, outs, src, rate, seconds)
+	written, probe, loopErr := captureStreamSinks(ctx, outs, src, rate, seconds, idle)
 	// captureStreamSinks has joined its writer goroutine before returning, so
 	// the writers are no longer touched concurrently — flush + close here.
 	if err := closeAll(); err != nil && loopErr == nil {
@@ -654,7 +684,7 @@ func captureStream(ctx context.Context, w io.Writer, format siglab.SampleFormat,
 // hands them to sink (a byte encoder + io.Writer, or an IQContainer), so a
 // stalled sink costs latency, never samples.
 func captureStreamSink(ctx context.Context, sink func([]complex64) error, src <-chan []complex64, rate uint32, seconds float64, ddc *ccdecoder.Downconverter) (int64, *carrierProbe, error) {
-	written, probe, err := captureStreamSinks(ctx, []captureOutput{{ddc: ddc, sink: sink}}, src, rate, seconds)
+	written, probe, err := captureStreamSinks(ctx, []captureOutput{{ddc: ddc, sink: sink}}, src, rate, seconds, 0)
 	return written[0], probe, err
 }
 
@@ -677,7 +707,7 @@ type captureChunk struct {
 // same input chunks: every chunk goes through every output's DDC in order on
 // the drain goroutine, so the outputs stay sample-synchronous. The carrier
 // probe (offset consensus / clip ratio) is taken from the FIRST output.
-func captureStreamSinks(ctx context.Context, outs []captureOutput, src <-chan []complex64, rate uint32, seconds float64) ([]int64, *carrierProbe, error) {
+func captureStreamSinks(ctx context.Context, outs []captureOutput, src <-chan []complex64, rate uint32, seconds float64, idle time.Duration) ([]int64, *carrierProbe, error) {
 	written := make([]int64, len(outs))
 	ddc := outs[0].ddc
 	// Stop once seconds worth of INPUT samples have been read; the written
@@ -705,7 +735,14 @@ func captureStreamSinks(ctx context.Context, outs []captureOutput, src <-chan []
 	// command forever waiting to reach the sample target. The timer is an
 	// explicit select arm (not a post-receive check) so a source that never
 	// delivers a chunk can't block the receive forever.
-	timer := time.NewTimer(time.Duration(seconds*float64(time.Second)) + 5*time.Second)
+	// A burst source (an ESP-SDR board) delivers far less than real time by
+	// design, so for it (idle > 0) the deadline is a stall: idle with no
+	// chunk at all.
+	wait := time.Duration(seconds*float64(time.Second)) + 5*time.Second
+	if idle > 0 {
+		wait = idle
+	}
+	timer := time.NewTimer(wait)
 	defer timer.Stop()
 
 	writerCh := make(chan captureChunk, captureWriterDepth)
@@ -738,6 +775,9 @@ loop:
 			loopErr = ctx.Err()
 			break loop
 		case <-timer.C:
+			if idle > 0 {
+				loopErr = fmt.Errorf("%w: nothing for %s", errCaptureStalled, idle)
+			}
 			break loop
 		case werr := <-writeErrCh:
 			loopErr = fmt.Errorf("write: %w", werr)
@@ -748,6 +788,9 @@ loop:
 				break loop
 			}
 			inputRead += int64(len(chunk))
+			if idle > 0 {
+				timer.Reset(idle)
+			}
 			probe.feedRaw(chunk)
 			for i, out := range outs {
 				samples := chunk

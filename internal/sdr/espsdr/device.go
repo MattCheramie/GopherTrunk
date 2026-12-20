@@ -1,0 +1,680 @@
+package espsdr
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"math/bits"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/MattCheramie/GopherTrunk/internal/sdr"
+	"github.com/MattCheramie/GopherTrunk/internal/serialport"
+)
+
+// DriverName is the sdr.Driver name registered with the pool.
+const DriverName = "espsdr"
+
+// Spec names one board.
+type Spec struct {
+	// Port is the board's serial port: /dev/ttyACM0, /dev/cu.usbmodem1101,
+	// COM5.
+	Port string
+	// Serial is the pool serial; empty derives one from Port.
+	Serial string
+	// Role is the pool role hint.
+	Role string
+	// Baud is the UART rate for a board behind a USB-UART bridge; 0 is
+	// DefaultBaud. A native USB port ignores it.
+	Baud int
+	// Reset is what to do with the control lines on open; "" is ResetAuto.
+	Reset Reset
+	// BurstSamples is each capture's length; 0 is the largest power of two
+	// the board takes (8192 on most chips), so that power-of-two FFT frames
+	// never straddle two bursts.
+	BurstSamples int
+	// Bits is the precision per I/Q component, 8 (CAP16) or 10 (CAP20); 0
+	// takes 10 when the board offers it.
+	Bits int
+	// BandwidthMHz pins the analog bandwidth; 0 sets the narrowest the
+	// board offers at or above the sample rate.
+	BandwidthMHz int
+	// AllowOldFirmware opens a board whose firmware predates MinimumBuild
+	// (for probing it); without it such a board is refused.
+	AllowOldFirmware bool
+}
+
+// Driver implements sdr.Driver over configured boards.
+type Driver struct {
+	specs []Spec
+	log   *slog.Logger
+}
+
+// New builds a Driver over the given boards.
+func New(specs []Spec, log *slog.Logger) *Driver {
+	if log == nil {
+		log = slog.Default()
+	}
+	return &Driver{specs: specs, log: log}
+}
+
+// Name implements sdr.Driver.
+func (d *Driver) Name() string { return DriverName }
+
+// Enumerate lists every configured board without opening it; Open reports
+// errors.
+func (d *Driver) Enumerate() ([]sdr.Info, error) {
+	out := make([]sdr.Info, 0, len(d.specs))
+	for i, s := range d.specs {
+		if s.Port == "" {
+			continue
+		}
+		out = append(out, sdr.Info{Driver: DriverName, Index: i, Serial: serialFor(s), Product: "ESP-SDR board"})
+	}
+	return out, nil
+}
+
+// Open implements sdr.Driver.
+func (d *Driver) Open(idx int) (sdr.Device, error) {
+	if idx < 0 || idx >= len(d.specs) {
+		return nil, fmt.Errorf("espsdr: index %d out of range", idx)
+	}
+	return Open(d.specs[idx], d.log)
+}
+
+func serialFor(s Spec) string {
+	if s.Serial != "" {
+		return s.Serial
+	}
+	return "espsdr:" + filepath.Base(s.Port)
+}
+
+// Device is an open board. It implements sdr.Device, sdr.FreqRanger and
+// sdr.StreamEnder; its StreamIQ delivers one burst per chunk.
+type Device struct {
+	spec  Spec
+	log   *slog.Logger
+	info  sdr.Info
+	board Board
+
+	mu     sync.Mutex // the conversation with the board
+	port   Port
+	c      *client
+	closed bool
+
+	rate     uint32
+	rateCode int
+	bits     int
+	samples  int
+	bwMHz    int // last BANDWIDTH sent; -1 none
+	warnedBW bool
+
+	centerHz uint32
+	tuned    bool
+	tunedMHz int     // last FREQ sent; 0 none
+	cycles   float64 // residual mix, cycles per sample
+	ppm      int
+	gain     int // manual index, or -1 for the AGC
+
+	// changed is closed, and replaced, by every setting that changes what
+	// a burst holds (under mu), so a burst captured before the change is
+	// never delivered after it.
+	changed    chan struct{}
+	streaming  atomic.Bool
+	stopStream context.CancelFunc
+	streamDone chan struct{}
+	streamErr  atomic.Pointer[error]
+
+	bursts, damagedBursts atomic.Uint64
+	lastClip              atomic.Uint64 // math.Float64bits
+}
+
+// Open connects to the board in spec, checks its firmware, and sets it to
+// its default rate under the AGC.
+func Open(spec Spec, log *slog.Logger) (*Device, error) {
+	if spec.Port == "" {
+		return nil, errors.New("espsdr: no serial port given")
+	}
+	if log == nil {
+		log = slog.Default()
+	}
+	logf := func(f string, a ...any) { log.Warn(fmt.Sprintf(f, a...)) }
+	port, c, board, err := connect(spec.Port, spec.Baud, spec.Reset, defaultTiming, logf)
+	if err != nil {
+		return nil, err
+	}
+	d, err := openOn(port, c, board, spec, log)
+	if err != nil {
+		_ = port.Close()
+		return nil, err
+	}
+	return d, nil
+}
+
+// OpenPort is Open over a connection the caller already holds: a serial
+// port opened some other way, or a test board. It sends no reset and tries
+// no other baud rate; the board must already answer SYNC. Close closes the
+// connection.
+func OpenPort(p Port, spec Spec, log *slog.Logger) (*Device, error) {
+	if p == nil {
+		return nil, errors.New("espsdr: no connection given")
+	}
+	if log == nil {
+		log = slog.Default()
+	}
+	logf := func(f string, a ...any) { log.Warn(fmt.Sprintf(f, a...)) }
+	c := newClient(p)
+	if err := start(p, c, ResetNone, defaultTiming, logf); err != nil {
+		return nil, fmt.Errorf("espsdr: %s: the board did not answer: %w", spec.Port, err)
+	}
+	board, err := negotiate(c)
+	if err != nil {
+		return nil, err
+	}
+	board.Port, board.Reset, board.Baud = spec.Port, ResetNone, spec.Baud
+	return openOn(p, c, board, spec, log)
+}
+
+func openOn(port Port, c *client, board Board, spec Spec, log *slog.Logger) (*Device, error) {
+	if ok, why := board.FirmwareCurrent(); !ok && !spec.AllowOldFirmware {
+		return nil, fmt.Errorf("espsdr: %s on %s: %s; this driver needs a build from %s or later (capture defects were fixed up to then): update it with the ESP-SDR browser installer",
+			board.Identity.Chip(), board.Port, why, MinimumBuild.Format(time.DateOnly))
+	}
+	d := &Device{spec: spec, log: log, board: board, port: port, c: c, bwMHz: -1, gain: board.Gain.Index, changed: make(chan struct{})}
+	if !board.Caps.Has("GAIN") {
+		d.gain = -1
+	}
+	l := board.Limits
+	switch {
+	case spec.Bits != 0 && !l.HasBits(spec.Bits):
+		return nil, fmt.Errorf("espsdr: %s captures at %v bits, not %d", board.Identity.Chip(), l.Bits, spec.Bits)
+	case spec.Bits != 0:
+		d.bits = spec.Bits
+	case l.HasBits(10):
+		d.bits = 10
+	default:
+		d.bits = 8
+	}
+	switch n := spec.BurstSamples; {
+	case n == 0:
+		d.samples = 1 << (bits.Len(uint(board.Identity.MaxSamples)) - 1)
+	case n < MinBurstSamples || n > board.Identity.MaxSamples:
+		return nil, fmt.Errorf("espsdr: burst of %d samples: %s takes %d to %d", n, board.Identity.Chip(), MinBurstSamples, board.Identity.MaxSamples)
+	default:
+		d.samples = n
+	}
+	d.info = sdr.Info{
+		Driver:    DriverName,
+		Serial:    serialFor(spec),
+		Product:   board.Identity.Chip() + " ESP-SDR (" + d.transportName() + ")",
+		TunerName: board.Identity.Chip(),
+		Gains:     gainLadder(l),
+	}
+	if err := d.SetSampleRate(DefaultRate(l.Rates)); err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
+func (d *Device) transportName() string {
+	if d.board.HasTransport {
+		return d.board.Transport.String()
+	}
+	return d.board.PortKind.String()
+}
+
+// gainLadder lists the manual gain indices in tenths, the unit SetGain takes
+// (index 40 is 400).
+func gainLadder(l Limits) []int {
+	if l.GainStep <= 0 {
+		return nil
+	}
+	var out []int
+	for g := l.GainMin; g <= l.GainMax; g += l.GainStep {
+		out = append(out, g*10)
+	}
+	return out
+}
+
+// DefaultRate is the rate a board starts at: the lowest of its rates at or
+// above 16 MS/s (16 on the chips that have it, 20 on the C5, C61 and S31),
+// else its highest. Lower rates drop samples without a filter on most chips.
+func DefaultRate(rates []uint32) uint32 {
+	var best, top uint32
+	for _, r := range rates {
+		top = max(top, r)
+		if r >= 16_000_000 && (best == 0 || r < best) {
+			best = r
+		}
+	}
+	if best == 0 {
+		return top
+	}
+	return best
+}
+
+// Board is what the board reported when it was opened.
+func (d *Device) Board() Board { return d.board }
+
+// BurstSamples is the length of each burst StreamIQ delivers.
+func (d *Device) BurstSamples() int { return d.samples }
+
+// Bits is the precision per I/Q component of the captures.
+func (d *Device) Bits() int { return d.bits }
+
+// Stats counts bursts delivered and transfers that arrived damaged (each
+// recovered by resynchronizing and capturing again).
+func (d *Device) Stats() (bursts, damaged uint64) {
+	return d.bursts.Load(), d.damagedBursts.Load()
+}
+
+// LastClipFraction is the share of the last burst's samples at the
+// converter's rail.
+func (d *Device) LastClipFraction() float64 {
+	return math.Float64frombits(d.lastClip.Load())
+}
+
+// Info implements sdr.Device.
+func (d *Device) Info() sdr.Info { return d.info }
+
+// FreqRange implements sdr.FreqRanger: the frequencies FREQ accepts, cut at
+// what a uint32 holds. The radio receives over a much narrower range (about
+// 1.85–2.95 GHz depending on the chip); accepting a frequency does not mean
+// receiving there.
+func (d *Device) FreqRange() (minHz, maxHz uint32) {
+	lo := uint64(d.board.RangeLoMHz) * 1e6
+	hi := min(uint64(d.board.RangeHiMHz)*1e6, math.MaxUint32)
+	return uint32(lo), uint32(hi)
+}
+
+// ActualSampleRate is the rate set, which the firmware runs exactly.
+func (d *Device) ActualSampleRate() (uint32, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.rate, nil
+}
+
+// SetSampleRate implements sdr.Device. Only the rates the board lists
+// (LIMITS?) exist; the analog bandwidth follows the rate.
+func (d *Device) SetSampleRate(hz uint32) error {
+	l := d.board.Limits
+	if !l.HasRate(hz) {
+		return fmt.Errorf("espsdr: %s has no %s sample rate; it captures at %s", d.board.Identity.Chip(), formatRate(hz), formatRates(l.Rates))
+	}
+	code, _ := RateCode(hz)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if err := d.usable(); err != nil {
+		return err
+	}
+	d.rate, d.rateCode = hz, code
+	if err := d.applyBandwidthLocked(); err != nil {
+		return err
+	}
+	if d.tuned {
+		if err := d.tuneLocked(d.centerHz); err != nil {
+			return err
+		}
+	}
+	d.settingChanged()
+	return nil
+}
+
+// bandwidthFor is the BANDWIDTH value for a rate: the narrowest the board
+// offers at or above the rate in MHz, or 0 (the widest) when the rate is
+// above them all. 0 is also what is sent when spec pins nothing and the
+// board has no characterized bandwidth (then nothing is sent at all).
+func bandwidthFor(l Limits, rate uint32) int {
+	need := int((uint64(rate) + 999_999) / 1_000_000)
+	if need > l.BandwidthMax {
+		return 0
+	}
+	b := l.BandwidthMin
+	if need > b {
+		steps := (need - b + l.BandwidthStep - 1) / l.BandwidthStep
+		b += steps * l.BandwidthStep
+	}
+	if b > l.BandwidthMax {
+		return 0
+	}
+	return b
+}
+
+func (d *Device) applyBandwidthLocked() error {
+	l := d.board.Limits
+	if !l.HasBandwidth {
+		d.warnAliasing(0)
+		return nil
+	}
+	bw := d.spec.BandwidthMHz
+	if bw == 0 {
+		bw = bandwidthFor(l, d.rate)
+	}
+	if bw != d.bwMHz {
+		if err := d.c.expect(fmt.Sprintf("BANDWIDTH %d", bw), "OK"); err != nil {
+			return fmt.Errorf("espsdr: set analog bandwidth %d MHz: %w", bw, err)
+		}
+		d.bwMHz = bw
+	}
+	d.warnAliasing(bw)
+	return nil
+}
+
+// warnAliasing says once when the rate is below about 16 MS/s, or below the
+// analog bandwidth: on most chips a reduced rate keeps every n-th sample with
+// no digital filter, so whatever the analog filter passes outside ±rate/2
+// folds into the band.
+func (d *Device) warnAliasing(bwMHz int) {
+	if d.warnedBW {
+		return
+	}
+	wide := bwMHz == 0 || uint64(bwMHz)*1_000_000 > uint64(d.rate)
+	if d.rate >= 16_000_000 && !wide {
+		return
+	}
+	if d.rate >= 80_000_000 {
+		return
+	}
+	d.warnedBW = true
+	filter := "the widest analog filter"
+	if bwMHz > 0 {
+		filter = fmt.Sprintf("a %d MHz analog filter", bwMHz)
+	}
+	d.log.Warn(fmt.Sprintf("espsdr: %s at %s behind %s: signals the filter passes outside ±%s fold into the band (the firmware drops samples without a digital filter on most chips)",
+		d.board.Identity.Chip(), formatRate(d.rate), filter, formatRate(d.rate/2)))
+}
+
+// SetCenterFreq implements sdr.Device. The board tunes in whole megahertz;
+// the remainder, and the crystal error SetPPM names, are taken out by a mix
+// on the host. Accepting a frequency does not mean the radio receives there.
+func (d *Device) SetCenterFreq(hz uint32) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if err := d.usable(); err != nil {
+		return err
+	}
+	if err := d.tuneLocked(hz); err != nil {
+		return err
+	}
+	d.settingChanged()
+	return nil
+}
+
+// tuning works out the FREQ value and the residual mix for hz. ppm is the
+// board crystal's error (positive = fast): it moves the LO to
+// MHz·(1+ppm·10⁻⁶) and the sample clock to rate·(1+ppm·10⁻⁶).
+func tuning(hz uint32, rate uint32, ppm int, loMHz, hiMHz int) (mhz int, cyclesPerSample float64, err error) {
+	scale := 1 + float64(ppm)*1e-6
+	mhz = int(math.Round(float64(hz) / (1e6 * scale)))
+	mhz = max(loMHz, min(hiMHz, mhz))
+	resid := float64(hz) - float64(mhz)*1e6*scale
+	if math.Abs(resid) > 0.45*float64(rate) {
+		return 0, 0, fmt.Errorf("espsdr: %.6f MHz is outside the frequencies the board tunes (%d–%d MHz)", float64(hz)/1e6, loMHz, hiMHz)
+	}
+	return mhz, resid / (float64(rate) * scale), nil
+}
+
+func (d *Device) tuneLocked(hz uint32) error {
+	mhz, cycles, err := tuning(hz, d.rate, d.ppm, d.board.RangeLoMHz, d.board.RangeHiMHz)
+	if err != nil {
+		return err
+	}
+	if mhz != d.tunedMHz {
+		if err := d.c.expect(fmt.Sprintf("FREQ %d", mhz), "OK"); err != nil {
+			d.tunedMHz = 0
+			return fmt.Errorf("espsdr: tune %d MHz: %w", mhz, err)
+		}
+		d.tunedMHz = mhz
+	}
+	d.centerHz, d.tuned, d.cycles = hz, true, cycles
+	return nil
+}
+
+// SetPPM implements sdr.Device: the board crystal's frequency error. The
+// firmware has no correction of its own, so it is applied to the tuning
+// here; the chips' crystals are specified to ±10 ppm.
+func (d *Device) SetPPM(ppm int) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if err := d.usable(); err != nil {
+		return err
+	}
+	d.ppm = ppm
+	if d.tuned {
+		if err := d.tuneLocked(d.centerHz); err != nil {
+			return err
+		}
+	}
+	d.settingChanged()
+	return nil
+}
+
+// SetGain implements sdr.Device. -1 hands the gain to the chip's AGC. Any
+// other value selects a manual gain index of value/10 (400 is index 40): the
+// index is an entry in the chip's PHY gain table, not decibels.
+func (d *Device) SetGain(tenthDB int) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if err := d.usable(); err != nil {
+		return err
+	}
+	if !d.board.Caps.Has("GAIN") {
+		if tenthDB < 0 {
+			return nil
+		}
+		return fmt.Errorf("espsdr: %s firmware has no gain control", d.board.Identity.Chip())
+	}
+	idx := -1
+	if tenthDB >= 0 {
+		idx = int(math.Round(float64(tenthDB) / 10))
+		l := d.board.Limits
+		if idx < l.GainMin || idx > l.GainMax || (idx-l.GainMin)%l.GainStep != 0 {
+			return fmt.Errorf("espsdr: gain index %d (%d): %s takes indices %d to %d (write them ×10: %d to %d)",
+				idx, tenthDB, d.board.Identity.Chip(), l.GainMin, l.GainMax, l.GainMin*10, l.GainMax*10)
+		}
+	} else if !d.board.Caps.Has("HWAGC") {
+		return fmt.Errorf("espsdr: %s firmware has no hardware AGC; give a manual gain index", d.board.Identity.Chip())
+	}
+	if err := d.applyGainLocked(idx); err != nil {
+		return err
+	}
+	d.settingChanged()
+	return nil
+}
+
+func (d *Device) applyGainLocked(idx int) error {
+	cmd := "GAIN HARDWARE"
+	if idx >= 0 {
+		cmd = fmt.Sprintf("GAIN MANUAL %d", idx)
+	}
+	if err := d.c.expect(cmd, "OK"); err != nil {
+		return fmt.Errorf("espsdr: set gain: %w", err)
+	}
+	d.gain = idx
+	return nil
+}
+
+// SetBiasTee implements sdr.Device. The boards have no bias tee.
+func (d *Device) SetBiasTee(enable bool) error {
+	if enable {
+		return errors.New("espsdr: the board has no bias tee")
+	}
+	return nil
+}
+
+func (d *Device) usable() error {
+	if d.closed {
+		return errors.New("espsdr: device closed")
+	}
+	return nil
+}
+
+// StreamErr implements sdr.StreamEnder: why the last stream ended on its
+// own.
+func (d *Device) StreamErr() error {
+	if p := d.streamErr.Load(); p != nil {
+		return *p
+	}
+	return nil
+}
+
+// burstDepth is how many bursts wait for the consumer. A full queue makes
+// the next capture wait, which loses nothing: the board only captures when
+// asked, and the gap between bursts is there anyway.
+const burstDepth = 4
+
+// maxCaptureAttempts bounds the retries of one burst.
+const maxCaptureAttempts = 4
+
+// StreamIQ implements sdr.Device. It captures burst after burst until ctx
+// ends; each chunk is one burst of BurstSamples samples, tuned and scaled to
+// ±1, and the chunks are NOT contiguous: the board is not capturing while it
+// sends a burst to the host. A burst captured before a setting changed is
+// dropped rather than delivered.
+func (d *Device) StreamIQ(ctx context.Context) (<-chan []complex64, error) {
+	d.mu.Lock()
+	if err := d.usable(); err != nil {
+		d.mu.Unlock()
+		return nil, err
+	}
+	d.mu.Unlock()
+	if !d.streaming.CompareAndSwap(false, true) {
+		return nil, errors.New("espsdr: stream already active")
+	}
+	sctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	d.mu.Lock()
+	d.stopStream, d.streamDone = cancel, done
+	d.mu.Unlock()
+	d.streamErr.Store(nil)
+	out := make(chan []complex64, burstDepth)
+	go func() {
+		defer close(done)
+		defer d.streaming.Store(false)
+		defer close(out)
+		for sctx.Err() == nil {
+			iq, changed, err := d.burst()
+			if err != nil {
+				if sctx.Err() == nil {
+					d.streamErr.Store(&err)
+					d.log.Warn("espsdr: stream ended", "port", d.board.Port, "err", err)
+				}
+				return
+			}
+			// Deliver unless a setting changes first: a burst from before
+			// a retune is not one of the new frequency's. A change is
+			// looked for before each try, so a consumer that retunes and
+			// then reads never gets the burst that was waiting for it.
+			select {
+			case <-changed:
+				continue
+			default:
+			}
+			select {
+			case out <- iq:
+				d.bursts.Add(1)
+			case <-changed:
+			case <-sctx.Done():
+				return
+			}
+		}
+	}()
+	return out, nil
+}
+
+// settingChanged marks a change to what a burst holds; mu is held.
+func (d *Device) settingChanged() {
+	close(d.changed)
+	d.changed = make(chan struct{})
+}
+
+// burst captures, checks, decodes and tunes one burst, retrying a damaged
+// transfer after resynchronizing.
+func (d *Device) burst() ([]complex64, <-chan struct{}, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if err := d.usable(); err != nil {
+		return nil, nil, err
+	}
+	changed := d.changed
+	var last error
+	for range maxCaptureAttempts {
+		payload, _, err := d.c.capture(d.samples, d.rateCode, d.bits)
+		if err == nil {
+			iq, err := Decode(payload, d.samples, d.bits, make([]complex64, 0, d.samples))
+			if err != nil {
+				return nil, nil, err
+			}
+			d.lastClip.Store(math.Float64bits(clippedFraction(iq, d.bits)))
+			removeDC(iq)
+			mix(iq, d.cycles)
+			return iq, changed, nil
+		}
+		last = err
+		var re *ReplyError
+		switch {
+		case errors.Is(err, serialport.ErrGone):
+			return nil, nil, err
+		case errors.As(err, &re) && re.Code() == "gain":
+			// The manual gain did not take: set it again.
+			if gerr := d.applyGainLocked(d.gain); gerr != nil {
+				return nil, nil, gerr
+			}
+		case errors.As(err, &re) && strings.HasPrefix(re.Code(), "capture"):
+			// capture_timeout / _incomplete / _overrun: capture again.
+		case errors.As(err, &re):
+			return nil, nil, err
+		case errors.Is(err, errDamaged):
+			d.damagedBursts.Add(1)
+			if serr := d.c.sync(nonce(), syncTimeout); serr != nil {
+				return nil, nil, fmt.Errorf("%w; resynchronizing failed: %w", err, serr)
+			}
+		default:
+			return nil, nil, err
+		}
+	}
+	return nil, nil, fmt.Errorf("espsdr: no good burst in %d attempts: %w", maxCaptureAttempts, last)
+}
+
+// Close implements sdr.Device: it ends a stream, gives the board's lease
+// back and closes the port.
+func (d *Device) Close() error {
+	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		return nil
+	}
+	stop, done := d.stopStream, d.streamDone
+	d.mu.Unlock()
+	if stop != nil {
+		stop()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+		}
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.closed = true
+	if d.board.Caps.Has("SERIALLEASE") || d.board.Caps.Has("DUALSERIAL") {
+		_ = d.c.expect("RELEASE", "OK")
+	}
+	return d.port.Close()
+}
+
+func formatRate(hz uint32) string {
+	return fmt.Sprintf("%g MS/s", math.Round(float64(hz)/1e3)/1e3)
+}
+
+func formatRates(rates []uint32) string {
+	s := make([]string, len(rates))
+	for i, r := range rates {
+		s[i] = formatRate(r)
+	}
+	return strings.Join(s, ", ")
+}

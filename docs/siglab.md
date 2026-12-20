@@ -166,6 +166,16 @@ Both go into the sidecar as `capture_check` (`adc_clip_pct`, `span_peak_hz`,
 `span_peak_db`, `slice_peak_db`, `span_peak_in_slice`), so a file sent on for
 analysis carries them even when the console output does not travel with it.
 
+### Burst captures (`gophertrunk capture -espsdr …`)
+
+An ESP32 board running the ESP-SDR firmware captures short bursts with gaps
+between them (see the [design document](design/esp-sdr-driver.md); not tested
+on hardware yet). `capture -espsdr` writes the bursts back to back, so the file
+is not a continuous recording: its sidecar carries `burst_samples`, the length
+of each burst, and every `burst_samples` samples the signal jumps to a later
+moment. Such a file is for looking at levels and spectra; a decoder replaying it
+sees a discontinuity at every burst edge.
+
 ## Demod benchmark: `gophertrunk siglab sweep`
 
 Synthesizes P25 Phase 1 at a ladder of injected SNRs on both demod paths,

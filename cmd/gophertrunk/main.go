@@ -91,6 +91,8 @@ func main() {
 		runWMBus(os.Args[2:])
 	case "iio":
 		runIIO(os.Args[2:])
+	case "espsdr":
+		runESPSDR(os.Args[2:])
 	case "ekc":
 		runEKC(os.Args[2:])
 	case "test":
@@ -167,6 +169,8 @@ USAGE:
   gophertrunk power [flags]           rtl_power-style sweep logger (CSV) for a local or rtl_tcp SDR
   gophertrunk listen [flags]          rtl_fm-style receiver: one frequency (FM / AM / SSB) to the speakers, a file or a pipe
   gophertrunk iio probe [flags]       check a Pluto / PlutoSky (iiod) board read-only and save its device list
+  gophertrunk espsdr list             list the serial ports an ESP-SDR board could be on (opens none)
+  gophertrunk espsdr probe [flags]    check an ESP32 board running the ESP-SDR firmware and take one test burst
   gophertrunk wmbus [flags]           Wireless M-Bus (868 MHz utility meter) telegram decoder, live or from a capture
   gophertrunk ekc <cmd> [flags]       KFDtool key containers (.ekc): list|create|add|remove|passwd|import (no key material printed)
   gophertrunk bundle <cmd> [flags]    build/inspect a GopherTrunk Bundle (.gtb.tar.gz): pack|info|verify|extract|add|commit

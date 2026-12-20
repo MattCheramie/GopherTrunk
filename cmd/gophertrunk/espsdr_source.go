@@ -1,0 +1,161 @@
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/MattCheramie/GopherTrunk/internal/powersweep"
+	"github.com/MattCheramie/GopherTrunk/internal/sdr"
+	"github.com/MattCheramie/GopherTrunk/internal/sdr/espsdr"
+	"github.com/MattCheramie/GopherTrunk/internal/sdr/iio"
+	"github.com/MattCheramie/GopherTrunk/internal/sdr/rtltcp"
+)
+
+// sdrSource names where a one-shot tool takes its IQ from: an rtl_tcp
+// server, a Pluto-style board's iiod, an ESP-SDR board's serial port, or a
+// local SDR by serial. At most one is set.
+type sdrSource struct {
+	rtlTCP, iio, espsdr, serial string
+}
+
+// espsdrFlagHelp is the -espsdr flag's text on `power` and `capture`.
+const espsdrFlagHelp = "serial port of an ESP32 board running the ESP-SDR burst firmware (e.g. /dev/ttyACM0, /dev/cu.usbmodem1101, COM5) to use instead of a local SDR; it captures gapped bursts around 1.85-2.95 GHz (not tested on hardware yet)"
+
+// openESPSDR opens an ESP-SDR board; tests replace it with a fake board.
+var openESPSDR = espsdr.Open
+
+// openSourceDevice opens the source and returns it with a name for the
+// banner.
+func openSourceDevice(src sdrSource, log *slog.Logger) (sdr.Device, string, error) {
+	n := 0
+	for _, s := range []string{src.rtlTCP, src.iio, src.espsdr, src.serial} {
+		if s != "" {
+			n++
+		}
+	}
+	if n > 1 {
+		return nil, "", errors.New("-rtltcp, -iio, -espsdr and -serial are mutually exclusive")
+	}
+	switch {
+	case src.rtlTCP != "":
+		dev, err := rtltcp.New([]rtltcp.Spec{{Addr: src.rtlTCP}}, log).Open(0)
+		if err != nil {
+			return nil, "", fmt.Errorf("rtl_tcp %s: %w", src.rtlTCP, err)
+		}
+		return dev, "rtl_tcp " + src.rtlTCP, nil
+	case src.iio != "":
+		dev, err := iio.New([]iio.Spec{{Addr: src.iio}}, log).Open(0)
+		if err != nil {
+			return nil, "", err
+		}
+		return dev, "iio " + iio.NormalizeAddr(src.iio), nil
+	case src.espsdr != "":
+		dev, err := openESPSDR(espsdr.Spec{Port: src.espsdr}, log)
+		if err != nil {
+			return nil, "", err
+		}
+		return dev, fmt.Sprintf("%s on %s", dev.Board().Identity.Chip(), src.espsdr), nil
+	}
+	dev, info, err := openCaptureDevice(src.serial)
+	if err != nil {
+		return nil, "", err
+	}
+	return dev, fmt.Sprintf("%s[%s]", info.Driver, info.Serial), nil
+}
+
+// burstSource is a device whose StreamIQ chunks are separate bursts with
+// gaps between them (an ESP-SDR board).
+type burstSource interface {
+	BurstSamples() int
+	ActualSampleRate() (uint32, error)
+}
+
+// explicitFlags is the set of flags given on the command line.
+func explicitFlags(fs *flag.FlagSet) map[string]bool {
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	return set
+}
+
+// powerSettleBurst is the retune discard for a burst source: the device
+// drops every burst captured before a retune itself, so this only empties
+// what was already queued.
+const powerSettleBurst = 10 * time.Millisecond
+
+// burstFFTCheck refuses a plan whose FFT frames are longer than the
+// device's bursts: a frame would span the gap between two of them.
+func burstFFTCheck(plan powersweep.Plan, burstSamples int) error {
+	if plan.FFTSize <= burstSamples {
+		return nil
+	}
+	return fmt.Errorf("-f asks for %.1f Hz bins, a %d-point FFT, but the board captures bursts of %d samples and a frame cannot span "+
+		"the gap between two of them: ask for bins of at least %.0f Hz, or a lower -rate",
+		plan.BinHz, plan.FFTSize, burstSamples, plan.SampleRateHz/float64(burstSamples))
+}
+
+// burstBanner says what a burst source's samples are.
+func burstBanner(tool string, burstSamples int, rate uint32) string {
+	return fmt.Sprintf("%s: the ESP-SDR board captures bursts of %d samples (%.0f µs at %.4g MS/s) and sends each to the host before "+
+		"taking the next, so its samples cover a small share of the time, with gaps between bursts\n",
+		tool, burstSamples, float64(burstSamples)/float64(rate)*1e6, float64(rate)/1e6)
+}
+
+// burstGainNote says what -gain means for an ESP-SDR board.
+func burstGainNote(tool string, gainTenth int) string {
+	if gainTenth < 0 {
+		return fmt.Sprintf("%s: gain is the chip's AGC, which does not protect the converter from a strong continuous signal; a manual -gain (an index ×10) avoids clipping\n", tool)
+	}
+	return fmt.Sprintf("%s: -gain %d selects the board's gain index %d: an entry in the chip's gain table, not dB\n", tool, gainTenth, (gainTenth+5)/10)
+}
+
+// powerBurstNote replaces the short-source note for a burst source: a sweep
+// that integrated far fewer samples than real time gives is what bursts are.
+func powerBurstNote(sweep int, pct float64, plan powersweep.Plan, burstSamples int) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "power: note — each hop of sweep %d averaged %.1f%% of the samples real time gives at %.0f S/s: ", sweep, pct, plan.SampleRateHz)
+	fmt.Fprintf(&b, "the board sends one %d-sample burst at a time over its serial link. ", burstSamples)
+	b.WriteString("The levels are not affected; each hop averaged fewer FFT frames, and a signal on the air only between bursts is missed. ")
+	b.WriteString("A longer -i gives each hop more bursts. The CSV's samples column has each hop's count.\n")
+	return b.String()
+}
+
+// captureDefaultBursts is how many bursts `capture` records from a burst
+// source when -seconds is not given.
+const captureDefaultBursts = 64
+
+// burstCaptureSettings fits `capture`'s flags to a burst source: without
+// -sample-rate it takes the rate the board opened at, and without -seconds
+// it records captureDefaultBursts bursts. Filtering (-bandwidth, -decimate,
+// -centers, -bundle's slice) is refused: a filter run across the gap
+// between two bursts smears one into the next.
+func burstCaptureSettings(explicit map[string]bool, src burstSource, rate *uint, seconds *float64, filters bool) error {
+	if filters {
+		return errors.New("-bandwidth, -decimate, -centers and -bundle filter the stream, and a filter run across the gaps between an ESP-SDR board's bursts smears each burst into the next: record the bursts as they are")
+	}
+	if !explicit["sample-rate"] {
+		hw, err := src.ActualSampleRate()
+		if err != nil {
+			return err
+		}
+		*rate = uint(hw)
+	}
+	if !explicit["seconds"] {
+		*seconds = float64(captureDefaultBursts*src.BurstSamples()) / float64(*rate)
+	}
+	return nil
+}
+
+// captureBurstStall is how long `capture` waits for a burst source's next
+// burst before it ends the recording with errCaptureStalled: far longer
+// than one burst takes over a 1 Mbaud UART (about 0.2 s), and longer than
+// the driver's own retries of one burst (four attempts of at most a 3 s
+// reply, a 1 s payload stall and a 2 s resynchronization), after which it
+// ends the stream itself.
+const captureBurstStall = 30 * time.Second
+
+// errCaptureStalled ends a burst source's recording when it stops sending.
+var errCaptureStalled = errors.New("the board stopped sending bursts")
