@@ -62,7 +62,7 @@ func TestCallAudioEndpointServesRecording(t *testing.T) {
 
 	// Wait until both rows exist and the recorded one is flagged.
 	var recordedID, silentID int64
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(asyncWait)
 	for time.Now().Before(deadline) {
 		rows, _ := db.History(context.Background(), storage.HistoryFilter{Limit: 10})
 		if len(rows) == 2 {

@@ -83,7 +83,7 @@ func TestCallAudioEndpointPlaysEverySegment(t *testing.T) {
 	}})
 
 	var id int64
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(asyncWait)
 	for time.Now().Before(deadline) {
 		rows, _ := db.History(context.Background(), storage.HistoryFilter{Limit: 1})
 		if len(rows) == 1 && rows[0].HasRecording {

@@ -400,13 +400,20 @@ func TestCallHistoryEndpointSearchAndCSVExport(t *testing.T) {
 			},
 		})
 	}
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(asyncWait)
+	flushed := false
 	for time.Now().Before(deadline) {
 		rows, _ := db.History(context.Background(), storage.HistoryFilter{Limit: 10})
 		if len(rows) == 2 {
+			flushed = true
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+	if !flushed {
+		// Without this the test went on to query a call log that had not
+		// written its rows yet, and failed on the search result instead.
+		t.Fatal("setup: the call log did not write both rows")
 	}
 	base, teardown := mkServer(t, ServerOptions{Bus: bus, History: HistoryFromStorage(db)})
 	defer teardown()
