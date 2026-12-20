@@ -136,8 +136,11 @@ confirmation before any close-as-completed.
   `AirMAC.Protected`). The P2 position is the contributor's reading of BBAD-A Figure 2 and has NO
   pin: every real PDU in the repo is 0x7C (MAC_IDLE), where bits 1 and 0 are both 0. If a P2
   system ever locks and grants nothing, the INFO line `protected mac pdu discarded` is the first
-  thing to look for. Held back from the same batch: #1455 (STS_UPDT user status first), which
-  reverses a layout pinned to SDRTrunk's bit indexes on a quotation nobody here could check.
+  thing to look for. Held back from the same batch, then carried on 20 Dec: #1455 (STS_UPDT user
+  status in bits 16-23, unit status 24-31). The hold reason was that it reversed a layout "pinned to
+  SDRTrunk"; SDRTrunk's current StatusUpdate.java (and its AMBTC / LC / Phase 2 MAC forms) has the
+  user-first order, so GT's old test cited it backwards. OP25 reads the 16 bits as one field and
+  settles nothing. Before holding a fix for disagreeing with a reference, re-read the reference.
 - **P25 opcode 0x03 (Group Voice Channel Update – Explicit) is NOT the 0x00 grant layout
   (#1242).** It is `svc opts | reserved | downlink chan | uplink chan | group` (SDRTrunk bits
   16-79, OP25 `tk_p25.py`) with no source unit; GT reused `ParseGroupVoiceChannelGrant`, read

@@ -26,10 +26,12 @@ import "fmt"
 //	bytes 2-4 : target address (bits 32-55)
 //	bytes 5-7 : source address (bits 56-79)
 //
-// Pinned to TIA-102.AABC-D, not SDRTrunk: section 2.3.29 makes User Status
-// the upper 8 bits of the Status field and Unit Status the lower 8, and
-// Figure 6.2.18-1 puts that field in TSBK octets 2-3. GT followed a
-// reference that had the two swapped.
+// Pinned to TIA-102.AABC-D: section 2.3.29 makes User Status the upper 8
+// bits of the Status field and Unit Status the lower 8, and Figure 6.2.18-1
+// puts that field in TSBK octets 2-3. SDRTrunk's StatusUpdate.java reads
+// them in that order too (USER_STATUS bits 16-23, UNIT_STATUS 24-31), as do
+// its AMBTC, link control and Phase 2 MAC forms. GT's earlier layout test
+// cited SDRTrunk for the opposite order (#1455).
 type StatusUpdate struct {
 	UnitStatus uint8
 	UserStatus uint8

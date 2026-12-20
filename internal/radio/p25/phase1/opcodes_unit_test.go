@@ -31,7 +31,8 @@ func tsbkBits(fields ...[3]uint64) [8]byte {
 // TestUnitSignallingLayoutsMatchSDRTrunk pins every parser against literal
 // field positions from SDRTrunk's osp/*.java bit arrays.
 func TestUnitSignallingLayoutsMatchSDRTrunk(t *testing.T) {
-	// StatusUpdate is pinned to the standard, not SDRTrunk: see
+	// StatusUpdate: USER_STATUS 16-23, UNIT_STATUS 24-31 in SDRTrunk's
+	// StatusUpdate.java, the standard's order; pinned in
 	// TestStatusUpdateUserStatusIsUpperOctet.
 	// MessageUpdate: MESSAGE 16-31, TARGET 32-55, SOURCE 56-79.
 	mu := ParseMessageUpdate(tsbkBits([3]uint64{16, 16, 0x1234}, [3]uint64{32, 24, 1001}, [3]uint64{56, 24, 70001}))
