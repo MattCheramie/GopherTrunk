@@ -141,14 +141,17 @@ func TestBoundaryMeasuresDemodMetrics(t *testing.T) {
 		t.Fatal("demodMetrics reported ok with too few symbols; want false")
 	}
 
-	// A clean 4-level C4FM soft eye (ideal rails ±3, ±1) past the warm-up prefix.
+	// A clean 4-level C4FM soft eye (ideal rails ±3, ±1) past the warm-up
+	// prefix, between two decoded voice frames: the window measures only
+	// symbols a decoded frame follows.
 	rails := []float32{-3, -1, 1, 3}
 	soft := make([]float32, demodWarmupSkip+1024)
 	for i := range soft {
 		soft[i] = rails[i%4]
 	}
+	bt.onVoice(0)
 	bt.observeSoft(soft)
-	bt.onVoice(0) // one voice frame, then silence → hangtime ends the call
+	bt.onVoice(0) // the last voice frame, then silence → hangtime ends the call
 
 	waitFor(t, time.Second, func() bool {
 		_, ok := eng.demod("VOICE-1")

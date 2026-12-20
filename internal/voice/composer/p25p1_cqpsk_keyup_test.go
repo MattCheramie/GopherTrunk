@@ -39,7 +39,9 @@ func TestBoundaryDemodMetricsIgnoreNonFinitePoints(t *testing.T) {
 			}
 			pts = append(pts, p)
 		}
+		bt.onVoice(0)
 		bt.observeSymbols(pts)
+		bt.onVoice(0)
 		evm, snr, ok := bt.demodMetrics()
 		if !ok {
 			t.Fatal("demodMetrics reported no measurement for a clean ring with a few bad points")
@@ -59,7 +61,9 @@ func TestBoundaryDemodMetricsIgnoreNonFinitePoints(t *testing.T) {
 		for i := range pts {
 			pts[i] = complex(nan, nan)
 		}
+		bt.onVoice(0)
 		bt.observeSymbols(pts)
+		bt.onVoice(0)
 		if evm, snr, ok := bt.demodMetrics(); ok {
 			t.Errorf("demodMetrics = (%v, %v, true) for all-NaN points, want no measurement", evm, snr)
 		}
@@ -76,7 +80,9 @@ func TestBoundaryDemodMetricsIgnoreNonFinitePoints(t *testing.T) {
 				soft[i] = nan
 			}
 		}
+		bt.onVoice(0)
 		bt.observeSoft(soft)
+		bt.onVoice(0)
 		evm, snr, ok := bt.demodMetrics()
 		if !ok {
 			t.Fatal("demodMetrics reported no measurement for a clean eye with a few bad samples")

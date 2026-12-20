@@ -4025,11 +4025,25 @@ confirmation before any close-as-completed.
   shape. The symbol scope had the same latch with a different face: a scope never resets its
   receiver, and `api/symbols.go` drops a frame `json.Marshal` refuses (DEBUG only), so the CQPSK
   symbol panels opened on an empty channel went stale within seconds (845 of 902 frames in 12 s;
-  `symbolscope/cqpsk_empty_channel_test.go`). NOT fixed: the per-call EVM / SNR is measured on the call's FIRST 8192 symbols after a
-  256-symbol skip, so a chain that starts before key-up measures the empty channel into it; and
-  the CQPSK coarse carrier seed is a one-shot on the first samples (the #1438 Phase 2 lesson), so
-  a call that starts on noise gets no seed and only the Costas loop's ±600 Hz. Synthetic only: no
-  CQPSK site has run this (#764/#771).
+  `symbolscope/cqpsk_empty_channel_test.go`). Two follow-ups, done later: (1) the CQPSK coarse
+  carrier seed was a one-shot on the first 2048 samples, so a call that started on noise got only
+  the Costas loop's ±600 Hz (carrier 900 Hz or more off, 0.3 s or more of noise ahead: 26 % of
+  dibits right, chance; the loop locks an alias of the carrier mod 1200 Hz). It now re-measures like Phase 2 (#1438): half-overlapping windows for 3 s, then one
+  every 0.25 s, NCO at 0 Hz meanwhile, `carrier_seed` in the decode-quality line; 99.8 % on the
+  same streams, a stream whose first window passes is bit-exact. A window AFTER the first must also
+  agree with the 4th-power differential residual (arg(-Σd⁴)/4, within 200 Hz) and applies seed +
+  residual: on two-ray simulcast (echo 0.4-0.95) 2-893 of 936 windows pass the CV / coherence
+  gates with a 576-870 Hz bias and a naive retry decoded at chance where main decoded 100 %; the
+  residual check passes none of them and ~95 % of clean windows. The FIRST window is unchanged,
+  including its known small simulcast bias (500-580 Hz, still decodes). (2) The per-call EVM / SNR
+  came from the call's first 8192 symbols, the empty channel when the chain started before key-up
+  (CQPSK keyed up 1 s after the grant: 71 % / 99 dB vs 5.8 % / 25.3 dB without the lead). The
+  `boundaryTracker` now holds symbols pending and commits them only between decoded voice frames,
+  pausing at a transmission end. The receiver fires its symbol sinks BEFORE the LDU sink in one
+  `Process` call, so the chain feeds it 960-sample pieces and hands each piece's symbols over
+  after the piece; a test that calls `observeSymbols` then `demodMetrics` must bracket with
+  `onVoice`. A call with fewer than two decoded LDUs reports no figure. Synthetic only: no CQPSK
+  site has run any of this (#764/#771).
 - **A reopened SDR is a blank receiver, and only a hunt round fills it in (#1487).** After a USB
   drop the control retry loop reopens the SDR (`Pool.Reacquire`: sample rate, ppm, gain; NO
   frequency) and rebuilds the decoder (no pipeline until a `HuntProgress` names a system and

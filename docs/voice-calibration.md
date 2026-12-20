@@ -173,6 +173,18 @@ channel the chain was already listening to costs a few, and so does a
 stretch of empty channel. A count that keeps climbing while LDUs are
 arriving means the signal is too poor for the equalizer to hold.
 
+It also carries `carrier_seed`, the receiver's coarse carrier measurement:
+`measured` (with `carrier_seed_hz` and `carrier_seed_ms`, when in the call
+it was taken), `none` (no window held a carrier, so the receiver had only
+its fine loop, which pulls in about ±600 Hz) or `measuring` (the call ended
+within its first 3 s). A voice chain starts at the grant, often before the
+transmitter keys up, so the receiver measures every window for the first
+3 s and one every 0.25 s after that until a window holds a carrier. A
+`carrier_seed_ms` near the call's start is the usual case; a late one is a
+transmitter that keyed up after the grant. On a simulcast site a window can
+pass the carrier gates with a bias of several hundred hertz, so a window
+after the first is used only when the decoded symbols agree with it.
+
 Both rising together is the FEC-layer signature of marginal RF: raise or
 lower the voice SDR gain and re-check. Note some SDRs (e.g. UHD/SoapyRemote
 front-ends) reject `set_rx_agc` — the daemon logs `disable agc not

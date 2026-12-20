@@ -38,6 +38,22 @@ for tagged releases.
   decimated, so its samples never sit at the rail however hard the front end
   clipped: `-center` / `-bandwidth` captures could never warn. The share is
   now counted on the SDR's own stream, for every capture.
+- **P25 Phase 1 CQPSK voice decodes a transmitter that keys up after the
+  grant, and the call's EVM / SNR leave out the empty channel (#1492,
+  #1438).** A voice chain starts at the grant, and the CQPSK receiver took
+  its coarse carrier measurement once, from its first 2048 samples. Before
+  key-up that is noise, so the call kept only the fine loop's ±600 Hz: with
+  the carrier 900 Hz or more off and 0.3 s or more of noise ahead, 26 % of
+  dibits came out right (chance). The receiver now measures every window for 3 s
+  and one every 0.25 s after that until a window holds a carrier: 99.8 %.
+  A window after the first is used only when the decoded symbols agree with
+  it, because on simulcast a window can pass the carrier gates several
+  hundred hertz off. The decode-quality line reports `carrier_seed`. The
+  call's EVM and SNR came from its first 8192 symbols, which could be the
+  empty channel before key-up or after the last unkey; they are now
+  measured only between decoded voice frames (a CQPSK call keyed up 1 s
+  after the grant: 71 % / 99 dB before, 5.8 % / 25.2 dB now, the same call
+  with no lead 5.8 % / 25.3 dB). Synthetic signals only.
 - **`power -iio`: a sweep no longer files another program's frequencies
   under its own (#1230).** The iiod on a Pluto / PlutoSky takes a retune
   from every program connected to it and tells none of the others: two

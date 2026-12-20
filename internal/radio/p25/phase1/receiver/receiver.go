@@ -1061,6 +1061,22 @@ func (r *Receiver) CQPSKCarrierOffsetHz() float64 {
 	return r.cq.carrierOffsetHz()
 }
 
+// CQPSKCarrierSeed reports the CQPSK path's coarse carrier seed: hz, the
+// offset its NCO removes; measured, true once a window held a carrier and hz
+// was applied; decided, true once hz was measured or 3 s passed without a
+// carrier (the receiver goes on looking, one window every 0.25 s, for the life
+// of the stream); atSample, the input sample (counted from New or the last
+// Reset) at which it was decided, 0 while undecided. A voice chain starts at
+// the grant, before the transmitter keys up, so the seed is measured window by
+// window until one holds a carrier (issue #1438 for Phase 2; the same here).
+// All zero on the C4FM path.
+func (r *Receiver) CQPSKCarrierSeed() (hz float64, measured, decided bool, atSample int64) {
+	if r.cq == nil {
+		return 0, false, false, 0
+	}
+	return r.cq.carrierSeed()
+}
+
 // Reset returns the receiver to its initial state. Call on stream
 // re-sync (control-channel hunt success, IQ underrun recovery) so a
 // stale FSW match doesn't bleed across the discontinuity, and so the
