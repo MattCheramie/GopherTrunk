@@ -512,9 +512,14 @@ What the voice chain does:
    [49v, 49v+49). A brute force over all 32768 keys by AMBE pitch
    continuity ranks the radios' programmed key first on both captures
    (0.66 and 0.65 continuity against a 0.16 ciphertext floor). The call
-   ended log line carries `sacch_ok` / `sacch_fail`, `descrambled_frames`,
-   `ciphertext_frames` and `unaligned_frames` (frames released raw before
-   any SACCH block fixed the superframe phase).
+   ended log line carries `sacch_ok` / `sacch_fail`, `sacch_empty`,
+   `descrambled_frames`, `ciphertext_frames` and `unaligned_frames` (frames
+   released raw before any SACCH block fixed the superframe phase).
+   `sacch_empty` counts SACCH blocks the radio sent with nothing in them
+   (all zero, which never passes the CRC); the Kenwood radios on those
+   captures send one in both FACCH frames of every other superframe of a
+   scrambled call, about a quarter of all blocks. They are not RF errors,
+   so `sacch_fail` leaves them out.
 
 Check a capture offline with the harness (`GT_NXDN_SCR_IQ` = a cs16 IQ
 capture of the voice channel, e.g. the composer's `voice_iq_debug` file):

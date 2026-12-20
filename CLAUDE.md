@@ -1916,9 +1916,15 @@ confirmation before any close-as-completed.
   per call at 10 % extra CRC failures. One behaviour change: a CRC-valid non-superframe SACCH no
   longer sets the scrambler phase (one voice frame wrong in a rare sequence). Same pass: a CAC is
   decoded from RCCH frames only; RTCH_C (LICH RFCT 3) carries voice and SACCH, and
-  `AirLICH.IsTraffic()` said so already. Open, seen in review: in both scrambled captures every
-  other superframe's blocks 2 and 0 fail in a fixed pattern (16 of 17 and 17 of 18 failures), so
-  those blocks carry something the SACCH decoder does not handle; it is not noise. Not run on air.
+  `AirLICH.IsTraffic()` said so already. The fixed pattern seen in review (in both scrambled
+  captures every other superframe's blocks 2 and 0 "fail", 16 of 17 and 17 of 18 failures) is the
+  RADIO, not the decoder: the Kenwood radios send an all-zero SACCH block in both FACCH1 frames
+  (LICH option 0) of every other superframe of a scrambled call. Replayed from the reporter's IQ
+  (Google Drive, both keys): each is exactly 30 inner symbols under the PN9 (mean |soft| half the
+  usual), identical for both keys, 0 bit errors in 33; the clear call sends a vendor (0x3f)
+  superframe there instead. All-zero never passes the CRC (preset 0x3F), so `EmptySACCH` counts it
+  as `sacch_empty`, not `sacch_fail`; assembly is unchanged (it still resets). The one real failure
+  per capture is the first frame after lock. Not run on air.
 - **NXDN trunked voice IS ON-AIR VERIFIED (#1261, 21 Oct): lock, grant follow, Rdio upload with TG/RID,
   on the reporter's 10-channel 453 MHz system; NXDN48/96 conventional survives drift.** Their next blocker
   was CONFIG, not DSP: the TUI panicked opening `nxdn_band_plan`'s linear/table mode — `configtui.resolve`

@@ -130,7 +130,7 @@ func (s *nxdnCipherState) onVCALL(v nxdn.VCALLMessage) {
 // logFields are the cipher counters for the chain's ended line.
 func (s *nxdnCipherState) logFields() []any {
 	t := &s.tracker
-	out := []any{"sacch_ok", t.SACCHOK, "sacch_fail", t.SACCHFail, "sacch_superframes", t.Superframes}
+	out := []any{"sacch_ok", t.SACCHOK, "sacch_fail", t.SACCHFail, "sacch_empty", t.SACCHEmpty, "sacch_superframes", t.Superframes}
 	if !t.HaveVCALL {
 		return append(out, "vcall", "none")
 	}

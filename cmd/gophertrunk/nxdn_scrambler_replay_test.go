@@ -127,7 +127,7 @@ func TestNXDNScramblerReplay(t *testing.T) {
 		return tr, out
 	}
 	tr, _ := run(0)
-	t.Logf("SACCH: crc_ok=%d crc_fail=%d superframes=%d vcalls=%d", tr.SACCHOK, tr.SACCHFail, tr.Superframes, tr.VCALLs)
+	t.Logf("SACCH: crc_ok=%d crc_fail=%d empty=%d superframes=%d vcalls=%d", tr.SACCHOK, tr.SACCHFail, tr.SACCHEmpty, tr.Superframes, tr.VCALLs)
 	if tr.HaveVCALL {
 		v := tr.VCALL
 		t.Logf("VCALL: src=%d dst=%d call_type=%d voice_option=%d cipher=%s (type %d) key_id=%d",

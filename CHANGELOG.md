@@ -65,6 +65,14 @@ for tagged releases.
   warning instead of a silent channel; there is no setting for such a key.
   `ras_blocks` in the DMR decode-activity line counts what this accepts.
   Built from a reference decoder's source, not checked against a capture.
+- **NXDN: empty SACCH blocks no longer count as CRC failures (#1261).**
+  On a scrambled call the Kenwood radios on the reporter's captures send
+  an all-zero SACCH block in both FACCH frames of every other superframe,
+  about a quarter of all blocks. Such a block can never pass the CRC and
+  carries nothing; it is not an RF error. The voice chain's ended line
+  read `sacch_fail=17` on a clean call because of them; it now counts
+  them in a new `sacch_empty` and leaves `sacch_fail` for the blocks the
+  channel broke. Decoding is unchanged.
 - **P25 Status Update: user status and unit status were swapped (#1455,
   by @atmatthewat).** TIA-102.AABC-D section 2.3.29 puts User Status in the
   upper 8 bits of the Status field and Unit Status in the lower 8, and
