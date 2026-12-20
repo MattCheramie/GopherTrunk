@@ -132,8 +132,8 @@ func renderSignal(w io.Writer, s *siglab.SignalQuality) {
 	}
 	fmt.Fprintf(w, "siglab: decode-error rate: %.2f per 1000 symbols\n", s.DecodeErrorRate)
 	if d := s.Demod; d != nil {
-		fmt.Fprintf(w, "siglab: demod (%s): EVM=%.1f%%  SNR≈%.1f dB  (n=%d symbols)\n",
-			d.Modulation, d.EVMPct, d.SNREstimateDB, d.SymbolsAnalyzed)
+		fmt.Fprintf(w, "siglab: demod (%s): EVM=%.1f%%  %s  (n=%d symbols)\n",
+			d.Modulation, d.EVMPct, d.SNRText(), d.SymbolsAnalyzed)
 	}
 }
 

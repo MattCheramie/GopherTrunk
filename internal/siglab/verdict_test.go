@@ -14,7 +14,7 @@ func TestClassifyNoLockReason(t *testing.T) {
 		return &P25P1Detail{CCStats: cc, WinningHits: hits}
 	}
 	demod := func(evm, snr float64) *SignalQuality {
-		return &SignalQuality{Demod: &DemodMetrics{Modulation: "c4fm", EVMPct: evm, SNREstimateDB: snr}}
+		return &SignalQuality{Demod: &DemodMetrics{Modulation: "c4fm", EVMPct: evm, SNREstimateDB: &snr}}
 	}
 	cases := []struct {
 		name string
@@ -111,7 +111,7 @@ func TestEvaluateAcceptance(t *testing.T) {
 
 func TestEvaluateAcceptanceDemodBounds(t *testing.T) {
 	r := &Result{
-		Signal: &SignalQuality{Demod: &DemodMetrics{Modulation: "c4fm", EVMPct: 12.0, SNREstimateDB: 18.0}},
+		Signal: &SignalQuality{Demod: &DemodMetrics{Modulation: "c4fm", EVMPct: 12.0, SNREstimateDB: snrDB(18.0)}},
 	}
 	if v := evaluateAcceptance(r, &Acceptance{MaxEVMPct: 15, MinSNRdB: 15}); !v.Pass {
 		t.Errorf("expected pass within EVM/SNR bounds, got %v", v.Failures)

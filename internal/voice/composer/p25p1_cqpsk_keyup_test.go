@@ -173,8 +173,8 @@ func TestComposerP25Phase1CQPSKCallKeyedUpAfterTheGrant(t *testing.T) {
 	// figure it leaves must be a number.
 	waitFor(t, 5*time.Second, func() bool { return eng.endedCount() > 0 })
 	if m, ok := eng.demod("VOICE-1"); ok {
-		if math.IsNaN(m[0]) || math.IsInf(m[0], 0) || math.IsNaN(m[1]) || math.IsInf(m[1], 0) {
-			t.Errorf("call ended with EVM %v%% / SNR %v dB, want finite values or none", m[0], m[1])
+		if math.IsNaN(m[0]) || math.IsInf(m[0], 0) || math.IsInf(m[1], 0) || m[1] >= demodSNRCapDB {
+			t.Errorf("call ended with EVM %v%% / SNR %v dB, want a finite EVM and an SNR under the maximum or none (NaN, #1496)", m[0], m[1])
 		}
 	}
 }

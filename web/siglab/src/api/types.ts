@@ -103,7 +103,9 @@ export interface SignalQuality {
 export interface DemodMetrics {
   modulation: string;
   evm_pct: number;
-  snr_estimate_db: number;
+  // null when the symbols read as noise: there is no signal to measure an
+  // SNR of (CQPSK, #1496). Format it with snrText.
+  snr_estimate_db: number | null;
   symbols_analyzed: number;
   // VSA decomposition (see siglab.DemodMetrics). The phase/IQ/origin fields
   // are populated on the CQPSK path only; arrays are omitted when empty.

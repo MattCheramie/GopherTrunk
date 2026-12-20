@@ -175,7 +175,7 @@ func TestCQPSKPointsTrackSNROnASignal(t *testing.T) {
 		}
 		for o := cqpskPointSkip; o+cqpskPointWindow <= len(pts); o += cqpskPointWindow {
 			got := metrics.SNRM2M4Constellation(pts[o : o+cqpskPointWindow])
-			if got < tc.lo || got > tc.hi {
+			if math.IsNaN(got) || got < tc.lo || got > tc.hi {
 				t.Errorf("Es/N0 %v dB, window at %d: reading %.1f dB, want %.1f..%.1f", tc.esN0, o, got, tc.lo, tc.hi)
 			}
 		}
@@ -200,6 +200,17 @@ func TestCQPSKPointsOnAnEmptyChannelNeverReadAsASignal(t *testing.T) {
 		}
 		windows++
 		snr, none := webReading(w)
+		// The daemon's estimator, which a CQPSK call's SNR in History comes
+		// from, must say what the web says: no measurement where the web
+		// says no signal (it used to return its noise-free maximum there,
+		// #1496), and the same figure elsewhere.
+		goSNR := metrics.SNRM2M4Constellation(w)
+		switch {
+		case none && !math.IsNaN(goSNR):
+			t.Errorf("window at %d: the web reads no signal but the daemon's estimator reads %.1f dB, want NaN", o, goSNR)
+		case !none && math.Abs(goSNR-snr) > 1e-9:
+			t.Errorf("window at %d: the daemon's estimator reads %v, the web %v", o, goSNR, snr)
+		}
 		if none {
 			noSignal++
 			continue

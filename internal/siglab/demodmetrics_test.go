@@ -36,8 +36,11 @@ func TestDemodMetricsPopulated(t *testing.T) {
 			if clean.EVMPct < 0 || math.IsNaN(clean.EVMPct) {
 				t.Errorf("EVM = %v, want finite non-negative", clean.EVMPct)
 			}
-			if math.IsInf(clean.SNREstimateDB, 0) {
-				t.Errorf("SNR estimate is infinite; cap not applied: %v", clean.SNREstimateDB)
+			if clean.SNREstimateDB == nil {
+				t.Fatal("clean run reported no SNR; a signal is there to measure")
+			}
+			if math.IsInf(*clean.SNREstimateDB, 0) {
+				t.Errorf("SNR estimate is infinite; cap not applied: %v", *clean.SNREstimateDB)
 			}
 
 			// A noisy run should disperse the constellation more and read a
@@ -46,13 +49,16 @@ func TestDemodMetricsPopulated(t *testing.T) {
 			if noisy == nil {
 				t.Fatalf("%s: noisy run produced no DemodMetrics", tc.name)
 			}
-			t.Logf("%s: clean EVM=%.1f%% SNR=%.1f dB | noisy(8dB) EVM=%.1f%% SNR=%.1f dB",
-				tc.name, clean.EVMPct, clean.SNREstimateDB, noisy.EVMPct, noisy.SNREstimateDB)
+			t.Logf("%s: clean EVM=%.1f%% %s | noisy(8dB) EVM=%.1f%% %s",
+				tc.name, clean.EVMPct, clean.SNRText(), noisy.EVMPct, noisy.SNRText())
 			if noisy.EVMPct <= clean.EVMPct {
 				t.Errorf("noise did not raise EVM: clean=%.2f%% noisy=%.2f%%", clean.EVMPct, noisy.EVMPct)
 			}
-			if noisy.SNREstimateDB >= clean.SNREstimateDB {
-				t.Errorf("noise did not lower SNR estimate: clean=%.2f noisy=%.2f", clean.SNREstimateDB, noisy.SNREstimateDB)
+			if noisy.SNREstimateDB == nil {
+				t.Fatal("8 dB run reported no SNR; a signal is there to measure")
+			}
+			if *noisy.SNREstimateDB >= *clean.SNREstimateDB {
+				t.Errorf("noise did not lower SNR estimate: clean=%.2f noisy=%.2f", *clean.SNREstimateDB, *noisy.SNREstimateDB)
 			}
 
 			// VSA decomposition: peak ≥ rms, the EVM trace is populated, and

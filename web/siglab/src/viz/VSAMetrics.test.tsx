@@ -36,3 +36,17 @@ describe("VSAMetrics", () => {
     expect(screen.getByText("Magnitude err")).toBeInTheDocument();
   });
 });
+
+describe("VSAMetrics SNR", () => {
+  it("shows the SNR estimate", () => {
+    render(<VSAMetrics demod={base} />);
+    expect(screen.getByText("27.5 dB")).toBeInTheDocument();
+  });
+
+  // #1496: symbols that read as noise have no SNR (null), which used to
+  // arrive as the estimator's noise-free maximum, 99 dB.
+  it("says no signal when there is no SNR", () => {
+    render(<VSAMetrics demod={{ ...base, snr_estimate_db: null }} />);
+    expect(screen.getByText("no signal")).toBeInTheDocument();
+  });
+});

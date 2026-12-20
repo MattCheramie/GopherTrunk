@@ -419,6 +419,13 @@ func finite32(v float32) bool {
 // symbols accumulated for a stable estimate, or when no soft/symbol tap fed the
 // tracker at all (every protocol but P25 Phase 1 today). Safe to call from any
 // goroutine.
+//
+// With ok=true the EVM is always a number, but snrDB is NaN when the symbols
+// hold no signal the SNR estimator can measure: CQPSK points of an empty
+// channel, where the moment estimator has no answer (see
+// metrics.SNRM2M4Constellation). The engine stamps only finite values, so
+// such a call is recorded with its EVM and no SNR, where it used to be
+// recorded with the estimator's maximum (#1496).
 func (bt *boundaryTracker) demodMetrics() (evmPct, snrDB float64, ok bool) {
 	bt.demodMu.Lock()
 	defer bt.demodMu.Unlock()
@@ -437,14 +444,20 @@ func (bt *boundaryTracker) demodMetrics() (evmPct, snrDB float64, ok bool) {
 	return 0, 0, false
 }
 
-// finiteDemod is the last check on a call's demod quality: a figure that is not
+// finiteDemod is the last check on a call's demod quality. An EVM that is not
 // a finite number is reported as no measurement at all (ok=false), the same as
 // a call too short to measure. The call record then carries no value, where a
 // NaN or an Inf would have been stored and then refused by every JSON encoder
 // that met it (issue #1492: one such row emptied the whole History response).
+// An SNR that is not a finite number leaves the EVM standing and comes back as
+// NaN, "no SNR": the engine does not stamp it, so the call is stored with its
+// EVM and a NULL SNR (#1496: the SNR estimator has no answer on noise).
 func finiteDemod(evmPct, snrDB float64) (float64, float64, bool) {
-	if math.IsNaN(evmPct) || math.IsInf(evmPct, 0) || math.IsNaN(snrDB) || math.IsInf(snrDB, 0) {
+	if math.IsNaN(evmPct) || math.IsInf(evmPct, 0) {
 		return 0, 0, false
+	}
+	if math.IsNaN(snrDB) || math.IsInf(snrDB, 0) {
+		snrDB = math.NaN()
 	}
 	return evmPct, snrDB, true
 }

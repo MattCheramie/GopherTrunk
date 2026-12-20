@@ -1,6 +1,7 @@
 import { Line } from "react-chartjs-2";
 import type { DemodMetrics } from "../api/types";
 import { ensureChart } from "./chartSetup";
+import { snrText } from "../lib/snrText";
 
 ensureChart();
 
@@ -30,7 +31,7 @@ export function VSAMetrics({ demod }: { demod: DemodMetrics }) {
       <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs sm:grid-cols-3">
         <Metric label="RMS EVM" value={`${demod.evm_pct.toFixed(2)} %`} />
         <Metric label="Peak EVM" value={`${demod.peak_evm_pct.toFixed(2)} %`} />
-        <Metric label="SNR est." value={`${demod.snr_estimate_db.toFixed(1)} dB`} />
+        <Metric label="SNR est." value={snrText(demod.snr_estimate_db)} />
         <Metric label="Magnitude err" value={`${demod.mag_err_pct.toFixed(2)} %`} />
         {cqpsk && <Metric label="Phase err" value={`${demod.phase_err_deg.toFixed(2)}°`} />}
         <Metric label="Carrier err" value={`${demod.carrier_freq_error_hz.toFixed(0)} Hz`} />

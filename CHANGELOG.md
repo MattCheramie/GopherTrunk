@@ -73,6 +73,15 @@ for tagged releases.
   events, alert details (`unit status N, user status M`), the API and the
   CC Activity panel, so an alert rule written against one of the values
   needs to be checked.
+- **A P25 CQPSK call measured on an empty channel no longer reads the best
+  SNR there is (#1496).** The SNR estimator for CQPSK symbols (second and
+  fourth moments) has no answer on noise, and it returned its maximum there:
+  99 dB, beside an EVM of 50-70 % that said the opposite. Such a call is now
+  stored with its EVM and no SNR, siglab reports `no SNR (the symbols read as
+  noise)` (`"snr_estimate_db": null` in its JSON, "no signal" in the Signal
+  Lab console) and a `min_snr_db` bound fails, as the web's symbol meter
+  already said "no signal" for the same points. Readings on a signal are
+  unchanged.
 
 ## [v1.5.3] — 2026-12-19
 ### Added

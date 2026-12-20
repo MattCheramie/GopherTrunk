@@ -1,6 +1,7 @@
 package siglab
 
 import (
+	"fmt"
 	"math"
 
 	"github.com/MattCheramie/GopherTrunk/internal/dsp"
@@ -68,8 +69,11 @@ type DemodMetrics struct {
 	// SNREstimateDB is the symbol SNR implied by the residual, in dB. For
 	// C4FM this is the post-discriminator soft-axis SNR (lower than the input
 	// Es/N0 by the FM detection loss); for CQPSK it is the constellation SNR.
-	// Capped at demodSNRCapDB for a noise-free synthetic input.
-	SNREstimateDB float64 `json:"snr_estimate_db" yaml:"snr_estimate_db"`
+	// Capped at demodSNRCapDB for a noise-free synthetic input. nil (JSON
+	// null) when there is no signal to measure: CQPSK symbols that read as
+	// noise, where the moment estimator has no answer and used to report its
+	// maximum (#1496). Use SNRText to print it.
+	SNREstimateDB *float64 `json:"snr_estimate_db" yaml:"snr_estimate_db"`
 	// SymbolsAnalyzed is the soft-sample count the estimate was formed over
 	// (after the warmup skip).
 	SymbolsAnalyzed int64 `json:"symbols_analyzed" yaml:"symbols_analyzed"`
@@ -338,13 +342,26 @@ func errorVectorSpectrum(evs []complex64) []float32 {
 }
 
 // capSNR clamps a possibly-infinite SNR estimate (noise-free input) to a
-// finite, JSON-safe value.
-func capSNR(db float64) float64 {
-	if math.IsInf(db, 1) || db > demodSNRCapDB {
-		return demodSNRCapDB
+// finite, JSON-safe value. NaN, an estimator's "no measurement" (CQPSK
+// symbols that read as noise, see metrics.SNRM2M4Constellation), is nil.
+func capSNR(db float64) *float64 {
+	switch {
+	case math.IsNaN(db):
+		return nil
+	case math.IsInf(db, 1) || db > demodSNRCapDB:
+		db = demodSNRCapDB
+	case math.IsInf(db, -1):
+		db = -demodSNRCapDB
 	}
-	if math.IsInf(db, -1) {
-		return -demodSNRCapDB
+	return &db
+}
+
+// SNRText is the SNR estimate as siglab's text reports print it:
+// "SNR≈14.2 dB", or "no SNR (the symbols read as noise)" when there was no
+// signal to measure.
+func (d *DemodMetrics) SNRText() string {
+	if d == nil || d.SNREstimateDB == nil {
+		return "no SNR (the symbols read as noise)"
 	}
-	return db
+	return fmt.Sprintf("SNR≈%.1f dB", *d.SNREstimateDB)
 }
