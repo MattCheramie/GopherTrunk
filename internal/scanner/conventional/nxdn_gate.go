@@ -217,7 +217,8 @@ func (d *NXDNCallDetector) Reset() {
 	d.frames = 0
 }
 
-func (d *NXDNCallDetector) gateName() string { return "NXDN" }
+func (d *NXDNCallDetector) gateName() string  { return "NXDN" }
+func (d *NXDNCallDetector) gateWants() string { return "NXDN traffic frame" }
 func (d *NXDNCallDetector) minDwell() time.Duration {
 	if d.symRate == nxdnrx.SymbolRateNXDN48 {
 		return nxdn48GateMinDwell

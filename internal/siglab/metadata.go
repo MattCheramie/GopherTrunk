@@ -53,8 +53,33 @@ type Metadata struct {
 	CaptureGroupIndex int    `json:"capture_group_index,omitempty" yaml:"capture_group_index,omitempty"`
 	CaptureGroupSize  int    `json:"capture_group_size,omitempty" yaml:"capture_group_size,omitempty"`
 	CaptureStartedAt  string `json:"capture_started_at,omitempty" yaml:"capture_started_at,omitempty"`
+	// Check is what `capture` measured on the SDR's own stream while it
+	// recorded a -center / -bandwidth slice; nil for a capture that kept
+	// the whole span.
+	Check *CaptureCheck `json:"capture_check,omitempty" yaml:"capture_check,omitempty"`
 	// Expected is the acceptance contract graded against the decode.
 	Expected Acceptance `json:"expected" yaml:"expected"`
+}
+
+// CaptureCheck records what a slice cannot show about the stream it was cut
+// from (#1261): a slice is filtered and decimated, so its samples never reach
+// the ADC rail however hard the front end clipped, and it says nothing about
+// a transmitter outside it. A file sent on for analysis carries these with
+// it, so they do not depend on the console output reaching anyone.
+type CaptureCheck struct {
+	// ADCClipPct is the percentage of the SDR's samples with I or Q at the
+	// ADC rail (0.5 % or more is front-end overload).
+	ADCClipPct float64 `json:"adc_clip_pct" yaml:"adc_clip_pct"`
+	// SpanPeakHz is the RF frequency of the strongest channel-wide signal
+	// anywhere in the captured span (any look during the capture), and
+	// SpanPeakDB its level over the span's noise floor; zero when nothing
+	// stood 15 dB clear of the floor. SlicePeakDB is the strongest inside
+	// the slice(s), on the same scale, and SpanPeakInSlice says whether the
+	// span's strongest signal is one the file holds.
+	SpanPeakHz      uint64  `json:"span_peak_hz,omitempty" yaml:"span_peak_hz,omitempty"`
+	SpanPeakDB      float64 `json:"span_peak_db,omitempty" yaml:"span_peak_db,omitempty"`
+	SlicePeakDB     float64 `json:"slice_peak_db,omitempty" yaml:"slice_peak_db,omitempty"`
+	SpanPeakInSlice bool    `json:"span_peak_in_slice,omitempty" yaml:"span_peak_in_slice,omitempty"`
 }
 
 // LoadMetadata reads a Metadata document from path (JSON or YAML, chosen by

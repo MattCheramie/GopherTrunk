@@ -311,6 +311,23 @@ FLAGS:`)
 	if w := formatClipWarning(probe.ClipRatio(), *gain); w != "" {
 		fmt.Fprintln(os.Stderr, w)
 	}
+	// A slice keeps part of the span; say where the span's strongest signal
+	// was, and warn when the slice missed it (#1261).
+	var kept []spanSlice
+	var span spanResult
+	if *bandwidthHz > 0 {
+		for _, sl := range slices {
+			kept = append(kept, spanSlice{offsetHz: float64(int64(sl.center) - int64(*freq)), widthHz: float64(*bandwidthHz)})
+		}
+		span = probe.span.result(kept)
+		info, warning := spanReport(span, uint32(*freq), kept)
+		if info != "" {
+			fmt.Println(info)
+		}
+		if warning != "" {
+			fmt.Fprintln(os.Stderr, warning)
+		}
+	}
 	if d := drops.count(); d > 0 {
 		// Loud + actionable: a dropped-chunk capture looks fine on disk but
 		// decodes as a clock-slipping, carrier-jumping mess. The bottleneck is
@@ -343,6 +360,11 @@ FLAGS:`)
 			TuneHz:       *tune,
 			AutoTune:     *autoTune,
 			Conjugate:    *conjugate,
+		}
+		if *bandwidthHz > 0 {
+			// The slice cannot show these, so the sidecar carries them
+			// to whoever the file is sent to (#1261).
+			m.Check = captureCheckFor(probe, span, uint32(*freq))
 		}
 		if group != "" {
 			m.CaptureGroup = group
@@ -671,6 +693,14 @@ func captureStreamSinks(ctx context.Context, outs []captureOutput, src <-chan []
 		expected = int64(float64(target) * ddc.OutRateHz() / float64(rate))
 	}
 	probe := newCarrierProbe(expected)
+	for _, out := range outs {
+		if out.ddc != nil {
+			// The file keeps only part of what the SDR delivers: watch the
+			// rest, so a transmitter outside the slice is named (#1261).
+			probe.span = newSpanProbe(float64(rate))
+			break
+		}
+	}
 	// Safety deadline so a stalled/under-delivering device doesn't hang the
 	// command forever waiting to reach the sample target. The timer is an
 	// explicit select arm (not a post-receive check) so a source that never
@@ -718,6 +748,7 @@ loop:
 				break loop
 			}
 			inputRead += int64(len(chunk))
+			probe.feedRaw(chunk)
 			for i, out := range outs {
 				samples := chunk
 				if out.ddc != nil {

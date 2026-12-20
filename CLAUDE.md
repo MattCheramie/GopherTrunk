@@ -3344,6 +3344,25 @@ confirmation before any close-as-completed.
   feed-forward estimator, two agreeing windows, opt-in, unarmed = byte-identical) seeds it: 0.11 s
   at every phase; the voice chain arms it too. Still open: a real DN-mode capture — ask for the radio's
   mode and a lower gain (the handheld was in the room).
+- **The second YSF capture (#1261, 19 Dec, `capture -freq 448.4 -center 448.9 -bandwidth 48000 -gain
+  200`) holds NO carrier: while the radio keyed, the whole 48 kHz slice rose 19 dB EVENLY (18.1 dB
+  within ±6.25 kHz, 19.7 dB beyond ±9 kHz) for 8 s, 0 % at the rail in the slice.** The `capture`
+  mixer is right (the NCO shifts `-center` to DC), so the transmitter was elsewhere in the span, or
+  splatter from a front end it overloaded. Two `capture` defects made the file unable to say which:
+  the ADC-rail share was counted on the SLICE (filtered, decimated: never at the rail), so a slice
+  capture could never warn of overload; and nothing looked at the span outside the slice. Now
+  `carrierProbe.feedRaw` counts the SDR's own stream, `spanProbe` (`capture_span.go`) max-holds a
+  12.5 kHz channel sum of the whole span every 100 ms and names the strongest signal (warns when it
+  is outside the slice and 10 dB over anything inside), and the sidecar carries `capture_check`. The
+  live run logged nothing either: a call-gated scan-list channel held above squelch for 2 s with its
+  gate shut now says so (`gate_shut.go`, per channel, every 10 min). `TestYSFReplay` now says "no
+  carrier in this file" for this signature (`sliceCarrierRise`). Rule for the next capture that "holds
+  nothing": compare the active stretch's in-channel and out-of-channel rise before any DSP theory, and
+  ask for the whole span (no `-center` / `-bandwidth`) plus the radio's frequency. Trap found on the
+  way: the scanner TYPE-ASSERTS `callGate`, so adding a method to that interface silently turns any
+  gate lacking it into a plain tone detector (the test stand-in `slowGate` stopped gating, compiled
+  fine, and only `TestCallGateWindowCountsSignalTimeNotWallTime` noticed). Extra gate behaviour goes
+  in a separate optional interface (`gateDescriber`), with compile-time assertions for the real gates.
 - **NXDN scan-list channels are call-gated too (#1261, 15 Nov), pinned on REAL air.**
   `conventional.NXDNCallDetector` (`nxdn_gate.go`) runs the voice chain's NXDN receiver config and is
   present only within 500 ms of a CONFIRMED traffic frame: a frame sync (cold tolerance 1) followed by

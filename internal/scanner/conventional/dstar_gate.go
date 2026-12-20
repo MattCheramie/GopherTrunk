@@ -249,4 +249,5 @@ func (d *DStarCallDetector) Reset() {
 }
 
 func (d *DStarCallDetector) gateName() string        { return "D-STAR" }
+func (d *DStarCallDetector) gateWants() string       { return "D-STAR header or slow-data sync" }
 func (d *DStarCallDetector) minDwell() time.Duration { return dstarGateMinDwell }

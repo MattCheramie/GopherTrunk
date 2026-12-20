@@ -211,7 +211,10 @@ func (d *DMRCallDetector) Present() bool {
 	return d.lastCall >= 0 && d.samples-d.lastCall <= d.hold
 }
 
-func (d *DMRCallDetector) gateName() string        { return "DMR" }
+func (d *DMRCallDetector) gateName() string { return "DMR" }
+func (d *DMRCallDetector) gateWants() string {
+	return "DMR voice sync or Voice LC Header"
+}
 func (d *DMRCallDetector) minDwell() time.Duration { return dmrGateMinDwell }
 
 // Reset clears all state; the scanner calls it on every retune.

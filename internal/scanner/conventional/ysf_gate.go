@@ -114,4 +114,5 @@ func (d *YSFCallDetector) Reset() {
 }
 
 func (d *YSFCallDetector) gateName() string        { return "YSF" }
+func (d *YSFCallDetector) gateWants() string       { return "System Fusion frame sync" }
 func (d *YSFCallDetector) minDwell() time.Duration { return ysfGateMinDwell }

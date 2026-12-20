@@ -460,6 +460,10 @@ type Scanner struct {
 	// "above squelch_dbfs on noise alone" note has been logged, so each
 	// says it once. Scan-goroutine only.
 	noiseNoted map[*fmNoiseMeter]bool
+	// gateShut tallies, per channel frequency, the signal time a call-gated
+	// channel's squelch held open with the gate shut (gate_shut.go). Scan
+	// goroutine only.
+	gateShut map[uint32]*gateShutTally
 	// lap holds each channel's first scan window (by frequency) until the
 	// first-pass report is logged (lapDone); allLockedWarned is the
 	// all-locked-out WARN's latch. Scan goroutine only (scan_report.go).
@@ -1206,6 +1210,11 @@ func (s *Scanner) scanWindow(ctx context.Context, idx int, ch Channel, stream <-
 				gateSamples += int64(len(iq))
 				if powerOK {
 					gateExtended = true
+				}
+				if present {
+					s.gateOpened(ch)
+				} else if powerOK {
+					s.noteGateShut(ch, gate, len(iq), lv)
 				}
 				if openOK && present {
 					s.log.Info("conv: call gate opened", "gate", gate.gateName(), "freq_hz", ch.FrequencyHz, "label", ch.Label)
