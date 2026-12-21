@@ -154,7 +154,11 @@ function MetricsTable({ items }: { items: Item[] }) {
     {
       label: "Demod SNR (dB)",
       get: (a) =>
-        a?.result?.signal?.demod ? a.result.signal.demod.snr_estimate_db.toFixed(1) : "—",
+        a?.result?.signal?.demod
+          ? a.result.signal.demod.snr_estimate_db == null
+            ? "no signal"
+            : a.result.signal.demod.snr_estimate_db.toFixed(1)
+          : "—",
     },
     {
       label: "IQ gain imb (dB)",

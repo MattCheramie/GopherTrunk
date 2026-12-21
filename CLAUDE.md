@@ -1406,9 +1406,13 @@ confirmation before any close-as-completed.
   output at four levels and on noise, and writes `web/src/lib/testdata/p25_cqpsk_symbol_points.json`
   (`GT_WRITE_SYMBOL_FIXTURE=1`), so the web estimator is tested on real receiver points, not on a
   model of them. Trap in a web test: a help text that mentions "dB" breaks a `getByText(/dB/)`
-  matcher elsewhere in the panel's tests; match the whole value. Found, NOT fixed: the per-call
-  SNR in History uses the Go estimator, so a CQPSK call measured on an empty channel can record
-  the maximum. Synthetic only (#764/#771).
+  matcher elsewhere in the panel's tests; match the whole value. Fixed since (20 Dec): Go's
+  `metrics.SNRM2M4Constellation` returned its 99 dB maximum in that same no-answer region, so a
+  CQPSK call measured on an empty channel was stored with it (the real chain in
+  `TestComposerP25Phase1CQPSKCallKeyedUpAfterTheGrant`: EVM 69.8 %, SNR 99 dB). It returns NaN
+  there now, a call keeps its EVM with a NULL SNR (`finiteDemod` drops only a non-finite EVM), and
+  siglab's `snr_estimate_db` is a nullable pointer (`DemodMetrics.SNRText`). A test that compares
+  a reading to bounds must fail on NaN: `x < lo || x > hi` passes it. Synthetic only (#764/#771).
 - **The CQPSK receiver's output on NOISE is not reproducible across machines, and its equalizer
   overshoots on noise by design of CMA; both measured, the receiver left alone (#1518).** Nothing
   holds the loops on an empty channel, so a last-digit float difference grows into different points

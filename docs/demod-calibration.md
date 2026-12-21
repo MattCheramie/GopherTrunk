@@ -61,6 +61,15 @@ The same EVM/SNR appear on every `gophertrunk analyze` / `replay` run (and in
 the siglab web Compare tab) via the `demod` block of the result's signal
 quality, so you can read them off a live capture without writing a test.
 
+On the CQPSK path the SNR comes from the symbols' second and fourth moments
+(M2M4), and on symbols that read as noise that estimate has no answer: there
+is no signal to take a ratio of. siglab then reports no SNR (`no SNR (the
+symbols read as noise)` in the text report, `"snr_estimate_db": null` in the
+JSON, "no signal" in the web console) beside the EVM, and a `min_snr_db`
+acceptance bound fails. A P25 CQPSK call measured on an empty channel is
+stored in History the same way: its EVM and no SNR. Before this both read
+99 dB, the figure of a perfect signal (#1496).
+
 ## 3. Versus another decoder — OP25 / DSD-FME cross-check
 
 `TestP25ReferenceCrossCheck` (integration-tagged, doubly skip-gated) runs an

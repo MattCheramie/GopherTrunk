@@ -4,6 +4,7 @@ import (
 	"encoding/csv"
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"strconv"
 
@@ -66,14 +67,17 @@ func runSiglabSweep(args []string) {
 			r := sweepRow{mode: m.name, snrDB: snr, esN0dB: metrics.EsN0FromSNR(snr, sps), locked: res.Locked}
 			if res.Signal != nil && res.Signal.Demod != nil {
 				r.evmPct = res.Signal.Demod.EVMPct
-				r.snrEstDB = res.Signal.Demod.SNREstimateDB
+				r.snrEstDB = math.NaN() // the symbols read as noise: no SNR (#1496)
+				if p := res.Signal.Demod.SNREstimateDB; p != nil {
+					r.snrEstDB = *p
+				}
 			}
 			rows = append(rows, r)
 			lock := "no"
 			if r.locked {
 				lock = "yes"
 			}
-			fmt.Printf("  %-8.1f %-8.1f %-7s %-8.1f %-9.1f\n", r.snrDB, r.esN0dB, lock, r.evmPct, r.snrEstDB)
+			fmt.Printf("  %-8.1f %-8.1f %-7s %-8.1f %-9s\n", r.snrDB, r.esN0dB, lock, r.evmPct, sweepSNRText(r.snrEstDB, 1))
 		}
 	}
 
@@ -84,6 +88,16 @@ func runSiglabSweep(args []string) {
 		}
 		fmt.Printf("\nwrote %s\n", *csvPath)
 	}
+}
+
+// sweepSNRText formats a sweep row's SNR estimate; NaN, "no signal to
+// measure" (CQPSK symbols that read as noise), is "-" so a CSV reader never
+// meets a NaN.
+func sweepSNRText(db float64, prec int) string {
+	if math.IsNaN(db) {
+		return "-"
+	}
+	return strconv.FormatFloat(db, 'f', prec, 64)
 }
 
 // sweepRow is one measured point of the demod sweep.
@@ -112,7 +126,7 @@ func writeSweepCSV(path string, rows []sweepRow) error {
 			strconv.FormatFloat(r.esN0dB, 'f', 1, 64),
 			strconv.FormatBool(r.locked),
 			strconv.FormatFloat(r.evmPct, 'f', 2, 64),
-			strconv.FormatFloat(r.snrEstDB, 'f', 2, 64),
+			sweepSNRText(r.snrEstDB, 2),
 		}
 		if err := w.Write(rec); err != nil {
 			return err

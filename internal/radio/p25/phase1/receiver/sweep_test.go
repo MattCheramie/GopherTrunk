@@ -242,7 +242,7 @@ func assertEstimator(t *testing.T, g sweepGate, pts []sweepPoint) {
 			if p.esN0dB < g.estTrackBand[0] || p.esN0dB > g.estTrackBand[1] {
 				continue
 			}
-			if d := math.Abs(p.snrEstDB - p.esN0dB); d > g.estTrackTolDB {
+			if d := math.Abs(p.snrEstDB - p.esN0dB); !(d <= g.estTrackTolDB) { // NaN (no SNR) fails too
 				t.Errorf("%s SNR estimate %.1f dB strays %.1f dB from injected Es/N0 %.1f dB (tol %.1f)",
 					g.name, p.snrEstDB, d, p.esN0dB, g.estTrackTolDB)
 			}
@@ -261,7 +261,7 @@ func assertEstimator(t *testing.T, g sweepGate, pts []sweepPoint) {
 		if p.ser >= 0.5 {
 			continue
 		}
-		if have && p.snrEstDB < prev-1.0 {
+		if have && !(p.snrEstDB >= prev-1.0) { // NaN (no SNR) fails too
 			t.Errorf("%s SNR estimate fell as injected SNR rose over the locked regime: %.1f→%.1f dB",
 				g.name, prev, p.snrEstDB)
 		}

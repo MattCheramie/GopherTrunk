@@ -1,6 +1,7 @@
 import { Bar } from "react-chartjs-2";
 import type { SignalQuality } from "../api/types";
 import { ensureChart } from "./chartSetup";
+import { snrText } from "../lib/snrText";
 
 ensureChart();
 
@@ -43,8 +44,9 @@ export function SymbolHistogram({ signal }: { signal: SignalQuality }) {
         {signal.demod && (
           <>
             {" "}· demod ({signal.demod.modulation}) EVM{" "}
-            {signal.demod.evm_pct.toFixed(1)}% · SNR≈{" "}
-            {signal.demod.snr_estimate_db.toFixed(1)} dB
+            {signal.demod.evm_pct.toFixed(1)}% · SNR
+            {signal.demod.snr_estimate_db == null ? " " : "≈ "}
+            {snrText(signal.demod.snr_estimate_db)}
           </>
         )}
       </p>

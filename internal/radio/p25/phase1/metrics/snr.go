@@ -87,12 +87,23 @@ func SNRResidualConstellation(points []complex64) float64 {
 // It needs no decisions, so it cross-checks the decision-directed residual
 // estimator: the two should agree on a QPSK stream. It is *not* valid on the
 // non-constant-modulus C4FM soft axis (the kurtosis assumption breaks), so
-// there is deliberately no C4FM M2M4 variant. Returns 0 for an empty input and
-// maxSNREstimateDB when the moments fall in the noise-free region (disc/noise ≤ 0).
+// there is deliberately no C4FM M2M4 variant.
+//
+// It returns NaN, meaning no measurement, when the points hold no signal it
+// can measure: an empty input, non-finite moments, or 2·M2² − M4 ≤ 0. That
+// last region is NOISE, not a clean signal: complex Gaussian noise has
+// M4 = 2·M2², so a window of it lands on either side of zero, and points on
+// one circle (M4 = M2²) can never reach it. This function used to return its
+// maximum there, so a P25 CQPSK call measured on an empty channel was stored
+// with the best SNR there is (#1496). The web's estimate of the same points
+// says "no signal" in this region (constellationSnr in
+// web/src/lib/signalQuality.ts). A noise-free input (N = 0) still returns
+// maxSNREstimateDB. Callers must treat NaN as "no SNR", never store or
+// marshal it as a number (#1492).
 func SNRM2M4Constellation(points []complex64) float64 {
 	n := len(points)
 	if n == 0 {
-		return 0
+		return math.NaN()
 	}
 	var m2, m4 float64
 	for _, p := range points {
@@ -102,14 +113,17 @@ func SNRM2M4Constellation(points []complex64) float64 {
 	}
 	m2 /= float64(n)
 	m4 /= float64(n)
+	if math.IsNaN(m2) || math.IsInf(m2, 0) || math.IsNaN(m4) || math.IsInf(m4, 0) || m2 <= 0 {
+		return math.NaN()
+	}
 	disc := 2*m2*m2 - m4
 	if disc <= 0 {
-		return maxSNREstimateDB // essentially noise-free (M4 → M2²·... region)
+		return math.NaN() // noise: no constant-modulus signal to measure
 	}
 	s := math.Sqrt(disc)
 	noise := m2 - s
 	if noise <= 0 {
-		return maxSNREstimateDB
+		return maxSNREstimateDB // noise-free: every point on one circle
 	}
 	return 10 * math.Log10(s/noise)
 }

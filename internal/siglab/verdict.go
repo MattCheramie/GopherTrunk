@@ -126,10 +126,12 @@ func evaluateAcceptance(r *Result, a *Acceptance) *Verdict {
 		switch {
 		case r.Signal == nil || r.Signal.Demod == nil:
 			fail(fmt.Sprintf("SNR: required ≥ %.1f dB but no demod metrics were produced", a.MinSNRdB))
-		case r.Signal.Demod.SNREstimateDB < a.MinSNRdB:
-			fail(fmt.Sprintf("SNR: %.1f dB < %.1f dB", r.Signal.Demod.SNREstimateDB, a.MinSNRdB))
+		case r.Signal.Demod.SNREstimateDB == nil:
+			fail(fmt.Sprintf("SNR: required ≥ %.1f dB but the symbols read as noise (no signal to measure)", a.MinSNRdB))
+		case *r.Signal.Demod.SNREstimateDB < a.MinSNRdB:
+			fail(fmt.Sprintf("SNR: %.1f dB < %.1f dB", *r.Signal.Demod.SNREstimateDB, a.MinSNRdB))
 		default:
-			pass(fmt.Sprintf("SNR %.1f dB ≥ %.1f dB", r.Signal.Demod.SNREstimateDB, a.MinSNRdB))
+			pass(fmt.Sprintf("SNR %.1f dB ≥ %.1f dB", *r.Signal.Demod.SNREstimateDB, a.MinSNRdB))
 		}
 	}
 	return v
@@ -186,11 +188,17 @@ func classifyNoLockReason(r *Result) string {
 	}
 
 	// Demod soft-eye quality — only when -diag captured the soft samples.
+	// noSNR: the symbols read as noise, so there is no SNR at all (#1496).
 	var evm, snr float64
+	noSNR := false
 	haveDemod := r.Signal != nil && r.Signal.Demod != nil
 	if haveDemod {
 		evm = r.Signal.Demod.EVMPct
-		snr = r.Signal.Demod.SNREstimateDB
+		if p := r.Signal.Demod.SNREstimateDB; p != nil {
+			snr = *p
+		} else {
+			noSNR = true
+		}
 	}
 
 	nidValidated := cc != nil && cc.NIDTrusted+cc.NIDMarginal > 0
@@ -205,9 +213,15 @@ func classifyNoLockReason(r *Result) string {
 		// FSW aligned but the NID never BCH/parity-validates → degraded frames.
 		msg := "frame sync aligned but the NID never validates (BCH/parity) — the channel is too degraded to decode"
 		if haveDemod {
-			msg += fmt.Sprintf(" (EVM %.1f%% / demod SNR %.1f dB)", evm, snr)
+			if noSNR {
+				msg += fmt.Sprintf(" (EVM %.1f%%, no demod SNR: the symbols read as noise)", evm)
+			} else {
+				msg += fmt.Sprintf(" (EVM %.1f%% / demod SNR %.1f dB)", evm, snr)
+			}
 		}
 		return msg
+	case haveDemod && noSNR:
+		return fmt.Sprintf("the recovered symbols read as noise (EVM %.1f%%, no measurable demod SNR) — there is no signal at the tune offset; check -tune-hz / -conjugate, or try -auto-tune", evm)
 	case haveDemod && (evm > lockPlausibleEVMPct || snr < lockPlausibleSNRdB):
 		return fmt.Sprintf("a C4FM signal is present at the tune offset but EVM %.1f%% / demod SNR %.1f dB is below the lock threshold — SNR-limited capture, not a tuning or AGC issue", evm, snr)
 	case haveDemod:

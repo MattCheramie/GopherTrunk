@@ -171,7 +171,7 @@ func TestReplayP25RealCaptureMetrics(t *testing.T) {
 	if exp.MaxEVMPct > 0 && evm > exp.MaxEVMPct {
 		t.Errorf("EVM = %.1f%%, want ≤ %.1f%%", evm, exp.MaxEVMPct)
 	}
-	if exp.MinSNRdB > 0 && snrEst < exp.MinSNRdB {
+	if exp.MinSNRdB > 0 && !(snrEst >= exp.MinSNRdB) { // NaN: the symbols read as noise
 		t.Errorf("SNR estimate = %.1f dB, want ≥ %.1f dB", snrEst, exp.MinSNRdB)
 	}
 	if exp.MinSyncMargin > 0 && sum.SyncHits > 0 && sum.SyncMarginMin < exp.MinSyncMargin {
