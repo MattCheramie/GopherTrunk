@@ -16,8 +16,6 @@ import (
 
 	"github.com/MattCheramie/GopherTrunk/internal/powersweep"
 	"github.com/MattCheramie/GopherTrunk/internal/sdr"
-	"github.com/MattCheramie/GopherTrunk/internal/sdr/iio"
-	"github.com/MattCheramie/GopherTrunk/internal/sdr/rtltcp"
 )
 
 // Retune settle defaults for `gophertrunk power`. A local dongle's samples
@@ -49,6 +47,7 @@ func runPower(args []string) {
 	serial := fs.String("serial", "", "local SDR serial (required when more than one is attached)")
 	rtlTCP := fs.String("rtltcp", "", "host:port of an rtl_tcp server to sweep instead of a local SDR")
 	iioAddr := fs.String("iio", "", "address of a Pluto / PlutoSky board's iiod (e.g. 192.168.2.1) to sweep instead of a local SDR")
+	espsdrPort := fs.String("espsdr", "", espsdrFlagHelp)
 	settle := fs.Duration("settle", 0, "samples discarded after each retune (default 50ms local, 250ms rtl_tcp)")
 	keepDC := fs.Bool("keep-dc", false, "leave the tuner's own DC line in the output: a spike at the centre of every hop that is not on the air, removed by default (which also takes out an unmodulated carrier within a sixteenth of a bin of a hop's centre)")
 	fillDC := fs.Bool("fill-dc", false, "when a line like the tuner's DC line is still at a hop's centre after its removal (the tuner's offset moved during the hop, e.g. an AGC stepping its gain), fill those three bins in from the bins beside them, as rtl_power does; this also hides a narrowband signal that sits exactly on a hop's centre")
@@ -60,7 +59,7 @@ func runPower(args []string) {
 
 USAGE:
   gophertrunk power -f lower:upper:bin [-i interval] [-e duration | -1]
-                    [-rtltcp host:port | -iio addr | -serial S] [-gain G] [-ppm N]
+                    [-rtltcp host:port | -iio addr | -espsdr port | -serial S] [-gain G] [-ppm N]
                     [-rate S/s] [-crop F] [-out file.csv | file.csv]
 
 OUTPUT (rtl_power's CSV layout, one line per hop):
@@ -82,6 +81,10 @@ EXAMPLES:
 
   # From an ADALM-Pluto / PlutoSky over its iiod (no SoapySDR or libiio needed)
   gophertrunk power -iio 192.168.2.1 -f 88M:108M:10k -gain 400 -out fm.csv
+
+  # The 2.4 GHz band from an ESP32 board running the ESP-SDR firmware, in
+  # 100 kHz bins (it captures bursts; not tested on hardware yet)
+  gophertrunk power -espsdr /dev/ttyACM0 -f 2400M:2484M:100k -i 10 -out ism.csv
 
   # One quick sweep of the 2 m band to the terminal
   gophertrunk power -f 144M:148M:5k -i 1 -1
@@ -131,17 +134,34 @@ FLAGS:`)
 	if !ok {
 		rep.Fatalf(2, `-gain: want "auto" or tenths of a dB, got %q`, *gain)
 	}
-	if gainLooksLikeDBMistake(*gain, gainTenthDB) {
+	if *espsdrPort == "" && gainLooksLikeDBMistake(*gain, gainTenthDB) {
 		fmt.Fprintf(os.Stderr, "power: note — -gain %s is %.1f dB (gain is tenths of a dB; write %s0 or %s.0 for %s dB)\n",
 			*gain, float64(gainTenthDB)/10, *gain, *gain, *gain)
 	}
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	dev, name, err := openPowerDevice(*rtlTCP, *iioAddr, *serial, log)
+	dev, name, err := openSourceDevice(sdrSource{rtlTCP: *rtlTCP, iio: *iioAddr, espsdr: *espsdrPort, serial: *serial}, log)
 	if err != nil {
 		rep.Fatal(1, noSDRWithConfigHint("power", err))
 	}
 	defer closeSDRBounded(dev, sdrCloseTimeout, os.Stderr, "power")
+	burst, isBurst := dev.(burstSource)
+	if isBurst {
+		// A burst board has a handful of rates; without -rate, take the
+		// one it opened at.
+		if !explicitFlags(fs)["rate"] {
+			if hw, err := burst.ActualSampleRate(); err == nil {
+				*rate = uint(hw)
+				if plan, err = powersweep.NewPlan(r, float64(hw), *crop); err != nil {
+					rep.Fatal(2, err)
+				}
+			}
+		}
+		if err := burstFFTCheck(plan, burst.BurstSamples()); err != nil {
+			rep.Fatal(2, err)
+		}
+		fmt.Fprint(os.Stderr, burstGainNote("power", gainTenthDB))
+	}
 	if err := dev.SetSampleRate(uint32(*rate)); err != nil {
 		rep.Fatal(1, fmt.Errorf("set sample rate: %w", err))
 	}
@@ -176,7 +196,9 @@ FLAGS:`)
 	settleFor := *settle
 	if settleFor <= 0 {
 		settleFor = powerSettleLocal
-		if *rtlTCP != "" || *iioAddr != "" {
+		if isBurst {
+			settleFor = powerSettleBurst
+		} else if *rtlTCP != "" || *iioAddr != "" {
 			// A network radio: the retune and the first samples both
 			// cross a socket.
 			settleFor = powerSettleRTLTCP
@@ -219,6 +241,9 @@ FLAGS:`)
 		}
 	}
 	fmt.Fprint(os.Stderr, powerPlanSummary(name, r, plan, every))
+	if isBurst {
+		fmt.Fprint(os.Stderr, burstBanner("power", burst.BurstSamples(), uint32(*rate)))
+	}
 
 	// IQ dropped anywhere between the dongle and the FFT: by the driver (its
 	// queue full) or by the source's slack queue (the FFT behind). It tells
@@ -230,6 +255,9 @@ FLAGS:`)
 
 	sched := powerSchedule{every: every, stopAfter: stopAfter, single: *single, dcReport: *dcReport, fixedGain: gainTenthDB >= 0,
 		link: powerLinkFor(*rtlTCP, *iioAddr)}
+	if isBurst {
+		sched.link.burstSamples = burst.BurstSamples()
+	}
 	if hold != nil {
 		sched.fixedGain = true
 		sched.heldGain = hold.gainAt
@@ -303,10 +331,12 @@ type powerSchedule struct {
 }
 
 // powerLink is how IQ reaches `power`: over the network (iiod, rtl_tcp) at
-// wireBits per complex sample, or from a local USB SDR (wireBits 0).
+// wireBits per complex sample, or from a local USB SDR (wireBits 0), or as
+// separate bursts of burstSamples (an ESP-SDR board).
 type powerLink struct {
-	network  bool
-	wireBits int
+	network      bool
+	wireBits     int
+	burstSamples int
 }
 
 // powerLinkFor names the link for the source flags: iiod sends two 16-bit
@@ -540,7 +570,11 @@ func runPowerSweeps(ctx context.Context, src powersweep.Source, plan powersweep.
 				default:
 					if !notedSource {
 						notedSource = true
-						fmt.Fprint(notes, powerShortSourceNote(sweep, pct, plan, sched.link))
+						if sched.link.burstSamples > 0 {
+							fmt.Fprint(notes, powerBurstNote(sweep, pct, plan, sched.link.burstSamples))
+						} else {
+							fmt.Fprint(notes, powerShortSourceNote(sweep, pct, plan, sched.link))
+						}
 					}
 				}
 			}
@@ -793,36 +827,9 @@ func iqStreamEnded(dev sdr.Device, fallback error) error {
 // board whose iiod is at iioAddr when given (issue #1329; the #1230 reporter's
 // `sdr.iio` config does nothing here, since the one-shot tools read no config
 // file), else the local SDR matching serial. It returns the device and a name
-// for the banner.
+// for the banner. openSourceDevice also takes an ESP-SDR board.
 func openPowerDevice(addr, iioAddr, serial string, log *slog.Logger) (sdr.Device, string, error) {
-	n := 0
-	for _, s := range []string{addr, iioAddr, serial} {
-		if s != "" {
-			n++
-		}
-	}
-	if n > 1 {
-		return nil, "", errors.New("-rtltcp, -iio and -serial are mutually exclusive")
-	}
-	if addr != "" {
-		dev, err := rtltcp.New([]rtltcp.Spec{{Addr: addr}}, log).Open(0)
-		if err != nil {
-			return nil, "", fmt.Errorf("rtl_tcp %s: %w", addr, err)
-		}
-		return dev, "rtl_tcp " + addr, nil
-	}
-	if iioAddr != "" {
-		dev, err := iio.New([]iio.Spec{{Addr: iioAddr}}, log).Open(0)
-		if err != nil {
-			return nil, "", err
-		}
-		return dev, "iio " + iio.NormalizeAddr(iioAddr), nil
-	}
-	dev, info, err := openCaptureDevice(serial)
-	if err != nil {
-		return nil, "", err
-	}
-	return dev, fmt.Sprintf("%s[%s]", info.Driver, info.Serial), nil
+	return openSourceDevice(sdrSource{rtlTCP: addr, iio: iioAddr, serial: serial}, log)
 }
 
 // powerShortSourceNote explains a sweep that integrated fewer samples than

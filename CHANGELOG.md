@@ -7,6 +7,22 @@ for tagged releases.
 
 ## [Unreleased]
 ### Added
+- **ESP32 boards running the ESP-SDR firmware, as a burst source for `power`
+  and `capture` (phase 1 of 7; not tested on hardware yet).** ESPARGOS's
+  ESP-SDR firmware turns an Espressif chip's own radio into a receive-only
+  sampler; GopherTrunk now speaks its burst protocol (version 6) over the
+  board's serial port, with nothing installed on the host. `gophertrunk
+  espsdr list` names the USB serial ports without opening them, `gophertrunk
+  espsdr probe -port <port>` reports the chip, its firmware, its limits and
+  one test burst, and `-espsdr <port>` on `power` and `capture` takes the
+  board instead of a local SDR. The firmware accepts tuning from 100 to
+  6000 MHz, but the chips receive about 1.85–2.95 GHz (plus 5.18–5.8 GHz on
+  the C5, which GopherTrunk cannot tune to yet), and a board captures short
+  bursts with gaps between them, so it measures levels and does not feed a
+  decoder. Firmware built before 14 November 2026 is refused (`probe` still
+  reports it). GopherTrunk's first serial-port layer (`internal/serialport`,
+  Linux, macOS, Windows) came with it. The research, the protocol and the
+  plan for the other six phases are in `docs/design/esp-sdr-driver.md`.
 - **`capture` names the strongest signal in the span when it records a slice
   (#1261).** With `-center` / `-bandwidth` (or `-centers`) the file keeps one
   channel and cannot show the rest. `capture` now looks at the whole span

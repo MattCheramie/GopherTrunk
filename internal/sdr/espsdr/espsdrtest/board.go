@@ -1,0 +1,489 @@
+// Package espsdrtest is a fake ESP-SDR board for tests: it answers the
+// burst protocol the way the stock firmware does, over an in-memory serial
+// line, and records every line it does not fully understand so a test can
+// fail on it. It does not import espsdr: its encoder is its own statement
+// of the protocol (the rate-code table and the (I, −Q) packing included).
+package espsdrtest
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"hash/crc32"
+	"io"
+	"math"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/MattCheramie/GopherTrunk/internal/serialport"
+)
+
+// queue is one direction of a fake serial line: a buffer the writer never
+// blocks on (a real port has driver buffers), read with a deadline.
+type queue struct {
+	mu     sync.Mutex
+	cond   *sync.Cond
+	buf    bytes.Buffer
+	closed bool
+}
+
+func newQueue() *queue {
+	q := &queue{}
+	q.cond = sync.NewCond(&q.mu)
+	return q
+}
+
+func (q *queue) write(b []byte) (int, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.closed {
+		return 0, os.ErrClosed
+	}
+	q.buf.Write(b)
+	q.cond.Broadcast()
+	return len(b), nil
+}
+
+// read waits for data until deadline (zero: for ever).
+func (q *queue) read(b []byte, deadline time.Time) (int, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	var timer *time.Timer
+	if !deadline.IsZero() {
+		timer = time.AfterFunc(time.Until(deadline), func() {
+			q.mu.Lock()
+			q.cond.Broadcast()
+			q.mu.Unlock()
+		})
+		defer timer.Stop()
+	}
+	for q.buf.Len() == 0 {
+		if q.closed {
+			return 0, io.EOF
+		}
+		if !deadline.IsZero() && !time.Now().Before(deadline) {
+			return 0, os.ErrDeadlineExceeded
+		}
+		q.cond.Wait()
+	}
+	return q.buf.Read(b)
+}
+
+func (q *queue) close() {
+	q.mu.Lock()
+	q.closed = true
+	q.cond.Broadcast()
+	q.mu.Unlock()
+}
+
+// HostPort is the host's end of the line to a Board.
+type HostPort struct {
+	b          *Board
+	baud       int
+	mu         sync.Mutex
+	rdl        time.Time
+	closedOnce sync.Once
+}
+
+func (p *HostPort) Read(b []byte) (int, error) {
+	p.mu.Lock()
+	dl := p.rdl
+	p.mu.Unlock()
+	n, err := p.b.toHost.read(b, dl)
+	if errors.Is(err, io.EOF) {
+		return n, serialport.ErrGone
+	}
+	return n, err
+}
+
+func (p *HostPort) Write(b []byte) (int, error) {
+	if p.b.hostBaud() != p.b.Baud && !p.b.Native {
+		// A wrong rate garbles what the board hears: it reads nothing.
+		return len(b), nil
+	}
+	return p.b.toBoard.write(b)
+}
+
+func (p *HostPort) SetReadDeadline(t time.Time) error {
+	p.mu.Lock()
+	p.rdl = t
+	p.mu.Unlock()
+	return nil
+}
+func (p *HostPort) SetWriteDeadline(time.Time) error { return nil }
+func (p *HostPort) SetBaud(b int) error {
+	p.b.mu.Lock()
+	p.b.openBaud = b
+	p.b.mu.Unlock()
+	return nil
+}
+func (p *HostPort) SetDTR(on bool) error { p.b.line("DTR", on); return nil }
+func (p *HostPort) SetRTS(on bool) error { p.b.line("RTS", on); return nil }
+func (p *HostPort) DiscardInput() error  { return nil }
+func (p *HostPort) Close() error {
+	p.closedOnce.Do(func() { p.b.portClosed() })
+	return nil
+}
+
+// Board answers the burst protocol the way the stock firmware does, and
+// refuses anything else: every line it does not fully understand is
+// recorded, and the test fails on it unless it asked for that.
+type Board struct {
+	t testing.TB
+
+	// What the board reports.
+	Info, Caps, Limits, Version, Transport, RangeLine string
+	GainMax                                           int
+
+	// The air: a tone at toneHz (RF) of amplitude toneAmp, plus a DC
+	// offset the receiver adds at its LO.
+	ToneHz  float64
+	ToneAmp float64
+	DC      complex128
+
+	// Faults.
+	Baud           int  // the UART rate it runs at
+	Native         bool // a native USB port: the host's rate does not matter
+	SilentTillJTAG bool // silent until DTR falls while RTS is high
+	CorruptCRC     int  // captures to send with a wrong CRC
+	StallPayload   int  // captures to send only half of, then stall
+	ErrReplies     []string
+	PPM            float64 // crystal error: LO and sample clock run (1+ppm·10⁻⁶) fast
+
+	toHost, toBoard *queue
+
+	mu         sync.Mutex
+	openBaud   int
+	commands   []string
+	lines      []string // "DTR=0", "RTS=1", in order
+	dtr, rts   bool
+	unexpected []string
+	freqMHz    int
+	rateCode   int
+	silent     bool
+	closed     bool
+	serving    bool
+	done       bool
+}
+
+func NewBoard(t testing.TB) *Board {
+	b := &Board{
+		t:         t,
+		Info:      "S3SDR 6 burst 16380",
+		Caps:      "CAPS VERSION GPIO SPEC SPECN SPECCAPS SPECSTAT DCT UARTBAUD RXLIMITS SERIALLEASE TUNEEXT RX40 RX16 LPFANA GAIN HWAGC IQ8",
+		Limits:    `LIMITS {"gain":[0,82,1],"bandwidth":[13,69,1,0],"rates":[80000000,40000000,16000000],"bits":[8,10]}`,
+		Version:   `VERSION {"revision":"3ab3b65","build_date":"2026-11-16","build_timestamp":"2026-11-16T21:13:26Z","profile":"esp32s3"}`,
+		Transport: "TRANSPORT USB 0",
+		RangeLine: "RANGE 100 6000 1",
+		GainMax:   82,
+		ToneHz:    2_440_300_000,
+		ToneAmp:   0.5,
+		DC:        complex(0.1, -0.05),
+		Baud:      2_000_000,
+		Native:    true,
+		toHost:    newQueue(),
+		toBoard:   newQueue(),
+		freqMHz:   2412,
+	}
+	t.Cleanup(func() {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		b.done = true
+		for _, u := range b.unexpected {
+			t.Errorf("fake board got a line it does not understand: %q", u)
+		}
+	})
+	return b
+}
+
+// Open is a fresh line to the board at baud, as opening its serial port
+// would be: DTR and RTS asserted, the board's input and output emptied.
+func (b *Board) Open(name string, baud int) (*HostPort, error) {
+	b.mu.Lock()
+	b.openBaud = baud
+	b.dtr, b.rts = true, true // as a system leaves them on open
+	b.silent = b.SilentTillJTAG
+	b.toHost, b.toBoard = newQueue(), newQueue()
+	b.closed = false
+	start := !b.serving
+	b.serving = true
+	b.mu.Unlock()
+	if start {
+		go b.serve()
+	}
+	return &HostPort{b: b, baud: baud}, nil
+}
+
+func (b *Board) hostBaud() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.openBaud
+}
+
+func (b *Board) line(name string, on bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	v := map[bool]string{true: "1", false: "0"}[on]
+	b.lines = append(b.lines, name+"="+v)
+	switch name {
+	case "DTR":
+		if b.dtr && !on && b.rts {
+			b.silent = false // USB Serial/JTAG chip reset
+		}
+		b.dtr = on
+	case "RTS":
+		b.rts = on
+	}
+}
+
+func (b *Board) portClosed() {
+	b.mu.Lock()
+	b.closed = true
+	tb, th := b.toBoard, b.toHost
+	b.mu.Unlock()
+	tb.close()
+	th.close()
+}
+
+func (b *Board) Commands() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.commands...)
+}
+
+func (b *Board) Lines() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.lines...)
+}
+
+// serve reads command lines and answers them, for as long as test lines
+// are opened.
+func (b *Board) serve() {
+	var pending []byte
+	buf := make([]byte, 4096)
+	for {
+		b.mu.Lock()
+		in := b.toBoard
+		closed, done := b.closed, b.done
+		b.mu.Unlock()
+		if done {
+			return
+		}
+		if closed {
+			time.Sleep(time.Millisecond)
+			b.mu.Lock()
+			reopened := !b.closed
+			b.mu.Unlock()
+			if !reopened {
+				continue
+			}
+			pending = nil
+			continue
+		}
+		n, err := in.read(buf, time.Now().Add(20*time.Millisecond))
+		if err != nil && !errors.Is(err, os.ErrDeadlineExceeded) {
+			continue
+		}
+		pending = append(pending, buf[:n]...)
+		for {
+			i := bytes.IndexByte(pending, '\n')
+			if i < 0 {
+				break
+			}
+			line := strings.TrimSuffix(string(pending[:i]), "\r")
+			pending = pending[i+1:]
+			if line == "" {
+				continue
+			}
+			b.mu.Lock()
+			silent := b.silent
+			b.mu.Unlock()
+			if silent {
+				continue
+			}
+			b.handle(line)
+		}
+	}
+}
+
+func (b *Board) send(s string) {
+	b.mu.Lock()
+	q := b.toHost
+	b.mu.Unlock()
+	_, _ = q.write([]byte(s))
+}
+
+// rateCodes is the firmware's rate-code table (docs/protocol.md).
+var rateCodes = [...]float64{80e6, 40e6, 20e6, 10e6, 8e6, 4e6, 16e6, 32e6, 32e6 / 3, 6.4e6}
+
+// SetErrReplies makes the next captures answer with these ERR lines.
+func (b *Board) SetErrReplies(r ...string) {
+	b.mu.Lock()
+	b.ErrReplies = append([]string(nil), r...)
+	b.mu.Unlock()
+}
+
+// SetCorruptCRC makes the next n captures carry a wrong CRC.
+func (b *Board) SetCorruptCRC(n int) {
+	b.mu.Lock()
+	b.CorruptCRC = n
+	b.mu.Unlock()
+}
+
+// SetStallPayload makes the next n captures stop halfway through their data.
+func (b *Board) SetStallPayload(n int) {
+	b.mu.Lock()
+	b.StallPayload = n
+	b.mu.Unlock()
+}
+
+var (
+	syncRE = regexp.MustCompile(`^SYNC ([0-9]+)$`)
+	freqRE = regexp.MustCompile(`^FREQ ([0-9]+)$`)
+	capRE  = regexp.MustCompile(`^CAP(16|20) ([0-9]+) ([0-9]+)$`)
+	bwRE   = regexp.MustCompile(`^BANDWIDTH ([0-9]+)$`)
+	gainRE = regexp.MustCompile(`^GAIN MANUAL ([0-9]+)$`)
+)
+
+func (b *Board) handle(line string) {
+	b.mu.Lock()
+	b.commands = append(b.commands, line)
+	b.mu.Unlock()
+	switch {
+	case syncRE.MatchString(line):
+		b.send(line + "\n")
+	case line == "INFO":
+		b.send(b.Info + "\n")
+	case line == "CAPS":
+		b.send(b.Caps + "\n")
+	case line == "TRANSPORT?":
+		b.send(b.Transport + "\n")
+	case line == "RANGE?":
+		b.send(b.RangeLine + "\n")
+	case line == "LIMITS?":
+		b.send(b.Limits + "\n")
+	case line == "GAIN?":
+		b.send(fmt.Sprintf("GAIN HARDWARE -1 0 %d 0\n", b.GainMax))
+	case line == "VERSION?":
+		if b.Version == "" {
+			b.send("ERR command\n")
+		} else {
+			b.send(b.Version + "\n")
+		}
+	case line == "RELEASE", line == "GAIN HARDWARE":
+		b.send("OK\n")
+	case gainRE.MatchString(line):
+		n, _ := strconv.Atoi(gainRE.FindStringSubmatch(line)[1])
+		if n > b.GainMax {
+			b.reject(line)
+			return
+		}
+		b.send("OK\n")
+	case bwRE.MatchString(line):
+		n, _ := strconv.Atoi(bwRE.FindStringSubmatch(line)[1])
+		if n != 0 && (n < 13 || n > 69) {
+			b.reject(line)
+			return
+		}
+		b.send("OK\n")
+	case freqRE.MatchString(line):
+		n, _ := strconv.Atoi(freqRE.FindStringSubmatch(line)[1])
+		if n < 100 || n > 6000 {
+			b.reject(line)
+			return
+		}
+		b.mu.Lock()
+		b.freqMHz = n
+		b.mu.Unlock()
+		b.send("OK\n")
+	case capRE.MatchString(line):
+		m := capRE.FindStringSubmatch(line)
+		bits := map[string]int{"16": 8, "20": 10}[m[1]]
+		n, _ := strconv.Atoi(m[2])
+		code, _ := strconv.Atoi(m[3])
+		if n < 256 || n > 16380 || code > 9 {
+			b.reject(line)
+			return
+		}
+		b.capture(n, code, bits)
+	default:
+		b.reject(line)
+	}
+}
+
+func (b *Board) reject(line string) {
+	b.mu.Lock()
+	b.unexpected = append(b.unexpected, line)
+	b.mu.Unlock()
+	b.send("ERR command\n")
+}
+
+// capture sends a burst of the air as the firmware would: (I, −Q), with a
+// CRC-32 over the payload.
+func (b *Board) capture(n, code, bits int) {
+	b.mu.Lock()
+	if len(b.ErrReplies) > 0 {
+		r := b.ErrReplies[0]
+		b.ErrReplies = b.ErrReplies[1:]
+		b.mu.Unlock()
+		b.send(r + "\n")
+		return
+	}
+	corrupt := b.CorruptCRC > 0
+	if corrupt {
+		b.CorruptCRC--
+	}
+	stall := b.StallPayload > 0
+	if stall {
+		b.StallPayload--
+	}
+	scaleClock := 1 + b.PPM*1e-6
+	lo := float64(b.freqMHz) * 1e6 * scaleClock
+	b.mu.Unlock()
+	rate := float64(rateCodes[code]) * scaleClock
+	f := (b.ToneHz - lo) / rate
+	scale := 511.0
+	if bits == 8 {
+		scale = 127
+	}
+	payload := make([]byte, (n*bits*2+7)/8)
+	var acc uint64
+	held, k := 0, 0
+	for j := range n {
+		ph := 2 * math.Pi * f * float64(j)
+		s := complex(b.ToneAmp*math.Cos(ph), b.ToneAmp*math.Sin(ph)) + b.DC
+		i := int(math.Round(real(s) * scale))
+		q := -int(math.Round(imag(s) * scale))
+		if bits == 8 {
+			payload[2*j], payload[2*j+1] = byte(int8(i)), byte(int8(q))
+			continue
+		}
+		acc |= uint64(uint32(i)&0x3ff|(uint32(q)&0x3ff)<<10) << held
+		held += 20
+		for held >= 8 {
+			payload[k] = byte(acc)
+			k++
+			acc >>= 8
+			held -= 8
+		}
+	}
+	if held > 0 {
+		payload[k] = byte(acc)
+	}
+	crc := crc32.ChecksumIEEE(payload)
+	if corrupt {
+		crc ^= 1
+	}
+	b.send(fmt.Sprintf("DATA %d %x %d\n", n, crc, int(float64(n)/rate*1e6)))
+	if stall {
+		b.send(string(payload[:len(payload)/2]))
+		return
+	}
+	b.send(string(payload))
+}

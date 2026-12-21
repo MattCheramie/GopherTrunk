@@ -53,6 +53,12 @@ type Metadata struct {
 	CaptureGroupIndex int    `json:"capture_group_index,omitempty" yaml:"capture_group_index,omitempty"`
 	CaptureGroupSize  int    `json:"capture_group_size,omitempty" yaml:"capture_group_size,omitempty"`
 	CaptureStartedAt  string `json:"capture_started_at,omitempty" yaml:"capture_started_at,omitempty"`
+	// BurstSamples, when set, says the file is not a continuous recording:
+	// it holds separate bursts of this many samples back to back, with
+	// time missing between them (`capture -espsdr`: an ESP-SDR board sends
+	// each burst before it takes the next). A decoder or a filter must not
+	// run across the joins.
+	BurstSamples int `json:"burst_samples,omitempty" yaml:"burst_samples,omitempty"`
 	// Check is what `capture` measured on the SDR's own stream while it
 	// recorded a -center / -bandwidth slice; nil for a capture that kept
 	// the whole span.

@@ -28,6 +28,10 @@ gophertrunk power -rtltcp 192.168.1.50:1234 -f 88M:108M:10k -out fm.csv
 # From an ADALM-Pluto / PlutoSky over its own iiod (no SoapySDR or libiio)
 gophertrunk power -iio 192.168.2.1 -f 88M:108M:10k -gain 400 -out fm.csv
 
+# The 2.4 GHz band from an ESP32 board running the ESP-SDR firmware, in
+# 100 kHz bins (bursts over a serial port; not tested on hardware yet)
+gophertrunk power -espsdr /dev/ttyACM0 -f 2400M:2484M:100k -i 10 -out ism.csv
+
 # One sweep of the 2 m band to the terminal, integrating for 1 s
 gophertrunk power -f 144M:148M:5k -i 1 -1
 
@@ -95,12 +99,13 @@ your dongle runs that rate without dropping samples.
 | `-out` | stdout | CSV path. A trailing positional file name also works, as with rtl_power. |
 | `-rtltcp host:port` | (none) | Sweep the dongle behind an rtl_tcp server instead of a local SDR. |
 | `-iio addr` | (none) | Sweep an ADALM-Pluto / PlutoSky through the iiod on the board (`192.168.2.1` on the USB link, or its LAN address) instead of a local SDR. The one-shot tools read no config file, so an `sdr.iio` entry in `config.yaml` does not apply here; name the board on the command line. |
+| `-espsdr port` | (none) | Sweep an ESP32 board running the ESP-SDR burst firmware on this serial port (`/dev/ttyACM0`, `/dev/cu.usbmodem1101`, `COM5`) instead of a local SDR. See [ESP-SDR boards](#esp-sdr-boards). Not tested on hardware yet. |
 | `-serial` | (none) | Pick a local SDR when several are attached. |
 | `-gain` | `auto` | `auto`, or tenths of a dB as everywhere in GopherTrunk: `280` is 28 dB, and `28.0` also reads as 28 dB. |
 | `-ppm` | `0` | Frequency correction. |
 | `-rate` | `2400000` | Sample rate. Each hop covers `rate × (1 − crop)` Hz. |
 | `-crop` | `0.25` | Fraction of each FFT dropped at the edges, where the tuner's filter rolls off. |
-| `-settle` | 50 ms local, 250 ms rtl_tcp / iio | Samples discarded after each retune. |
+| `-settle` | 50 ms local, 250 ms rtl_tcp / iio, 10 ms ESP-SDR | Samples discarded after each retune. |
 | `-keep-dc` | off | Leave the tuner's DC spike at the centre of every hop in the output (see below). |
 | `-fill-dc` | off | When part of that spike is still at a hop's centre after the removal, fill those three bins in from the bins beside them, as rtl_power does. It also hides a narrowband signal that sits exactly on a hop's centre (see below). |
 | `-dc-check` | off | Measure every hop that has something at its centre a second time, with the tuner moved a quarter of a hop, and say whether it is on the air or the tuner's own (see below). Takes a fifth of each hop's integration time. |
@@ -109,6 +114,36 @@ your dongle runs that rate without dropping samples.
 
 Each sweep's lines are flushed as soon as the sweep finishes, so you can
 `tail -f` a long log, and Ctrl-C loses at most the sweep in progress.
+
+## ESP-SDR boards
+
+An ESP32-family chip running ESPARGOS's ESP-SDR firmware samples its own
+Wi-Fi radio, so `-espsdr` sweeps the band that radio receives: about
+1.85–2.95 GHz depending on the chip (the firmware accepts tuning from 100 to
+6000 MHz, but the radio does not lock outside its band, and nothing says so).
+GopherTrunk frequencies stop at 4.29 GHz for now, so the ESP32-C5's 5 GHz band
+is not reachable yet. All of this is not tested on hardware yet; the
+[design document](design/esp-sdr-driver.md) has the details and sources.
+
+- **The board captures bursts.** It records one burst (8192 samples by
+  default, 512 µs at 16 MS/s), sends it over the serial link, then records the
+  next. Each hop therefore averages far fewer samples than real time gives:
+  the levels are not affected, but a signal on the air only between bursts is
+  missed, and `power` says so once. A longer `-i` gives each hop more bursts.
+- **Bins must fit in a burst.** An FFT frame cannot span the gap between two
+  bursts, so a bin narrower than `rate ÷ 8192` (1953 Hz at 16 MS/s) is
+  refused with the width that fits.
+- **`-rate`** defaults to the board's lowest rate of 16 MS/s or more; the
+  board takes only the rates `gophertrunk espsdr probe` lists.
+- **`-gain`** selects an entry in the chip's gain table, written ×10:
+  `-gain 200` is index 20, not 20 dB. `auto` is the chip's AGC, which is built
+  for Wi-Fi packets and does not protect the converter from a strong
+  continuous signal; a manual index avoids clipping.
+- **`-ppm`** is applied by GopherTrunk: the firmware has no frequency
+  correction. Crystals are specified at ±10 ppm, ±24 kHz at 2.4 GHz.
+- Check a board first with `gophertrunk espsdr probe -port <port>`: it reports
+  the chip, the firmware (a build from 14 November 2026 or later is needed)
+  and one test burst.
 
 ## Things to know
 
