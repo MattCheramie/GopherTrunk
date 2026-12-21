@@ -197,16 +197,21 @@ export interface IIOConfig {
   ConnectTimeoutMs: number;
 }
 
-// An ESP32 board running the ESP-SDR firmware, on a serial port
-// (sdr.esp_sdr). At a burst rate it serves the Spectrum view and Signal Lab
-// only; an ESP32-S3 at a stream rate (15625-250000) also serves decoders.
+// An ESP32 board running the ESP-SDR firmware, on a serial port or (an
+// ESP32-S31) on the network (sdr.esp_sdr). At a burst rate it serves the
+// Spectrum view and Signal Lab only; an ESP32-S3 at a stream rate
+// (15625-250000) and an ESP32-S31 also serve decoders.
 export interface ESPSDRConfig {
   Port: string;
+  // An ESP32-S31 on the network: "192.168.1.50", "http://esp-sdr.local".
+  Host: string;
   Serial: string;
   Baud: number;
   // "" / "auto" | "none" | "bridge" | "s2" | "jtag".
   Reset: string;
   SampleRate: number;
+  // Host only: the rate the board streams at, filtered down to SampleRate.
+  BoardRate: number;
   CenterFreqHz: number;
   Gain: string;
   // Fractions allowed (ppm: -1.07).

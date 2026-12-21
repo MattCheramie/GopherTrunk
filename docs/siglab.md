@@ -191,6 +191,13 @@ An ESP32-S3 on its native USB port, set to one of its continuous-stream rates
 any SDR's, slices included. A board that loses samples on the link says so as
 IQ drops, as other SDRs do.
 
+So does an ESP32-S31 on the network (`host` under `sdr.esp_sdr`, or
+`capture -espsdr 192.168.1.50 …`): continuous 8-bit IQ at up to 20 MS/s, at
+16 or 20 MS/s or a whole fraction of either (filtered down on the host).
+Without `-sample-rate`, `capture` takes the rate the board is set to. Samples
+lost on the board or the network are counted from the packets' positions and
+reported as IQ drops; not tested on hardware yet.
+
 ## Demod benchmark: `gophertrunk siglab sweep`
 
 Synthesizes P25 Phase 1 at a ladder of injected SNRs on both demod paths,

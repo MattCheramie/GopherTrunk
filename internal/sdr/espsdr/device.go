@@ -25,6 +25,15 @@ type Spec struct {
 	// Port is the board's serial port: /dev/ttyACM0, /dev/cu.usbmodem1101,
 	// COM5.
 	Port string
+	// Host is instead the network address of an ESP32-S31 running the
+	// esp32s31-stream firmware: an IPv4 address with an optional HTTP port
+	// (192.168.1.50, 192.168.1.50:8080), or "http://" and a host name
+	// (http://esp-sdr.local). Only one of Port and Host is set.
+	Host string
+	// BoardRate pins the rate an ESP32-S31 streams at (4, 8, 16, 20 or
+	// 40 MS/s); the delivered rate is then any whole fraction of it,
+	// filtered and decimated on the host. 0 follows the rate asked for.
+	BoardRate uint32
 	// Serial is the pool serial; empty derives one from Port.
 	Serial string
 	// Role is the pool role hint.
@@ -88,10 +97,12 @@ func (d *Driver) Name() string { return DriverName }
 func (d *Driver) Enumerate() ([]sdr.Info, error) {
 	out := make([]sdr.Info, 0, len(d.specs))
 	for i, s := range d.specs {
-		if s.Port == "" {
-			continue
+		switch {
+		case s.Host != "":
+			out = append(out, sdr.Info{Driver: DriverName, Index: i, Serial: serialFor(s), Product: "ESP32-S31 (Ethernet)"})
+		case s.Port != "":
+			out = append(out, sdr.Info{Driver: DriverName, Index: i, Serial: serialFor(s), Product: "ESP-SDR board"})
 		}
-		out = append(out, sdr.Info{Driver: DriverName, Index: i, Serial: serialFor(s), Product: "ESP-SDR board"})
 	}
 	return out, nil
 }
@@ -101,12 +112,22 @@ func (d *Driver) Open(idx int) (sdr.Device, error) {
 	if idx < 0 || idx >= len(d.specs) {
 		return nil, fmt.Errorf("espsdr: index %d out of range", idx)
 	}
+	if d.specs[idx].Host != "" {
+		nd, err := OpenNet(d.specs[idx], d.log)
+		if err != nil {
+			return nil, err
+		}
+		return nd, nil
+	}
 	return d.open(d.specs[idx], d.log)
 }
 
 func serialFor(s Spec) string {
 	if s.Serial != "" {
 		return s.Serial
+	}
+	if s.Host != "" {
+		return s31Serial(s.Host)
 	}
 	return "espsdr:" + filepath.Base(s.Port)
 }

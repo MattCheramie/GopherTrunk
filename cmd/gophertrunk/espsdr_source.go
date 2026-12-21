@@ -25,7 +25,8 @@ type sdrSource struct {
 
 // espsdrFlagHelp is the -espsdr flag's text on `power`, `capture` and
 // `listen`.
-const espsdrFlagHelp = "serial port of an ESP32 board running the ESP-SDR firmware (e.g. /dev/ttyACM0, /dev/cu.usbmodem1101, COM5) to use instead of a local SDR; around 1.85-2.95 GHz it captures gapped bursts, or on an ESP32-S3 over native USB streams continuous IQ at 15.625-250 kS/s (not tested on hardware yet)"
+const espsdrFlagHelp = "serial port of an ESP32 board running the ESP-SDR firmware (e.g. /dev/ttyACM0, /dev/cu.usbmodem1101, COM5) to use instead of a local SDR; around 1.85-2.95 GHz it captures gapped bursts, or on an ESP32-S3 over native USB streams continuous IQ at 15.625-250 kS/s. " +
+	"Or the network address of an ESP32-S31 running the esp32s31-stream firmware (an IPv4 address such as 192.168.1.50, or http:// and a host name), which streams continuous 8-bit IQ over Ethernet at up to 20 MS/s (16 or 20 MS/s, or a whole fraction of either filtered on the host), tuning 2150-2800 MHz (not tested on hardware yet)"
 
 // openESPSDR opens an ESP-SDR board; tests replace it with a fake board.
 var openESPSDR = espsdr.Open
@@ -56,6 +57,13 @@ func openSourceDevice(src sdrSource, log *slog.Logger) (sdr.Device, string, erro
 		}
 		return dev, "iio " + iio.NormalizeAddr(src.iio), nil
 	case src.espsdr != "":
+		if espsdrOnNetwork(src.espsdr) {
+			dev, err := espsdr.OpenNet(espsdr.Spec{Host: src.espsdr}, log)
+			if err != nil {
+				return nil, "", err
+			}
+			return dev, "ESP32-S31 at " + dev.Address(), nil
+		}
 		dev, err := openESPSDR(espsdr.Spec{Port: src.espsdr}, log)
 		if err != nil {
 			return nil, "", err
@@ -67,6 +75,27 @@ func openSourceDevice(src sdrSource, log *slog.Logger) (sdr.Device, string, erro
 		return nil, "", err
 	}
 	return dev, fmt.Sprintf("%s[%s]", info.Driver, info.Serial), nil
+}
+
+// espsdrOnNetwork reports whether an -espsdr value names an ESP32-S31 on
+// the network rather than a serial port.
+func espsdrOnNetwork(v string) bool {
+	_, _, ok := espsdr.S31Address(v)
+	return ok
+}
+
+// espNetRate fits a one-shot tool's rate to an ESP32-S31 on the network:
+// without an explicit rate it takes the rate the board opened at, since
+// the board streams at a handful of rates and the tools' defaults are
+// none of them.
+func espNetRate(dev sdr.Device, explicit bool, rate *uint) {
+	nd, ok := dev.(*espsdr.NetDevice)
+	if !ok || explicit {
+		return
+	}
+	if hw, err := nd.ActualSampleRate(); err == nil {
+		*rate = uint(hw)
+	}
 }
 
 // burstSource is a device whose StreamIQ chunks may be separate bursts

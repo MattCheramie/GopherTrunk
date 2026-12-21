@@ -20,6 +20,14 @@ func TestValidateESPSDR(t *testing.T) {
 		c.SDR.ESPSDR = []ESPSDRConfig{b}
 		return c
 	}
+	net := func(mod func(*ESPSDRConfig)) Config {
+		return board(func(b *ESPSDRConfig) {
+			b.Port, b.Host = "", "192.168.1.50"
+			if mod != nil {
+				mod(b)
+			}
+		})
+	}
 	cases := []struct {
 		name string
 		cfg  Config
@@ -40,6 +48,29 @@ func TestValidateESPSDR(t *testing.T) {
 		{"above the firmware's range", board(func(b *ESPSDRConfig) { b.CenterFreqHz = 6_001_000_000 }), "center_freq_hz"},
 		{"negative bandwidth", board(func(b *ESPSDRConfig) { b.BandwidthMHz = -1 }), "bandwidth_mhz"},
 		{"bad spectrum", board(func(b *ESPSDRConfig) { b.Spectrum = "chip" }), "spectrum must be"},
+		{"board_rate on a serial board", board(func(b *ESPSDRConfig) { b.BoardRate = 40_000_000 }), "board_rate applies"},
+
+		// An ESP32-S31 on the network.
+		{"host", net(nil), ""},
+		{"host, every field", net(func(b *ESPSDRConfig) {
+			b.Host, b.Serial, b.SampleRate, b.BoardRate = "http://esp-sdr.local:8080", "s31", 20_000_000, 40_000_000
+			b.CenterFreqHz, b.Gain, b.PPM, b.BandwidthMHz = 2_412_000_000, "auto", 1.5, 20
+		}), ""},
+		{"host at 4 MS/s from 40", net(func(b *ESPSDRConfig) { b.SampleRate, b.BoardRate = 4_000_000, 40_000_000 }), ""},
+		{"host and port", net(func(b *ESPSDRConfig) { b.Port = "/dev/ttyACM0" }), "not both"},
+		{"host that is no address", net(func(b *ESPSDRConfig) { b.Host = "esp-sdr.local" }), "http:// and a host name"},
+		{"host at 40 MS/s", net(func(b *ESPSDRConfig) { b.SampleRate = 40_000_000 }), "board_rate: 40000000"},
+		{"host at a rate it lacks", net(func(b *ESPSDRConfig) { b.SampleRate = 2_400_000 }), "whole fraction of 16000000 or 20000000"},
+		{"host at 2 MS/s, filtered from 16", net(func(b *ESPSDRConfig) { b.SampleRate = 2_000_000 }), ""},
+		{"host at 2.5 MS/s, filtered from 20", net(func(b *ESPSDRConfig) { b.SampleRate = 2_500_000 }), ""},
+		{"host below 1.25 MS/s", net(func(b *ESPSDRConfig) { b.SampleRate = 1_000_000 }), "from 1250000 up"},
+		{"host, rate no fraction of board_rate", net(func(b *ESPSDRConfig) { b.SampleRate, b.BoardRate = 6_000_000, 40_000_000 }), "whole fraction"},
+		{"host, board_rate it lacks", net(func(b *ESPSDRConfig) { b.BoardRate = 30_000_000 }), "board_rate 30000000"},
+		{"host with a baud", net(func(b *ESPSDRConfig) { b.Baud = 115200 }), "baud applies"},
+		{"host with a reset", net(func(b *ESPSDRConfig) { b.Reset = "jtag" }), "reset applies"},
+		{"host with burst spectra", net(func(b *ESPSDRConfig) { b.Spectrum = "bursts" }), "spectrum applies"},
+		{"host outside its tuning", net(func(b *ESPSDRConfig) { b.CenterFreqHz = 2_440_000_000 - 500_000_000 }), "2150-2800 MHz"},
+		{"host with a narrow bandwidth", net(func(b *ESPSDRConfig) { b.BandwidthMHz = 10 }), "13-54"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -86,6 +117,21 @@ func TestValidateESPSDRSerialCollisions(t *testing.T) {
 			t.Fatalf("Validate = %v: a board at a stream rate may serve a decoder", err)
 		}
 	})
+	t.Run("a decoder's SDR on the network", func(t *testing.T) {
+		c := Default()
+		c.SDR.ESPSDR = []ESPSDRConfig{{Host: "192.168.1.50", Serial: "s31"}}
+		c.M17.Channels = []M17ChannelConfig{{Serial: "s31", FrequencyHz: 2_400_500_000}}
+		if err := c.Validate(); err != nil {
+			t.Fatalf("Validate = %v: an ESP32-S31 streams continuously and may serve a decoder", err)
+		}
+	})
+	t.Run("two entries for one board on the network", func(t *testing.T) {
+		c := Default()
+		c.SDR.ESPSDR = []ESPSDRConfig{{Host: "192.168.1.50"}, {Host: "http://192.168.1.50/"}}
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "espsdr:192.168.1.50") {
+			t.Fatalf("Validate = %v, want the derived serial named as a duplicate", err)
+		}
+	})
 }
 
 // TestESPSDRFractionalPPMFromYAML: ppm takes a fraction.
@@ -101,7 +147,7 @@ func TestESPSDRFractionalPPMFromYAML(t *testing.T) {
 
 // TestESPSDRSerial: the derived serial is the driver's: "espsdr:" and the
 // port's last element, from a Unix path, a Windows COM name or a path with
-// backslashes.
+// backslashes, or "espsdr:" and the host (its port when not 80).
 func TestESPSDRSerial(t *testing.T) {
 	for _, tc := range []struct {
 		b    ESPSDRConfig
@@ -112,6 +158,10 @@ func TestESPSDRSerial(t *testing.T) {
 		{ESPSDRConfig{Port: "COM5"}, "espsdr:COM5"},
 		{ESPSDRConfig{Port: `\\.\COM12`}, "espsdr:COM12"},
 		{ESPSDRConfig{Port: "/dev/ttyACM0", Serial: "bench"}, "bench"},
+		{ESPSDRConfig{Host: "192.168.1.50"}, "espsdr:192.168.1.50"},
+		{ESPSDRConfig{Host: "192.168.1.50:80"}, "espsdr:192.168.1.50"},
+		{ESPSDRConfig{Host: "192.168.1.50:8080"}, "espsdr:192.168.1.50-8080"},
+		{ESPSDRConfig{Host: "http://esp-sdr.local/"}, "espsdr:esp-sdr.local"},
 	} {
 		if got := ESPSDRSerial(tc.b); got != tc.want {
 			t.Errorf("ESPSDRSerial(%+v) = %q, want %q", tc.b, got, tc.want)

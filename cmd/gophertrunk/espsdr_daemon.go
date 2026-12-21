@@ -13,18 +13,34 @@ import (
 
 // espSDRSpecs turns the sdr.esp_sdr entries into driver specs and pool hints.
 //
-// Every board opens dedicated: its IQ arrives in bursts with gaps between
-// them, which no decoder, scanner or hunt can use, so no by-role consumer
-// may take it. A board with no sample_rate keeps the rate it opened at (the
-// lowest of 16 MS/s or more its chip offers) instead of sdr.sample_rate,
-// which no chip has. An empty gain leaves the board's own setting: a chip
-// without a hardware AGC refuses "auto".
+// Every board opens dedicated: a burst board's IQ arrives with gaps between
+// the bursts, which no decoder, scanner or hunt can use, and a streaming
+// board (an S3's stream, an S31 on the network) covers one band near
+// 2.4 GHz, so no by-role consumer may take it; a decoder that names its
+// serial may. A board with no sample_rate keeps the rate it opened at (a
+// serial board: the lowest of 16 MS/s or more its chip offers; an S31: the
+// rate the board is set to, 20 MS/s for one at 40) instead of
+// sdr.sample_rate, which no chip need have. An empty gain leaves the
+// board's own setting: a chip without a hardware AGC refuses "auto".
 func espSDRSpecs(entries []config.ESPSDRConfig, log *slog.Logger) ([]espsdr.Spec, []sdr.Hint) {
 	specs := make([]espsdr.Spec, 0, len(entries))
 	hints := make([]sdr.Hint, 0, len(entries))
 	for i, b := range entries {
+		if strings.TrimSpace(b.Host) != "" {
+			serial := config.ESPSDRSerial(b)
+			specs = append(specs, espsdr.Spec{
+				Host:         strings.TrimSpace(b.Host),
+				Serial:       serial,
+				Role:         "dedicated",
+				BandwidthMHz: b.BandwidthMHz,
+				BoardRate:    b.BoardRate,
+				PPM:          b.PPM,
+			})
+			hints = append(hints, espSDRHint(serial, b, log))
+			continue
+		}
 		if strings.TrimSpace(b.Port) == "" {
-			log.Warn("daemon: sdr.esp_sdr entry has no port; skipping", "index", i)
+			log.Warn("daemon: sdr.esp_sdr entry has no port or host; skipping", "index", i)
 			continue
 		}
 		reset, err := espsdr.ParseReset(b.Reset)
@@ -46,24 +62,30 @@ func espSDRSpecs(entries []config.ESPSDRConfig, log *slog.Logger) ([]espsdr.Spec
 			// fraction of one is kilohertz.
 			PPM: b.PPM,
 		})
-		h := sdr.Hint{
-			Serial:       serial,
-			Role:         sdr.RoleDedicated,
-			Dedicated:    true,
-			SampleRateHz: b.SampleRate,
-			OwnRate:      b.SampleRate == 0,
-		}
-		if g := strings.TrimSpace(b.Gain); g != "" {
-			gain, ok := parseGain(g)
-			if !ok {
-				log.Warn("daemon: ignoring unparseable sdr.esp_sdr gain", "serial", serial, "gain", b.Gain)
-			} else {
-				h = h.WithGain(gain)
-			}
-		}
-		hints = append(hints, h)
+		hints = append(hints, espSDRHint(serial, b, log))
 	}
 	return specs, hints
+}
+
+// espSDRHint is the pool hint for one board: dedicated, at its own rate
+// when it has no sample_rate, with its gain when it has one.
+func espSDRHint(serial string, b config.ESPSDRConfig, log *slog.Logger) sdr.Hint {
+	h := sdr.Hint{
+		Serial:       serial,
+		Role:         sdr.RoleDedicated,
+		Dedicated:    true,
+		SampleRateHz: b.SampleRate,
+		OwnRate:      b.SampleRate == 0,
+	}
+	if g := strings.TrimSpace(b.Gain); g != "" {
+		gain, ok := parseGain(g)
+		if !ok {
+			log.Warn("daemon: ignoring unparseable sdr.esp_sdr gain", "serial", serial, "gain", b.Gain)
+		} else {
+			h = h.WithGain(gain)
+		}
+	}
+	return h
 }
 
 // tuneESPSDRBoards tunes each board with a center_freq_hz to it at start-up,
