@@ -63,6 +63,15 @@ for tagged releases.
   log.
 
 ### Fixed
+- **Single-channel decoders come back after their SDR drops off USB.**
+  APRS, AIS, DSC, POCSAG, FLEX, M17, MDC1200, FleetSync, LoRa, ADS-B and
+  `paging.wideband` groups restarted on the dropped handle, which can never
+  stream again, and decoded nothing until the daemon was restarted. The
+  decoder that drives the SDR's stream now reopens the SDR when the stream
+  ends (and keeps trying while the dongle is still off the bus), as the
+  control and wideband SDRs already did (#1487); every decoder on the SDR
+  then receives IQ from the reopened handle. Only an SDR reserved for these
+  decoders (`role: dedicated`) is reopened this way.
 - **`capture` warns about overload on a slice capture (#1261).** It counted
   ADC-rail samples on the slice it wrote, and a slice is filtered and
   decimated, so its samples never sit at the rail however hard the front end

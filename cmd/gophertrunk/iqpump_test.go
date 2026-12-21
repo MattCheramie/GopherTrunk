@@ -39,9 +39,12 @@ func TestOpenSingleChannelIQDrivesPrimary(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	ch, cleanup, err := d.openSingleChannelIQ(ctx, br, "dev-primary")
+	ch, primary, cleanup, err := d.openSingleChannelIQ(ctx, br, "dev-primary")
 	if err != nil {
 		t.Fatalf("openSingleChannelIQ: %v", err)
+	}
+	if !primary {
+		t.Fatal("the first caller on an unowned serial was not told it drives the stream")
 	}
 	defer cleanup()
 
@@ -76,7 +79,7 @@ func TestOpenSingleChannelIQSecondConsumerSubscribes(t *testing.T) {
 	defer cancel()
 
 	// First consumer: primary. No subscribers registered yet.
-	_, cleanup1, err := d.openSingleChannelIQ(ctx, br, "dev-shared")
+	_, _, cleanup1, err := d.openSingleChannelIQ(ctx, br, "dev-shared")
 	if err != nil {
 		t.Fatalf("first openSingleChannelIQ: %v", err)
 	}
@@ -87,9 +90,12 @@ func TestOpenSingleChannelIQSecondConsumerSubscribes(t *testing.T) {
 
 	// Second consumer on the same serial: must Subscribe (one subscriber),
 	// not open another stream.
-	ch2, cleanup2, err := d.openSingleChannelIQ(ctx, br, "dev-shared")
+	ch2, primary2, cleanup2, err := d.openSingleChannelIQ(ctx, br, "dev-shared")
 	if err != nil {
 		t.Fatalf("second openSingleChannelIQ: %v", err)
+	}
+	if primary2 {
+		t.Fatal("the second caller on a serial was told it drives the stream")
 	}
 	defer cleanup2()
 	if got := br.Stats().Subscribers; got != 1 {
@@ -122,9 +128,12 @@ func TestOpenSingleChannelIQRespectsExistingPrimary(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	_, cleanup, err := d.openSingleChannelIQ(ctx, br, "dev-trunk")
+	_, primary, cleanup, err := d.openSingleChannelIQ(ctx, br, "dev-trunk")
 	if err != nil {
 		t.Fatalf("openSingleChannelIQ: %v", err)
+	}
+	if primary {
+		t.Fatal("a decoder on a serial the trunking side streams was told it drives the stream")
 	}
 	defer cleanup()
 
@@ -146,7 +155,7 @@ func TestOpenSingleChannelIQReleasesClaimOnError(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	if _, _, err := d.openSingleChannelIQ(ctx, br, "dev-fail"); err == nil {
+	if _, _, _, err := d.openSingleChannelIQ(ctx, br, "dev-fail"); err == nil {
 		t.Fatal("openSingleChannelIQ: want error from failing StreamIQ, got nil")
 	}
 
