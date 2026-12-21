@@ -44,7 +44,7 @@ func TestSymbolClockReadsTheSampleClockError(t *testing.T) {
 	for i := range dibits {
 		dibits[i] = uint8(rng.Intn(4))
 	}
-	clean := demod.ModulateHDQPSKSpec(dibits, 8, 8, 0.20)
+	clean := demod.ModulateP25Phase2(dibits, 8, 8)
 	for _, want := range []float64{-30, -4.4, 0, 4.4, 30} {
 		iq := clean
 		if want != 0 {
@@ -136,7 +136,7 @@ func TestSymbolClockHoldsOnAWeakCarrier(t *testing.T) {
 	for i := range dibits {
 		dibits[i] = uint8(rng.Intn(4))
 	}
-	iq := demod.OffRate(demod.ModulateHDQPSKSpec(dibits, 8, 8, 0.20), 4.4)
+	iq := demod.OffRate(demod.ModulateP25Phase2(dibits, 8, 8), 4.4)
 	for seed := int64(0); seed < 4; seed++ {
 		noisy := make([]complex64, len(iq))
 		nr := rand.New(rand.NewSource(100 + seed))
@@ -166,7 +166,7 @@ func TestSymbolClockRestartsOnReset(t *testing.T) {
 		dibits[i] = uint8(rng.Intn(4))
 	}
 	rx := New(Options{SampleRateHz: 48_000, ClockMode: ClockGardner, GardnerGain: 0.005, DibitSink: func([]uint8, int) {}})
-	rx.Process(demod.ModulateHDQPSKSpec(dibits, 8, 8, 0.20))
+	rx.Process(demod.ModulateP25Phase2(dibits, 8, 8))
 	n, pos, ok := rx.SymbolClock()
 	if !ok || n < 5900 || pos < 47_000 {
 		t.Fatalf("after 1 s: symbols %d, pos %.0f, ok %v", n, pos, ok)
@@ -199,7 +199,7 @@ func TestSymbolClockOnAResampledStream(t *testing.T) {
 	for i := range dibits {
 		dibits[i] = uint8(rng.Intn(4))
 	}
-	clean := demod.ModulateHDQPSKSpec(dibits, 8, 8, 0.20)
+	clean := demod.ModulateP25Phase2(dibits, 8, 8)
 	for _, want := range []float64{-4.4, 0, 30} {
 		iq := clean
 		if want != 0 {

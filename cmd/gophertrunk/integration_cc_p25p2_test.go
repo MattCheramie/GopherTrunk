@@ -31,14 +31,13 @@ func TestDaemonCCDecodesP25Phase2(t *testing.T) {
 		sampleRate = 48_000.0
 		sps        = 8
 		span       = 8
-		alpha      = 0.20
 		// Each repeat is a full 12-timeslot superframe; a handful is
 		// ample for the Gardner clock to settle and the framer to lock.
 		superframeRepeats = 8
 	)
 
 	dibits := buildP25Phase2LCCHStream(t, superframeRepeats)
-	iq := demod.ModulateHDQPSKSpec(dibits, sps, span, alpha)
+	iq := demod.ModulateP25Phase2(dibits, sps, span)
 
 	dir := t.TempDir()
 	iqPath := filepath.Join(dir, "p25p2-cc.cfile")

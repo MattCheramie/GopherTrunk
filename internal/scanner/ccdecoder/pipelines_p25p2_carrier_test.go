@@ -97,7 +97,7 @@ func TestP25Phase2PipelineCarrierOffsetRealAir(t *testing.T) {
 // iq·conj(remodulated) inside the blocks that correlate. Unambiguous to
 // ±187 Hz. Same estimator as the receiver package's dataAidedOffsetHz.
 func p2DataAidedOffsetHz(iq []complex64, dibits []uint8) (hz float64, blocks int) {
-	s := demod.ModulateHDQPSKSpec(dibits, 8, p25phase2rx.PulseSpanSymbols, p25phase2rx.RolloffAlpha)
+	s := demod.ModulateP25Phase2(dibits, 8, p25phase2rx.PulseSpanSymbols)
 	const blk, sub, lag = 1024, 128, 128
 	w := func(i, j int) complex128 {
 		return complex128(iq[i]) * cmplx.Conj(complex128(s[j]))

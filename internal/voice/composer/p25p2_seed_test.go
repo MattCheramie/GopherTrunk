@@ -40,7 +40,7 @@ func p25p2KeyupStream(t *testing.T, superframes int) (iq []complex64, wantSrc ui
 		}
 		return nil
 	})
-	return demod.ModulateHDQPSKSpec(dibits, 8, 8, 0.20), wantSrc
+	return demod.ModulateP25Phase2(dibits, 8, 8), wantSrc
 }
 
 // runP25P2ChainSplit runs the voice chain over iq in two halves. Between

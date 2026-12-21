@@ -46,7 +46,7 @@ func keyUpIQ(iq []complex64, fs float64, leadMs int, offHz, snrDB float64) []com
 func TestComposerP25Phase2DecodesOffsetCarrierAfterKeyUp(t *testing.T) {
 	const superframes = 8
 	dibits, want := buildP25P2AirVoiceStream(superframes, [2]int{0, 900_000})
-	clean := demod.ModulateHDQPSKSpec(dibits, 8, 8, 0.20)
+	clean := demod.ModulateP25Phase2(dibits, 8, 8)
 	min := len(want[0]) - p25p2FramesPerSuperframe
 	iq := keyUpIQ(clean, 48_000, 300, 3400, 20)
 	got := runP25P2GrantIQ(t, iq, 1, min)
@@ -88,7 +88,7 @@ func TestComposerP25Phase2DecodesOffsetCarrierAfterKeyUp(t *testing.T) {
 func TestComposerP25Phase2HoldsAOneReferenceClockError(t *testing.T) {
 	const superframes = 20
 	dibits, want := buildP25P2AirVoiceStream(superframes, [2]int{0, 900_000})
-	base := demod.ModulateHDQPSKSpec(dibits, 8, 8, 0.20)
+	base := demod.ModulateP25Phase2(dibits, 8, 8)
 	min := len(want[0]) - p25p2FramesPerSuperframe
 	for _, tc := range []struct{ channelHz, clockPPM float64 }{
 		{155_000_000, 19},

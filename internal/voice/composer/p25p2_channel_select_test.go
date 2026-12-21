@@ -29,8 +29,8 @@ func TestComposerP25Phase2DedicatedSDRRejectsAdjacentChannel(t *testing.T) {
 	)
 	dibitsW, wantW := buildP25P2VoiceStreamSeed(superframes, 0)
 	dibitsN, _ := buildP25P2VoiceStreamSeed(superframes, 500_000)
-	w48 := demod.ModulateHDQPSKSpec(dibitsW, 8, 8, 0.20)
-	n48 := demod.ModulateHDQPSKSpec(dibitsN, 8, 8, 0.20)
+	w48 := demod.ModulateP25Phase2(dibitsW, 8, 8)
+	n48 := demod.ModulateP25Phase2(dibitsN, 8, 8)
 	for _, tc := range []struct {
 		carrierHz, neighborHz, neighborDB float64
 	}{

@@ -132,25 +132,48 @@ const (
 	// channel passband; a larger residual is a mis-tuned / un-channelised
 	// stream the upstream DDC + PPM correction should have handled.
 	seedClampHz = 6000.0
-	// seedMaxModulusCV is the multipath gate on the coarse seed, ported from
-	// the Phase 1 CQPSK path (issue #492): a simulcast / multipath channel
-	// shifts the autocorrelation angle so the estimator reads a spurious
-	// offset (measured: a near-spectral-null echo reads ~1 kHz on a 0 Hz
-	// carrier), but de-rotating by it and matched-filtering leaves the
-	// H-DQPSK symbol modulus blurred by ISI — which a true carrier offset,
-	// a pure rotation of the constant-modulus constellation, never does.
-	// Above this coefficient of variation the seed is rejected and the NCO
-	// left identity, exactly the existing weak-coherence fallback: the
-	// Costas loop then acquires the (necessarily in-range) true offset.
-	// Same threshold as cqpskSeedMaxModulusCV.
+	// seedMaxModulusCV is the seed's noise gate: the coefficient of
+	// variation of the symbol modulus after de-rotating a window by its
+	// estimate. H-DQPSK symbols have one modulus; receiver noise's is
+	// Rayleigh, far above this. Same threshold as cqpskSeedMaxModulusCV,
+	// where it was set as a multipath gate too (issue #492). It does not do
+	// that job here: on the synthetic simulcast channel (a half-symbol
+	// echo, 70°, 0.4 to 0.95 of the main path) a transmitter shaped by the
+	// standard's filter (TIA-102.BBAB 4.2.1) reads 0.16-0.19, every window
+	// under it, while its clean windows read 0.10-0.14. Only the 0.20
+	// root-raised-cosine the fixtures used to transmit read 0.24-0.27 behind
+	// the 0.95 echo, and then not in every window. seedMaxResidualHz is the
+	// multipath gate.
 	seedMaxModulusCV = 0.24
-	// seedGateAlpha is the roll-off of the filter the multipath gate measures
-	// the modulus through. It stays at the value seedMaxModulusCV was set
-	// with, whatever the receive filter's roll-off is: on the synthetic
-	// simulcast channel the worst window reads 0.242 through this filter and
-	// 0.237 through a 1.0 one, either side of the threshold, and since
-	// issue #1438 one window that passes is enough to apply a seed. A real
-	// carrier reads 0.11 through this filter and 0.10 through 1.0.
+	// seedMaxResidualHz is the seed's multipath gate: how far the symbols'
+	// own reading of the carrier left after de-rotating a window by its
+	// estimate (seedGateStats) may be from zero. Measured on 92 windows per
+	// case: with the standard's transmitter every clean window agrees at
+	// offsets 0, +400, -1500 and +3000 Hz down to 4 dB SNR (worst reading
+	// 22 Hz), and no window does behind the simulcast echo of 0.4 to 0.95,
+	// whose estimates carry its 1 kHz bias. Same value as
+	// cqpskSeedMaxResidualHz.
+	seedMaxResidualHz = 200.0
+	// seedResidualGateHz is how far from the tuned frequency an estimate
+	// may be for the residual gate to judge it. Further out, a channel
+	// filter that cuts the carrier's far edge (the voice front end's
+	// ±6.25 kHz at 48 kHz, where the receiver has no select of its own)
+	// pulls the estimate toward 0 Hz: by 300-480 Hz at 3.4 kHz, 560-680 Hz
+	// at 4 kHz, and the symbols read that error correctly. A multipath
+	// error over SymbolRate/8 reads in the same range, because the reading
+	// repeats every SymbolRate/4 (1500 Hz): a window 1 kHz off behind the
+	// echo reads as 500 Hz off the other way. Nothing in the window tells
+	// the two apart (the symbols look cleaner at the echo's alias than at
+	// the true carrier), so out there the seed takes the modulus gate
+	// alone, as it always did, and the Costas loop takes up the edge bias.
+	// The echo put its estimates at 0.8-1.25 kHz for carriers at 0 and
+	// +400 Hz; the edge bias passes 200 Hz from about 2.5 kHz out.
+	seedResidualGateHz = 2000.0
+	// seedGateAlpha is the roll-off of the filter the gates measure the
+	// symbols through. It stays at 0.20 whatever the receive filter's
+	// roll-off is; both gates read the same through a 1.0 filter on the
+	// cases above. A real carrier's modulus reads 0.11 through this filter
+	// and 0.10 through 1.0.
 	seedGateAlpha = 0.20
 	// agc* normalise the matched-filter output ahead of the amplitude-
 	// sensitive Gardner timing-error detector (the issue #275 lesson on the
@@ -760,18 +783,26 @@ func (r *Receiver) feedCarrierSeed(iq []complex64) {
 			return
 		}
 		hz, ok := r.estimateSeed(r.seedBuf)
-		// Multipath gate (issue #492, ported from the Phase 1 CQPSK path):
-		// reject a seed whose de-rotation leaves the symbol modulus
-		// ISI-blurred — that offset is channel bias, not a carrier error, and
-		// applying it would spin the stream past the Costas loop's
-		// ±SymbolRate/8 pull-in for good. Receiver noise fails the same gate
-		// (its modulus is Rayleigh), which is what tells a window before the
-		// key-up from one after it.
 		if ok && r.sel != nil {
 			hz = r.refineSeed(r.seedBuf, hz)
 		}
-		if ok && r.seedModulusCV(r.seedGateWindow(r.seedBuf, hz), 2*math.Pi*hz/r.fs) > seedMaxModulusCV {
-			ok = false
+		// Two gates on the window, measured on its own symbols after
+		// de-rotating by the estimate. The modulus gate rejects receiver
+		// noise (its modulus is Rayleigh), which is what tells a window
+		// before the key-up from one after it. The residual gate rejects
+		// the multipath bias of issue #492: a simulcast-like channel moves
+		// the autocorrelation's phase, so the estimate reads an offset the
+		// carrier does not have, and applying it would spin the stream past
+		// the Costas loop's ±SymbolRate/8 pull-in for good; the symbols,
+		// de-rotated by that estimate, show it as a residual rotation. It
+		// applies only to an estimate within seedResidualGateHz of the
+		// tuned frequency (see there).
+		if ok {
+			cv, residual := r.seedGateStats(r.seedGateWindow(r.seedBuf, hz), 2*math.Pi*hz/r.fs)
+			if cv > seedMaxModulusCV ||
+				(math.Abs(hz) < seedResidualGateHz && math.Abs(residual) > seedMaxResidualHz) {
+				ok = false
+			}
 		}
 		at := r.rawSamples + int64(off)
 		// A window with no usable carrier is not the answer: measure the next
@@ -1099,15 +1130,24 @@ func estimateCarrierSeed(x []complex64, fs float64, maxLag int) (hz float64, ok 
 	return slope * fs / (2 * math.Pi), true
 }
 
-// seedModulusCV de-rotates x by the candidate per-sample carrier rotation
-// slopeRadPerSample, runs the H-DQPSK RRC matched filter, decimates at the
-// best of sps timing phases (max mean modulus), and returns the coefficient
-// of variation (std/mean) of the symbol modulus. It is the multipath gate
-// for the coarse carrier seed, mirroring the Phase 1 CQPSK path's
-// seedModulusCV (issue #492): a correct carrier estimate centres the channel
-// and leaves the constant-modulus H-DQPSK symbols at low CV, whereas a
-// multipath-biased estimate leaves the ISI that blurs the modulus (high CV).
-func (r *Receiver) seedModulusCV(x []complex64, slopeRadPerSample float64) float64 {
+// seedGateStats de-rotates x by the candidate per-sample carrier rotation
+// slopeRadPerSample, runs the H-DQPSK matched filter, decimates at the best
+// of sps timing phases (max mean modulus) and returns two readings of the
+// symbols for the seed's gates:
+//
+//   - cv, the coefficient of variation (std/mean) of the symbol modulus,
+//     the noise gate (seedMaxModulusCV).
+//   - residual, the carrier offset the symbols still carry, in Hz, the
+//     multipath gate (seedMaxResidualHz). H-DQPSK moves the phase by ±π/4
+//     or ±3π/4 a symbol, so the fourth power of every differential symbol
+//     is -1 on the right carrier, and a residual Δf turns it by
+//     4·2π·Δf/SymbolRate: unambiguous within ±SymbolRate/8 (±750 Hz). The
+//     Phase 1 CQPSK seed takes the same reading
+//     (cqpskDemod.seedSymbolResidualHz). It does not share the estimator's
+//     failure mode: a multipath channel tilts the spectrum, which moves the
+//     autocorrelation's phase, but does not turn the symbols' decision
+//     points by a constant step.
+func (r *Receiver) seedGateStats(x []complex64, slopeRadPerSample float64) (cv, residual float64) {
 	der := make([]complex64, len(x))
 	for n := range x {
 		ph := -slopeRadPerSample * float64(n)
@@ -1118,7 +1158,7 @@ func (r *Receiver) seedModulusCV(x []complex64, slopeRadPerSample float64) float
 	mf := demod.NewPiOver4DQPSK(r.sps, r.span, seedGateAlpha, Rotation)
 	y := mf.MatchedFilter(nil, der)
 	if len(y) < r.sps {
-		return 0
+		return 0, 0
 	}
 	bestPhase, bestMean := 0, -1.0
 	for ph := 0; ph < r.sps; ph++ {
@@ -1132,26 +1172,38 @@ func (r *Receiver) seedModulusCV(x []complex64, slopeRadPerSample float64) float
 			bestMean, bestPhase = sum/float64(n), ph
 		}
 	}
-	var sum, sum2 float64
+	var sum, sum2, d4r, d4i float64
 	var n int
 	for i := bestPhase; i < len(y); i += r.sps {
 		m := math.Hypot(float64(real(y[i])), float64(imag(y[i])))
 		sum += m
 		sum2 += m * m
 		n++
+		if i >= r.sps {
+			cur, prev := complex128(y[i]), complex128(y[i-r.sps])
+			d := cur * complex(real(prev), -imag(prev))
+			d2 := d * d
+			d4 := d2 * d2
+			d4r += real(d4)
+			d4i += imag(d4)
+		}
 	}
 	if n == 0 {
-		return 0
+		return 0, 0
+	}
+	if d4r != 0 || d4i != 0 {
+		// On the right carrier d⁴ = -|d|⁴; arg(-Σd⁴) = 4·2π·Δf/SymbolRate.
+		residual = math.Atan2(-d4i, -d4r) / 4 * SymbolRate / (2 * math.Pi)
 	}
 	mean := sum / float64(n)
 	if mean == 0 {
-		return 0
+		return 0, residual
 	}
 	varr := sum2/float64(n) - mean*mean
 	if varr < 0 {
 		varr = 0
 	}
-	return math.Sqrt(varr) / mean
+	return math.Sqrt(varr) / mean, residual
 }
 
 // CarrierSeed reports the coarse carrier seed: hz, the offset the NCO

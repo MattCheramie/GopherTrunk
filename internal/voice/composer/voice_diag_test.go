@@ -101,7 +101,7 @@ func p25p2DiagGrant() trunking.Grant {
 func TestVoiceDiagnosticsRecordShowsWrongSlotCall(t *testing.T) {
 	const rateHz = 48_000
 	dibits, _ := buildP25P2AirVoiceStream(8, [2]int{-1, 900_000})
-	iq := demod.ModulateHDQPSKSpec(dibits, 8, 8, 0.20)
+	iq := demod.ModulateP25Phase2(dibits, 8, 8)
 	const chunk = 4096
 	var chunks [][]complex64
 	for i := 0; i < len(iq); i += chunk {
@@ -265,7 +265,7 @@ func TestVoiceDiagnosticsReportCarrierOffset(t *testing.T) {
 		offHz  = 3400
 	)
 	dibits, _ := buildP25P2AirVoiceStream(8, [2]int{-1, 900_000})
-	iq := keyUpIQ(demod.ModulateHDQPSKSpec(dibits, 8, 8, 0.20), rateHz, 300, offHz, 20)
+	iq := keyUpIQ(demod.ModulateP25Phase2(dibits, 8, 8), rateHz, 300, offHz, 20)
 	const chunk = 4096
 	var chunks [][]complex64
 	for i := 0; i < len(iq); i += chunk {
@@ -495,7 +495,7 @@ func TestP25P2CallCensusShowsVoiceOnTheOtherSlot(t *testing.T) {
 		t.Fatal(err)
 	}
 	dibits, _ := buildP25P2AirVoiceStream(8, [2]int{-1, 900_000})
-	iq := demod.ModulateHDQPSKSpec(dibits, 8, 8, 0.20)
+	iq := demod.ModulateP25Phase2(dibits, 8, 8)
 	iqCh := make(chan []complex64, 1)
 	iqCh <- iq
 	close(iqCh)

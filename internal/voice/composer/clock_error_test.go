@@ -233,7 +233,7 @@ func TestComposerWarnsWhenAnSDRsCallsAllSitOffFrequency(t *testing.T) {
 		line   = "this SDR's clock looks off"
 	)
 	dibits, _ := buildP25P2AirVoiceStream(3, [2]int{-1, 900_000})
-	iq := keyUpIQ(demod.ModulateHDQPSKSpec(dibits, 8, 8, 0.20), rateHz, 200, offHz, 20)
+	iq := keyUpIQ(demod.ModulateP25Phase2(dibits, 8, 8), rateHz, 200, offHz, 20)
 	const chunk = 4096
 	var chunks [][]complex64
 	for i := 0; i < len(iq); i += chunk {
@@ -339,7 +339,7 @@ func TestP25Phase2CarrierReadingIsTheCarriersNotTheNoiseAfterIt(t *testing.T) {
 		tailS  = 4
 	)
 	dibits, _ := buildP25P2AirVoiceStream(3, [2]int{-1, 900_000})
-	call := demod.ModulateHDQPSKSpec(dibits, 8, 8, 0.20)
+	call := demod.ModulateP25Phase2(dibits, 8, 8)
 	// The same call followed by silence: keyUpIQ lays its noise over all
 	// of it, at the level it had under the carrier.
 	withTail := append(append([]complex64{}, call...), make([]complex64, tailS*rateHz)...)

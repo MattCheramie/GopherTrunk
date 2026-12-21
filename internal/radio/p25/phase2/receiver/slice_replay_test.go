@@ -496,7 +496,7 @@ func TestSliceReplayReportsTheSymbolTiming(t *testing.T) {
 			dibits = append(dibits, pkt...)
 		}
 	}
-	clean := demod.ModulateHDQPSKSpec(dibits, 8, 8, 0.20)
+	clean := demod.ModulateP25Phase2(dibits, 8, 8)
 	offHz := clockPPM * 1e-6 * channelHz
 	for _, tc := range []struct {
 		name    string

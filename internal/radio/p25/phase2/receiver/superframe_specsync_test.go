@@ -9,7 +9,7 @@ package receiver_test
 // Instead we synthesize a spec-conformant P25 Phase 2 outbound sync directly
 // from the authoritative value (0x575D57F7FF) and the standard π/4-DQPSK-family
 // differential phase map (SDRtrunk Dibit.java: 00→+π/4, 01→+3π/4, 10→−π/4,
-// 11→−3π/4), RRC pulse-shape it, and push it through the production receiver +
+// 11→−3π/4), shape it with the standard's transmit filter, and push it through the production receiver +
 // SuperframeDecoder. It fails (0 locks) with the old constant and passes with
 // the corrected one.
 
@@ -17,6 +17,7 @@ import (
 	"math"
 	"testing"
 
+	"github.com/MattCheramie/GopherTrunk/internal/dsp/demod"
 	"github.com/MattCheramie/GopherTrunk/internal/dsp/filter"
 	"github.com/MattCheramie/GopherTrunk/internal/radio/p25/phase2"
 	rx "github.com/MattCheramie/GopherTrunk/internal/radio/p25/phase2/receiver"
@@ -48,22 +49,23 @@ func hexToDibitsMSB(hex uint64, n int) []uint8 {
 }
 
 // specModulate differentially modulates dibits with the standard phase map and
-// RRC-pulse-shapes to sps samples/symbol — an independent transmit model.
-func specModulate(dibits []uint8, sps, span int, alpha float64) []complex64 {
+// shapes them with the standard's transmit filter to sps samples/symbol: a
+// transmit model whose phase map is stated here, independent of the
+// modulator's.
+func specModulate(dibits []uint8, sps, span int) []complex64 {
 	up := make([]complex64, len(dibits)*sps)
 	theta := 0.0
 	for i, d := range dibits {
 		theta += specSyncPhase(d)
 		up[i*sps] = complex(float32(math.Cos(theta)), float32(math.Sin(theta)))
 	}
-	return filter.NewFIR(filter.RootRaisedCosine(sps, span, alpha)).Process(nil, up)
+	return filter.NewFIR(demod.P25Phase2TransmitPulse(sps, span)).Process(nil, up)
 }
 
 func TestSuperframeLocksOnSpecSync(t *testing.T) {
 	const (
-		sps   = 8
-		span  = 8
-		alpha = 0.20
+		sps  = 8
+		span = 8
 	)
 	// Superframe grid: spec sync at the head of sub-frame 0, idle elsewhere.
 	grid := make([]uint8, phase2.DibitsPerSuperframe)
@@ -72,7 +74,7 @@ func TestSuperframeLocksOnSpecSync(t *testing.T) {
 	for i := 0; i < 6; i++ {
 		dibits = append(dibits, grid...)
 	}
-	iq := specModulate(dibits, sps, span, alpha)
+	iq := specModulate(dibits, sps, span)
 
 	var got []uint8
 	r := rx.New(rx.Options{

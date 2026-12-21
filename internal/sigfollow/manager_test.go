@@ -90,13 +90,12 @@ func harvestAlias(t *testing.T, lateSeed bool) {
 		sdrRate    = 96_000.0 // wideband input; the DDC decimates 2:1 to 48 kHz
 		sps        = 16       // 6000 sym/s × 16 = 96 kHz
 		span       = 8
-		alpha      = 0.20
 		targetHz   = 851_062_500
 		widebandHz = targetHz // offset 0: the tap sits on the traffic channel
 	)
 
 	dibits, wantSrc, wantAlias := aliasDibits(t, 8, 8)
-	iq := demod.ModulateHDQPSKSpec(dibits, sps, span, alpha)
+	iq := demod.ModulateP25Phase2(dibits, sps, span)
 
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	fake := newFakeDevice()

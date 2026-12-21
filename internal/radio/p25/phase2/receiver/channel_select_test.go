@@ -67,7 +67,7 @@ func adjacentScene(iq []complex64, leadMs int, offHz, nbHz, nbDB float64) []comp
 	for i := range dibits {
 		dibits[i] = uint8(rng.Intn(4))
 	}
-	nb := demod.ModulateHDQPSKSpec(dibits, 8, 8, 0.2)
+	nb := demod.ModulateP25Phase2(dibits, 8, 8)
 	var pn float64
 	for _, s := range nb {
 		pn += float64(real(s))*float64(real(s)) + float64(imag(s))*float64(imag(s))

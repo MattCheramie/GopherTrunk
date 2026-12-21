@@ -22,7 +22,7 @@ const (
 
 func sdStream(t *testing.T, nSF int) []complex64 {
 	t.Helper()
-	const sps, span, alpha = 8, 8, 0.20
+	const sps, span = 8, 8
 	es := phase2.EncryptionSync{AlgorithmID: sdWantAlg, KeyID: sdWantKey,
 		MessageIndicator: [9]byte{9, 8, 7, 6, 5, 4, 3, 2, 1}}
 	ptt := phase2.EncodePushToTalk(es)
@@ -50,7 +50,7 @@ func sdStream(t *testing.T, nSF int) []complex64 {
 	for n := 0; n < nSF; n++ {
 		dibits = append(dibits, superframe...)
 	}
-	return demod.ModulateHDQPSKSpec(dibits, sps, span, alpha)
+	return demod.ModulateP25Phase2(dibits, sps, span)
 }
 
 func sdDecode(iq []complex64, soft bool) int {

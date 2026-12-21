@@ -128,13 +128,12 @@ func TestComposerP25Phase2VoiceChainExtractsRawFrames(t *testing.T) {
 		sampleRate  = 48_000.0
 		sps         = 8
 		span        = 8
-		alpha       = 0.20
 		superframes = 8
 	)
 	framesPerSuperframe := p25p2FramesPerSuperframe
 
 	dibits, want := buildP25P2VoiceStream(superframes)
-	iq := demod.ModulateHDQPSKSpec(dibits, sps, span, alpha)
+	iq := demod.ModulateP25Phase2(dibits, sps, span)
 
 	src := newFakeSource()
 	bus := events.NewBus(8)
@@ -290,12 +289,11 @@ func TestComposerP25Phase2TalkerAliasFires(t *testing.T) {
 		sampleRate  = 48_000.0
 		sps         = 8
 		span        = 8
-		alpha       = 0.20
 		superframes = 6
 	)
 
 	dibits, wantSrc, wantAlias := buildP25P2AliasStream(t, superframes)
-	iq := demod.ModulateHDQPSKSpec(dibits, sps, span, alpha)
+	iq := demod.ModulateP25Phase2(dibits, sps, span)
 
 	src := newFakeSource()
 	bus := events.NewBus(64)
@@ -422,12 +420,11 @@ func TestComposerP25Phase2InCallMetadataFires(t *testing.T) {
 		sampleRate  = 48_000.0
 		sps         = 8
 		span        = 8
-		alpha       = 0.20
 		superframes = 6
 	)
 
 	dibits, wantSrc, wantAlias, wantAlgID, wantKeyID := buildP25P2MetadataStream(t, superframes)
-	iq := demod.ModulateHDQPSKSpec(dibits, sps, span, alpha)
+	iq := demod.ModulateP25Phase2(dibits, sps, span)
 
 	src := newFakeSource()
 	bus := events.NewBus(128)
@@ -659,10 +656,9 @@ func TestComposerP25Phase2CallCensusCountsMAC(t *testing.T) {
 		sampleRate = 48_000.0
 		sps        = 8
 		span       = 8
-		alpha      = 0.20
 	)
 	dibits, _, _, _, _ := buildP25P2MetadataStream(t, 6)
-	iq := demod.ModulateHDQPSKSpec(dibits, sps, span, alpha)
+	iq := demod.ModulateP25Phase2(dibits, sps, span)
 
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -763,17 +759,16 @@ func TestComposerP25Phase2VoiceChainSurvivesAdjacentChannel(t *testing.T) {
 		sampleRate  = float64(p25p2VoiceIntermediateHz) // 48 kHz: wideband tap, decim==1
 		sps         = 8
 		span        = 8
-		alpha       = 0.20
 		superframes = 8
 		adjOffset   = 12_500.0
 	)
 	framesPerSuperframe := p25p2FramesPerSuperframe
 
 	dibitsW, wantW := buildP25P2VoiceStreamSeed(superframes, 0)
-	iq := demod.ModulateHDQPSKSpec(dibitsW, sps, span, alpha)
+	iq := demod.ModulateP25Phase2(dibitsW, sps, span)
 
 	dibitsN, _ := buildP25P2VoiceStreamSeed(superframes, 500_000)
-	iqN := demod.ModulateHDQPSKSpec(dibitsN, sps, span, alpha)
+	iqN := demod.ModulateP25Phase2(dibitsN, sps, span)
 	for i := range iq {
 		if i >= len(iqN) {
 			break
@@ -839,7 +834,7 @@ func TestComposerP25Phase2VoiceChainSurvivesAdjacentChannel(t *testing.T) {
 // (or the wait expires).
 func runP25P2Grant(t *testing.T, dibits []uint8, timeslot uint8, min int) [][]byte {
 	t.Helper()
-	return runP25P2GrantIQ(t, demod.ModulateHDQPSKSpec(dibits, 8, 8, 0.20), timeslot, min)
+	return runP25P2GrantIQ(t, demod.ModulateP25Phase2(dibits, 8, 8), timeslot, min)
 }
 
 // runP25P2GrantIQ is runP25P2Grant on a 48 kHz IQ stream the caller built.
@@ -967,10 +962,9 @@ func TestComposerP25Phase2SourceUpdateOncePerChange(t *testing.T) {
 		sampleRate = 48_000.0
 		sps        = 8
 		span       = 8
-		alpha      = 0.20
 	)
 	dibits, wantSrc, _, _, _ := buildP25P2MetadataStream(t, 6)
-	iq := demod.ModulateHDQPSKSpec(dibits, sps, span, alpha)
+	iq := demod.ModulateP25Phase2(dibits, sps, span)
 
 	bus := events.NewBus(256)
 	defer bus.Close()
