@@ -7,6 +7,26 @@ for tagged releases.
 
 ## [Unreleased]
 ### Added
+- **The ESP32-S3's continuous IQ stream, and `gophertrunk espsdr ppm`
+  (ESP-SDR phase 4 of 7; not tested on hardware yet).** An ESP32-S3 running
+  the ESP-SDR firmware streams gapless IQ over its native USB port, and
+  GopherTrunk now takes it as an ordinary streaming SDR at 15.625, 31.25,
+  62.5, 125 or 250 kS/s (8-bit samples at 250 kS/s, 16-bit below; about
+  ±100 kHz usable at 250 kS/s). The board's LO goes in 1 kHz steps with the
+  host mixing the rest, the board's own DC stays out of the band, samples the
+  board or the link lost are counted and reported as IQ drops, and a warning
+  names a known spur in the band (the LO on a multiple of 20 MHz, a crystal
+  harmonic). `listen -espsdr <port>` plays it, `capture` and `power` record
+  and sweep it with `-espsdr` at a stream rate, and under `sdr.esp_sdr` a
+  `sample_rate` of 15625 to 250000 makes a board one a single-channel
+  decoder section (APRS, M17, …) may name. `espsdr probe` says whether a
+  board can stream and why not, and `-stream 5s` runs the stream and counts
+  what arrived and what was lost. `gophertrunk espsdr ppm -port <port>
+  -carrier <frequency>` measures a board's crystal against a carrier of known
+  frequency and prints the `ppm:` line for its entry; `sdr.esp_sdr` `ppm` and
+  `-ppm` on `power`, `capture` and `listen` take fractions (one ppm is
+  2.4 kHz at 2.4 GHz), and a driver that takes whole ppm refuses a fraction
+  rather than rounding it.
 - **ESP-SDR boards in the daemon, with their on-chip spectra (phase 3 of 7;
   not tested on hardware yet).** A new `sdr.esp_sdr` section mounts boards
   by serial port (`port`, `serial`, `baud`, `reset`, `sample_rate`,

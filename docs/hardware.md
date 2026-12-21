@@ -30,7 +30,7 @@ setup.
 | **Airspy HF+ Discovery / HF+ Dual Port / legacy HF+** | `airspyhf` | `0x03eb:0x800c` | Wire-protocol-complete; HF (9 kHz – 31 MHz) + VHF (60 – 260 MHz). A hardware-gated harness now exists (`internal/sdr/airspyhf/airspyhf_real_test.go`, `GOPHERTRUNK_AIRSPYHF_REAL`); on-air validation against attached hardware is still pending. |
 | **rtl_tcp remote** (any librtlsdr-shipped server) | `rtltcp` | TCP | Remote RTL-SDR mounted over the network. See [Remote rtl_tcp SDRs](#remote-rtl_tcp-sdrs). |
 | **ADALM-Pluto / PlutoSky** (Pluto-firmware AD936x boards) | `iio` | TCP | Talks to iiod, the libiio daemon on the board itself (port 30431); no SoapySDR or libiio on the host. 12-bit RX, 260.4 kS/s–61.44 MS/s. Probe and sample read confirmed on a PlutoSky; decode not yet confirmed on air. See [ADALM-Pluto, PlutoSky and other AD936x boards](#adalm-pluto-plutosky-and-other-ad936x-boards). |
-| **ESP32-family boards running ESP-SDR** (ESP32, C2, C3, C5, C6, C61, H2, S2, S3, S31) | `espsdr` | USB serial / UART | The chip's own Wi-Fi radio as a receive-only sampler, about 1.85–2.95 GHz depending on the chip. Bursts, not a stream: `power -espsdr`, `capture -espsdr`, and in the daemon (`sdr.esp_sdr`) the Spectrum view and Signal Lab capture; no decoding. Not tested on hardware yet. See [ESP32 boards running ESP-SDR](#esp32-boards-running-esp-sdr). |
+| **ESP32-family boards running ESP-SDR** (ESP32, C2, C3, C5, C6, C61, H2, S2, S3, S31) | `espsdr` | USB serial / UART | The chip's own Wi-Fi radio as a receive-only sampler, about 1.85–2.95 GHz depending on the chip. Bursts on every chip: `power -espsdr`, `capture -espsdr`, and in the daemon (`sdr.esp_sdr`) the Spectrum view and Signal Lab capture. An ESP32-S3 on its native USB port also streams continuous IQ at up to 250 kS/s, for `listen -espsdr` and the single-channel decoders. Not tested on hardware yet. See [ESP32 boards running ESP-SDR](#esp32-boards-running-esp-sdr). |
 | **SoapySDRServer remote** (USRP / LimeSDR / bladeRF / ADALM-Pluto & PlutoSky / HackRF / Airspy / RTL-SDR / SDRplay …) | `soapyremote` | TCP | Any SoapySDR-supported radio mounted over the network with 16/32-bit IQ + control. Field-tested on air against USRP X310 and B210 rigs (single-branch; MRC diversity combining is still experimental). See [Remote SoapySDRServer SDRs](#remote-soapysdrserver-sdrs). |
 
 The HackRF and Airspy / Airspy HF+ drivers speak the documented
@@ -1517,7 +1517,8 @@ It is per endpoint, so a multi-radio config can trace one server at a time.
 ESPARGOS's [ESP-SDR](https://github.com/ESPARGOS/esp-sdr) firmware turns an
 Espressif chip's own Wi-Fi / Bluetooth radio into a receive-only sampler.
 GopherTrunk talks to the stock firmware's burst protocol over the board's
-serial port, with nothing installed on the host. **None of this is tested on
+serial port, and to the ESP32-S3's continuous IQ stream, with nothing
+installed on the host. **None of this is tested on
 hardware yet**; the [design document](design/esp-sdr-driver.md) has the
 protocol, the per-chip table and the sources.
 
@@ -1529,20 +1530,31 @@ What to expect:
   which `power`, `capture` and the daemon tune to. Tuned outside
   the chip's measured band, GopherTrunk warns once; `gophertrunk espsdr survey`
   measures where a given board receives.
-- **Bursts, not a stream.** The board records up to 16,380 samples at 4 to
+- **Bursts on every chip.** The board records up to 16,380 samples at 4 to
   80 MS/s, sends them, then records again. That suits power sweeps, the
   Spectrum view and snapshot captures, not decoding.
+- **A continuous stream on the ESP32-S3**, over its native USB port only:
+  15.625, 31.25, 62.5, 125 or 250 kS/s (8-bit samples at 250 kS/s, 16-bit
+  below), about ±100 kHz usable at 250 kS/s. That is narrowband listening and
+  decoding at 2.4 GHz. 8 bits leave about 48 dB between full scale and one
+  count, a retune costs a gap of about 80 ms, and with the board's LO on a
+  multiple of 20 MHz a spur sits at the band's centre (GopherTrunk warns).
 - **A gain index, not decibels**, and a ±10 ppm crystal (±24 kHz at 2.4 GHz)
-  with no correction on the board; GopherTrunk applies `-ppm` itself.
+  with no correction on the board; GopherTrunk applies `-ppm` (fractions
+  allowed) itself, and `gophertrunk espsdr ppm` measures it against a carrier
+  of known frequency.
 - **Firmware from 14 November 2026 or later.** Earlier builds have capture
   defects; flash a current build with the ESP-SDR browser installer.
 
 ```sh
 gophertrunk espsdr list                       # USB serial ports, none opened
 gophertrunk espsdr probe -port /dev/ttyACM0   # chip, firmware, limits, one test burst
+gophertrunk espsdr probe -port /dev/ttyACM0 -stream 5s   # an S3: also 5 s of its stream
 gophertrunk espsdr survey -port /dev/ttyACM0 -from 1700 -to 3100 -out survey.csv
+gophertrunk espsdr ppm -port /dev/ttyACM0 -carrier 2412.5M -gain 300
 gophertrunk power -espsdr /dev/ttyACM0 -f 2400M:2484M:100k -i 10 -out ism.csv
 gophertrunk capture -espsdr /dev/ttyACM0 -freq 2440000000 -format cs16 -out ism.raw
+gophertrunk listen -espsdr /dev/ttyACM0 -f 2350.5M -M usb -gain 600   # an S3's stream
 ```
 
 In the daemon, list the board under `sdr.esp_sdr` (every key is in
@@ -1555,10 +1567,10 @@ sdr:
       center_freq_hz: 2_440_000_000
 ```
 
-The board joins the SDR pool reserved for the live views (`dedicated`): no
-decoder, scanner or hunt takes it, and a decoder section may not name it.
-It runs at its own rate (the lowest of 16 MS/s or more its chip offers,
-unless `sample_rate` names another), not `sdr.sample_rate`. In the
+The board joins the SDR pool reserved (`dedicated`): no scanner or hunt
+takes it. It runs at its own rate (the lowest of 16 MS/s or more its chip
+offers, unless `sample_rate` names another), not `sdr.sample_rate`. At a
+burst rate a decoder section may not name it. In the
 **Spectrum** view it shows the board's own FFT when the firmware offers the
 view's size at that rate (`spectrum: auto`; the board's LO tunes in whole
 megahertz, so the view's centre can sit up to 0.5 MHz from the frequency
@@ -1568,6 +1580,28 @@ back to back for the seconds asked; the capture is marked `bursts of N` and
 cannot be decoded there (download it). A capture pauses the on-chip
 spectrum for its length. Listening and the demodulating panels refuse the
 board.
+
+An ESP32-S3 on its native USB port can stream instead: give it one of the
+stream rates, and a single-channel decoder section can name it (here M17 at
+2400.5 MHz):
+
+```yaml
+sdr:
+  esp_sdr:
+    - port: "/dev/ttyACM0"
+      serial: "esp-s3"
+      sample_rate: 250000
+      gain: "600"
+      ppm: -1.07          # gophertrunk espsdr ppm measures it
+m17:
+  channels:
+    - serial: "esp-s3"
+      frequency_hz: 2_400_500_000
+```
+
+Streaming, the board is an ordinary SDR to the live views, Signal Lab and
+`baseband.record`. Another chip, or an S3 on its UART, refuses a stream rate
+and is left out of the pool, with the reason in the log.
 
 Ports are `/dev/ttyACM*` (native USB) or `/dev/ttyUSB*` (a USB-UART bridge)
 on Linux, `/dev/cu.usbmodem*` or `/dev/cu.usbserial*` on macOS, and `COMn` on

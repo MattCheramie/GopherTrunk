@@ -177,6 +177,19 @@ type Board struct {
 	SpecEndOnOwn     int // runs the board ends itself (status 7) after SpecEndAfter frames
 	SpecEndAfter     int
 
+	// The continuous stream (IQS, ESP32-S3 on native USB).
+	// IQSFirstIndex is the sample index each run starts at (the firmware's
+	// comes from the ring position, so it need not be 0).
+	IQSFirstIndex uint64
+	// IQSGain is the gain byte the frames carry.
+	IQSGain byte
+	// Stream faults, each for the next frames or runs.
+	IQSDropFrames   int // frames not sent (the index jumps; the next carries flag bit 1)
+	IQSCorruptFrame int // frames sent with a wrong CRC
+	IQSEndOnOwn     int // runs the board ends itself (status 7) after IQSEndAfter frames
+	IQSEndAfter     int
+	IQSNoEnd        int // stops answered with no IQSEND
+
 	toHost, toBoard *queue
 
 	mu         sync.Mutex
@@ -188,6 +201,11 @@ type Board struct {
 	freqMHz    int // FREQ last asked for
 	specRuns   int // SPEC commands run
 	specFrames int // SPC1 frames sent
+	iqsRuns    int // IQS commands run
+	iqsFrames  int // IQS1 frames sent
+	iqsSamples uint64
+	fofs       int // FOFS last set, kHz: applied from the next FREQ
+	loKHz      int // the PLL offset the LO was tuned with
 	loMHz      int // where the LO is
 	bwMHz      int // last BANDWIDTH; 0 the widest
 	rng        *rand.Rand
@@ -347,6 +365,10 @@ func (b *Board) serve() {
 				pending = b.spectrum(line, pending, in)
 				continue
 			}
+			if strings.HasPrefix(line, "IQS ") {
+				pending = b.iqStream(line, pending, in)
+				continue
+			}
 			b.handle(line)
 		}
 	}
@@ -389,6 +411,7 @@ var (
 	capRE  = regexp.MustCompile(`^CAP(16|20) ([0-9]+) ([0-9]+)$`)
 	bwRE   = regexp.MustCompile(`^BANDWIDTH ([0-9]+)$`)
 	gainRE = regexp.MustCompile(`^GAIN MANUAL ([0-9]+)$`)
+	fofsRE = regexp.MustCompile(`^FOFS (-?[0-9]+)$`)
 )
 
 func (b *Board) handle(line string) {
@@ -450,8 +473,19 @@ func (b *Board) handle(line string) {
 		b.mu.Lock()
 		b.freqMHz = n
 		if b.locks(n) {
-			b.loMHz = n
+			b.loMHz, b.loKHz = n, b.fofs
 		}
+		b.mu.Unlock()
+		b.send("OK\n")
+	case fofsRE.MatchString(line) && strings.HasPrefix(b.Info, "S3SDR "):
+		// The S3's PLL offset, applied from the next tune.
+		n, err := strconv.Atoi(fofsRE.FindStringSubmatch(line)[1])
+		if err != nil || n < -1000 || n > 1000 {
+			b.send("ERR args\n")
+			return
+		}
+		b.mu.Lock()
+		b.fofs = n
 		b.mu.Unlock()
 		b.send("OK\n")
 	case capRE.MatchString(line):
@@ -566,7 +600,7 @@ func (b *Board) capture(n, code, bits int) {
 func (b *Board) air(n, code, bits int) []int {
 	b.mu.Lock()
 	scaleClock := 1 + b.PPM*1e-6
-	lo := float64(b.loMHz) * 1e6 * scaleClock
+	lo := (float64(b.loMHz)*1e6 + float64(b.loKHz)*1e3) * scaleClock
 	// The analog filter: a tone outside the set bandwidth never reaches
 	// the converter (an ideal brick wall; the widest when none is set).
 	bw := b.bwMHz

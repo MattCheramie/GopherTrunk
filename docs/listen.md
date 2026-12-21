@@ -37,6 +37,9 @@ gophertrunk listen -rtltcp 192.168.1.50:1234 -f 145.5M -out 2m.wav
 
 # An ADALM-Pluto / PlutoSky over its own iiod
 gophertrunk listen -iio 192.168.2.1 -rate 1200000 -gain 400 -f 446.00625M -out pmr.wav
+
+# An ESP32-S3 running the ESP-SDR firmware, on its native USB port (2.4 GHz)
+gophertrunk listen -espsdr /dev/ttyACM0 -gain 600 -f 2350.5M -M usb
 ```
 
 Before the audio starts the command prints, on stderr, which SDR it opened,
@@ -114,9 +117,11 @@ running at a rate too low to leave room (under about 430 kS/s, or about
 | `-serial S` | A local SDR by serial, when more than one is attached. |
 | `-rtltcp host:port` | A dongle behind an `rtl_tcp` server. |
 | `-iio addr` | A Pluto / PlutoSky board's iiod. |
+| `-espsdr port` | An ESP32-S3 running the ESP-SDR firmware, on its native USB serial port (`/dev/ttyACM0`, `COM5`). Not tested on hardware yet; see below. |
 
 `-rate` is the SDR's sample rate (default 2400000), `-gain` its gain in
-**tenths of a dB** or `auto`, `-ppm` its frequency correction, `-bias-tee`
+**tenths of a dB** or `auto`, `-ppm` its frequency correction (a fraction
+only on an SDR whose driver takes one, such as an ESP-SDR board), `-bias-tee`
 switches the bias-tee on. The demodulator's cost grows with `-rate`: a lower
 rate (`-rate 1200000`) is the first thing to try on a small computer.
 Broadcast FM needs at least 150 kS/s.
@@ -126,6 +131,18 @@ Over a network the rate is also what the link has to carry: at 2.4 MS/s an
 bits where rtl_tcp sends 8). Samples a link cannot carry are lost at the
 SDR and the audio has gaps, so over Wi-Fi or 100 Mbit Ethernet use a lower
 `-rate`.
+
+An ESP-SDR board is listened to on the ESP32-S3's continuous stream, which
+only that chip sends, and only over its native USB port: other chips and a
+UART send gapped bursts, and `listen` refuses them. `-rate` defaults to
+250000 there and takes 15625, 31250, 62500 or 125000 as well; the usable
+band is about ±100 kHz at 250 kS/s, the tuner sits on the frequency (the
+board keeps its own DC out of the band), and `-gain` selects an entry in
+the chip's gain table ×10 (`-gain 600` is index 60), not tenths of a dB.
+The chip receives about 1.85–2.75 GHz. Its crystal is specified at
+±10 ppm, ±24 kHz at 2.4 GHz: `gophertrunk espsdr ppm` measures it, and the
+result goes in `-ppm`. See [the design document](design/esp-sdr-driver.md)
+and [the hardware page](hardware.md#esp32-boards-running-esp-sdr).
 
 ## What differs from rtl_fm
 

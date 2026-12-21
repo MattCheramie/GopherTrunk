@@ -3,6 +3,8 @@ package config
 import (
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // TestValidateESPSDR: each sdr.esp_sdr field is checked, and a board's serial
@@ -26,8 +28,10 @@ func TestValidateESPSDR(t *testing.T) {
 		{"minimal", board(nil), ""},
 		{"every field", board(func(b *ESPSDRConfig) {
 			b.Serial, b.Baud, b.Reset, b.SampleRate = "esp-1", 1_000_000, "bridge", 40_000_000
-			b.CenterFreqHz, b.Gain, b.PPM, b.BandwidthMHz, b.Spectrum = 5_805_000_000, "200", -12, 20, "bursts"
+			b.CenterFreqHz, b.Gain, b.PPM, b.BandwidthMHz, b.Spectrum = 5_805_000_000, "200", -12.35, 20, "bursts"
 		}), ""},
+		{"a stream rate", board(func(b *ESPSDRConfig) { b.SampleRate = 125_000 }), ""},
+		{"ppm out of range", board(func(b *ESPSDRConfig) { b.PPM = 250 }), "ppm must be within"},
 		{"no port", board(func(b *ESPSDRConfig) { b.Port = " " }), "port is required"},
 		{"bad reset", board(func(b *ESPSDRConfig) { b.Reset = "toggle" }), "reset must be"},
 		{"negative baud", board(func(b *ESPSDRConfig) { b.Baud = -1 }), "baud"},
@@ -74,6 +78,25 @@ func TestValidateESPSDRSerialCollisions(t *testing.T) {
 			t.Fatalf("Validate = %v, want the decoder's use of the board refused", err)
 		}
 	})
+	t.Run("a decoder's SDR streaming", func(t *testing.T) {
+		c := Default()
+		c.SDR.ESPSDR = []ESPSDRConfig{{Port: "/dev/ttyACM0", Serial: "esp-1", SampleRate: 250_000}}
+		c.M17.Channels = []M17ChannelConfig{{Serial: "esp-1", FrequencyHz: 2_400_500_000}}
+		if err := c.Validate(); err != nil {
+			t.Fatalf("Validate = %v: a board at a stream rate may serve a decoder", err)
+		}
+	})
+}
+
+// TestESPSDRFractionalPPMFromYAML: ppm takes a fraction.
+func TestESPSDRFractionalPPMFromYAML(t *testing.T) {
+	var c Config
+	if err := yaml.Unmarshal([]byte("sdr:\n  esp_sdr:\n    - port: /dev/ttyACM0\n      ppm: -1.07\n      sample_rate: 250000\n"), &c); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.SDR.ESPSDR) != 1 || c.SDR.ESPSDR[0].PPM != -1.07 || c.SDR.ESPSDR[0].SampleRate != 250_000 {
+		t.Fatalf("parsed %+v", c.SDR.ESPSDR)
+	}
 }
 
 // TestESPSDRSerial: the derived serial is the driver's: "espsdr:" and the

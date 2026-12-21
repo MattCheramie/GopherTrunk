@@ -63,20 +63,24 @@ func driverName(dev Device) string {
 	return "SDR's"
 }
 
-// BurstDevice is a device whose StreamIQ chunks are separate bursts with gaps
-// of unrecorded time between them: an ESP32 board running the ESP-SDR burst
-// firmware. Each chunk is one burst of BurstSamples() samples. Anything that
-// needs continuous IQ (a decoder, a demodulator, a filter that runs across
-// chunks) must not take such a device; an FFT frame inside one burst is fine.
+// BurstDevice is a device whose StreamIQ chunks may be separate bursts with
+// gaps of unrecorded time between them: an ESP32 board running the ESP-SDR
+// burst firmware. Each chunk is one burst of BurstSamples() samples; 0 is a
+// device set to stream continuously (an ESP32-S3 at a stream rate). Anything
+// that needs continuous IQ (a decoder, a demodulator, a filter that runs
+// across chunks) must not take a device delivering bursts; an FFT frame
+// inside one burst is fine.
 type BurstDevice interface {
 	BurstSamples() int
 }
 
-// IsBurstDevice reports whether dev delivers bursts with gaps (BurstDevice).
+// IsBurstDevice reports whether dev delivers bursts with gaps (BurstDevice
+// with a burst length), and the burst length.
 func IsBurstDevice(dev Device) (samples int, ok bool) {
 	b, ok := dev.(BurstDevice)
 	if !ok {
 		return 0, false
 	}
-	return b.BurstSamples(), true
+	n := b.BurstSamples()
+	return n, n > 0
 }

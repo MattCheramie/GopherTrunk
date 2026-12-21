@@ -6131,6 +6131,18 @@ func (d *Daemon) runSingleChannelDecoder(ctx context.Context, name, serial strin
 			reopen = false
 			stale = br.Inner()
 		}
+		// An ESP-SDR board delivers bursts unless it took a stream rate
+		// (an ESP32-S3 on its native USB port): a decoder fed bursts
+		// would decode across the gaps between them. Config validation
+		// refuses a decoder on a board at a burst rate, and the pool
+		// leaves out a board that refuses its stream rate, so this is
+		// the last guard.
+		if n, burst := sdr.IsBurstDevice(br.Inner()); burst {
+			msg := fmt.Sprintf("%s: %s delivers IQ in bursts of %d samples with gaps between them, which a decoder cannot use; "+
+				"an ESP32-S3 on its native USB port streams continuous IQ with sdr.esp_sdr sample_rate 15625 to 250000", name, serial, n)
+			d.log.Warn(msg+" — receiver not started", "serial", serial, "freq_hz", freq)
+			return nil
+		}
 		if err := tuneOrReopen(ctx, d.log, name, br, loHz, tuneStuck); err != nil {
 			return nil // ctx ended
 		}

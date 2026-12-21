@@ -51,6 +51,9 @@ type Spec struct {
 	// spectrum is always computed from IQ bursts (sdr.esp_sdr spectrum:
 	// bursts).
 	BurstSpectraOnly bool
+	// PPM is the board crystal's error, applied at open; unlike SetPPM it
+	// takes a fraction (a board measured at -1.07 ppm).
+	PPM float64
 }
 
 // Driver implements sdr.Driver over configured boards.
@@ -109,7 +112,9 @@ func serialFor(s Spec) string {
 }
 
 // Device is an open board. It implements sdr.Device, sdr.FreqRanger and
-// sdr.StreamEnder; its StreamIQ delivers one burst per chunk.
+// sdr.StreamEnder. At one of the chip's burst rates its StreamIQ delivers
+// one burst per chunk (and it is an sdr.BurstDevice); at a stream rate
+// (StreamRates, an ESP32-S3 on native USB) it delivers continuous IQ.
 type Device struct {
 	spec  Spec
 	log   *slog.Logger
@@ -133,8 +138,24 @@ type Device struct {
 	tuned    bool
 	tunedMHz int     // last FREQ sent; 0 none
 	cycles   float64 // residual mix, cycles per sample
-	ppm      int
+	ppm      float64
 	gain     int // manual index, or -1 for the AGC
+
+	// streamMode is set at a stream rate: StreamIQ runs IQS, not bursts.
+	streamMode atomic.Bool
+	// fofs is the PLL offset in kHz last sent with FOFS (ESP32-S3 only);
+	// fofsKnown is false until it has been sent once, since the firmware
+	// keeps it from an earlier program until the chip restarts.
+	fofs      int
+	fofsKnown bool
+	spurNote  string // the last spur warning given
+
+	// The continuous stream (iqstream_run.go): its session under mu, its
+	// counters atomic.
+	iqsSess                             *iqsSession
+	iqsSamples, iqsLost, iqsGaps        atomic.Uint64
+	iqsHostDropped, iqsCRC, iqsRestarts atomic.Uint64
+	iqsGain                             atomic.Uint32
 
 	// changed is closed, and replaced, by every setting that changes what
 	// a burst holds (under mu), so a burst captured before the change is
@@ -207,7 +228,8 @@ func openOn(port Port, c *client, board Board, spec Spec, log *slog.Logger) (*De
 		return nil, fmt.Errorf("espsdr: %s on %s: %s; this driver needs a build from %s or later (capture defects were fixed up to then): update it with the ESP-SDR browser installer",
 			board.Identity.Chip(), board.Port, why, MinimumBuild.Format(time.DateOnly))
 	}
-	d := &Device{spec: spec, log: log, board: board, port: port, c: c, bwMHz: -1, gain: board.Gain.Index, changed: make(chan struct{})}
+	d := &Device{spec: spec, log: log, board: board, port: port, c: c, bwMHz: -1, gain: board.Gain.Index, changed: make(chan struct{}),
+		ppm: spec.PPM, fofsKnown: board.Identity.Family != "S3"}
 	if !board.Caps.Has("GAIN") {
 		d.gain = -1
 	}
@@ -283,8 +305,21 @@ func DefaultRate(rates []uint32) uint32 {
 // Board is what the board reported when it was opened.
 func (d *Device) Board() Board { return d.board }
 
-// BurstSamples is the length of each burst StreamIQ delivers.
-func (d *Device) BurstSamples() int { return d.samples }
+// BurstSamples is the length of each burst StreamIQ delivers: 0 at a
+// stream rate, where the IQ is continuous (sdr.IsBurstDevice).
+func (d *Device) BurstSamples() int {
+	if d.streamMode.Load() {
+		return 0
+	}
+	return d.samples
+}
+
+// CanStream reports whether the board sends continuous IQ on this
+// connection: an ESP32-S3 on its native USB port.
+func (d *Device) CanStream() bool { return streamCapable(d.board) }
+
+// Streaming reports whether the board is set to a stream rate.
+func (d *Device) Streaming() bool { return d.streamMode.Load() }
 
 // Bits is the precision per I/Q component of the captures.
 func (d *Device) Bits() int { return d.bits }
@@ -326,24 +361,43 @@ func (d *Device) ActualSampleRate() (uint32, error) {
 	return d.rate, nil
 }
 
-// SetSampleRate implements sdr.Device. Only the rates the board lists
-// (LIMITS?) exist; the analog bandwidth follows the rate.
+// SetSampleRate implements sdr.Device. The burst rates are the ones the
+// board lists (LIMITS?); an ESP32-S3 on native USB also takes the stream
+// rates (StreamRates: 15.625 to 250 kS/s), which switch StreamIQ to the
+// continuous stream. The analog bandwidth follows the rate the board
+// samples at (16 MS/s under the stream). Switching between bursts and the
+// stream while StreamIQ runs is refused.
 func (d *Device) SetSampleRate(hz uint32) error {
 	l := d.board.Limits
-	if !l.HasRate(hz) {
-		return fmt.Errorf("espsdr: %s has no %s sample rate; it captures at %s", d.board.Identity.Chip(), formatRate(hz), formatRates(l.Rates))
-	}
+	stream := false
 	code, _ := RateCode(hz)
+	switch {
+	case l.HasRate(hz):
+	case isStreamRate(hz) && d.CanStream():
+		stream, code = true, streamRingCode
+	case isStreamRate(hz) && d.board.Identity.Family == "S3":
+		return fmt.Errorf("espsdr: %s streams continuous IQ (%s) only over its native USB port, and this one is %s", d.board.Identity.Chip(), formatRate(hz), d.transportName())
+	default:
+		also := ""
+		if d.CanStream() {
+			also = "; it streams continuous IQ at " + formatRates(StreamRates())
+		}
+		return fmt.Errorf("espsdr: %s has no %s sample rate; it captures at %s%s", d.board.Identity.Chip(), formatRate(hz), formatRates(l.Rates), also)
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if err := d.usable(); err != nil {
 		return err
 	}
-	if err := d.haltSpectrumLocked(); err != nil {
+	if d.streaming.Load() && stream != d.streamMode.Load() {
+		return errors.New("espsdr: switching between bursts and the continuous stream needs the stream stopped first")
+	}
+	if err := d.haltWireLocked(); err != nil {
 		return err
 	}
-	defer d.resumeSpectrumLocked()
+	defer d.resumeWireLocked()
 	d.rate, d.rateCode = hz, code
+	d.streamMode.Store(stream)
 	if err := d.applyBandwidthLocked(); err != nil {
 		return err
 	}
@@ -384,7 +438,7 @@ func (d *Device) applyBandwidthLocked() error {
 	}
 	bw := d.spec.BandwidthMHz
 	if bw == 0 {
-		bw = bandwidthFor(l, d.rate)
+		bw = bandwidthFor(l, d.ringRate())
 	}
 	if bw != d.bwMHz {
 		if err := d.c.expect(fmt.Sprintf("BANDWIDTH %d", bw), "OK"); err != nil {
@@ -401,7 +455,8 @@ func (d *Device) applyBandwidthLocked() error {
 // no digital filter, so whatever the analog filter passes outside ±rate/2
 // folds into the band.
 func (d *Device) warnAliasing(bwMHz int) {
-	if d.warnedBW {
+	if d.warnedBW || d.streamMode.Load() {
+		// The stream's own filter decimates the 16 MS/s ring.
 		return
 	}
 	wide := bwMHz == 0 || uint64(bwMHz)*1_000_000 > uint64(d.rate)
@@ -420,9 +475,19 @@ func (d *Device) warnAliasing(bwMHz int) {
 		d.board.Identity.Chip(), formatRate(d.rate), filter, formatRate(d.rate/2)))
 }
 
-// SetCenterFreq implements sdr.Device. The board tunes in whole megahertz;
-// the remainder, and the crystal error SetPPM names, are taken out by a mix
-// on the host. Accepting a frequency does not mean the radio receives there.
+// ringRate is the rate the board samples at: the burst rate, or the 16 MS/s
+// ring the stream decimates.
+func (d *Device) ringRate() uint32 {
+	if d.streamMode.Load() {
+		return streamRingHz
+	}
+	return d.rate
+}
+
+// SetCenterFreq implements sdr.Device. The board tunes in whole megahertz
+// (and, under the stream, a kilohertz offset); the remainder, and the
+// crystal error SetPPM names, are taken out by a mix on the host. Accepting
+// a frequency does not mean the radio receives there.
 func (d *Device) SetCenterFreq(hz uint32) error { return d.SetCenterFreqHz(uint64(hz)) }
 
 // SetCenterFreqHz tunes to hz anywhere in the firmware's accepted range,
@@ -436,10 +501,10 @@ func (d *Device) SetCenterFreqHz(hz uint64) error {
 	if err := d.usable(); err != nil {
 		return err
 	}
-	if err := d.haltSpectrumLocked(); err != nil {
+	if err := d.haltWireLocked(); err != nil {
 		return err
 	}
-	defer d.resumeSpectrumLocked()
+	defer d.resumeWireLocked()
 	if err := d.tuneLocked(hz); err != nil {
 		return err
 	}
@@ -450,8 +515,8 @@ func (d *Device) SetCenterFreqHz(hz uint64) error {
 // tuning works out the FREQ value and the residual mix for hz. ppm is the
 // board crystal's error (positive = fast): it moves the LO to
 // MHz·(1+ppm·10⁻⁶) and the sample clock to rate·(1+ppm·10⁻⁶).
-func tuning(hz uint64, rate uint32, ppm int, loMHz, hiMHz int) (mhz int, cyclesPerSample float64, err error) {
-	scale := 1 + float64(ppm)*1e-6
+func tuning(hz uint64, rate uint32, ppm float64, loMHz, hiMHz int) (mhz int, cyclesPerSample float64, err error) {
+	scale := 1 + ppm*1e-6
 	mhz = int(math.Round(float64(hz) / (1e6 * scale)))
 	mhz = max(loMHz, min(hiMHz, mhz))
 	resid := float64(hz) - float64(mhz)*1e6*scale
@@ -462,9 +527,24 @@ func tuning(hz uint64, rate uint32, ppm int, loMHz, hiMHz int) (mhz int, cyclesP
 }
 
 func (d *Device) tuneLocked(hz uint64) error {
-	mhz, cycles, err := tuning(hz, d.rate, d.ppm, d.board.RangeLoMHz, d.board.RangeHiMHz)
+	var mhz, khz int
+	var cycles float64
+	var err error
+	if d.streamMode.Load() {
+		mhz, khz, cycles, err = streamTuning(hz, d.rate, d.ppm, d.board.RangeLoMHz, d.board.RangeHiMHz)
+	} else {
+		mhz, cycles, err = tuning(hz, d.rate, d.ppm, d.board.RangeLoMHz, d.board.RangeHiMHz)
+	}
 	if err != nil {
 		return err
+	}
+	if !d.fofsKnown || khz != d.fofs {
+		// The offset applies from the next tune, so FREQ follows it.
+		if err := d.c.expect(fmt.Sprintf("FOFS %d", khz), "OK"); err != nil {
+			d.fofsKnown = false
+			return fmt.Errorf("espsdr: set the PLL offset to %d kHz: %w", khz, err)
+		}
+		d.fofs, d.fofsKnown, d.tunedMHz = khz, true, 0
 	}
 	if mhz != d.tunedMHz {
 		if err := d.c.expect(fmt.Sprintf("FREQ %d", mhz), "OK"); err != nil {
@@ -475,7 +555,21 @@ func (d *Device) tuneLocked(hz uint64) error {
 	}
 	d.centerHz, d.tuned, d.cycles = hz, true, cycles
 	d.checkExpected(hz)
+	d.checkSpurs(mhz, khz, hz)
 	return nil
+}
+
+// checkSpurs warns, under the stream, when the tuning puts a known spur in
+// the band (streamSpurNote): once each time the note changes.
+func (d *Device) checkSpurs(mhz, khz int, hz uint64) {
+	note := ""
+	if d.streamMode.Load() {
+		note = streamSpurNote(mhz, khz, hz, d.rate)
+	}
+	if note != "" && note != d.spurNote {
+		d.log.Warn(fmt.Sprintf("espsdr: %s streaming at %.6f MHz: %s", d.board.Identity.Chip(), float64(hz)/1e6, note))
+	}
+	d.spurNote = note
 }
 
 // checkExpected warns when the tuning moves outside where the chip has been
@@ -498,16 +592,19 @@ func (d *Device) checkExpected(hz uint64) {
 // SetPPM implements sdr.Device: the board crystal's frequency error. The
 // firmware has no correction of its own, so it is applied to the tuning
 // here; the chips' crystals are specified to ±10 ppm.
-func (d *Device) SetPPM(ppm int) error {
+func (d *Device) SetPPM(ppm int) error { return d.SetPPMFloat(float64(ppm)) }
+
+// SetPPMFloat is SetPPM with a fraction: at 2.4 GHz one ppm is 2.4 kHz.
+func (d *Device) SetPPMFloat(ppm float64) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if err := d.usable(); err != nil {
 		return err
 	}
-	if err := d.haltSpectrumLocked(); err != nil {
+	if err := d.haltWireLocked(); err != nil {
 		return err
 	}
-	defer d.resumeSpectrumLocked()
+	defer d.resumeWireLocked()
 	d.ppm = ppm
 	if d.tuned {
 		if err := d.tuneLocked(d.centerHz); err != nil {
@@ -527,10 +624,10 @@ func (d *Device) SetGain(tenthDB int) error {
 	if err := d.usable(); err != nil {
 		return err
 	}
-	if err := d.haltSpectrumLocked(); err != nil {
+	if err := d.haltWireLocked(); err != nil {
 		return err
 	}
-	defer d.resumeSpectrumLocked()
+	defer d.resumeWireLocked()
 	if !d.board.Caps.Has("GAIN") {
 		if tenthDB < 0 {
 			return nil
@@ -599,12 +696,19 @@ const burstDepth = 4
 // maxCaptureAttempts bounds the retries of one burst.
 const maxCaptureAttempts = 4
 
-// StreamIQ implements sdr.Device. It captures burst after burst until ctx
-// ends; each chunk is one burst of BurstSamples samples, tuned and scaled to
-// ±1, and the chunks are NOT contiguous: the board is not capturing while it
-// sends a burst to the host. A burst captured before a setting changed is
-// dropped rather than delivered.
+// StreamIQ implements sdr.Device. At a burst rate it captures burst after
+// burst until ctx ends; each chunk is one burst of BurstSamples samples,
+// tuned and scaled to ±1, and the chunks are NOT contiguous: the board is
+// not capturing while it sends a burst to the host. A burst captured before
+// a setting changed is dropped rather than delivered. At a stream rate the
+// chunks are continuous IQ (about 20 ms each); samples the board lost, a
+// frame damaged on the line, or a chunk the consumer was too slow for, are
+// counted (StreamStats) and reported as IQ drops, and every setting change
+// stops the stream and starts it again, which costs a gap.
 func (d *Device) StreamIQ(ctx context.Context) (<-chan []complex64, error) {
+	if d.streamMode.Load() {
+		return d.streamIQS(ctx)
+	}
 	d.mu.Lock()
 	if err := d.usable(); err != nil {
 		d.mu.Unlock()
@@ -744,9 +848,13 @@ func (d *Device) Close() error {
 	if d.closed {
 		return nil
 	}
-	_ = d.haltSpectrumLocked()
+	_ = d.haltWireLocked()
+	// The spectrum session first: ending the stream lets spectra back on.
 	if s := d.specSess; s != nil {
 		d.endSpectrumLocked(s)
+	}
+	if s := d.iqsSess; s != nil {
+		d.endIQSLocked(s, nil)
 	}
 	d.closed = true
 	if d.board.Caps.Has("SERIALLEASE") || d.board.Caps.Has("DUALSERIAL") {
@@ -756,6 +864,9 @@ func (d *Device) Close() error {
 }
 
 func formatRate(hz uint32) string {
+	if hz < 1_000_000 {
+		return fmt.Sprintf("%g kS/s", float64(hz)/1e3)
+	}
 	return fmt.Sprintf("%g MS/s", math.Round(float64(hz)/1e3)/1e3)
 }
 

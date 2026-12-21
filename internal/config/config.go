@@ -1325,9 +1325,13 @@ type ESPSDRConfig struct {
 	// Reset is what to do with the DTR/RTS lines on open: auto (default),
 	// none, bridge, s2 or jtag.
 	Reset string `yaml:"reset"`
-	// SampleRate is the burst rate in S/s, one the chip offers (16, 40 or
-	// 80 MS/s on most chips; `gophertrunk espsdr probe` lists them). 0 is
-	// the board's lowest rate of 16 MS/s or more.
+	// SampleRate is the rate in S/s. A burst rate the chip offers (16, 40
+	// or 80 MS/s on most chips; `gophertrunk espsdr probe` lists them)
+	// captures bursts with gaps between them, for the Spectrum view and
+	// Signal Lab. On an ESP32-S3 over its native USB port 15625, 31250,
+	// 62500, 125000 or 250000 streams continuous IQ instead, which a
+	// single-channel decoder section can use too. 0 is the board's lowest
+	// burst rate of 16 MS/s or more.
 	SampleRate uint32 `yaml:"sample_rate"`
 	// CenterFreqHz tunes the board at start-up. 0 leaves it untuned until
 	// the Spectrum view tunes it. Above 4294967295 reaches the ESP32-C5's
@@ -1336,9 +1340,11 @@ type ESPSDRConfig struct {
 	// Gain is "auto" / "" for the chip's AGC, otherwise a manual gain index
 	// ×10 ("200" = index 20). Indices are not decibels.
 	Gain string `yaml:"gain"`
-	// PPM is the board crystal's error; the firmware has none of its own,
-	// so GopherTrunk applies it to the tuning and the sample clock.
-	PPM int `yaml:"ppm"`
+	// PPM is the board crystal's error, fractions allowed (one ppm is
+	// 2.4 kHz at 2.4 GHz); the firmware has no correction of its own, so
+	// GopherTrunk applies it to the tuning. `gophertrunk espsdr ppm`
+	// measures it against a known carrier.
+	PPM float64 `yaml:"ppm"`
 	// BandwidthMHz pins the analog filter; 0 takes the narrowest the chip
 	// offers at or above the sample rate.
 	BandwidthMHz int `yaml:"bandwidth_mhz"`
