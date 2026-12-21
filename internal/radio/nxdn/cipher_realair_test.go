@@ -2,6 +2,7 @@ package nxdn
 
 import (
 	"encoding/json"
+	"math/rand"
 	"os"
 	"testing"
 )
@@ -241,5 +242,85 @@ func TestSACCHCRC6RealAir(t *testing.T) {
 	// MMDVMHost CNXDNCRC::createCRC6 on 26 zero bits.
 	if got := SACCHCRC6(zero, sacchPayloadBits); got != 0x3F^0 && got == 0 {
 		t.Fatalf("CRC-6 of 26 zero bits is %#x, must be non-zero", got)
+	}
+}
+
+// TestVoiceCipherTrackerCountsEmptySACCHApart pins what the scrambler
+// captures' "failing" SACCH blocks are. In both, the Kenwood radios send an
+// all-zero SACCH block in both FACCH1 frames (LICH option 0, no voice) of
+// every other superframe: on air each is exactly 30 inner symbols under the
+// PN9, the same for both keys. An all-zero block can never pass the CRC (the
+// register presets to 0x3F), and it is not an RF error either, so the tracker
+// counts it as empty and keeps SACCHFail for the blocks the channel broke:
+// one per capture, the first frame after the receiver locked. The old
+// tracker counted all of them as failures (17 and 18), so every scrambled
+// call from these radios read as a weak channel in the chain's ended line.
+// Nothing else changes: the empty blocks broke the superframe assembly
+// before and still do.
+func TestVoiceCipherTrackerCountsEmptySACCHApart(t *testing.T) {
+	for _, c := range []struct {
+		key, ok, fail, empty int
+	}{{32767, 48, 1, 16}, {12345, 48, 1, 17}} {
+		_, frames := loadScramblerFixture(t, c.key)
+		for _, f := range frames {
+			info, _, err := DecodeSACCH(f.SACCH)
+			if err == nil || !EmptySACCH(info) {
+				continue
+			}
+			for i, b := range f.SACCH {
+				if b != 0 {
+					t.Fatalf("key %d frame %d: empty SACCH with channel bit %d set; the capture's empty blocks are all zero (fixture)", c.key, f.Index, i)
+				}
+			}
+			if f.LICH.Option != 0 || len(f.Voice) != 0 {
+				t.Errorf("key %d frame %d: empty SACCH in a frame with LICH option %d and %d voice slots; on these captures they ride the two-FACCH1 frames (fixture)",
+					c.key, f.Index, f.LICH.Option, len(f.Voice))
+			}
+		}
+		tr := &VoiceCipherTracker{}
+		runTracker(copyFrames(frames), tr)
+		if int(tr.SACCHOK) != c.ok || int(tr.SACCHFail) != c.fail || int(tr.SACCHEmpty) != c.empty {
+			t.Errorf("key %d: sacch ok=%d fail=%d empty=%d, want %d/%d/%d", c.key, tr.SACCHOK, tr.SACCHFail, tr.SACCHEmpty, c.ok, c.fail, c.empty)
+		}
+		if tr.Superframes != 8 || tr.VCALLs != 8 {
+			t.Errorf("key %d: %d superframes, %d VCALLs; want 8/8 (the empty blocks still break their superframes)", c.key, tr.Superframes, tr.VCALLs)
+		}
+	}
+}
+
+// TestEmptySACCHIsOnlyTheZeroBlock: an empty block survives a few bit errors
+// (its Viterbi decode is still all zero), while random blocks and corrupted
+// real ones are never taken for empty. Measured over 10^6 random blocks: 0
+// empty (15 517 pass the 6-bit CRC, the code's own limit, which this does not
+// touch); real VCALL blocks with 2..14 flipped bits: 0 of 20 000 each. The
+// test runs 20 000 random blocks.
+func TestEmptySACCHIsOnlyTheZeroBlock(t *testing.T) {
+	zero := EncodeSACCH(make([]byte, SACCHInfoBits))
+	r := rand.New(rand.NewSource(1))
+	for k := 0; k <= 2; k++ {
+		blk := append([]byte(nil), zero...)
+		for _, j := range r.Perm(SACCHChannelBits)[:k] {
+			blk[j] ^= 1
+		}
+		info, _, err := DecodeSACCH(blk)
+		if err == nil || !EmptySACCH(info) {
+			t.Errorf("zero block with %d bit error(s): err=%v empty=%v, want a CRC failure read as empty", k, err, EmptySACCH(info))
+		}
+	}
+	_, frames := loadScramblerFixture(t, 32767)
+	for _, f := range frames {
+		info, _, err := DecodeSACCH(f.SACCH)
+		if err == nil && EmptySACCH(info) {
+			t.Fatalf("frame %d: a CRC-valid block read as empty", f.Index)
+		}
+	}
+	blk := make([]byte, SACCHChannelBits)
+	for i := 0; i < 20000; i++ {
+		for j := range blk {
+			blk[j] = byte(r.Intn(2))
+		}
+		if info, _, err := DecodeSACCH(blk); err != nil && EmptySACCH(info) {
+			t.Fatalf("random block %d read as empty", i)
+		}
 	}
 }

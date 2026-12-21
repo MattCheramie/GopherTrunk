@@ -158,6 +158,28 @@ func DecodeSACCH(channel []byte) ([]byte, int, error) {
 	return out, metric, nil
 }
 
+// EmptySACCH reports whether a SACCH block that failed its CRC is an empty
+// block: one whose Viterbi-decoded 32 information bits (as DecodeSACCH
+// returns them) are all zero. The CRC register presets to 0x3F, so an
+// all-zero block never passes, and it is not an RF error either: a
+// transmitter that has nothing for that SACCH position sends zeros through
+// the convolutional encoder. The Kenwood radios on the issue #1261
+// scrambler captures do so in both FACCH1 frames of every other
+// superframe (33 blocks on the two captures, every one exactly 30 inner
+// symbols on air). Such a block carries nothing, so it is counted apart
+// from the CRC failures that measure the channel.
+func EmptySACCH(info []byte) bool {
+	if len(info) != SACCHInfoBits {
+		return false
+	}
+	for _, b := range info {
+		if b&1 != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // depunctureMark is the sentinel byte the K=5 Viterbi recognizes as
 // "no information at this slot". Aliased onto framing.DepunctureMark
 // so the puncture / depuncture helpers below stay readable.

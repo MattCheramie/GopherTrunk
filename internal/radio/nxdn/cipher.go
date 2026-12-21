@@ -55,8 +55,10 @@ type VoiceCipherTracker struct {
 	holdOver  bool
 	scrambler Scrambler
 
-	// Counters for the chain's log lines.
-	SACCHOK, SACCHFail uint64
+	// Counters for the chain's log lines. SACCHEmpty counts the blocks a
+	// radio sends with nothing in them (EmptySACCH): not decodable, but not
+	// RF errors either, so SACCHFail leaves them out.
+	SACCHOK, SACCHFail, SACCHEmpty uint64
 	// Superframes counts completed SACCH superframes; VCALLs those that
 	// parsed as VCALL.
 	Superframes, VCALLs uint64
@@ -208,7 +210,13 @@ func (t *VoiceCipherTracker) observeSACCH(f TrafficFrame) {
 	}
 	info, _, err := DecodeSACCH(f.SACCH)
 	if err != nil {
-		t.SACCHFail++
+		// An empty block breaks the run of blocks like any other block
+		// that carries no superframe position.
+		if EmptySACCH(info) {
+			t.SACCHEmpty++
+		} else {
+			t.SACCHFail++
+		}
 		t.sf.Reset()
 		return
 	}
