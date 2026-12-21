@@ -181,7 +181,7 @@ func newVoiceIQDebugWriter(cfg VoiceIQDebugConfig, cs trunking.CallStart, rateHz
 		Protocol:     cs.Grant.Protocol,
 		Source:       "gophertrunk voice_iq_debug (per-call voice-channel IQ)",
 		SampleRateHz: rateHz,
-		CenterFreqHz: cs.Grant.FrequencyHz,
+		CenterFreqHz: uint64(cs.Grant.FrequencyHz),
 		Format:       format.String(),
 		System: map[string]string{
 			"system":     cs.Grant.System,

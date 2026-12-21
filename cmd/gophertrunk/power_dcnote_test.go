@@ -30,7 +30,7 @@ type movingOffsetSource struct {
 
 const movingOffsetNoise = 0.003
 
-func (s *movingOffsetSource) Tune(uint32) error { s.cur = 0; return nil }
+func (s *movingOffsetSource) Tune(uint64) error { s.cur = 0; return nil }
 
 func (s *movingOffsetSource) Capture(_ context.Context, n int) ([]complex64, error) {
 	// An offset of amplitude a reads a²·n/1.5 in the centre bin of a Hann

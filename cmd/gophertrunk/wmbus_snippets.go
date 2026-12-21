@@ -145,7 +145,7 @@ func (s *wmbusSnippetSaver) onFrame(label string, f wmbus.Frame, tg wmbus.Telegr
 		Protocol:     "wmbus",
 		Source:       "gophertrunk wmbus -save-frames (IQ around one telegram)",
 		SampleRateHz: s.rateHz,
-		CenterFreqHz: s.centerHz,
+		CenterFreqHz: uint64(s.centerHz),
 		Format:       siglab.FormatWAV.String(),
 		System: map[string]string{
 			"wmbus_offset_hz":   strconv.FormatFloat(s.offsetHz, 'f', -1, 64),

@@ -78,7 +78,7 @@ type Generator struct {
 type Provenance struct {
 	Source       string    `yaml:"source,omitempty"`
 	Operator     string    `yaml:"operator,omitempty"`
-	CenterFreqHz uint32    `yaml:"center_freq_hz,omitempty"`
+	CenterFreqHz uint64    `yaml:"center_freq_hz,omitempty"`
 	SampleRateHz float64   `yaml:"sample_rate_hz,omitempty"`
 	Protocol     string    `yaml:"protocol,omitempty"`
 	Location     string    `yaml:"location,omitempty"`

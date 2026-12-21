@@ -21,7 +21,7 @@ type jumpSource struct {
 	rng               *rand.Rand
 }
 
-func (s *jumpSource) Tune(uint32) error { s.cur = 0; return nil }
+func (s *jumpSource) Tune(uint64) error { s.cur = 0; return nil }
 
 func (s *jumpSource) Capture(_ context.Context, n int) ([]complex64, error) {
 	out := make([]complex64, n)

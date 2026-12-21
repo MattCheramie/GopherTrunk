@@ -19,9 +19,11 @@ func runESPSDR(args []string) {
 			os.Exit(runESPSDRList(os.Stdout))
 		case "probe":
 			os.Exit(runESPSDRProbe(args[1:]))
+		case "survey":
+			os.Exit(runESPSDRSurvey(args[1:]))
 		}
 	}
-	fmt.Fprintln(os.Stderr, "usage: gophertrunk espsdr list | gophertrunk espsdr probe -port <serial port> [flags]")
+	fmt.Fprintln(os.Stderr, "usage: gophertrunk espsdr list | gophertrunk espsdr probe -port <serial port> [flags] | gophertrunk espsdr survey -port <serial port> [flags]")
 	os.Exit(2)
 }
 
@@ -85,12 +87,12 @@ FLAGS:`)
 		fmt.Fprintf(os.Stderr, "espsdr probe: %v\n", err)
 		return 2
 	}
-	if *freqMHz < 0 || *freqMHz*1e6 > float64(^uint32(0)) {
+	if *freqMHz < 0 || *freqMHz > 1e6 {
 		fmt.Fprintf(os.Stderr, "espsdr probe: -freq %g MHz is out of range\n", *freqMHz)
 		return 2
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	rep, err := espsdr.Probe(espsdr.Spec{Port: *port, Baud: *baud, Reset: r}, uint32(*freqMHz*1e6+0.5), uint32(*rate), *gain, log)
+	rep, err := espsdr.Probe(espsdr.Spec{Port: *port, Baud: *baud, Reset: r}, uint64(*freqMHz*1e6+0.5), uint32(*rate), *gain, log)
 	if rep != nil {
 		fmt.Print(rep.String())
 	}

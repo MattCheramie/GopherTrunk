@@ -98,7 +98,7 @@ func runSurveyCapture(rep *diag.Reporter, p surveyCaptureParams) {
 		Protocol:     surveyCaptureProtocol(sig),
 		Source:       fmt.Sprintf("survey-capture %s @ %.4f MHz", signalLabel(sig), float64(sig.FreqHz)/1e6),
 		SampleRateHz: rate,
-		CenterFreqHz: sig.FreqHz,
+		CenterFreqHz: uint64(sig.FreqHz),
 		Format:       siglab.FormatF32.String(),
 	}
 	if err := siglab.WriteMetadata(metaPath, meta); err != nil {

@@ -260,7 +260,7 @@ type listenCmdSession struct {
 	sdrRateHz   uint32              // as the hardware delivers it
 	audioRateHz uint32              // of the audio handed to the sink
 	offsetHz    float64             // the wanted frequency, relative to the tuner's centre
-	tunerHz     uint32
+	tunerHz     uint64
 }
 
 // listenCmdUsageError marks a request the flags got wrong (exit status 2),
@@ -310,7 +310,7 @@ func prepareListenCmd(dev sdr.Device, o listenCmdOptions, notes io.Writer) (*lis
 			return nil, fmt.Errorf("set bias-tee: %w", err)
 		}
 	}
-	if err := dev.SetCenterFreq(ses.tunerHz); err != nil {
+	if err := sdr.TuneHz(dev, ses.tunerHz); err != nil {
 		return nil, fmt.Errorf("tune %d Hz: %w", ses.tunerHz, err)
 	}
 	return ses, nil
@@ -408,16 +408,16 @@ func listenCmdOffsetHz(flagVal string, rateHz float64, m listen.Mode) (float64, 
 
 // listenCmdTunerHz is where the tuner goes for a wanted frequency and an
 // offset.
-func listenCmdTunerHz(freqHz, offsetHz float64) (uint32, error) {
+func listenCmdTunerHz(freqHz, offsetHz float64) (uint64, error) {
 	hz := math.Round(freqHz - offsetHz)
-	if hz < 1 || hz > math.MaxUint32 {
+	if hz < 1 || hz > powersweep.MaxRangeHz {
 		return 0, fmt.Errorf("-f %.0f Hz needs the tuner at %.0f Hz, which is out of range", freqHz, hz)
 	}
-	return uint32(hz), nil
+	return uint64(hz), nil
 }
 
 // listenCmdBanner is what `listen` prints before the audio starts.
-func listenCmdBanner(name string, freqHz float64, m listen.Mode, tunerHz uint32, offsetHz float64, sdrRate, audioRate uint32, where string) string {
+func listenCmdBanner(name string, freqHz float64, m listen.Mode, tunerHz uint64, offsetHz float64, sdrRate, audioRate uint32, where string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "listen: %s, %.4f MHz %s, %d S/s", name, freqHz/1e6, m, sdrRate)
 	switch {

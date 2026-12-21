@@ -187,7 +187,10 @@ FLAGS:`)
 			rep.Fatal(1, fmt.Errorf("set bias-tee: %w", err))
 		}
 	}
-	if err := dev.SetCenterFreq(plan.Hops[0].CenterHz); err != nil {
+	if err := powerRangeCheck(dev, plan); err != nil {
+		rep.Fatal(2, err)
+	}
+	if err := sdr.TuneHz(dev, plan.Hops[0].CenterHz); err != nil {
 		rep.Fatal(1, fmt.Errorf("tune %d Hz: %w", plan.Hops[0].CenterHz, err))
 	}
 
@@ -233,6 +236,7 @@ FLAGS:`)
 	integ.KeepDC = *keepDC
 	integ.FillDC = *fillDC
 	integ.Retuned = powerRetunedNote(os.Stderr)
+	integ.MaxTuneHz = powerTuneTop(dev)
 	if *checkDC {
 		if plan.CanCheckDC() {
 			integ = powerReserveSecondLook(integ, uint32(*rate), settleFor)
@@ -324,7 +328,7 @@ type powerSchedule struct {
 	fixedGain bool
 	// heldGain, when set, reports the gain (tenths of a dB) held for the hop
 	// tuned to centerHz, for -dc-report.
-	heldGain func(centerHz uint32) (tenthDB int, ok bool)
+	heldGain func(centerHz uint64) (tenthDB int, ok bool)
 	// link says how IQ reaches `power` from the SDR, for the note on a
 	// sweep the SDR could not deliver in full (#1230).
 	link powerLink
@@ -371,16 +375,16 @@ type powerGainDevice interface {
 // the transient while the AGC converges), holds the AGC's gain, and discards
 // flushFor more of the stream: the samples that straddled the switch.
 type gainHoldSource struct {
-	src      *streamIQSource
+	src      *powerIQSource
 	dev      powerGainDevice
 	flushFor time.Duration
 	notes    io.Writer
 
 	off  bool // holding failed once; the sweep runs with the AGC
-	held map[uint32]int
+	held map[uint64]int
 }
 
-func (g *gainHoldSource) Tune(centerHz uint32) error {
+func (g *gainHoldSource) Tune(centerHz uint64) error {
 	if !g.off {
 		if err := g.dev.SetGain(-1); err != nil {
 			g.giveUp(err)
@@ -405,7 +409,7 @@ func (g *gainHoldSource) Tune(centerHz uint32) error {
 
 // TuneSameGain retunes for a hop's second look (-dc-check) and leaves the
 // gain held for the hop where it is, so both are measured at one gain.
-func (g *gainHoldSource) TuneSameGain(centerHz uint32) error {
+func (g *gainHoldSource) TuneSameGain(centerHz uint64) error {
 	return g.src.Tune(centerHz)
 }
 
@@ -418,7 +422,7 @@ func (g *gainHoldSource) TunedFrequency() (float64, error) {
 }
 
 // gainAt is the gain held for the hop tuned to centerHz, for -dc-report.
-func (g *gainHoldSource) gainAt(centerHz uint32) (int, bool) {
+func (g *gainHoldSource) gainAt(centerHz uint64) (int, bool) {
 	t, ok := g.held[centerHz]
 	return t, ok && !g.off
 }
@@ -436,7 +440,7 @@ func (g *gainHoldSource) giveUp(err error) {
 // powerSweepSource is the source a sweep drives: src itself, or, with an
 // automatic gain (gainTenthDB < 0) on a tuner that can hold it, src behind a
 // gainHoldSource (returned too, nil otherwise).
-func powerSweepSource(src *streamIQSource, dev sdr.Device, gainTenthDB int, settle time.Duration, notes io.Writer) (powersweep.Source, *gainHoldSource) {
+func powerSweepSource(src *powerIQSource, dev sdr.Device, gainTenthDB int, settle time.Duration, notes io.Writer) (powersweep.Source, *gainHoldSource) {
 	if gainTenthDB >= 0 {
 		return src, nil
 	}
@@ -444,7 +448,7 @@ func powerSweepSource(src *streamIQSource, dev sdr.Device, gainTenthDB int, sett
 	if !ok {
 		return src, nil
 	}
-	g := &gainHoldSource{src: src, dev: gd, flushFor: settle, notes: notes, held: map[uint32]int{}}
+	g := &gainHoldSource{src: src, dev: gd, flushFor: settle, notes: notes, held: map[uint64]int{}}
 	return g, g
 }
 
@@ -452,7 +456,7 @@ func powerSweepSource(src *streamIQSource, dev sdr.Device, gainTenthDB int, sett
 // real time is expected there on a slow CPU (each hop integrates what it can
 // within its time budget, and runPowerSweeps says so once), so the stream's
 // per-second "hunt: decode falling behind" WARN is silenced (#1230).
-func newPowerIQSource(ctx context.Context, dev sdr.Device, rate uint32, settle time.Duration, log *slog.Logger) (*streamIQSource, error) {
+func newPowerIQSource(ctx context.Context, dev sdr.Device, rate uint32, settle time.Duration, log *slog.Logger) (*powerIQSource, error) {
 	src, err := newDeviceIQSource(ctx, dev, rate, log)
 	if err != nil {
 		return nil, err
@@ -462,7 +466,54 @@ func newPowerIQSource(ctx context.Context, dev sdr.Device, rate uint32, settle t
 	if tr, ok := dev.(sdr.TuneReader); ok {
 		src.readTune = tr.TunedFrequency
 	}
-	return src, nil
+	return &powerIQSource{src}, nil
+}
+
+// powerIQSource is the IQ source `power` sweeps: a streamIQSource whose Tune
+// takes 64-bit Hz (powersweep.Source), so a hop above 4.29 GHz reaches a
+// receiver that tunes there (a HackRF, an ESP32-C5).
+type powerIQSource struct{ *streamIQSource }
+
+// Tune retunes to centerHz and discards what was captured before.
+func (s *powerIQSource) Tune(centerHz uint64) error { return s.tuneHz(centerHz) }
+
+// powerTuneTop is the highest frequency power may tune dev to: the top of its
+// 64-bit range (sdr.WideFreqRanger), else 4294.967295 MHz for a driver
+// tuned only through SetCenterFreq, else no limit (0).
+func powerTuneTop(dev sdr.Device) uint64 {
+	if w, ok := dev.(sdr.WideFreqRanger); ok {
+		_, hi := w.FreqRangeHz()
+		return hi
+	}
+	if _, ok := dev.(sdr.WideTuner); !ok {
+		return sdr.MaxNarrowTuneHz
+	}
+	return 0
+}
+
+// powerRangeCheck refuses, before the first tune, a plan with a hop above
+// what the SDR can be tuned to, or below the bottom of a 64-bit range. A
+// 32-bit FreqRange is not checked: sweeps near its edges ran before this
+// check existed, and the driver refuses a tune it cannot make.
+func powerRangeCheck(dev sdr.Device, plan powersweep.Plan) error {
+	if len(plan.Hops) == 0 {
+		return nil
+	}
+	first, last := plan.Hops[0].CenterHz, plan.Hops[len(plan.Hops)-1].CenterHz
+	lo := uint64(0)
+	if w, ok := dev.(sdr.WideFreqRanger); ok {
+		lo, _ = w.FreqRangeHz()
+	}
+	hi := powerTuneTop(dev)
+	if first >= lo && (hi == 0 || last <= hi) {
+		return nil
+	}
+	if hi == sdr.MaxNarrowTuneHz && lo == 0 {
+		return fmt.Errorf("-f needs the SDR tuned up to %.6f MHz, but the %s driver tunes only up to 4294.967295 MHz in GopherTrunk",
+			float64(last)/1e6, dev.Info().Driver)
+	}
+	return fmt.Errorf("-f needs the SDR tuned from %.6f to %.6f MHz, but it tunes %.6f to %.6f MHz",
+		float64(first)/1e6, float64(last)/1e6, float64(lo)/1e6, float64(hi)/1e6)
 }
 
 // powerIntegration splits one sweep interval across its hops: each hop may

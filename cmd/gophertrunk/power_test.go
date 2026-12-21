@@ -190,7 +190,7 @@ func TestPowerSweepOverRTLTCP(t *testing.T) {
 		t.Fatalf("server saw %d tunes %v, want one per hop (%d)", len(got), got, len(plan.Hops))
 	}
 	for i, h := range plan.Hops {
-		if got[i] != h.CenterHz {
+		if uint64(got[i]) != h.CenterHz {
 			t.Fatalf("tune %d = %d Hz, want %d", i, got[i], h.CenterHz)
 		}
 	}
@@ -253,7 +253,7 @@ func TestRunPowerSweepsHonoursExitTimer(t *testing.T) {
 
 type silentSource struct{}
 
-func (silentSource) Tune(uint32) error { return nil }
+func (silentSource) Tune(uint64) error { return nil }
 func (silentSource) Capture(_ context.Context, n int) ([]complex64, error) {
 	return make([]complex64, n), nil
 }
@@ -265,7 +265,7 @@ type slowFFTSource struct {
 	clock       *time.Time
 }
 
-func (s *slowFFTSource) Tune(uint32) error { return nil }
+func (s *slowFFTSource) Tune(uint64) error { return nil }
 func (s *slowFFTSource) Capture(_ context.Context, n int) ([]complex64, error) {
 	*s.clock = s.clock.Add(time.Duration(float64(n) / s.rate / s.speed * float64(time.Second)))
 	return make([]complex64, n), nil
@@ -318,7 +318,7 @@ type settlingSource struct {
 	clock  *time.Time
 }
 
-func (s *settlingSource) Tune(uint32) error { *s.clock = s.clock.Add(s.settle); return nil }
+func (s *settlingSource) Tune(uint64) error { *s.clock = s.clock.Add(s.settle); return nil }
 func (s *settlingSource) Capture(_ context.Context, n int) ([]complex64, error) {
 	*s.clock = s.clock.Add(time.Duration(float64(n) / s.rate * float64(time.Second)))
 	return make([]complex64, n), nil
@@ -446,7 +446,7 @@ type shortHopsSource struct {
 	hop   int
 }
 
-func (s *shortHopsSource) Tune(uint32) error { s.hop++; return nil }
+func (s *shortHopsSource) Tune(uint64) error { s.hop++; return nil }
 func (s *shortHopsSource) Capture(_ context.Context, n int) ([]complex64, error) {
 	sp := 1.0
 	if v, ok := s.speed[s.hop-1]; ok {

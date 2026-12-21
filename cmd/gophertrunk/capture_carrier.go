@@ -327,7 +327,7 @@ func captureCarrierOffsetHz(iq []complex64, rate float64) (float64, bool) {
 // across the probe windows — or "" when it is close enough, transient, or
 // couldn't be estimated. freqHz is the tuned RF centre, used to translate the
 // offset into an approximate ppm figure.
-func carrierOffsetWarning(windows [][]complex64, rate float64, freqHz uint32) string {
+func carrierOffsetWarning(windows [][]complex64, rate float64, freqHz uint64) string {
 	c := carrierOffsetConsensus(windows, rate)
 	if !c.OK || math.Abs(c.OffsetHz) < carrierOffsetWarnHz {
 		return ""
@@ -335,7 +335,7 @@ func carrierOffsetWarning(windows [][]complex64, rate float64, freqHz uint32) st
 	return formatCarrierOffsetWarning(c.OffsetHz, offsetPPM(c.OffsetHz, freqHz))
 }
 
-func offsetPPM(offsetHz float64, freqHz uint32) float64 {
+func offsetPPM(offsetHz float64, freqHz uint64) float64 {
 	if freqHz == 0 {
 		return 0
 	}
@@ -348,7 +348,7 @@ func offsetPPM(offsetHz float64, freqHz uint32) float64 {
 // exist in much of the world; any strong known-frequency carrier plus this
 // line does the same job). Returns "" when no consensus was reached; the
 // companion carrierOffsetInconclusiveNote covers the transient case.
-func carrierOffsetMeasurement(c carrierConsensus, freqHz uint32) string {
+func carrierOffsetMeasurement(c carrierConsensus, freqHz uint64) string {
 	if !c.OK {
 		return ""
 	}

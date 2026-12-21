@@ -144,7 +144,7 @@ func runIQCapture(ctx context.Context, broker *iqtap.Broker, spec iqCaptureSpec,
 		meta := &siglab.Metadata{
 			Source:       fmt.Sprintf("gophertrunk iq-capture (decimate %d)", spec.Decimate),
 			SampleRateHz: float64(recRate),
-			CenterFreqHz: broker.CenterHz(),
+			CenterFreqHz: uint64(broker.CenterHz()),
 			Format:       format.String(),
 		}
 		metaPath := strings.TrimSuffix(spec.Path, filepath.Ext(spec.Path)) + ".metadata.json"

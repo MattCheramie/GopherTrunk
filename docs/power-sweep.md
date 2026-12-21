@@ -121,8 +121,10 @@ An ESP32-family chip running ESPARGOS's ESP-SDR firmware samples its own
 Wi-Fi radio, so `-espsdr` sweeps the band that radio receives: about
 1.85–2.95 GHz depending on the chip (the firmware accepts tuning from 100 to
 6000 MHz, but the radio does not lock outside its band, and nothing says so).
-GopherTrunk frequencies stop at 4.29 GHz for now, so the ESP32-C5's 5 GHz band
-is not reachable yet. All of this is not tested on hardware yet; the
+The ESP32-C5 also receives 5.18–5.8 GHz, and `-f 5725M:5875M:100k` sweeps it.
+Tuned outside the chip's measured band, `power` warns once;
+`gophertrunk espsdr survey -port <port>` measures where a given board
+receives. All of this is not tested on hardware yet; the
 [design document](design/esp-sdr-driver.md) has the details and sources.
 
 - **The board captures bursts.** It records one burst (8192 samples by

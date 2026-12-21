@@ -3,6 +3,7 @@ package siglab
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -29,7 +30,7 @@ type Metadata struct {
 	// SampleRateHz is required — a raw cfile/u8 carries no rate of its own.
 	SampleRateHz float64 `json:"sample_rate_hz" yaml:"sample_rate_hz"`
 	// CenterFreqHz is informational (the capture's nominal centre).
-	CenterFreqHz uint32 `json:"center_freq_hz,omitempty" yaml:"center_freq_hz,omitempty"`
+	CenterFreqHz uint64 `json:"center_freq_hz,omitempty" yaml:"center_freq_hz,omitempty"`
 	// Format is the on-disk encoding (u8|f32); empty defaults to u8.
 	Format string `json:"format,omitempty" yaml:"format,omitempty"`
 	// TuneHz / AutoTune / Conjugate / IQCorrect mirror the engine knobs for
@@ -164,7 +165,7 @@ func (m *Metadata) Config(collectIQDiag bool) (Config, error) {
 		Protocol:      proto,
 		System:        sys,
 		SystemName:    "siglab",
-		FrequencyHz:   m.CenterFreqHz,
+		FrequencyHz:   DecodeCenterHz(m.CenterFreqHz),
 		SampleRateHz:  m.SampleRateHz,
 		Format:        format,
 		TuneHz:        m.TuneHz,
@@ -255,4 +256,15 @@ func parseUintKnob(s string, bits int) uint64 {
 	}
 	u, _ := strconv.ParseUint(s, 10, bits)
 	return u
+}
+
+// DecodeCenterHz is a capture's centre as the decode engine takes it: its
+// frequencies are a uint32 of Hz, like every trunked system's. A capture
+// centred above 4294.967295 MHz (a HackRF or an ESP32-C5 at 5 GHz) decodes as
+// one whose centre is not known (0), which names no absolute frequency.
+func DecodeCenterHz(hz uint64) uint32 {
+	if hz > math.MaxUint32 {
+		return 0
+	}
+	return uint32(hz)
 }

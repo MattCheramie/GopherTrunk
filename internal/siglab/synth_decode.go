@@ -40,7 +40,7 @@ func SynthesizeAndAnalyze(synth SynthOptions, decode Config, onEvent func(EventR
 	cfg.Protocol = proto
 	cfg.System = sys
 	cfg.SystemName = "siglab"
-	cfg.FrequencyHz = meta.CenterFreqHz
+	cfg.FrequencyHz = DecodeCenterHz(meta.CenterFreqHz)
 	cfg.SampleRateHz = meta.SampleRateHz
 	cfg.Format = synth.Format
 	// A synthesized signal is centred at 0 Hz; never auto-tune it.

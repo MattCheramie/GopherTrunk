@@ -223,7 +223,7 @@ func (c huntCockpit) CaptureSignal(req api.HuntCaptureRequest) (api.HuntCaptureR
 	_ = siglab.WriteMetadata(metaPath, &siglab.Metadata{
 		Source:       fmt.Sprintf("hunt survey-capture @ %.4f MHz", float64(req.FreqHz)/1e6),
 		SampleRateHz: float64(rate),
-		CenterFreqHz: req.FreqHz,
+		CenterFreqHz: uint64(req.FreqHz),
 		Format:       siglab.FormatF32.String(),
 	})
 

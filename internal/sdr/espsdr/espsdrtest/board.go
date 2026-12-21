@@ -12,6 +12,7 @@ import (
 	"hash/crc32"
 	"io"
 	"math"
+	"math/rand/v2"
 	"os"
 	"regexp"
 	"strconv"
@@ -140,11 +141,24 @@ type Board struct {
 	Info, Caps, Limits, Version, Transport, RangeLine string
 	GainMax                                           int
 
-	// The air: a tone at toneHz (RF) of amplitude toneAmp, plus a DC
-	// offset the receiver adds at its LO.
+	// The air: a tone at ToneHz (RF) of amplitude ToneAmp, any Tones
+	// besides, white noise of RMS Noise, plus a DC offset the receiver adds
+	// at its LO.
 	ToneHz  float64
 	ToneAmp float64
+	Tones   []Tone
+	Noise   float64
 	DC      complex128
+
+	// BandwidthMin / BandwidthMax are the BANDWIDTH values it takes (and 0).
+	BandwidthMin, BandwidthMax int
+
+	// Lock, when set, lists the MHz ranges (both ends included) where its
+	// PLL locks. A FREQ outside them is answered OK, as the firmware
+	// answers every tune in its accepted range, but the LO stays where it
+	// last locked: one way a failed lock can look (the firmware reports
+	// none, and what the stock firmware's LO does then is not known).
+	Lock [][2]int
 
 	// Faults.
 	Baud           int  // the UART rate it runs at
@@ -163,7 +177,10 @@ type Board struct {
 	lines      []string // "DTR=0", "RTS=1", in order
 	dtr, rts   bool
 	unexpected []string
-	freqMHz    int
+	freqMHz    int // FREQ last asked for
+	loMHz      int // where the LO is
+	bwMHz      int // last BANDWIDTH; 0 the widest
+	rng        *rand.Rand
 	rateCode   int
 	silent     bool
 	closed     bool
@@ -173,22 +190,26 @@ type Board struct {
 
 func NewBoard(t testing.TB) *Board {
 	b := &Board{
-		t:         t,
-		Info:      "S3SDR 6 burst 16380",
-		Caps:      "CAPS VERSION GPIO SPEC SPECN SPECCAPS SPECSTAT DCT UARTBAUD RXLIMITS SERIALLEASE TUNEEXT RX40 RX16 LPFANA GAIN HWAGC IQ8",
-		Limits:    `LIMITS {"gain":[0,82,1],"bandwidth":[13,69,1,0],"rates":[80000000,40000000,16000000],"bits":[8,10]}`,
-		Version:   `VERSION {"revision":"3ab3b65","build_date":"2026-11-16","build_timestamp":"2026-11-16T21:13:26Z","profile":"esp32s3"}`,
-		Transport: "TRANSPORT USB 0",
-		RangeLine: "RANGE 100 6000 1",
-		GainMax:   82,
-		ToneHz:    2_440_300_000,
-		ToneAmp:   0.5,
-		DC:        complex(0.1, -0.05),
-		Baud:      2_000_000,
-		Native:    true,
-		toHost:    newQueue(),
-		toBoard:   newQueue(),
-		freqMHz:   2412,
+		t:            t,
+		Info:         "S3SDR 6 burst 16380",
+		Caps:         "CAPS VERSION GPIO SPEC SPECN SPECCAPS SPECSTAT DCT UARTBAUD RXLIMITS SERIALLEASE TUNEEXT RX40 RX16 LPFANA GAIN HWAGC IQ8",
+		Limits:       `LIMITS {"gain":[0,82,1],"bandwidth":[13,69,1,0],"rates":[80000000,40000000,16000000],"bits":[8,10]}`,
+		Version:      `VERSION {"revision":"3ab3b65","build_date":"2026-11-16","build_timestamp":"2026-11-16T21:13:26Z","profile":"esp32s3"}`,
+		Transport:    "TRANSPORT USB 0",
+		RangeLine:    "RANGE 100 6000 1",
+		GainMax:      82,
+		ToneHz:       2_440_300_000,
+		ToneAmp:      0.5,
+		DC:           complex(0.1, -0.05),
+		Baud:         2_000_000,
+		Native:       true,
+		toHost:       newQueue(),
+		toBoard:      newQueue(),
+		freqMHz:      2412,
+		loMHz:        2412,
+		rng:          rand.New(rand.NewPCG(1, 2)),
+		BandwidthMin: 13,
+		BandwidthMax: 69,
 	}
 	t.Cleanup(func() {
 		b.mu.Lock()
@@ -387,10 +408,13 @@ func (b *Board) handle(line string) {
 		b.send("OK\n")
 	case bwRE.MatchString(line):
 		n, _ := strconv.Atoi(bwRE.FindStringSubmatch(line)[1])
-		if n != 0 && (n < 13 || n > 69) {
+		if n != 0 && (n < b.BandwidthMin || n > b.BandwidthMax) {
 			b.reject(line)
 			return
 		}
+		b.mu.Lock()
+		b.bwMHz = n
+		b.mu.Unlock()
 		b.send("OK\n")
 	case freqRE.MatchString(line):
 		n, _ := strconv.Atoi(freqRE.FindStringSubmatch(line)[1])
@@ -400,6 +424,9 @@ func (b *Board) handle(line string) {
 		}
 		b.mu.Lock()
 		b.freqMHz = n
+		if b.locks(n) {
+			b.loMHz = n
+		}
 		b.mu.Unlock()
 		b.send("OK\n")
 	case capRE.MatchString(line):
@@ -415,6 +442,35 @@ func (b *Board) handle(line string) {
 	default:
 		b.reject(line)
 	}
+}
+
+// Tone is a carrier on the fake board's air.
+type Tone struct {
+	Hz, Amp float64
+}
+
+// locks reports whether the PLL locks at mhz (always, without Lock).
+func (b *Board) locks(mhz int) bool {
+	if len(b.Lock) == 0 {
+		return true
+	}
+	for _, r := range b.Lock {
+		if mhz >= r[0] && mhz <= r[1] {
+			return true
+		}
+	}
+	return false
+}
+
+// SetTones replaces the extra tones while the board runs.
+func (b *Board) SetTones(t ...Tone) {
+	b.mu.Lock()
+	b.Tones = t
+	b.mu.Unlock()
+}
+
+func clampInt(v, lim int) int {
+	return max(-lim, min(lim, v))
 }
 
 func (b *Board) reject(line string) {
@@ -444,10 +500,29 @@ func (b *Board) capture(n, code, bits int) {
 		b.StallPayload--
 	}
 	scaleClock := 1 + b.PPM*1e-6
-	lo := float64(b.freqMHz) * 1e6 * scaleClock
+	lo := float64(b.loMHz) * 1e6 * scaleClock
+	// The analog filter: a tone outside the set bandwidth never reaches
+	// the converter (an ideal brick wall; the widest when none is set).
+	bw := b.bwMHz
+	if bw == 0 {
+		bw = b.BandwidthMax
+	}
+	var tones []Tone
+	for _, t := range append([]Tone{{Hz: b.ToneHz, Amp: b.ToneAmp}}, b.Tones...) {
+		if math.Abs(t.Hz-lo) <= float64(bw)*1e6/2 {
+			tones = append(tones, t)
+		}
+	}
+	noise := make([]complex128, n)
+	for j := range noise {
+		noise[j] = complex(b.rng.NormFloat64(), b.rng.NormFloat64()) * complex(b.Noise/math.Sqrt2, 0)
+	}
 	b.mu.Unlock()
 	rate := float64(rateCodes[code]) * scaleClock
-	f := (b.ToneHz - lo) / rate
+	freqs := make([]float64, len(tones))
+	for i, t := range tones {
+		freqs[i] = (t.Hz - lo) / rate
+	}
 	scale := 511.0
 	if bits == 8 {
 		scale = 127
@@ -456,10 +531,13 @@ func (b *Board) capture(n, code, bits int) {
 	var acc uint64
 	held, k := 0, 0
 	for j := range n {
-		ph := 2 * math.Pi * f * float64(j)
-		s := complex(b.ToneAmp*math.Cos(ph), b.ToneAmp*math.Sin(ph)) + b.DC
-		i := int(math.Round(real(s) * scale))
-		q := -int(math.Round(imag(s) * scale))
+		s := b.DC + noise[j]
+		for i, t := range tones {
+			ph := 2 * math.Pi * freqs[i] * float64(j)
+			s += complex(t.Amp*math.Cos(ph), t.Amp*math.Sin(ph))
+		}
+		i := clampInt(int(math.Round(real(s)*scale)), int(scale))
+		q := -clampInt(int(math.Round(imag(s)*scale)), int(scale))
 		if bits == 8 {
 			payload[2*j], payload[2*j+1] = byte(int8(i)), byte(int8(q))
 			continue

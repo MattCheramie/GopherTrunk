@@ -12,7 +12,7 @@ func newTestStreamSource(t *testing.T, ch <-chan []complex64) *streamIQSource {
 	t.Helper()
 	s := &streamIQSource{
 		ch:     ch,
-		tune:   func(uint32) error { return nil },
+		tune:   func(uint64) error { return nil },
 		rate:   func() uint32 { return 48_000 },
 		settle: 0,
 		bufCh:  make(chan []complex64, iqSlackDepth),

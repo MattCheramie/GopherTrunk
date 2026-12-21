@@ -470,7 +470,7 @@ func (a *iqAutoRecorder) runCapture(ctx context.Context, reason, system, protoco
 		Protocol:     protocol,
 		Source:       fmt.Sprintf("gophertrunk auto_record (%s)", reason),
 		SampleRateHz: float64(rateHz),
-		CenterFreqHz: centerHz,
+		CenterFreqHz: uint64(centerHz),
 		Format:       a.format.String(),
 	}
 	metaPath := strings.TrimSuffix(path, filepath.Ext(path)) + ".metadata.json"
