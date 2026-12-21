@@ -47,7 +47,7 @@ func mkServer(t *testing.T, opts ServerOptions) (string, func()) {
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() { _ = s.Run(ctx) }()
 	// Wait for listener to come up.
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(asyncWait)
 	for time.Now().Before(deadline) {
 		conn, err := net.Dial("tcp", addr)
 		if err == nil {

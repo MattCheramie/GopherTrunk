@@ -292,7 +292,7 @@ func seedCallLog(t *testing.T, bus *events.Bus, grants []trunking.Grant, base ti
 			},
 		})
 	}
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(asyncWait)
 	for time.Now().Before(deadline) {
 		rows, _ := db.History(context.Background(), storage.HistoryFilter{Limit: 100})
 		if len(rows) == len(grants) {

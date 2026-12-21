@@ -33,7 +33,7 @@ func startServer(t *testing.T, opts ServerOptions) (base string, cancel func(), 
 	errCh := make(chan error, 1)
 	go func() { errCh <- s.Run(ctx) }()
 
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(asyncWait)
 	for time.Now().Before(deadline) {
 		conn, err := net.Dial("tcp", addr)
 		if err == nil {
@@ -109,7 +109,7 @@ func TestCloseDoesNotWaitOutTheWindowForAnSSEClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	go func() { _ = s.Run(context.Background()) }()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(asyncWait)
 	for time.Now().Before(deadline) {
 		if conn, err := net.Dial("tcp", addr); err == nil {
 			conn.Close()
