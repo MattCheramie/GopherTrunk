@@ -154,6 +154,21 @@ for tagged releases.
   Lab console) and a `min_snr_db` bound fails, as the web's symbol meter
   already said "no signal" for the same points. Readings on a signal are
   unchanged.
+- **P25 Phase 2: a simulcast echo no longer sets the carrier seed 1 kHz
+  off.** The coarse carrier seed checked each window against the multipath
+  bias of #492 by the symbols' modulus alone. That threshold was set on a
+  test transmitter narrower than a real one: a carrier shaped by the
+  standard's transmit filter (TIA-102.BBAB 4.2.1) passes it behind a
+  half-symbol echo of 0.4 to 0.95, and the seed took the channel's
+  680-1020 Hz bias for a carrier offset, past what the carrier loop can
+  pull back, so a call on such a channel decoded at 72 % symbol errors. A
+  window within 2 kHz of the tuned frequency now also has to agree with
+  the symbols' own reading of the carrier left after the seed, as the
+  Phase 1 CQPSK seed does. Further out the old check stays: there the
+  channel filter's edge pulls the estimate toward the tuned frequency in a
+  way that reading cannot tell from an echo, and the carrier loop takes up
+  that error, so a carrier 3-4 kHz off still decodes. Synthetic signals
+  only; no simulcast Phase 2 site has run it.
 
 ## [v1.5.3] — 2026-12-19
 ### Added

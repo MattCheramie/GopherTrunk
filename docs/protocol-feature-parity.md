@@ -52,15 +52,25 @@ this table — they rest on TETRA's GSSI/ISSI disjointness and are gated to
   Reports FSW hits, CAC channel-decode/CRC yields (hard and soft), lock and
   grant counts. NXDN real-air captures remain the blocker for the whole
   NXDN voice path — see `docs/decoder-capture-needs.md`.
-- **P25 Phase 2 carrier-seed multipath gate** — the Phase 1 CQPSK
-  `seedModulusCV` gate (issue #492) is now applied to the Phase 2 coarse
-  carrier seed. A simulcast-like two-ray channel biases the seed by ~1 kHz
-  on a 0 Hz carrier and mis-tunes the NCO past the Costas pull-in for
-  good; the gate detects the ISI a wrong de-rotation leaves and lets the
-  Costas loop acquire instead (measured on the synthetic fixture: tail SER
-  0.56 → 0.01 with the #915 CMA equalizer). Default-on: rejection falls
-  back to the pre-existing weak-coherence behaviour, and a genuine
-  1500 Hz seed still fires (pinned no-harm).
+- **P25 Phase 2 carrier-seed multipath gate** — a simulcast-like two-ray
+  channel biases the coarse carrier seed by ~1 kHz on a 0 Hz carrier and
+  mis-tunes the NCO past the Costas pull-in for good (issue #492). The
+  gate de-rotates each window by its estimate and reads the carrier the
+  symbols still carry (the fourth power of each differential symbol, as
+  the Phase 1 CQPSK seed's `seedSymbolResidualHz` does); a window within
+  2 kHz of the tuned frequency more than 200 Hz from agreeing is not
+  applied, and the Costas loop acquires instead. Further out a channel
+  filter's edge biases the estimate by up to ~700 Hz toward the tuned
+  frequency, which that reading cannot tell from an echo (it repeats every
+  1500 Hz), so there the seed keeps the modulus gate alone and the Costas
+  loop takes up the bias; an echo on a carrier that far off is not caught.
+  It was the Phase 1 modulus gate alone until the Phase 2 test transmitter
+  was given the standard's filter: a real carrier reads under that gate's
+  threshold behind the echo, and the call decoded at 0.72 symbol error
+  rate. The modulus gate stays, as the noise gate. Measured on synthetic
+  signals: no seed taken from echoes of 0.4 to 0.95 on carriers at 0 and
+  +400 Hz; clean offsets up to ±3 kHz still seeded within 100 Hz down to
+  6 dB SNR; carriers 2.5-4 kHz off behind a ±6.25 kHz filter still decode.
 
 ### Pipeline hygiene
 

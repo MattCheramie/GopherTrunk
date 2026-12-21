@@ -304,8 +304,16 @@ confirmation before any close-as-completed.
   samples measures noise (#1438).** The P25 Phase 2 receiver's coarse carrier seed (first 4096 samples, 85 ms)
   and its timing acquisition (4 windows, 64 ms) both did: on an Airspy Mini +4.4 ppm off (+3.4 kHz at 770 MHz,
   calibration block never written) the CC locked and 0/10 Phase 2 calls decoded, 5/5 after `airspy_calibrate`.
-  The seed now re-measures until a window passes the modulus-CV gate (every window for 3 s, then one every
-  0.25 s for the life of the stream with the NCO at 0 Hz meanwhile; `CarrierSeed()` says which), and windows with no eye no longer spend the timing budget. Pinned on the MMR fixture with 200 ms
+  The seed now re-measures until a window passes its gates (every window for 3 s, then one every
+  0.25 s for the life of the stream with the NCO at 0 Hz meanwhile; `CarrierSeed()` says which), and windows with no eye no longer spend the timing budget.
+  The modulus-CV gate is the NOISE gate only: on a transmitter shaped by the standard's filter the #492 simulcast
+  echo reads 0.16-0.19 (threshold 0.24) and the seed took its ~1 kHz bias (call at 0.72 SER) until a residual gate
+  was added, the symbols' own fourth-power reading of the carrier left after the seed (`seedGateStats`,
+  `seedMaxResidualHz`, as Phase 1 CQPSK does). The 0.20 fixture had read 0.24-0.27 there, which is how it hid.
+  The reading repeats every 1500 Hz, so it gates only estimates within `seedResidualGateHz` (2 kHz): further out
+  a filter edge (the 48 kHz front end's ±6.25 kHz, no receiver select) biases the estimate 300-680 Hz toward DC,
+  the residual reads it correctly and is indistinguishable from an aliased echo error (the alias even looks
+  CLEANER behind the echo), and gating there lost the +3.4 kHz calls. Echo on a far-off carrier: not caught. Pinned on the MMR fixture with 200 ms
   of noise ahead (`carrier_seed_test.go`: 0-1 of 17 S-ISCH before, 16 after). Same pass: `CarrierOffsetHz` read
   SymbolRate/16 = 375 Hz HIGH ON REAL AIR (MMR fixture: +43.9 Hz, read +419). `Rotation` was π/8 then
   (TIA-102.BBAB 4.2.1 makes the steps ±π/4 and ±3π/4), so the loop ran π/8 per symbol past the carrier and
