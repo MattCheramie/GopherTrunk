@@ -311,6 +311,21 @@ type Options struct {
 	// filtering the seed's windows keeps the neighbor out of the estimate.
 	// Zero (the default) leaves every stream byte-identical.
 	ChannelSelectHz float64
+	// SyncFramer is the AirFramer the caller feeds from the receiver's
+	// dibits, when the receiver is to steer its carrier from the frame sync
+	// (issue #1438; see stepFromSync and trackCarrier). The gated seed
+	// (feedCarrierSeed) can be wrong two ways the receiver cannot see by
+	// itself — no window passes the gate on a weak carrier, or the
+	// fourth-power Costas loop locks k·SymbolRate/4 off, where the
+	// constellation maps onto itself — and the framer sees both. The caller
+	// still feeds the framer from its sink; the receiver only reads its
+	// rotation and reports carrier steps to it. Reset leaves the framer
+	// alone (the restarted dibit count is a discontinuity to it, and it
+	// re-hunts). nil keeps the receiver exactly as it was without it, and so
+	// does ClockNaive. When ChannelSelectHz is also set the carrier
+	// estimates and the step's gate run through the select, so a neighbour
+	// that keys up first never moves the carrier.
+	SyncFramer *phase2.AirFramer
 }
 
 // Equalizer defaults. A modest step keeps CMA's noise enhancement low on a
@@ -496,6 +511,26 @@ type Receiver struct {
 	seedAt       int64
 	rawSamples   int64
 
+	// Carrier steering from the frame sync (Options.SyncFramer; nil framer:
+	// none of this runs). framer is the AirFramer the caller feeds from the
+	// receiver's dibits; the receiver only reads its rotation and reports
+	// steps to it. estBuf holds raw IQ in half-overlapping seed windows:
+	// estHz the last window that held an estimate, estPrevOK whether the
+	// window just before did. reseedWait counts windows left in the hold-off
+	// after a re-seed; stepFence is the dibit index before which a rotated
+	// sync is not taken as step evidence. The estimate and the gate run
+	// through the channel select when the receiver has one (estimateSeed,
+	// seedGateWindow), so a neighbour never reaches them.
+	framer         *phase2.AirFramer
+	estBuf         []complex64
+	estHz          float64
+	estHave        bool
+	estPrevOK      bool
+	reseedWait     int
+	stepFence      int
+	carrierSteps   int
+	carrierReseeds int
+
 	// Feed-forward symbol-timing acquisition (ArmTimingAcquisition;
 	// ClockGardner only). sampleBase counts the matched-filter samples
 	// processed before the current chunk.
@@ -595,6 +630,7 @@ func New(opts Options) *Receiver {
 		// π/8-per-symbol ramp: 375 Hz in OffsetHz, and a pull-in range
 		// 375 Hz off center.
 		r.costas = sync.NewQPSKCostasForRotation(SymbolRate, costasLoopBWHz, costasDamping, Rotation)
+		r.framer = opts.SyncFramer
 		if opts.ChannelSelectHz > 0 {
 			r.selTaps = filter.LowpassKaiser(channelSelectTaps, opts.ChannelSelectHz/fs, channelSelectBeta)
 			r.sel = filter.NewFIR(r.selTaps)
@@ -621,7 +657,36 @@ func New(opts Options) *Receiver {
 // Process pushes one chunk of complex64 IQ samples through the
 // matched filter, decimates to symbol time, and emits dibits via
 // DibitSink.
+//
+// With a SyncFramer (issue #1438) the receiver reads the framer's rotation
+// to steer its carrier. The framer's evidence arrives with the dibits, so a
+// step taken at the end of each caller's chunk would land wherever the
+// caller cut the stream. Once the seed is decided the stream is cut here
+// into blocks fixed in stream time and the framer is read at each block's
+// end, so the steps do not depend on how the caller chunks its IQ. Until
+// then chunks go through whole, as without a framer: the gated seed is
+// applied at the end of a caller's chunk, and cutting them would move it.
 func (r *Receiver) Process(iq []complex64) {
+	if r.framer == nil || r.clockMode != ClockGardner {
+		r.process(iq)
+		return
+	}
+	blk := int64(r.sps * syncCheckSymbols)
+	for len(iq) > 0 {
+		whole := !r.seeded
+		n := len(iq)
+		if !whole {
+			n = min(int(blk-r.rawSamples%blk), n)
+		}
+		r.process(iq[:n])
+		iq = iq[n:]
+		if whole || r.rawSamples%blk == 0 {
+			r.stepFromSync()
+		}
+	}
+}
+
+func (r *Receiver) process(iq []complex64) {
 	if len(iq) == 0 {
 		return
 	}
@@ -653,6 +718,12 @@ func (r *Receiver) Process(iq []complex64) {
 		// centred/zero-offset stream is unaffected.
 		if !r.seeded {
 			r.feedCarrierSeed(iq)
+			if r.framer != nil && r.seeded && r.seedHz != 0 {
+				r.fenceSync()
+			}
+		}
+		if r.framer != nil {
+			r.trackCarrier(iq)
 		}
 		r.rawSamples += int64(len(iq))
 		r.rotated = r.nco.Mix(r.rotated, iq)
@@ -852,6 +923,178 @@ func (r *Receiver) feedCarrierSeed(iq []complex64) {
 	}
 }
 
+// Carrier steering from the frame sync (Options.SyncFramer, issue #1438).
+//
+// The gated seed above is measured on one window and can be wrong two ways
+// the receiver cannot see by itself: no window passes its gate on a weak
+// carrier (the seed stays at 0 Hz and an SDR a few kHz off never decodes),
+// and the fourth-power Costas loop can lock k·SymbolRate/4 off the carrier,
+// where the constellation maps onto itself and every dibit comes out turned
+// by k quarter turns. The framer sees both: it finds the S-ISCH under the
+// rotation, or not at all. Two additions use that:
+//
+//   - stepFromSync: an S-ISCH grid confirmed under rotation r says the
+//     carrier is r·SymbolRate/4 above the loop's lock, modulo SymbolRate.
+//     The NCO steps by the candidate nearest the running window estimate,
+//     the Costas loop is left alone (its frequency state is right modulo the
+//     step), and the framer stops turning the stream. The step must still
+//     pass the seed's gate at the new offset (seedGatePasses, through the
+//     channel select): a neighbour up first, with the tuner a few kHz off,
+//     gives the framer a grid under a rotation whose carrier is not where
+//     the step would tune, and the gate rejects it. A step fences off
+//     rotation evidence for stepFenceDibits, so bursts decoded before it
+//     took effect cannot step it again.
+//
+//   - trackCarrier: while the framer holds no grid (Locked is false), two
+//     consecutive windows that agree within reseedAgreeHz and sit more than
+//     reseedMinMoveHz from where the receiver is tuned (CarrierOffsetHz)
+//     re-seed the NCO and reset the loop, then hold off reseedHoldWindows
+//     windows. The candidate must pass the same seed gate. This is the way
+//     back from a wrong step or a wrong seed, and the seed for a carrier too
+//     weak for the first windows' gate.
+//
+// Nothing moves the carrier while the framer has its grid, except a
+// confirmed rotated sync. The estimate and the gate run through the channel
+// select when the receiver has one (estimateSeed, seedGateWindow), so an
+// adjacent channel never reaches them.
+const (
+	// syncCheckSymbols is how often (in symbols of stream time) the receiver
+	// reads the framer's rotation.
+	syncCheckSymbols = 48
+	// stepFenceDibits: four 180-dibit packets (two S-ISCH at least).
+	stepFenceDibits   = 4 * phase2.AirPacketDibits
+	reseedAgreeHz     = 300.0
+	reseedMinMoveHz   = 300.0
+	reseedHoldWindows = 4
+)
+
+// trackCarrier measures the carrier on half-overlapping seed windows of raw
+// IQ for the whole stream and re-seeds the NCO from them while the framer
+// holds no grid (see the block above).
+func (r *Receiver) trackCarrier(iq []complex64) {
+	for off := 0; off < len(iq); {
+		n := min(seedMinSamples-len(r.estBuf), len(iq)-off)
+		r.estBuf = append(r.estBuf, iq[off:off+n]...)
+		off += n
+		if len(r.estBuf) < seedMinSamples {
+			return
+		}
+		hz, ok := r.estimateSeed(r.estBuf)
+		if ok && r.sel != nil {
+			hz = r.refineSeed(r.estBuf, hz)
+		}
+		if r.reseedWait > 0 {
+			r.reseedWait--
+		}
+		if ok {
+			hz = max(-seedClampHz, min(seedClampHz, hz))
+			if !r.framer.Locked() && r.reseedWait == 0 && r.estPrevOK && math.Abs(hz-r.estHz) <= reseedAgreeHz {
+				cand := (hz + r.estHz) / 2
+				if math.Abs(cand-r.CarrierOffsetHz()) > reseedMinMoveHz && r.seedGatePasses(cand) {
+					r.seedHz, r.seeded, r.seedMeasured = cand, true, true
+					r.seedAt = r.rawSamples + int64(off)
+					r.seedBuf = nil
+					r.nco.SetOffset(cand, r.fs)
+					r.costas.Reset()
+					r.reseedWait = reseedHoldWindows
+					r.carrierReseeds++
+					r.fenceSync()
+				}
+			}
+			r.estHz, r.estHave = hz, true
+		}
+		r.estPrevOK = ok
+		keep := seedMinSamples / 2
+		r.estBuf = r.estBuf[:copy(r.estBuf, r.estBuf[len(r.estBuf)-keep:])]
+	}
+}
+
+// seedGatePasses reports whether a carrier at offset hz passes the seed's
+// gates on the current estBuf window — the modulus gate (a carrier, not
+// receiver noise) and the multipath residual gate — exactly as
+// feedCarrierSeed gates the first seed, and through the channel select
+// (seedGateWindow) so an adjacent channel's energy never reaches it.
+func (r *Receiver) seedGatePasses(hz float64) bool {
+	// trackCarrier rolls estBuf down to seedMinSamples/2 between its full
+	// windows, and a step is read at a block boundary that can fall anywhere
+	// in that cycle; half a window (256 symbols) is enough for the CV and
+	// the residual.
+	if len(r.estBuf) < seedMinSamples/2 {
+		return false
+	}
+	cv, residual := r.seedGateStats(r.seedGateWindow(r.estBuf, hz), 2*math.Pi*hz/r.fs)
+	if cv > seedMaxModulusCV {
+		return false
+	}
+	if math.Abs(hz) < seedResidualGateHz && math.Abs(residual) > seedMaxResidualHz {
+		return false
+	}
+	return true
+}
+
+// stepFromSync steps the NCO when the framer has confirmed its grid under a
+// rotation (see the block above trackCarrier).
+func (r *Receiver) stepFromSync() {
+	if r.nco == nil {
+		return
+	}
+	rot, ok := r.framer.Rotation()
+	if !ok || rot == 0 || r.dibitBase < r.stepFence {
+		return
+	}
+	// The rotation gives the carrier modulo SymbolRate; the window estimate
+	// picks which. A step can come before the first tracked window ends (a
+	// carrier already up when the stream starts gives the framer its second
+	// S-ISCH about 80 ms in, the window ends at 85 ms), and at rotation 2 the
+	// candidates are ±3000 Hz: with no estimate, the one that leaves the
+	// tuning nearer 0 Hz is the wrong one for any carrier more than 3 kHz off.
+	// So with no window yet, measure the last half window of raw IQ: the
+	// framer has just seen two packets on its grid there.
+	lock := r.CarrierOffsetHz()
+	coarse := 0.0
+	if r.estHave {
+		coarse = r.estHz
+	} else if tail := r.estBuf[max(0, len(r.estBuf)-seedMinSamples/2):]; len(tail) >= seedMaxLag+1 {
+		if hz, ok := r.estimateSeed(tail); ok {
+			if r.sel != nil {
+				hz = r.refineSeed(tail, hz)
+			}
+			coarse = max(-seedClampHz, min(seedClampHz, hz))
+		}
+	}
+	step := float64(rot) * SymbolRate / 4
+	if alt := step - SymbolRate; math.Abs(lock+alt-coarse) < math.Abs(lock+step-coarse) {
+		step = alt
+	}
+	newHz := r.seedHz + step
+	// The step must pass the seed's gate at the new offset: a neighbour up
+	// first with the tuner a few kHz off gives the framer a grid under a
+	// rotation, but no carrier sits where the step would tune the NCO.
+	if !r.seedGatePasses(newHz) {
+		return
+	}
+	r.seedHz = newHz
+	r.seeded = true
+	r.seedBuf = nil
+	r.nco.SetOffset(r.seedHz, r.fs)
+	// The matched filter still holds span symbols mixed before the step.
+	r.framer.CarrierStepped(r.dibitBase + r.span)
+	r.fenceSync()
+	r.carrierSteps++
+}
+
+// fenceSync holds off the next rotation-driven step until stepFenceDibits of
+// dibits have been emitted, so bursts decoded before a step or re-seed took
+// effect cannot drive another.
+func (r *Receiver) fenceSync() { r.stepFence = r.dibitBase + stepFenceDibits }
+
+// CarrierSteps and CarrierReseeds count the carrier moves the frame sync
+// drove (Options.SyncFramer): steps that turned the stream back onto the
+// carrier, and re-seeds while the framer held no grid. Zero without a
+// SyncFramer.
+func (r *Receiver) CarrierSteps() int   { return r.carrierSteps }
+func (r *Receiver) CarrierReseeds() int { return r.carrierReseeds }
+
 // canonicalDibitRemap converts demod.DQPSK.Decode's π/4-DQPSK quadrant
 // output to the canonical TIA-102 dibit convention. The decoder lands the
 // four differential phases at dibits {+π/4→0, +3π/4→1, −π/4→3, −3π/4→2};
@@ -902,6 +1145,15 @@ func (r *Receiver) Reset() {
 	r.seedSkip = 0
 	r.seedAt = 0
 	r.rawSamples = 0
+	// Carrier steering from the frame sync (Options.SyncFramer): drop the
+	// window state and the fence (dibitBase restarts at 0). The framer is
+	// left alone — the restarted dibit count is a discontinuity it re-hunts.
+	r.estBuf = r.estBuf[:0]
+	r.estHz = 0
+	r.estHave = false
+	r.estPrevOK = false
+	r.reseedWait = 0
+	r.stepFence = 0
 	r.acqPending = false
 	r.acqBuf = r.acqBuf[:0]
 	r.acqHaveCand = false
