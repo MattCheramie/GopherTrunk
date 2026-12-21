@@ -313,7 +313,9 @@ func TestListenCmdTunerHz(t *testing.T) {
 	if hz, err := listenCmdTunerHz(446_030_000, -518_000); err != nil || hz != 446_548_000 {
 		t.Errorf("tuner above = %d, %v", hz, err)
 	}
-	for _, f := range []float64{100_000, 5e9} {
+	// 5 GHz is a tuner frequency now (a driver that cannot reach it says so
+	// when it is tuned); what no SDR tunes is refused here.
+	for _, f := range []float64{100_000, 2e12} {
 		if _, err := listenCmdTunerHz(f, 518_000); err == nil {
 			t.Errorf("%.0f Hz accepted", f)
 		}
@@ -335,7 +337,7 @@ func TestPrepareListenCmdTunesBesideTheChannel(t *testing.T) {
 	if ses.offsetHz <= 0 {
 		t.Fatalf("offset %.0f Hz: the tuner sits on the channel", ses.offsetHz)
 	}
-	if want := uint32(446_030_000 - ses.offsetHz); ses.tunerHz != want || dev.centerHz() != want {
+	if want := uint32(446_030_000 - ses.offsetHz); ses.tunerHz != uint64(want) || dev.centerHz() != want {
 		t.Fatalf("tuner at %d Hz (device at %d), want %d", ses.tunerHz, dev.centerHz(), want)
 	}
 	if ses.sdrRateHz != 960_000 || ses.audioRateHz != 16_000 || ses.rs != nil {

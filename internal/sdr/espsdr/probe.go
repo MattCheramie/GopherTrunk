@@ -21,7 +21,7 @@ type ProbeReport struct {
 
 // ProbeBurst is one test capture.
 type ProbeBurst struct {
-	FreqHz    uint32
+	FreqHz    uint64
 	RateHz    uint32
 	Bits      int
 	Samples   int
@@ -43,7 +43,7 @@ type ProbeBurst struct {
 // and when freqHz is not zero takes one burst there at rateHz (0: the
 // board's default rate) under gainTenth (-1: the AGC). It does not refuse
 // old firmware: it reports it.
-func Probe(spec Spec, freqHz, rateHz uint32, gainTenth int, log *slog.Logger) (*ProbeReport, error) {
+func Probe(spec Spec, freqHz uint64, rateHz uint32, gainTenth int, log *slog.Logger) (*ProbeReport, error) {
 	spec.AllowOldFirmware = true
 	d, err := Open(spec, log)
 	if err != nil {
@@ -63,7 +63,7 @@ func Probe(spec Spec, freqHz, rateHz uint32, gainTenth int, log *slog.Logger) (*
 	if err := d.SetGain(gainTenth); err != nil {
 		return rep, err
 	}
-	if err := d.SetCenterFreq(freqHz); err != nil {
+	if err := d.SetCenterFreqHz(freqHz); err != nil {
 		return rep, err
 	}
 	start := time.Now()
@@ -110,6 +110,9 @@ func (r *ProbeReport) String() string {
 	}
 	fmt.Fprintf(&s, "capabilities: %s\n", b.Caps)
 	fmt.Fprintf(&s, "tuning:     FREQ accepts %d–%d MHz in whole MHz (accepted is not received: the firmware reports no PLL lock)\n", b.RangeLoMHz, b.RangeHiMHz)
+	if bands := ExpectedReception(b.Identity.Family); bands != nil {
+		fmt.Fprintf(&s, "reception:  about %s on this chip (upstream's measurement, one board, October 2026); gophertrunk espsdr survey measures yours\n", FormatBands(bands))
+	}
 	l := b.Limits
 	fmt.Fprintf(&s, "rates:      %s at %v bits per component; bursts of 256 to %d samples\n", formatRates(l.Rates), l.Bits, b.Identity.MaxSamples)
 	if l.HasBandwidth {

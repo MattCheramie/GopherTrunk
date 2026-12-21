@@ -33,14 +33,14 @@ type fmBandSource struct {
 	ph     map[float64]float64
 	t      int
 	rng    *rand.Rand
-	tunes  []uint32
+	tunes  []uint64
 }
 
 func (s *fmBandSource) amp(overDB float64) float64 {
 	return math.Sqrt(math.Pow(10, overDB/10) * 2 * movingOffsetNoise * movingOffsetNoise * 1.5 / float64(s.n))
 }
 
-func (s *fmBandSource) Tune(c uint32) error {
+func (s *fmBandSource) Tune(c uint64) error {
 	s.center, s.cur = float64(c), 0
 	s.tunes = append(s.tunes, c)
 	return nil

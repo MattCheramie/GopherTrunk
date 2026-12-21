@@ -364,21 +364,33 @@ type Device struct {
 // Info implements sdr.Device.
 func (d *Device) Info() sdr.Info { return d.info }
 
-// FreqRange reports the HackRF One's tuning span (sdr.FreqRanger). The
-// device documents 1 MHz .. 6 GHz, but the sdr API carries frequency as
-// uint32 Hz (ceiling ~4.294 GHz), so the upper bound is clamped to that
-// ceiling — a whole-device sweep covers 1 MHz .. 4.294 GHz.
-func (d *Device) FreqRange() (minHz, maxHz uint32) { return 1_000_000, 4_294_967_295 }
+// hackRFMaxTuneHz is the top of the HackRF's documented tuning range.
+const hackRFMaxTuneHz = 6_000_000_000
 
-// SetCenterFreq programs the synthesizer to the requested frequency,
-// in Hz. libhackrf splits the value into MHz + Hz-remainder octets.
-func (d *Device) SetCenterFreq(hz uint32) error {
+// FreqRangeHz reports the HackRF's documented tuning span, 1 MHz to 6 GHz
+// (sdr.WideFreqRanger).
+func (d *Device) FreqRangeHz() (minHz, maxHz uint64) { return 1_000_000, hackRFMaxTuneHz }
+
+// FreqRange is FreqRangeHz clamped to what SetCenterFreq can carry
+// (sdr.FreqRanger), for callers that tune only through SetCenterFreq.
+func (d *Device) FreqRange() (minHz, maxHz uint32) { return 1_000_000, sdr.MaxNarrowTuneHz }
+
+// SetCenterFreq programs the synthesizer to the requested frequency, in Hz.
+func (d *Device) SetCenterFreq(hz uint32) error { return d.SetCenterFreqHz(uint64(hz)) }
+
+// SetCenterFreqHz programs the synthesizer to a frequency in Hz up to 6 GHz
+// (sdr.WideTuner). libhackrf's SET_FREQ carries the MHz and the
+// Hz remainder as two 32-bit words, so the wire has no 4.29 GHz limit.
+func (d *Device) SetCenterFreqHz(hz uint64) error {
 	if d.isClosed() {
 		return usb.ErrClosed
 	}
+	if hz > hackRFMaxTuneHz {
+		return fmt.Errorf("hackrf: %.6f MHz is above the HackRF's 6000 MHz", float64(hz)/1e6)
+	}
 	payload := make([]byte, 8)
-	binary.LittleEndian.PutUint32(payload[0:4], hz/1_000_000)
-	binary.LittleEndian.PutUint32(payload[4:8], hz%1_000_000)
+	binary.LittleEndian.PutUint32(payload[0:4], uint32(hz/1_000_000))
+	binary.LittleEndian.PutUint32(payload[4:8], uint32(hz%1_000_000))
 	return d.t.ControlOut(reqSetFreq, 0, 0, payload, controlTimeoutMs)
 }
 

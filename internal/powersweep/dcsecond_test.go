@@ -40,10 +40,10 @@ type airSource struct {
 	cur          complex128
 	ph, wander   []float64
 	rng          *rand.Rand
-	tunes        []uint32
+	tunes        []uint64
 }
 
-func (s *airSource) Tune(c uint32) error {
+func (s *airSource) Tune(c uint64) error {
 	s.center, s.n, s.cur = float64(c), 0, 0
 	s.gain = 1
 	if s.gainAt != nil {
@@ -93,10 +93,10 @@ func (s *airSource) Capture(_ context.Context, n int) ([]complex64, error) {
 // pick a gain, TuneSameGain keeps it.
 type heldGainSource struct {
 	*airSource
-	same []uint32
+	same []uint64
 }
 
-func (s *heldGainSource) TuneSameGain(c uint32) error {
+func (s *heldGainSource) TuneSameGain(c uint64) error {
 	s.center, s.n, s.cur = float64(c), 0, 0
 	s.same = append(s.same, c)
 	return nil
@@ -386,9 +386,10 @@ func TestSecondLookNeedsRoom(t *testing.T) {
 	}
 }
 
-// TestSecondLookGoesDownAtTheTopOfTheRange: a tuning is a uint32 of hertz.
-// Where a quarter of a hop higher is past it, the second look is taken a
-// quarter of a hop lower.
+// TestSecondLookGoesDownAtTheTopOfTheRange: where a quarter of a hop higher
+// is past the top of the source's tuning (a HackRF's 6 GHz; here
+// MaxNarrowTuneHz, the top of a receiver tuned through a uint32), the second
+// look is taken a quarter of a hop lower.
 func TestSecondLookGoesDownAtTheTopOfTheRange(t *testing.T) {
 	p, err := NewPlan(Range{LowHz: 4.2925e9, HighHz: 4.2961e9, BinHz: 10e3}, 4_800_000, 0.25)
 	if err != nil || len(p.Hops) != 1 {
@@ -396,7 +397,8 @@ func TestSecondLookGoesDownAtTheTopOfTheRange(t *testing.T) {
 	}
 	centre := float64(p.Hops[0].CenterHz)
 	shift := float64(p.HopBins/4) * p.BinHz
-	if centre+shift <= math.MaxUint32 {
+	const top = math.MaxUint32
+	if centre+shift <= top {
 		t.Fatalf("hop centre %.0f Hz: want one whose second look does not fit above it", centre)
 	}
 	const noise = 0.003
@@ -404,7 +406,7 @@ func TestSecondLookGoesDownAtTheTopOfTheRange(t *testing.T) {
 		signals: []airSignal{{hz: centre, amp: dcAmp(8, noise, p.FFTSize), fmHz: 3000}}}
 	truth := sweepOne(t, &airSource{rate: p.SampleRateHz, noise: noise, rng: rand.New(rand.NewSource(71)), signals: src.signals},
 		p, Integration{KeepDC: true})
-	got := sweepOne(t, src, p, Integration{CheckDC: true})
+	got := sweepOne(t, src, p, Integration{CheckDC: true, MaxTuneHz: top})
 	if got.DC.SecondShiftHz != -shift || len(src.tunes) != 2 || float64(src.tunes[1]) != centre-shift {
 		t.Errorf("tuned %v (shift %.0f Hz), want the second look %.0f Hz lower", src.tunes, got.DC.SecondShiftHz, shift)
 	}
@@ -465,7 +467,7 @@ type captureSource struct {
 	pos    int
 }
 
-func (s *captureSource) Tune(c uint32) error { s.center = float64(c); return nil }
+func (s *captureSource) Tune(c uint64) error { s.center = float64(c); return nil }
 
 func (s *captureSource) Capture(_ context.Context, n int) ([]complex64, error) {
 	if s.pos+n > len(s.iq) {

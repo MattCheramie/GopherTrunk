@@ -30,7 +30,7 @@ type dcSource struct {
 	rng    *rand.Rand
 }
 
-func (s *dcSource) Tune(c uint32) error {
+func (s *dcSource) Tune(c uint64) error {
 	s.center, s.n = float64(c), 0
 	return nil
 }

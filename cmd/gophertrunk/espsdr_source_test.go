@@ -141,6 +141,32 @@ func TestBurstCaptureSettings(t *testing.T) {
 func TestPowerSweepOverESPSDR(t *testing.T) {
 	b := espsdrtest.NewBoard(t)
 	b.ToneHz = 2_441_700_000
+	sweepFakeESPSDR(t, b, "2430M:2450M:100k")
+}
+
+// TestPowerSweepOverESPSDRAtFiveGHz: an ESP32-C5 swept through 5780–5830 MHz,
+// above what a uint32 of Hz holds. Each hop reaches the board as its own FREQ
+// in whole MHz, and the tone lands in its bin.
+func TestPowerSweepOverESPSDRAtFiveGHz(t *testing.T) {
+	b := espsdrtest.NewBoard(t)
+	b.Info = "C5SDR 6 burst 16380"
+	b.Limits = `LIMITS {"gain":[0,82,1],"bandwidth":[11,48,1,0],"rates":[80000000,40000000,20000000,10000000,8000000,4000000],"bits":[8,10]}`
+	b.BandwidthMin, b.BandwidthMax = 11, 48
+	b.ToneHz = 5_805_250_000
+	freqs := sweepFakeESPSDR(t, b, "5780M:5830M:100k")
+	for _, f := range freqs {
+		mhz, err := strconv.Atoi(strings.TrimPrefix(f, "FREQ "))
+		if err != nil || mhz < 5770 || mhz > 5840 {
+			t.Fatalf("board saw %q, want every hop between 5770 and 5840 MHz", freqs)
+		}
+	}
+}
+
+// sweepFakeESPSDR sweeps b through rangeSpec the way `power -espsdr` does,
+// requires the board's tone in its bin, and returns the FREQ commands the
+// board saw.
+func sweepFakeESPSDR(t *testing.T, b *espsdrtest.Board, rangeSpec string) []string {
+	t.Helper()
 	useFakeESPSDR(t, b)
 	dev, _, err := openSourceDevice(sdrSource{espsdr: "/dev/ttyFAKE0"}, quietLog())
 	if err != nil {
@@ -149,12 +175,18 @@ func TestPowerSweepOverESPSDR(t *testing.T) {
 	defer dev.Close()
 	burst := dev.(burstSource)
 	rate, _ := burst.ActualSampleRate()
-	r, _ := powersweep.ParseRange("2430M:2450M:100k")
+	r, err := powersweep.ParseRange(rangeSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
 	plan, err := powersweep.NewPlan(r, float64(rate), 0.25)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := burstFFTCheck(plan, burst.BurstSamples()); err != nil {
+		t.Fatal(err)
+	}
+	if err := powerRangeCheck(dev, plan); err != nil {
 		t.Fatal(err)
 	}
 	if len(plan.Hops) < 2 {
@@ -172,8 +204,8 @@ func TestPowerSweepOverESPSDR(t *testing.T) {
 	var out, notes bytes.Buffer
 	w := bufio.NewWriter(&out)
 	sched := powerSchedule{every: time.Second, single: true, link: powerLink{burstSamples: burst.BurstSamples()}}
-	err = runPowerSweeps(ctx, src, plan, powersweep.Integration{Samples: 4 * burst.BurstSamples()}, sched,
-		w, &notes, time.Now, sleepCtx, nil)
+	in := powersweep.Integration{Samples: 4 * burst.BurstSamples(), MaxTuneHz: powerTuneTop(dev)}
+	err = runPowerSweeps(ctx, src, plan, in, sched, w, &notes, time.Now, sleepCtx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,6 +245,7 @@ func TestPowerSweepOverESPSDR(t *testing.T) {
 	if strings.Contains(notes.String(), "USB link") || strings.Contains(notes.String(), "network") {
 		t.Errorf("a burst source got the short-source note: %q", notes.String())
 	}
+	return freqs
 }
 
 // TestCaptureBurstStallEndsTheRecording: a burst source delivers far less

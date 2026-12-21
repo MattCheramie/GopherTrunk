@@ -207,7 +207,7 @@ func (r spanResult) missedSlice() bool {
 // spanReport renders what the capture command prints about the span: an
 // information line when the strongest signal stands clear of the floor,
 // and a warning when the slices missed it. tunedHz is -freq.
-func spanReport(r spanResult, tunedHz uint32, kept []spanSlice) (info, warning string) {
+func spanReport(r spanResult, tunedHz uint64, kept []spanSlice) (info, warning string) {
 	if !r.OK || r.PeakDB < spanPeakMinDB {
 		return "", ""
 	}
@@ -234,7 +234,7 @@ func spanReport(r spanResult, tunedHz uint32, kept []spanSlice) (info, warning s
 
 // captureCheckFor is the sidecar's record of what the slice cannot show:
 // the SDR's own clip share and the span's strongest signal.
-func captureCheckFor(p *carrierProbe, r spanResult, tunedHz uint32) *siglab.CaptureCheck {
+func captureCheckFor(p *carrierProbe, r spanResult, tunedHz uint64) *siglab.CaptureCheck {
 	c := &siglab.CaptureCheck{ADCClipPct: math.Round(p.ClipRatio()*1000) / 10}
 	if r.OK && r.PeakDB >= spanPeakMinDB {
 		c.SpanPeakHz = uint64(math.Round(float64(tunedHz) + r.PeakOffsetHz))

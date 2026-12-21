@@ -17,16 +17,16 @@ import (
 // other program's own tune lands before the next sample is taken.
 type sharedBoard struct {
 	inner      Source
-	otherHz    uint32
+	otherHz    uint64
 	otherAfter map[int]bool
 	always     bool
 
-	tunes   []uint32 // this program's tunes, in order
+	tunes   []uint64 // this program's tunes, in order
 	boardHz float64  // where the board is tuned now
 	reads   int      // tuning read-backs
 }
 
-func (b *sharedBoard) Tune(c uint32) error {
+func (b *sharedBoard) Tune(c uint64) error {
 	b.tunes = append(b.tunes, c)
 	if err := b.inner.Tune(c); err != nil {
 		return err
@@ -52,7 +52,7 @@ func (b *sharedBoard) TunedFrequency() (float64, error) {
 // with no way to ask where it is tuned.
 type blindBoard struct{ b *sharedBoard }
 
-func (s blindBoard) Tune(c uint32) error { return s.b.Tune(c) }
+func (s blindBoard) Tune(c uint64) error { return s.b.Tune(c) }
 func (s blindBoard) Capture(ctx context.Context, n int) ([]complex64, error) {
 	return s.b.Capture(ctx, n)
 }
@@ -117,7 +117,7 @@ func TestSweepMeasuresAgainWhenAnotherProgramRetunes(t *testing.T) {
 	if len(retuned) != 1 || retuned[0] != [2]float64{first, 150e6} {
 		t.Fatalf("Retuned told %v, want one call for the first hop (%.0f Hz) found at 150 MHz", retuned, first)
 	}
-	want := []uint32{p.Hops[0].CenterHz, p.Hops[0].CenterHz}
+	want := []uint64{p.Hops[0].CenterHz, p.Hops[0].CenterHz}
 	for _, h := range p.Hops[1:] {
 		want = append(want, h.CenterHz)
 	}
@@ -154,7 +154,7 @@ func TestSweepEndsWhenTheRadioKeepsBeingRetuned(t *testing.T) {
 		t.Fatalf("%d rows came back with the error, want none", len(rows))
 	}
 	h := p.Hops[0].CenterHz
-	if !equalTunes(b.tunes, []uint32{h, h, h}) || calls != 3 {
+	if !equalTunes(b.tunes, []uint64{h, h, h}) || calls != 3 {
 		t.Fatalf("tunes %v and %d Retuned calls, want the first hop measured %d times", b.tunes, calls, retuneAttempts)
 	}
 }
@@ -166,7 +166,7 @@ func TestSweepChecksTheSecondLooksTuningToo(t *testing.T) {
 	p := oneHopPlan(t)
 	const noise = 0.003
 	centre := p.Hops[0].CenterHz
-	shift := uint32(float64(p.HopBins/4) * p.BinHz)
+	shift := uint64(float64(p.HopBins/4) * p.BinHz)
 	b := &sharedBoard{
 		// The tuner's offset standing still: the first look removes it
 		// and asks for a second look to say whose it was.
@@ -185,7 +185,7 @@ func TestSweepChecksTheSecondLooksTuningToo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !equalTunes(b.tunes, []uint32{centre, centre + shift, centre, centre + shift}) || calls != 1 {
+	if !equalTunes(b.tunes, []uint64{centre, centre + shift, centre, centre + shift}) || calls != 1 {
 		t.Fatalf("tunes %v and %d Retuned calls, want the hop and its second look measured twice", b.tunes, calls)
 	}
 	if rows[0].DC.Second != DCSecondTuner {
@@ -223,7 +223,7 @@ func TestSweepStopsAskingASourceThatCannotReadBack(t *testing.T) {
 	}
 }
 
-func equalTunes(a, b []uint32) bool {
+func equalTunes(a, b []uint64) bool {
 	if len(a) != len(b) {
 		return false
 	}

@@ -61,8 +61,8 @@ func ParseRange(s string) (Range, error) {
 	if r.BinHz <= 0 {
 		return Range{}, fmt.Errorf("frequency range %q: bin size must be > 0", s)
 	}
-	if r.HighHz > math.MaxUint32 {
-		return Range{}, fmt.Errorf("frequency range %q: upper edge above %d Hz", s, uint32(math.MaxUint32))
+	if r.HighHz > MaxRangeHz {
+		return Range{}, fmt.Errorf("frequency range %q: upper edge above %.0f GHz", s, MaxRangeHz/1e9)
 	}
 	return r, nil
 }
@@ -93,10 +93,15 @@ func ParseHz(s string) (float64, error) {
 	return f * mult, nil
 }
 
+// MaxRangeHz bounds a sweep's frequencies so every hop centre fits its
+// uint64. Which frequencies a receiver can be tuned to is its own matter:
+// Integration.MaxTuneHz tells the sweep where its tuning ends.
+const MaxRangeHz = 1e12
+
 // Hop is one tuning of a sweep.
 type Hop struct {
 	// CenterHz is the frequency the source is tuned to.
-	CenterHz uint32
+	CenterHz uint64
 	// LowHz is the frequency of the hop's first kept bin.
 	LowHz float64
 	// Bins is how many bins the hop contributes (HopBins, except possibly
@@ -156,11 +161,11 @@ func NewPlan(r Range, sampleRateHz, crop float64) (Plan, error) {
 		// Bin j of the hop sits at center + (FirstBin + j − n/2)·binHz =
 		// center + (j − hopBins/2)·binHz, so bin 0 is at low.
 		center := low + float64(hopBins/2)*binHz
-		if center > math.MaxUint32 {
+		if center > MaxRangeHz {
 			return Plan{}, fmt.Errorf("hop centre %.0f Hz out of range", center)
 		}
 		p.Hops = append(p.Hops, Hop{
-			CenterHz: uint32(math.Round(center)),
+			CenterHz: uint64(math.Round(center)),
 			LowHz:    low,
 			Bins:     min(hopBins, count-done),
 		})
@@ -171,7 +176,7 @@ func NewPlan(r Range, sampleRateHz, crop float64) (Plan, error) {
 // Source is the tunable IQ source a sweep drives. hunt.IQSource satisfies it.
 type Source interface {
 	// Tune retunes the source; IQ captured afterwards is centred there.
-	Tune(centerHz uint32) error
+	Tune(centerHz uint64) error
 	// Capture returns the next n samples at the current centre.
 	Capture(ctx context.Context, n int) ([]complex64, error)
 }
@@ -183,7 +188,7 @@ type Source interface {
 // without it is retuned with Tune; the second look then takes its level
 // from the bins the two measurements share.
 type SameGainTuner interface {
-	TuneSameGain(centerHz uint32) error
+	TuneSameGain(centerHz uint64) error
 }
 
 // TuneReader is a Source that can read back from the hardware where its
@@ -378,6 +383,10 @@ type Integration struct {
 	// more; below that FillDC applies as without it. KeepDC switches it
 	// off with the removal.
 	CheckDC bool
+	// MaxTuneHz is the highest frequency the source can be tuned to; 0 is
+	// no limit. A second look is taken a quarter of a hop lower where
+	// higher would pass it.
+	MaxTuneHz uint64
 	// Retuned, when set, is told each time a measurement is thrown away
 	// because the receiver was found tuned to gotHz, not wantHz, when it
 	// ended (see TuneReader). The hop is then measured again.
@@ -492,18 +501,18 @@ func Sweep(ctx context.Context, src Source, p Plan, in Integration, stamp time.T
 			row.DC = acc.line
 			if check && acc.wantsSecondLook() {
 				// Up a quarter of a hop, or down when that is past the
-				// top of what a tuning can name.
+				// top of the source's tuning.
 				off := p.HopBins / 4
 				to := float64(h.CenterHz) + float64(off)*p.BinHz
-				if to > math.MaxUint32 {
+				if in.MaxTuneHz != 0 && to > float64(in.MaxTuneHz) {
 					off = -off
 					to = float64(h.CenterHz) + float64(off)*p.BinHz
 				}
 				var err error
 				if sg, ok := src.(SameGainTuner); ok {
-					err = sg.TuneSameGain(uint32(math.Round(to)))
+					err = sg.TuneSameGain(uint64(math.Round(to)))
 				} else {
-					err = src.Tune(uint32(math.Round(to)))
+					err = src.Tune(uint64(math.Round(to)))
 				}
 				if err != nil {
 					return row, false, fmt.Errorf("tune %.0f Hz for a second look: %w", to, err)

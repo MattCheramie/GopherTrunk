@@ -503,7 +503,7 @@ func (s *Server) handleSiglabCapture(w http.ResponseWriter, r *http.Request) {
 			Protocol:     req.Protocol,
 			Source:       req.Source,
 			SampleRateHz: float64(outRate),
-			CenterFreqHz: sl.center,
+			CenterFreqHz: uint64(sl.center),
 			Format:       format.String(),
 		}
 		if multi {

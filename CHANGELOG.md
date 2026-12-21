@@ -7,6 +7,20 @@ for tagged releases.
 
 ## [Unreleased]
 ### Added
+- **Tuning above 4.29 GHz, and `gophertrunk espsdr survey` (ESP-SDR phase 2
+  of 7; not tested on hardware yet).** GopherTrunk frequencies were 32-bit Hz,
+  which ends at 4294.967295 MHz. The ESP-SDR and HackRF drivers now tune
+  through a 64-bit path (`sdr.WideTuner`), and `power`, `capture`, `listen`
+  and the offline `spectrum` report carry it, so `power -espsdr <port> -f
+  5725M:5875M:100k` sweeps the ESP32-C5's 5 GHz band and a HackRF tunes to
+  its 6 GHz. `power` now refuses a sweep above what the SDR tunes before it
+  starts, naming the limit. An ESP-SDR board tuned outside where its chip was
+  measured to receive warns once, as the firmware accepts the tune and
+  reports no lock. `gophertrunk espsdr survey -port <port>` steps across a
+  range and checks whether what is on the air moves with the tune, reading
+  each step as follows / stuck / quiet / unclear / refused, so a board's own
+  reception band can be measured; `-out` writes a CSV. The daemon (Spectrum,
+  Signal Lab capture, its IQ brokers) is still 32-bit; that moves to phase 3.
 - **ESP32 boards running the ESP-SDR firmware, as a burst source for `power`
   and `capture` (phase 1 of 7; not tested on hardware yet).** ESPARGOS's
   ESP-SDR firmware turns an Espressif chip's own radio into a receive-only
@@ -17,7 +31,7 @@ for tagged releases.
   one test burst, and `-espsdr <port>` on `power` and `capture` takes the
   board instead of a local SDR. The firmware accepts tuning from 100 to
   6000 MHz, but the chips receive about 1.85–2.95 GHz (plus 5.18–5.8 GHz on
-  the C5, which GopherTrunk cannot tune to yet), and a board captures short
+  the C5), and a board captures short
   bursts with gaps between them, so it measures levels and does not feed a
   decoder. Firmware built before 14 November 2026 is refused (`probe` still
   reports it). GopherTrunk's first serial-port layer (`internal/serialport`,

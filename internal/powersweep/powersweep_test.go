@@ -21,6 +21,8 @@ func TestParseRange(t *testing.T) {
 		{"144m:148m:1K", Range{144e6, 148e6, 1e3}},
 		{"1.2G:1.3G:125k", Range{1.2e9, 1.3e9, 125e3}},
 		{"100000000:101000000:5000", Range{100e6, 101e6, 5e3}},
+		// Above what a uint32 of Hz holds: a HackRF or an ESP32-C5 tunes there.
+		{"5725M:5875M:100k", Range{5725e6, 5875e6, 100e3}},
 	} {
 		got, err := ParseRange(tc.in)
 		if err != nil {
@@ -30,7 +32,7 @@ func TestParseRange(t *testing.T) {
 			t.Errorf("%q = %+v, want %+v", tc.in, got, tc.want)
 		}
 	}
-	for _, bad := range []string{"", "88M:108M", "108M:88M:10k", "88M:108M:0", "x:108M:10k", "88M:5G:10k"} {
+	for _, bad := range []string{"", "88M:108M", "108M:88M:10k", "88M:108M:0", "x:108M:10k", "88M:2000G:10k"} {
 		if _, err := ParseRange(bad); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
@@ -91,10 +93,10 @@ type toneSource struct {
 	center            float64
 	n                 int
 	rng               *rand.Rand
-	tunes             []uint32
+	tunes             []uint64
 }
 
-func (s *toneSource) Tune(c uint32) error {
+func (s *toneSource) Tune(c uint64) error {
 	s.center = float64(c)
 	s.tunes = append(s.tunes, c)
 	return nil
@@ -217,7 +219,7 @@ type slowSource struct {
 	clock *time.Time
 }
 
-func (s *slowSource) Tune(uint32) error { return nil }
+func (s *slowSource) Tune(uint64) error { return nil }
 func (s *slowSource) Capture(_ context.Context, n int) ([]complex64, error) {
 	*s.clock = s.clock.Add(time.Duration(float64(n) / s.rate / s.speed * float64(time.Second)))
 	return make([]complex64, n), nil

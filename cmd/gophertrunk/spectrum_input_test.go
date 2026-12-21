@@ -52,7 +52,7 @@ func TestSpectrumReadsCaptureSidecar(t *testing.T) {
 	if len(notes) != 1 || !strings.Contains(notes[0], "mpg0.metadata.json") {
 		t.Fatalf("notes = %q, want one naming the sidecar", notes)
 	}
-	r := buildSpectrumReport(iq, rate, uint32(freq), 4096, 10, 12500)
+	r := buildSpectrumReport(iq, rate, uint64(freq), 4096, 10, 12500)
 	if math.IsNaN(r.RMSPowerDBFS) || math.IsInf(r.RMSPowerDBFS, 0) {
 		t.Fatalf("rms = %v", r.RMSPowerDBFS)
 	}

@@ -39,14 +39,14 @@ func runCapture(args []string) {
 	rtlTCP := fs.String("rtltcp", "", "host:port of an rtl_tcp server to capture from instead of a local SDR (e.g. an rtl_tcp driver app on a phone)")
 	iioAddr := fs.String("iio", "", "address of a Pluto / PlutoSky board's iiod (e.g. 192.168.2.1) to capture from instead of a local SDR")
 	espsdrPort := fs.String("espsdr", "", espsdrFlagHelp)
-	freq := fs.Uint("freq", 0, "centre frequency in Hz (required)")
+	freq := fs.Uint64("freq", 0, "centre frequency in Hz (required); above 4294967295 only on an SDR that tunes there (a HackRF, an ESP32-C5)")
 	sampleRate := fs.Uint("sample-rate", 2_400_000, "sample rate in Hz")
 	gain := fs.Int("gain", -1, "tuner gain in tenths of a dB (-1 selects automatic gain control)")
 	ppm := fs.Int("ppm", 0, "frequency-correction in PPM")
 	seconds := fs.Float64("seconds", 10, "capture length in seconds (required, > 0)")
 	out := fs.String("out", "capture.cfile", "output capture path")
 	format := fs.String("format", "f32", "capture sample format: u8 | f32 | cs16 | wav | flac (f32 = GNU Radio cfile; cs16 = headerless 16-bit raw; wav = cs16 body in a RIFF container; flac = lossless compressed cs16, typically 30-50% smaller)")
-	centerHz := fs.Uint("center", 0, "narrowband slice centre in Hz (default: -freq); with -bandwidth, carves a channel from the captured wideband without retuning")
+	centerHz := fs.Uint64("center", 0, "narrowband slice centre in Hz (default: -freq); with -bandwidth, carves a channel from the captured wideband without retuning")
 	bandwidthHz := fs.Uint("bandwidth", 0, "narrowband slice bandwidth in Hz; when > 0 the capture is decimated to ~this rate around -center (must fit inside -freq ± sample-rate/2)")
 	centersList := fs.String("centers", "", "comma-separated narrowband slice centres in Hz; with -bandwidth, records one SAMPLE-SYNCHRONOUS slice per centre from the same stream (two IPSC repeaters, a P25 control channel + voice channels): -out names the files with a -<MHz>MHz suffix each, and the sidecars share a capture_group. Mutually exclusive with -center / -decimate / -bundle")
 	decimate := fs.Uint("decimate", 0, "integer software-decimation factor: record the full band anti-alias decimated to sample-rate/decimate (a manageable long capture off a source like the USRP B210 whose hardware rate floor is ~1 MS/s). Mutually exclusive with -bandwidth")
@@ -179,7 +179,7 @@ FLAGS:`)
 	if rateNote != "" {
 		fmt.Fprintln(os.Stderr, rateNote)
 	}
-	if err := dev.SetCenterFreq(uint32(*freq)); err != nil {
+	if err := sdr.TuneHz(dev, *freq); err != nil {
 		rep.Fatal(1, fmt.Errorf("set centre frequency: %w", err))
 	}
 	if *ppm != 0 {
@@ -223,7 +223,7 @@ FLAGS:`)
 	// replay path use). The recorded rate + centre become the channel's.
 	var ddc *ccdecoder.Downconverter
 	recRate := float64(hwRate)
-	recCenter := uint32(*freq)
+	recCenter := *freq
 	if *bandwidthHz > 0 && *decimate > 1 {
 		rep.Fatalf(2, "-bandwidth and -decimate are mutually exclusive (both decimate; pick one)")
 	}
@@ -236,9 +236,9 @@ FLAGS:`)
 		fmt.Printf("capture: software decimation ×%d → %.1f kHz effective rate\n",
 			*decimate, recRate/1e3)
 	} else if *bandwidthHz > 0 {
-		center := uint32(*centerHz)
+		center := *centerHz
 		if center == 0 {
-			center = uint32(*freq)
+			center = *freq
 		}
 		offsetHz := int64(center) - int64(*freq)
 		half := int64(hwRate) / 2
@@ -341,7 +341,7 @@ FLAGS:`)
 			kept = append(kept, spanSlice{offsetHz: float64(int64(sl.center) - int64(*freq)), widthHz: float64(*bandwidthHz)})
 		}
 		span = probe.span.result(kept)
-		info, warning := spanReport(span, uint32(*freq), kept)
+		info, warning := spanReport(span, *freq, kept)
 		if info != "" {
 			fmt.Println(info)
 		}
@@ -388,7 +388,7 @@ FLAGS:`)
 		if *bandwidthHz > 0 {
 			// The slice cannot show these, so the sidecar carries them
 			// to whoever the file is sent to (#1261).
-			m.Check = captureCheckFor(probe, span, uint32(*freq))
+			m.Check = captureCheckFor(probe, span, *freq)
 		}
 		if group != "" {
 			m.CaptureGroup = group
@@ -538,28 +538,28 @@ func captureToFile(ctx context.Context, path string, format siglab.SampleFormat,
 // and the down-converter that carves it (nil for the full band).
 type captureCLISlice struct {
 	path   string
-	center uint32
+	center uint64
 	ddc    *ccdecoder.Downconverter
 }
 
 // parseCaptureCenters parses the -centers list (comma-separated Hz).
-func parseCaptureCenters(list string) ([]uint32, error) {
-	var out []uint32
-	seen := map[uint32]bool{}
+func parseCaptureCenters(list string) ([]uint64, error) {
+	var out []uint64
+	seen := map[uint64]bool{}
 	for _, tok := range strings.Split(list, ",") {
 		tok = strings.TrimSpace(tok)
 		if tok == "" {
 			continue
 		}
-		v, err := strconv.ParseUint(tok, 10, 32)
+		v, err := strconv.ParseUint(tok, 10, 64)
 		if err != nil || v == 0 {
 			return nil, fmt.Errorf("-centers: %q is not a frequency in Hz", tok)
 		}
-		if seen[uint32(v)] {
+		if seen[v] {
 			return nil, fmt.Errorf("-centers lists %d Hz twice", v)
 		}
-		seen[uint32(v)] = true
-		out = append(out, uint32(v))
+		seen[v] = true
+		out = append(out, v)
 	}
 	if len(out) == 0 {
 		return nil, errors.New("-centers: no frequencies given")
@@ -570,7 +570,7 @@ func parseCaptureCenters(list string) ([]uint32, error) {
 // captureSlicePath names one slice of a multi-centre grab from the -out path:
 // <stem>-<MHz>MHz<ext>, four decimals like every other frequency-bearing name
 // in the tree (442.3875, 443.2375).
-func captureSlicePath(out string, centerHz uint32) string {
+func captureSlicePath(out string, centerHz uint64) string {
 	e := ext(out)
 	return fmt.Sprintf("%s-%.4fMHz%s", strings.TrimSuffix(out, e), float64(centerHz)/1e6, e)
 }

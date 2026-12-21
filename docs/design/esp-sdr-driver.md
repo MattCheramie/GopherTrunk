@@ -7,9 +7,10 @@ nav_group: Reference
 
 # Design: ESP32 boards running the ESP-SDR firmware
 
-**Status:** phase 1 of 7 is implemented: `internal/serialport`,
-`internal/sdr/espsdr`, `gophertrunk espsdr list` / `probe`, and `-espsdr` on
-`power` and `capture`. Every behaviour below that involves a board is **not
+**Status:** phases 1 and 2 of 7 are implemented: `internal/serialport`,
+`internal/sdr/espsdr`, `gophertrunk espsdr list` / `probe` / `survey`, and
+`-espsdr` on `power` and `capture`, with tuning across the firmware's whole
+accepted range (the ESP32-C5's 5 GHz band included). Every behaviour below that involves a board is **not
 tested on hardware yet**: no board was available when it was written. The
 protocol is pinned by literal vectors and a fake board; nothing has been run
 against a real chip.
@@ -25,7 +26,7 @@ firmware runs as three products, each with its own wire protocol:
 
 | Product | Chips | Samples | Host link | GopherTrunk phase |
 | --- | --- | --- | --- | --- |
-| Burst capture (text protocol v6) | every supported chip | bursts of up to 16,380 samples, gaps between them | USB serial or UART | 1 (this) |
+| Burst capture (text protocol v6) | every supported chip | bursts of up to 16,380 samples, gaps between them | USB serial or UART | 1, 2 |
 | Continuous IQ (`IQS1`) | ESP32-S3 | gapless, 15.6–250 kS/s | USB Serial/JTAG | 4 |
 | Streaming (`ESR2`, protocol 2) | ESP32-S31 | gapless 8-bit, 4–40 MS/s | Gigabit Ethernet (UDP) | 5 |
 
@@ -85,15 +86,18 @@ Other facts the driver is built around:
 Seven phases, one pull request each (revision 3 of the plan, approved
 20 December 2026):
 
-1. **Foundation and burst capture** (this): serial-port layer, burst protocol,
-   identity and firmware checks, gain / bandwidth / ppm, `espsdr probe`,
-   `-espsdr` on `power` and `capture`, this document.
-2. **Wide tuning:** a 64-bit frequency path (GopherTrunk frequencies are 32-bit
-   Hz, which ends at 4.29 GHz, below the C5's 5 GHz band), accepted and
-   expected ranges with warnings, and `espsdr survey` to map where a given
-   board receives.
+1. **Foundation and burst capture** (done, PR #1579): serial-port layer, burst
+   protocol, identity and firmware checks, gain / bandwidth / ppm,
+   `espsdr probe`, `-espsdr` on `power` and `capture`, this document.
+2. **Wide tuning** (this): a 64-bit frequency path through the drivers and the
+   one-shot tools (GopherTrunk frequencies were 32-bit Hz, which ends at
+   4.29 GHz, below the C5's 5 GHz band), accepted and expected ranges with
+   warnings, and `espsdr survey` to map where a given board receives.
 3. **Daemon and on-chip spectra:** an `sdr.esp_sdr` config section, the
-   firmware's on-chip `SPC1` spectra, Spectrum / waterfall and Signal Lab.
+   firmware's on-chip `SPC1` spectra, Spectrum / waterfall and Signal Lab, and
+   the 64-bit frequency path through the daemon (its IQ brokers, Spectrum API
+   and capture routes still carry 32-bit Hz; moved here from phase 2, because
+   the board joins the daemon in this phase).
 4. **ESP32-S3 continuous IQ** as a streaming device (up to 250 kS/s), with gap
    accounting, 1 kHz tuning and spur avoidance.
 5. **ESP32-S31 streaming over Ethernet** (HTTP control, `ESR2` over UDP).
@@ -186,7 +190,11 @@ spike; a per-burst mean also follows a gain change), and is mixed by the host
 for the part of the tuning the board cannot do:
 
 - **Tuning.** `FREQ` takes whole MHz. The driver sends the nearest whole MHz
-  and mixes the remainder (up to ±0.5 MHz) on the host.
+  and mixes the remainder (up to ±0.5 MHz) on the host. It tunes anywhere in
+  the accepted range (`RANGE?`, 100–6000 MHz on the stock firmware) through
+  `sdr.WideTuner` (below). Outside the chip's expected reception (the table
+  above) it tunes all the same and logs one warning each time the tuning
+  leaves that range, naming the range and `espsdr survey`.
 - **ppm.** The firmware has none, so the driver applies `SetPPM` itself: the
   board's LO is taken to run at `MHz × (1 + ppm·10⁻⁶)` and its sample clock at
   `rate × (1 + ppm·10⁻⁶)`, and the whole-MHz choice and the remainder follow.
@@ -212,12 +220,67 @@ captured again (counted as damaged). `ERR busy` (another program holds the
 lease) and any other `ERR` end the stream, as does the port going away
 (unplugged). `Close` stops the stream, sends `RELEASE` and closes the port.
 
+### 64-bit frequencies
+
+`sdr.Device.SetCenterFreq` takes a `uint32` in Hz, which ends at
+4294.967295 MHz. Rather than change that method on every driver, two optional
+interfaces carry the rest: `sdr.WideTuner` (`SetCenterFreqHz(uint64)`) and
+`sdr.WideFreqRanger` (`FreqRangeHz()`). `sdr.TuneHz` and `sdr.TuneRangeHz` use
+them where a driver has them and fall back to the 32-bit methods, refusing a
+frequency above 4294.967295 MHz on a driver without them by name. The ESP-SDR
+and HackRF drivers implement both (the HackRF's own tuning command was always
+64-bit; it now tunes to its 6 GHz). `power`, `capture`, `listen`, the offline
+`spectrum` report and capture sidecars (`center_freq_hz`) carry 64-bit Hz.
+`power -f` checks the sweep against the device's range before tuning: a
+driver without the interfaces is refused above 4294.967295 MHz, one with them
+outside its range; a 32-bit driver's own `FreqRange` is not checked, as it was
+not before. The daemon is still 32-bit: see phase 3.
+
+### The survey
+
+The firmware accepts every tune in its range and reports no PLL lock, so
+where a board receives has to be read from its samples.
+`gophertrunk espsdr survey` steps across a range and at each step takes two
+looks: tuned to f, then to f + Δ (Δ an eighth of the sample rate in whole MHz,
+at least 1; below f at the top of the range). Each look is a Hann-windowed
+1024-point power spectrum averaged over a few bursts. Each spectrum is taken
+over its median (the floor), what lies below is set to zero and so are the
+bins around DC, and the two are cross-correlated over shifts up to 2Δ:
+
+- **follows:** the best agreement (at least 0.5) is at the tune's shift,
+  within two bins: what is on the air moved with the tune, so the board
+  receives there;
+- **stuck:** the best agreement is at no shift: the spectrum stayed put, as
+  it does when the LO stays where it last locked;
+- **quiet:** nothing stands 6 dB over the floor, so the step cannot be judged;
+- **unclear:** something is there but agrees best at neither shift;
+- **refused:** the firmware answered `ERR` to the tune or the capture.
+
+It prints a line per step and a summary of where the spectrum followed the
+tune beside the chip's expected reception; `-out` writes a CSV. The limits are
+the method's: a band with nothing on the air in it is quiet (a Wi-Fi router or
+a signal generator near the board gives it something to see); a spur of the
+board's own, fixed in its baseband, that outweighs everything on the air reads
+as stuck where the board does receive (each step's peak offset and both
+agreement figures are reported to tell the two apart); a signal wider than
+half the window becomes the floor; and an edge is known to within a step,
+the top edge's own step reading stuck because its second look is past the
+edge. What the stock firmware's LO does after a failed lock is not known
+(another firmware keeps the previous LO): a fake board that keeps the
+previous LO is what the tests use.
+
 ## The tools
 
 - `gophertrunk espsdr list` names the USB serial ports and what is behind them,
   without opening any (opening a port behind a bridge can reset its board).
 - `gophertrunk espsdr probe -port <port>` reports the board, its firmware, its
   capabilities and limits, and takes one test burst (`-freq 0` skips it).
+- `gophertrunk espsdr survey -port <port>` maps where the board receives
+  (above). Defaults: the whole accepted range in 10 MHz steps, the board's
+  default rate, the chip's AGC, 2 bursts a look. Over USB Serial/JTAG a step
+  takes about four bursts, a fraction of a second; the full range at 10 MHz is
+  591 steps, so `-from` / `-to` around the bands of interest are quicker.
+  Ctrl-C keeps the steps measured.
 - `gophertrunk power -espsdr <port>` sweeps, for example
   `-f 2400M:2484M:100k`. Without `-rate` it uses the board's default rate.
   A plan whose FFT is longer than a burst is refused with the bin width that
@@ -252,8 +315,20 @@ levels and finds carriers; it cannot feed a decoder. Continuous IQ is phase 4
   DC removal, the host mix or the stale-burst check, a test fails (checked by
   removing each).
 - **The commands:** `power -espsdr` sweeps the fake board and finds its tone in
-  the right bin; `capture`'s stall timeout and burst settings; `probe` on a
-  board that is too old.
+  the right bin, at 2.4 GHz and at 5.8 GHz on a fake C5; `capture`'s stall
+  timeout and burst settings; `probe` on a board that is too old; `survey`'s
+  output and CSV.
+- **Wide tuning:** a C5 tuned to 5805.25 MHz is sent `FREQ 5805` and its tone
+  lands at DC; the out-of-band warning fires once per excursion; the HackRF's
+  tuning command for 5805.25 MHz is pinned byte for byte; `power`, `capture`,
+  `listen` and `spectrum` carry frequencies above 4294.967295 MHz.
+- **The survey** on a fake board whose PLL locks only at 1850–2750 MHz (it
+  keeps the previous LO outside, the fake's `Lock`) with tones at irregular
+  spacing: follows inside, stuck outside and at the top edge's step; quiet on
+  noise alone; a refused step; the second look below at the top of the range;
+  a cancel keeps the steps measured. The verdict rule is pinned on hand-built
+  spectra, a wide signal included. Swapping the looks at the top or widening
+  the shift tolerance fails a test (checked).
 - **The serial layer** runs on pseudo-terminals on Linux (raw mode with all
   256 byte values, deadlines, close, hang-up, baud). macOS and Windows build
   and vet; their serial code is not tested on hardware yet.
@@ -267,8 +342,9 @@ All of the following are not tested on hardware yet:
 - whether the conjugation is right on every chip (the ESP32-C3 report above);
 - whether a per-burst mean removes the DC spike well enough at every gain;
 - the real burst time over each link;
-- how a tune outside a chip's band looks in the data (a survey in phase 2 has
-  to judge it from the samples alone);
+- how a tune outside a chip's band looks in the data, and so whether the
+  survey's verdicts hold: the stock firmware's LO after a failed lock, and
+  whether a board's own spurs outweigh what is on the air;
 - macOS and Windows control-line behaviour on each USB serial driver.
 
 `gophertrunk espsdr probe` is the first instrument for each.

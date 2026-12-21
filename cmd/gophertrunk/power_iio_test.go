@@ -286,7 +286,7 @@ func TestPowerSweepOverIIO(t *testing.T) {
 		t.Fatalf("board saw %d tunes %v, want one per hop (%d)", len(got), got, len(plan.Hops))
 	}
 	for i, h := range plan.Hops {
-		if got[i] != h.CenterHz {
+		if uint64(got[i]) != h.CenterHz {
 			t.Fatalf("tune %d = %d Hz, want %d", i, got[i], h.CenterHz)
 		}
 	}
@@ -371,7 +371,7 @@ func TestPowerSweepOverIIOMeasuresAgainWhenAnotherClientRetunes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []uint32{plan.Hops[0].CenterHz, plan.Hops[0].CenterHz, plan.Hops[1].CenterHz}
+	want := []uint64{plan.Hops[0].CenterHz, plan.Hops[0].CenterHz, plan.Hops[1].CenterHz}
 	if got := srv.tuned(); fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("board saw tunes %v, want %v: the first hop measured again", got, want)
 	}

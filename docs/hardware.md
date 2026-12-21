@@ -1526,7 +1526,9 @@ What to expect:
 - **About 1.85–2.95 GHz, depending on the chip.** The firmware accepts tuning
   from 100 to 6000 MHz, but the radio receives only around its own band, and
   nothing reports a failed tune. The ESP32-C5 also receives 5.18–5.8 GHz,
-  which GopherTrunk cannot tune to yet (its frequencies stop at 4.29 GHz).
+  which `power` and `capture` tune to (the daemon does not yet). Tuned outside
+  the chip's measured band, GopherTrunk warns once; `gophertrunk espsdr survey`
+  measures where a given board receives.
 - **Bursts, not a stream.** The board records up to 16,380 samples at 4 to
   80 MS/s, sends them, then records again. That suits power sweeps and
   snapshot captures, not decoding. There is no daemon support yet.
@@ -1538,6 +1540,7 @@ What to expect:
 ```sh
 gophertrunk espsdr list                       # USB serial ports, none opened
 gophertrunk espsdr probe -port /dev/ttyACM0   # chip, firmware, limits, one test burst
+gophertrunk espsdr survey -port /dev/ttyACM0 -from 1700 -to 3100 -out survey.csv
 gophertrunk power -espsdr /dev/ttyACM0 -f 2400M:2484M:100k -i 10 -out ism.csv
 gophertrunk capture -espsdr /dev/ttyACM0 -freq 2440000000 -format cs16 -out ism.raw
 ```

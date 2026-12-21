@@ -82,7 +82,7 @@ FLAGS:`)
 		rep.Fatal(1, err)
 	}
 
-	report := buildSpectrumReport(iq, *sampleRate, uint32(*freq), *fftSize, float32(*thresholdDb), uint32(*minSpacing))
+	report := buildSpectrumReport(iq, *sampleRate, *freq, *fftSize, float32(*thresholdDb), uint32(*minSpacing))
 
 	w := os.Stdout
 	if *out != "" {
@@ -213,16 +213,14 @@ type spectrumReport struct {
 	SpectrumDB []float32 `json:"spectrum_dbfs,omitempty"`
 }
 
-func buildSpectrumReport(iq []complex64, rate float64, freqHz uint32, fftSize int, thresholdDb float32, minSpacing uint32) spectrumReport {
+func buildSpectrumReport(iq []complex64, rate float64, freqHz uint64, fftSize int, thresholdDb float32, minSpacing uint32) spectrumReport {
 	hasFreq := freqHz != 0
 	// DetectPeaks maps bins to absolute Hz as centre+offset and returns uint32,
-	// which underflows for a carrier below a zero centre. Use a synthetic centre
-	// of one sample rate so every carrier in ±rate/2 maps positive, then recover
-	// the signed offset.
-	center := freqHz
-	if !hasFreq {
-		center = uint32(math.Round(rate))
-	}
+	// which underflows for a carrier below a zero centre and cannot hold one
+	// above 4294.967295 MHz. Use a synthetic centre of one sample rate so every
+	// carrier in ±rate/2 maps positive, recover the signed offset, and add it
+	// to the capture's own centre.
+	center := uint32(math.Round(rate))
 	frame := spectrum.AverageDB(iq, center, rate, fftSize)
 	peaks := carriers.DetectPeaks(frame, carriers.PeakOptions{ThresholdDb: thresholdDb, MinSpacingHz: minSpacing})
 
@@ -246,7 +244,7 @@ func buildSpectrumReport(iq []complex64, rate float64, freqHz uint32, fftSize in
 		SpectrumDB:   frame.Bins,
 	}
 	if hasFreq {
-		rep.CenterHz = uint64(freqHz)
+		rep.CenterHz = freqHz
 	}
 	return rep
 }

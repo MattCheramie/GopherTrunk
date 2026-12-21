@@ -258,6 +258,30 @@ func TestSetCenterFreqEncoding(t *testing.T) {
 	}
 }
 
+// TestSetCenterFreqHzAbove32Bits: SET_FREQ carries MHz and the Hz remainder
+// as two words, so 5805.25 MHz (above what a uint32 of Hz holds) goes out as
+// 5805 MHz + 250000 Hz. The bytes are written out by hand, not with the
+// encoder the driver uses.
+func TestSetCenterFreqHzAbove32Bits(t *testing.T) {
+	dev, mt := withDevice(t)
+	mt.Script = []usb.CtrlExchange{{
+		BRequest: reqSetFreq, WValue: 0, WIndex: 0,
+		Data: []byte{0xad, 0x16, 0x00, 0x00, 0x90, 0xd0, 0x03, 0x00},
+	}}
+	if err := sdr.TuneHz(dev, 5_805_250_000); err != nil {
+		t.Fatalf("TuneHz: %v", err)
+	}
+	if mt.Err != nil {
+		t.Fatalf("transport error: %v", mt.Err)
+	}
+	if lo, hi, ok := sdr.TuneRangeHz(dev); !ok || lo != 1_000_000 || hi != 6_000_000_000 {
+		t.Fatalf("range %d-%d (%v), want 1 MHz to 6 GHz", lo, hi, ok)
+	}
+	if err := dev.SetCenterFreqHz(6_000_000_001); err == nil {
+		t.Fatal("a frequency above 6 GHz was sent")
+	}
+}
+
 func encodeFreq(hz uint32) []byte {
 	buf := make([]byte, 8)
 	binary.LittleEndian.PutUint32(buf[0:4], hz/1_000_000)

@@ -111,7 +111,7 @@ type captureBundleParams struct {
 	capturePath  string
 	format       siglab.SampleFormat
 	sampleRateHz float64
-	centerHz     uint32
+	centerHz     uint64
 	tuneHz       float64
 	protocol     string
 	source       string

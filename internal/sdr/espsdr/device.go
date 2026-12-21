@@ -114,7 +114,8 @@ type Device struct {
 	bwMHz    int // last BANDWIDTH sent; -1 none
 	warnedBW bool
 
-	centerHz uint32
+	centerHz uint64
+	outside  bool // tuned outside the chip's expected reception (warned)
 	tuned    bool
 	tunedMHz int     // last FREQ sent; 0 none
 	cycles   float64 // residual mix, cycles per sample
@@ -287,9 +288,14 @@ func (d *Device) Info() sdr.Info { return d.info }
 // 1.85–2.95 GHz depending on the chip); accepting a frequency does not mean
 // receiving there.
 func (d *Device) FreqRange() (minHz, maxHz uint32) {
-	lo := uint64(d.board.RangeLoMHz) * 1e6
-	hi := min(uint64(d.board.RangeHiMHz)*1e6, math.MaxUint32)
-	return uint32(lo), uint32(hi)
+	lo, hi := d.FreqRangeHz()
+	return uint32(min(lo, sdr.MaxNarrowTuneHz)), uint32(min(hi, sdr.MaxNarrowTuneHz))
+}
+
+// FreqRangeHz is the range the firmware accepts tuning commands for
+// (sdr.WideFreqRanger), not where the chip receives: see ExpectedReception.
+func (d *Device) FreqRangeHz() (minHz, maxHz uint64) {
+	return uint64(d.board.RangeLoMHz) * 1e6, uint64(d.board.RangeHiMHz) * 1e6
 }
 
 // ActualSampleRate is the rate set, which the firmware runs exactly.
@@ -392,7 +398,14 @@ func (d *Device) warnAliasing(bwMHz int) {
 // SetCenterFreq implements sdr.Device. The board tunes in whole megahertz;
 // the remainder, and the crystal error SetPPM names, are taken out by a mix
 // on the host. Accepting a frequency does not mean the radio receives there.
-func (d *Device) SetCenterFreq(hz uint32) error {
+func (d *Device) SetCenterFreq(hz uint32) error { return d.SetCenterFreqHz(uint64(hz)) }
+
+// SetCenterFreqHz tunes to hz anywhere in the firmware's accepted range,
+// 100 to 6000 MHz on the stock firmware (sdr.WideTuner): the ESP32-C5's
+// 5 GHz band is above what SetCenterFreq can carry. Accepted is not
+// received: outside the chip's expected reception it tunes all the same and
+// logs a warning once each time the tuning leaves that range.
+func (d *Device) SetCenterFreqHz(hz uint64) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if err := d.usable(); err != nil {
@@ -408,7 +421,7 @@ func (d *Device) SetCenterFreq(hz uint32) error {
 // tuning works out the FREQ value and the residual mix for hz. ppm is the
 // board crystal's error (positive = fast): it moves the LO to
 // MHz·(1+ppm·10⁻⁶) and the sample clock to rate·(1+ppm·10⁻⁶).
-func tuning(hz uint32, rate uint32, ppm int, loMHz, hiMHz int) (mhz int, cyclesPerSample float64, err error) {
+func tuning(hz uint64, rate uint32, ppm int, loMHz, hiMHz int) (mhz int, cyclesPerSample float64, err error) {
 	scale := 1 + float64(ppm)*1e-6
 	mhz = int(math.Round(float64(hz) / (1e6 * scale)))
 	mhz = max(loMHz, min(hiMHz, mhz))
@@ -419,7 +432,7 @@ func tuning(hz uint32, rate uint32, ppm int, loMHz, hiMHz int) (mhz int, cyclesP
 	return mhz, resid / (float64(rate) * scale), nil
 }
 
-func (d *Device) tuneLocked(hz uint32) error {
+func (d *Device) tuneLocked(hz uint64) error {
 	mhz, cycles, err := tuning(hz, d.rate, d.ppm, d.board.RangeLoMHz, d.board.RangeHiMHz)
 	if err != nil {
 		return err
@@ -432,7 +445,25 @@ func (d *Device) tuneLocked(hz uint32) error {
 		d.tunedMHz = mhz
 	}
 	d.centerHz, d.tuned, d.cycles = hz, true, cycles
+	d.checkExpected(hz)
 	return nil
+}
+
+// checkExpected warns when the tuning moves outside where the chip has been
+// measured to receive: the firmware takes the tune and reports no lock, so
+// nothing else would say that the samples may hold no signal.
+func (d *Device) checkExpected(hz uint64) {
+	bands := ExpectedReception(d.board.Identity.Family)
+	if len(bands) == 0 {
+		return
+	}
+	out := !InBands(bands, hz)
+	if out && !d.outside {
+		d.log.Warn(fmt.Sprintf("espsdr: %s tuned to %.3f MHz, outside %s, where this chip was measured to receive (upstream, one board per chip, October 2026): "+
+			"the firmware accepts the tune and reports no lock, so the samples may hold no signal; gophertrunk espsdr survey maps where a board receives",
+			d.board.Identity.Chip(), float64(hz)/1e6, FormatBands(bands)))
+	}
+	d.outside = out
 }
 
 // SetPPM implements sdr.Device: the board crystal's frequency error. The

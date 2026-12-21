@@ -30,7 +30,7 @@ const iqSlackDepth = 64
 // and the daemon broker path.
 type streamIQSource struct {
 	ch      <-chan []complex64
-	tune    func(uint32) error
+	tune    func(uint64) error
 	rate    func() uint32
 	setGain func(int) error // nil on the shared-SDR broker path (gain control unavailable)
 	settle  time.Duration
@@ -110,7 +110,11 @@ func (s *streamIQSource) forward(ctx context.Context) {
 	}
 }
 
-func (s *streamIQSource) Tune(centerHz uint32) error {
+func (s *streamIQSource) Tune(centerHz uint32) error { return s.tuneHz(uint64(centerHz)) }
+
+// tuneHz retunes to centerHz in 64-bit Hz, above 4.29 GHz on a receiver that
+// tunes there (sdr.WideTuner), and discards what was captured before.
+func (s *streamIQSource) tuneHz(centerHz uint64) error {
 	if err := s.tune(centerHz); err != nil {
 		return err
 	}
@@ -183,7 +187,7 @@ func newDeviceIQSource(ctx context.Context, dev sdr.Device, rate uint32, log *sl
 	}
 	s := &streamIQSource{
 		ch:      ch,
-		tune:    dev.SetCenterFreq,
+		tune:    func(hz uint64) error { return sdr.TuneHz(dev, hz) },
 		rate:    func() uint32 { return rate },
 		setGain: dev.SetGain,
 		settle:  50 * time.Millisecond,
@@ -203,7 +207,7 @@ func newBrokerIQSource(broker *iqtap.Broker, log *slog.Logger) (*streamIQSource,
 	sub := broker.Subscribe()
 	s := &streamIQSource{
 		ch:     sub.C,
-		tune:   broker.SetCenterFreq,
+		tune:   func(hz uint64) error { return sdr.TuneHz(broker, hz) },
 		rate:   broker.SampleRateHz,
 		settle: 50 * time.Millisecond,
 		bufCh:  make(chan []complex64, iqSlackDepth),
