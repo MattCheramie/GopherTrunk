@@ -8,6 +8,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/MattCheramie/GopherTrunk/internal/dsp/demod"
 	"github.com/MattCheramie/GopherTrunk/internal/dsp/fft"
 	"github.com/MattCheramie/GopherTrunk/internal/radio/framing"
 	p25p2 "github.com/MattCheramie/GopherTrunk/internal/radio/p25/phase2"
@@ -107,23 +108,28 @@ func TestP25Phase2RealAirWeakSignalRolloff(t *testing.T) {
 	}
 }
 
-// TestP25Phase2RealAirCarrierSpectrum checks the real carrier against the
-// transmit filter of TIA-102.BBAB 4.2.1 (equation 6): a raised cosine (α = 1)
-// in amplitude, H(f) = (1 + cos(πf/7200))/2, 6 dB down at 3.6 kHz and zero
-// at 7.2 kHz. The power spectrum is its square. Relative to 0.5-1 kHz the
-// standard gives -3.8 dB at 3 kHz, -7.4 dB at 4 kHz, -13.2 dB at 5 kHz and
-// -23.2 dB at 6 kHz; measured over the nine files: -3.0, -7.5, -13.3 and
-// -23.3 dB. It is why the receive roll-off is not 0.20: a 0.20 filter at
-// this symbol rate ends at 3.6 kHz, where the signal is 5 dB down and has
-// another 3.6 kHz to run.
-func TestP25Phase2RealAirCarrierSpectrum(t *testing.T) {
+// p2SpectrumBounds is the shape TIA-102.BBAB 4.2.1 (equation 6) gives a
+// Phase 2 carrier: power relative to 0.5-1 kHz at each frequency, with the
+// margin the real carrier needs. The standard gives -3.8 dB at 3 kHz,
+// -7.4 dB at 4 kHz, -13.2 dB at 5 kHz and -23.2 dB at 6 kHz.
+var p2SpectrumBounds = []struct{ hz, lo, hi float64 }{
+	{3000, -4.5, -1.5},
+	{4000, -10, -4.5},
+	{5000, -17, -9},
+	{6000, -27, -19},
+}
+
+// p2SpectrumShapeDB averages the power spectrum of 48 kHz channel streams
+// (1024-point Hann windows, half overlap) and returns a function giving the
+// power at hz relative to 0.5-1 kHz, in dB: the mean of 250 Hz windows at +hz
+// and -hz.
+func p2SpectrumShapeDB(chans [][]complex64) func(hz float64) float64 {
 	const n = 1024
 	plan := fft.New(n)
 	psd := make([]float64, n)
 	in := make([]complex128, n)
 	out := make([]complex128, n)
-	for f := 1; f <= 9; f++ {
-		ch := mmrPhase2Channel(t, f)
+	for _, ch := range chans {
 		for o := 0; o+n <= len(ch); o += n / 2 {
 			for i := range in {
 				w := 0.5 - 0.5*math.Cos(2*math.Pi*float64(i)/n)
@@ -134,7 +140,6 @@ func TestP25Phase2RealAirCarrierSpectrum(t *testing.T) {
 			}
 		}
 	}
-	// Mean power in a 250 Hz window at +f and -f.
 	const bin = 48_000.0 / n
 	at := func(hz float64) float64 {
 		var sum float64
@@ -149,16 +154,59 @@ func TestP25Phase2RealAirCarrierSpectrum(t *testing.T) {
 		return sum / float64(c)
 	}
 	ref := (at(500) + at(1000)) / 2
-	for _, c := range []struct{ hz, lo, hi float64 }{
-		{3000, -4.5, -1.5},
-		{4000, -10, -4.5},
-		{5000, -17, -9},
-		{6000, -27, -19},
-	} {
-		got := 10 * math.Log10(at(c.hz)/ref)
+	return func(hz float64) float64 { return 10 * math.Log10(at(hz)/ref) }
+}
+
+// TestP25Phase2RealAirCarrierSpectrum checks the real carrier against the
+// transmit filter of TIA-102.BBAB 4.2.1 (equation 6): a raised cosine (α = 1)
+// in amplitude, H(f) = (1 + cos(πf/7200))/2, 6 dB down at 3.6 kHz and zero
+// at 7.2 kHz. The power spectrum is its square. Relative to 0.5-1 kHz the
+// standard gives -3.8 dB at 3 kHz, -7.4 dB at 4 kHz, -13.2 dB at 5 kHz and
+// -23.2 dB at 6 kHz; measured over the nine files: -3.0, -7.5, -13.3 and
+// -23.3 dB. It is why the receive roll-off is not 0.20: a 0.20 filter at
+// this symbol rate ends at 3.6 kHz, where the signal is 5 dB down and has
+// another 3.6 kHz to run.
+func TestP25Phase2RealAirCarrierSpectrum(t *testing.T) {
+	var chans [][]complex64
+	for f := 1; f <= 9; f++ {
+		chans = append(chans, mmrPhase2Channel(t, f))
+	}
+	shape := p2SpectrumShapeDB(chans)
+	for _, c := range p2SpectrumBounds {
+		got := shape(c.hz)
 		t.Logf("%.0f Hz: %.1f dB", c.hz, got)
 		if got < c.lo || got > c.hi {
 			t.Errorf("%.0f Hz: %.1f dB below the carrier's centre, want %.1f to %.1f (TIA-102.BBAB equation 6)", c.hz, -got, -c.hi, -c.lo)
 		}
+	}
+}
+
+// TestP25Phase2FixtureSpectrumMatchesRealAir holds the synthetic Phase 2
+// transmitter every fixture uses (demod.ModulateP25Phase2) to the bounds the
+// real carrier above meets, so a fixture tests the receiver against what it
+// will hear. The 0.20 root-raised-cosine the fixtures used until the receive
+// filter became 1.0 fails them: it ends at 3.6 kHz.
+func TestP25Phase2FixtureSpectrumMatchesRealAir(t *testing.T) {
+	rng := rand.New(rand.NewSource(7))
+	dibits := make([]uint8, 60_000)
+	for i := range dibits {
+		dibits[i] = uint8(rng.Intn(4))
+	}
+	check := func(name string, iq []complex64) (fails int) {
+		shape := p2SpectrumShapeDB([][]complex64{iq})
+		for _, c := range p2SpectrumBounds {
+			got := shape(c.hz)
+			t.Logf("%s, %.0f Hz: %.1f dB", name, c.hz, got)
+			if got < c.lo || got > c.hi {
+				fails++
+			}
+		}
+		return fails
+	}
+	if n := check("ModulateP25Phase2", demod.ModulateP25Phase2(dibits, 8, 8)); n != 0 {
+		t.Errorf("the Phase 2 fixture transmitter is outside the real carrier's spectrum at %d of %d frequencies", n, len(p2SpectrumBounds))
+	}
+	if n := check("RRC 0.20", demod.ModulateHDQPSKSpec(dibits, 8, 8, 0.20)); n < 2 {
+		t.Errorf("the old 0.20 fixture is outside the real carrier's spectrum at only %d frequencies; the check cannot tell the two apart", n)
 	}
 }

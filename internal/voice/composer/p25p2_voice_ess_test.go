@@ -93,7 +93,7 @@ func p25p2TalkStream(t *testing.T, n int, mac func(sf, slot int) *p25p2.AirSlotC
 func runP25P2Chain(t *testing.T, dibits []uint8, split bool) []events.Event {
 	t.Helper()
 	const sampleRate = 48_000.0
-	iq := demod.ModulateHDQPSKSpec(dibits, 8, 8, 0.20)
+	iq := demod.ModulateP25Phase2(dibits, 8, 8)
 	bus := events.NewBus(1024)
 	defer bus.Close()
 	sub := bus.Subscribe()

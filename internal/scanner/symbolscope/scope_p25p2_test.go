@@ -23,8 +23,8 @@ func TestP25Phase2EmitsComplexConstellation(t *testing.T) {
 	for i := range dibits {
 		dibits[i] = uint8((i*7 + 3) & 3)
 	}
-	// A 0.20 synthetic transmitter; the receive filter is wider (RolloffAlpha).
-	iq := demod.ModulateHDQPSKSpec(dibits, sps, p25phase2rx.PulseSpanSymbols, 0.20)
+	// Shaped like a base station's carrier (the standard's transmit filter).
+	iq := demod.ModulateP25Phase2(dibits, sps, p25phase2rx.PulseSpanSymbols)
 	for i := range iq {
 		iq[i] *= 100
 	}

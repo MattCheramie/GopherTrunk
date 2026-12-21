@@ -36,7 +36,7 @@ func TestVoiceDiagnosticsSymbolTimingSeesTheSDRClock(t *testing.T) {
 	)
 	// 20 superframes of voice on the granted logical channel: 7.2 s.
 	dibits, _ := buildP25P2AirVoiceStream(20, [2]int{0, -1})
-	iq := keyUpIQ(demod.OffRate(demod.ModulateHDQPSKSpec(dibits, 8, 8, 0.20), clockPP), rateHz, 300, offHz, 25)
+	iq := keyUpIQ(demod.OffRate(demod.ModulateP25Phase2(dibits, 8, 8), clockPP), rateHz, 300, offHz, 25)
 	geom := sdr.TapGeometry{PhysicalSerial: "AIRSPY-1", PhysicalCenterHz: 771_850_000,
 		TargetHz: 771_956_250, OffsetHz: 106_250, InRateHz: 6_000_000, OutRateHz: rateHz}
 	src := geomSource{fakeSource: newFakeSource(), g: geom}
@@ -104,7 +104,7 @@ func TestVoiceDiagnosticsSymbolTimingClearsTheSDR(t *testing.T) {
 		offHz  = 3400
 	)
 	dibits, _ := buildP25P2AirVoiceStream(20, [2]int{0, -1})
-	iq := keyUpIQ(demod.ModulateHDQPSKSpec(dibits, 8, 8, 0.20), rateHz, 300, offHz, 25)
+	iq := keyUpIQ(demod.ModulateP25Phase2(dibits, 8, 8), rateHz, 300, offHz, 25)
 	src := newFakeSource()
 	src.chBuf = len(iq)/4096 + 2
 	bus := events.NewBus(8)
@@ -142,7 +142,7 @@ func TestVoiceDiagnosticsSymbolTimingClearsTheSDR(t *testing.T) {
 func TestVoiceDiagnosticsShortCallHasNoSymbolTiming(t *testing.T) {
 	const rateHz = 48_000
 	dibits, _ := buildP25P2AirVoiceStream(8, [2]int{0, -1}) // 2.9 s
-	iq := keyUpIQ(demod.OffRate(demod.ModulateHDQPSKSpec(dibits, 8, 8, 0.20), 30), rateHz, 300, 500, 25)
+	iq := keyUpIQ(demod.OffRate(demod.ModulateP25Phase2(dibits, 8, 8), 30), rateHz, 300, 500, 25)
 	src := newFakeSource()
 	src.chBuf = len(iq)/4096 + 2
 	bus := events.NewBus(8)

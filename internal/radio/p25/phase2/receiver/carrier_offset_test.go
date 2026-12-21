@@ -78,7 +78,7 @@ func TestCostasAcquisitionRangeIsCentered(t *testing.T) {
 // frequency from the lag-128 product of iq·conj(remodulated) inside the
 // blocks that correlate. Unambiguous to ±187 Hz.
 func dataAidedOffsetHz(iq []complex64, dibits []uint8) (hz float64, blocks int) {
-	s := demod.ModulateHDQPSKSpec(dibits, 8, PulseSpanSymbols, RolloffAlpha)
+	s := demod.ModulateP25Phase2(dibits, 8, PulseSpanSymbols)
 	const blk, sub, lag = 1024, 128, 128
 	w := func(i, j int) complex128 {
 		return complex128(iq[i]) * cmplx.Conj(complex128(s[j]))

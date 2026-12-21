@@ -57,7 +57,7 @@ func TestP25Phase2PipelineBootstrapsSeedAndGrants(t *testing.T) {
 		dibits = append(dibits, d...)
 	}
 	rate := DDCTargetForProtocol(trunking.ProtocolP25Phase2)
-	iq := demod.ModulateHDQPSKSpec(dibits, int(rate/6000), 8, 0.20)
+	iq := demod.ModulateP25Phase2(dibits, int(rate/6000), 8)
 
 	bus := events.NewBus(256)
 	defer bus.Close()

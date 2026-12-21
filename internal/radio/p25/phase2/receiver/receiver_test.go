@@ -71,12 +71,6 @@ func makeP2HDQPSKIQ(dibits []uint8) ([]complex64, int) {
 	return iq, sps
 }
 
-// synthTxAlpha is the synthetic transmitter's RRC roll-off. It stays at the
-// 0.20 these fixtures were written with while the receive filter is 1.0
-// (RolloffAlpha), so they exercise the mismatched case: a narrower
-// transmitter than the one real carrier measured.
-const synthTxAlpha = 0.20
-
 // makeP2HDQPSKIQWithOffset is stdModulateHDQPSK plus a constant carrier
 // rotation of offsetHz: every emitted sample n is additionally rotated
 // by e^{+j·2π·offsetHz·n/fs}, modelling the residual frequency error a
@@ -91,7 +85,7 @@ func makeP2HDQPSKIQWithOffset(dibits []uint8, offsetHz, fs float64) ([]complex64
 	// STANDARD π/4-DQPSK-family modulation (what a real base station transmits),
 	// deliberately not GopherTrunk's own (2↔3-transposed) modulator, so the IQ
 	// round-trips through the receiver's canonicalising dibit remap (issue #813).
-	iq := demod.ModulateHDQPSKSpec(dibits, sps, PulseSpanSymbols, synthTxAlpha)
+	iq := demod.ModulateP25Phase2(dibits, sps, PulseSpanSymbols)
 	if offsetHz != 0 {
 		w := 2 * math.Pi * offsetHz / fs
 		for n := range iq {
@@ -129,7 +123,7 @@ func bestTailSER(tx, rx []uint8, skip int) float64 {
 		return 1.0
 	}
 	best := 1.0
-	// The combined TX+RX RRC group delay makes the decoded stream lead tx
+	// The combined TX+RX filter group delay makes the decoded stream lead tx
 	// by ~2*span symbols, so the alignment lag is negative; search a window
 	// wide enough to cover the group delay in either direction.
 	for lag := -64; lag <= 64; lag++ {

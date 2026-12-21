@@ -61,6 +61,13 @@ for tagged releases.
   every channel's visit on a list that has one. A p25 channel held open by a
   signal with no P25 frames logs the call-gate note the other digital modes
   log.
+- **`gen` and the P25 Phase 2 test signals are shaped by the standard's
+  transmit filter.** They used a 0.20 root-raised-cosine, which ends at
+  3.6 kHz, where a real Phase 2 carrier (TIA-102.BBAB 4.2.1, and the one in
+  `samples/mmr`) is 6 dB down with as far again to run. The new shaping is
+  within 0.6 dB of the real carrier's spectrum from 3 to 6 kHz; the old one
+  was 21-23 dB low from 4 kHz up. Moving the fixtures is what found the
+  carrier-seed multipath defect listed under Fixed.
 
 ### Fixed
 - **Single-channel decoders come back after their SDR drops off USB.**

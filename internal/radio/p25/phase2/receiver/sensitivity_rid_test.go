@@ -51,7 +51,7 @@ const (
 // the MAC_PTT payload for the source-RID-bearing grant PDU.
 func ridStream(t *testing.T, nSF int) []complex64 {
 	t.Helper()
-	const sps, span, alpha = 8, 8, 0.20
+	const sps, span = 8, 8
 
 	user := phase2.GroupVoiceChannelUser{ServiceOptions: 0x40, GroupAddress: ridWantTG, SourceID: ridWantSrc}
 	pdu := phase2.EncodeMACPDURS(phase2.EncodeGroupVoiceChannelUser(user, false))
@@ -77,7 +77,7 @@ func ridStream(t *testing.T, nSF int) []complex64 {
 	for n := 0; n < nSF; n++ {
 		dibits = append(dibits, superframe...)
 	}
-	return demod.ModulateHDQPSKSpec(dibits, sps, span, alpha)
+	return demod.ModulateP25Phase2(dibits, sps, span)
 }
 
 // ridDecode drives the IQ through the production receiver and counts how many

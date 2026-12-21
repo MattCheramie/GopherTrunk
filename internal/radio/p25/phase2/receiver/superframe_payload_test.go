@@ -11,8 +11,8 @@ package receiver_test
 //
 // This test is deliberately INDEPENDENT of GopherTrunk's own Phase 2 modulator:
 // it drives a real MAC_PTT-borne Encryption Sync through the production receiver
-// via demod.ModulateHDQPSKSpec — the standard π/4-DQPSK-family phase map a real
-// transmitter uses — and asserts the ALGID/KID come back out. It fails without
+// via demod.ModulateP25Phase2 — the standard π/4-DQPSK-family phase map and
+// transmit filter a real transmitter uses — and asserts the ALGID/KID come back out. It fails without
 // the remap
 // (superframes either never lock against the authoritative OutboundSyncHex, or,
 // if the transposed sync constant is restored, the MAC trellis never decodes)
@@ -42,9 +42,8 @@ func leadInDibits(n int, seed uint32) []uint8 {
 
 func TestReceiverRecoversEncryptionSyncPayload(t *testing.T) {
 	const (
-		sps   = 8
-		span  = 8
-		alpha = 0.20
+		sps  = 8
+		span = 8
 	)
 
 	// A MAC_PTT message carrying an Encryption Sync with a distinctive
@@ -94,7 +93,7 @@ func TestReceiverRecoversEncryptionSyncPayload(t *testing.T) {
 		dibits = append(dibits, superframe...)
 	}
 
-	iq := demod.ModulateHDQPSKSpec(dibits, sps, span, alpha)
+	iq := demod.ModulateP25Phase2(dibits, sps, span)
 
 	var got []uint8
 	r := rx.New(rx.Options{

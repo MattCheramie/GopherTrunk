@@ -3880,9 +3880,14 @@ confirmation before any close-as-completed.
   → 1671 of 1800; CRC-valid at +1 dB 58 → 131 of 139; carrier moved +400 Hz 0 → 67; carrier keyed up
   after 3.5 s of noise 0 of 33 S-ISCH → 31-34 of 34; a synthetic neighbour 12.5 kHz away 0 → 4-6 of 6.
   Limits: every one of those is an IDLE channel (no real voice burst is in the repo); the contributor's
-  #1438 call-capture figures could not be re-run (GitHub attachments); the synthetic fixtures still
-  transmit with roll-off 0.20 (`synthTxAlpha`), so they are mismatched to the receiver now and their
-  sensitivity counts dropped; two small losses are unexplained (2 of 488 bursts on the own-DDC path in
+  #1438 call-capture figures could not be re-run (GitHub attachments); the synthetic fixtures
+  transmitted with roll-off 0.20 until they moved to `demod.ModulateP25Phase2` (the standard's own
+  filter, within 0.6 dB of the real carrier's spectrum from 3 to 6 kHz,
+  `TestP25Phase2FixtureSpectrumMatchesRealAir`). That move exposed the seed's multipath gate (see the
+  #1438 note), raised the sensitivity counts (soft decision 54 → 69, RID chain 118 → 148) and took the
+  un-equalized arm of the 0.57-echo case from 31 to 0 superframes (equalized 39 either way): the
+  standard's filter leaves 2.7 % of each symbol on its neighbours, which a plain slicer behind that echo
+  cannot take. Two small losses are unexplained (2 of 488 bursts on the own-DDC path in
   the set, one CC start phase of eight with #1456 alone). **#1466 (steer the carrier from the frame
   sync) is NOT in:** with #1473 it loses calls or decodes the neighbour (carrier 3.3 kHz off, neighbour
   up first: 212 → 184 and 208 → 180 bursts), and the contributor's fix for that is unpublished; it also

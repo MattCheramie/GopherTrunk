@@ -135,7 +135,7 @@ func TestComposerP25Phase2FollowsTheSDRsClockOnAWidebandTap(t *testing.T) {
 		superframes = 8
 	)
 	dibits, want := buildP25P2AirVoiceStream(superframes, [2]int{0, 900_000})
-	clean := demod.ModulateHDQPSKSpec(dibits, sdrRate/6000, 8, 0.20)
+	clean := demod.ModulateP25Phase2(dibits, sdrRate/6000, 8)
 	min := len(want[0]) - p25p2FramesPerSuperframe
 
 	for _, clockPPM := range []float64{6.5, -12} {

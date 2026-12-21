@@ -7,31 +7,31 @@ import (
 	"time"
 
 	"github.com/MattCheramie/GopherTrunk/internal/dsp/demod"
-	"github.com/MattCheramie/GopherTrunk/internal/dsp/filter"
 	"github.com/MattCheramie/GopherTrunk/internal/events"
 	"github.com/MattCheramie/GopherTrunk/internal/trunking"
 )
 
 // modulateHDQPSKAt is the H-DQPSK waveform of dibits at sps samples per
 // symbol, for an sps too large to filter a zero-stuffed stream with: each
-// symbol adds its own root-raised-cosine pulse. The phase steps are the
-// standard's (dibit 0..3: +π/4, +3π/4, −π/4, −3π/4), stated here rather than
-// taken from the 8-samples-per-symbol modulator, and nothing is resampled:
+// symbol adds its own transmit pulse (TIA-102.BBAB equation 6). The phase
+// steps are the standard's (dibit 0..3: +π/4, +3π/4, −π/4, −3π/4), stated
+// here rather than taken from the 8-samples-per-symbol modulator, and
+// nothing is resampled:
 // the stream is the transmitter as an SDR at sps·6000 samples a second
 // hears it.
 func modulateHDQPSKAt(dibits []uint8, sps int) []complex64 {
-	rrc := filter.RootRaisedCosine(sps, 8, 0.20)
+	pulse := demod.P25Phase2TransmitPulse(sps, 8)
 	// Unit-energy taps peak at about 1/sqrt(sps); bring the waveform to a
 	// level an SDR would deliver.
 	gain := float32(0.3 * math.Sqrt(float64(sps)))
-	out := make([]complex64, len(dibits)*sps+len(rrc))
+	out := make([]complex64, len(dibits)*sps+len(pulse))
 	step := [4]float64{math.Pi / 4, 3 * math.Pi / 4, -math.Pi / 4, -3 * math.Pi / 4}
 	theta := 0.0
 	for i, d := range dibits {
 		theta += step[d&3]
 		re, im := gain*float32(math.Cos(theta)), gain*float32(math.Sin(theta))
-		seg := out[i*sps : i*sps+len(rrc)]
-		for k, h := range rrc {
+		seg := out[i*sps : i*sps+len(pulse)]
+		for k, h := range pulse {
 			seg[k] += complex(h*re, h*im)
 		}
 	}
@@ -147,7 +147,7 @@ func TestComposerP25Phase2DecodesOnA3MSpsVoiceSDR(t *testing.T) {
 func TestComposerP25Phase2DecodesAnOffRateWidebandTap(t *testing.T) {
 	const superframes = 12
 	dibits, want := buildP25P2VoiceStream(superframes)
-	clean := demod.ModulateHDQPSKSpec(dibits, 8, 8, 0.20)
+	clean := demod.ModulateP25Phase2(dibits, 8, 8)
 	min := len(want) - p25p2FramesPerSuperframe
 	for _, tapHz := range []float64{390_625.0 * 7 / 57, 48_000 * (1 + 150e-6)} {
 		src := newFakeSource()

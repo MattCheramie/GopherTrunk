@@ -67,7 +67,7 @@ var fixtures = map[trunking.Protocol]fixture{
 	},
 	trunking.ProtocolP25Phase2: {
 		build:      func() []uint8 { return buildP25Phase2MACPTTStream(8) },
-		modulate:   func(d []uint8, _ float64) []complex64 { return demod.ModulateHDQPSKSpec(d, 8, 8, 0.20) },
+		modulate:   func(d []uint8, _ float64) []complex64 { return demod.ModulateP25Phase2(d, 8, 8) },
 		sampleRate: 48_000,
 		expected:   Acceptance{Lock: boolPtr(true)},
 	},
