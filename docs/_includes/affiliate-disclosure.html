@@ -1,8 +1,15 @@
 {%- comment -%}
-  FTC affiliate disclosure. Rendered near the top of any page whose front matter
-  sets `affiliate: true`. GopherTrunk uses the Amazon Associates tag
-  `gophertrunk-20` on outbound Amazon product links. Kept plain and honest — the
-  software is free and open source regardless of any purchase.
+  FTC affiliate disclosure. Rendered near the top of any page, Field Guide entry
+  or blog post whose front matter sets `affiliate: true` (the page, reference
+  and post layouts include it; the lesson layout does not, so lessons carry no
+  Amazon links). GopherTrunk uses the Amazon Associates tag `gophertrunk-20` on
+  outbound Amazon product links. Kept plain and honest — the software is free
+  and open source regardless of any purchase.
+
+  A blog post with Amazon links also needs `feed: { excerpt_only: true }` in
+  its front matter. The Atom feed (jekyll-feed) carries a post's content
+  without its layout, so this note would not travel with the links; with the
+  key set, the feed carries the post's summary and a link to the page.
 {%- endcomment -%}
 <p class="affiliate-note" role="note">
   <strong>Reader-supported.</strong> GopherTrunk is free, open-source software. Some

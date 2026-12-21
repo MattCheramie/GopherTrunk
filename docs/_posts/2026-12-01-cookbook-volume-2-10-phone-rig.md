@@ -8,6 +8,9 @@ author: Matt Cheramie
 image: /assets/gophertrunk-logo.png
 series: "The Operator's Cookbook, Volume 2"
 series_part: 10
+affiliate: true
+feed:
+  excerpt_only: true
 ---
 
 *Part 10 of **The Operator's Cookbook, Volume 2**, a 14-part run of
@@ -142,8 +145,8 @@ Android system libraries, and it carries no `syscall.faccessat2` symbol.
 | Item | Price (rough) | Notes |
 |---|---|---|
 | An Android phone | $0 | Android 5.0 or later; the one in the drawer is the point |
-| RTL-SDR and antenna | ~$35 | the same dongle as every other part |
-| USB OTG adapter | a few dollars | the phone powers the dongle through it |
+| RTL-SDR and antenna | ~$35 | the same dongle as every other part, such as the [RTL-SDR Blog V3](https://www.amazon.com/dp/B0BMKZCKTF?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} (that listing is the dongle alone) |
+| USB OTG adapter | under $10 | the phone powers the dongle through it: a [USB-C to USB-A adapter](https://www.amazon.com/dp/B08HZ6PS61?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} for a phone with a USB-C port, a [micro-USB OTG cable](https://www.amazon.com/dp/B00LN3LQKQ?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} for one with micro-USB |
 | [Termux](https://termux.dev) | $0 | the terminal the binary runs in |
 | An rtl_tcp driver app | $0 | for example the [Rtl-sdr driver](https://f-droid.org/en/packages/marto.rtl_tcp_andro/) on F-Droid; a rooted phone can do without |
 

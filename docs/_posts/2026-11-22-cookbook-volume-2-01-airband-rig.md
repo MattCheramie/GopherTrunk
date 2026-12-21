@@ -8,6 +8,9 @@ author: Matt Cheramie
 image: /assets/gophertrunk-logo.png
 series: "The Operator's Cookbook, Volume 2"
 series_part: 1
+affiliate: true
+feed:
+  excerpt_only: true
 ---
 
 *Part 1 of **The Operator's Cookbook, Volume 2**, a 14-part second run of
@@ -152,8 +155,8 @@ is the deep dive on that meter and the captures that shaped it.
 
 | Item | Price (rough) | Notes |
 |---|---|---|
-| RTL-SDR Blog V3/V4 | ~$35 | airband AM is an easy decode, and the squelch does not care about gain |
-| Airband antenna | $0–$40 | 118–137 MHz, vertical; the kit whip at about 60 cm works, a dedicated airband antenna works better |
+| [RTL-SDR Blog V3](https://www.amazon.com/dp/B0BMKZCKTF?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}/V4 | ~$35 | airband AM is an easy decode, and the squelch does not care about gain |
+| Airband antenna | $0–$40 | 118–137 MHz, vertical; the kit whip at about 60 cm works, a dedicated airband antenna works better. A dongle bought alone has no antenna: the [RTL-SDR Blog dipole kit](https://www.amazon.com/dp/B075445JDF?tag=gophertrunk-20){:rel="nofollow sponsored noopener"} is the same antenna set, sold separately |
 | Computer | $0 | anything from the last decade |
 
 Frequencies are per airport — the

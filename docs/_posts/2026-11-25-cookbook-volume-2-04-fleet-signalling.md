@@ -8,6 +8,9 @@ author: Matt Cheramie
 image: /assets/gophertrunk-logo.png
 series: "The Operator's Cookbook, Volume 2"
 series_part: 4
+affiliate: true
+feed:
+  excerpt_only: true
 ---
 
 *Part 4 of **The Operator's Cookbook, Volume 2**, a 14-part second run of
@@ -143,7 +146,7 @@ designs.
 
 | Item | Price (rough) | Notes |
 |---|---|---|
-| RTL-SDR Blog V3/V4 | ~$35 | one dongle for the scan-list recipe; a second if you pin a decoder |
+| [RTL-SDR Blog V3](https://www.amazon.com/dp/B0BMKZCKTF?tag=gophertrunk-20){:rel="nofollow sponsored noopener"}/V4 | ~$35 | one dongle for the scan-list recipe; a second if you pin a decoder |
 | Antenna for the band | $0–$30 | VHF high band or UHF, wherever the fleet is licensed |
 | The channel's tone or code | $0 | from the licence, the radio's programming, or a listening session |
 

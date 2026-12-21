@@ -37,6 +37,15 @@ layout: default
         </p>
       </header>
 
+      {%- comment -%}
+        A post that carries direct Amazon links sets `affiliate: true`, the same
+        switch pages and Field Guide entries use, so the disclosure sits above
+        the article. Such a post also sets `feed: { excerpt_only: true }`: the
+        Atom feed carries a post's content without this layout, so without it
+        the links would go out with no disclosure beside them.
+      {%- endcomment -%}
+      {%- if page.affiliate -%}{%- include affiliate-disclosure.html -%}{%- endif -%}
+
       <div itemprop="articleBody" data-cta-host>
         {{ content }}
         {%- include page-ctas.html -%}
