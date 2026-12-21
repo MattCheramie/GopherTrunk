@@ -1878,7 +1878,8 @@ scanner:
   #     nac: "293"                  # optional (#1262): open only on P25 frames
   #                                 # with this NAC (3 hex digits), so another
   #                                 # system on the frequency is skipped; "F7E"
-  #                                 # = any NAC, P25 only; empty = no filter
+  #                                 # = any NAC, P25 only; empty = the same as
+  #                                 # F7E (P25 frames only, never a carrier)
   #     p25_phase1_demod_mode: c4fm # optional: c4fm (default) | cqpsk (LSM)
   #   # DMR, NXDN, D-STAR and System Fusion conventional channels (#1261):
   #   # the same power squelch, decoded by that protocol's voice chain. A

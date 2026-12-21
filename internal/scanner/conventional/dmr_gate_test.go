@@ -216,7 +216,17 @@ func runModeChannel(t *testing.T, mode string, iq []complex64) *fakeEngine {
 // (nil: discarded).
 func runModeChannelLogged(t *testing.T, mode string, iq []complex64, log *slog.Logger) *fakeEngine {
 	t.Helper()
+	return runChannelLogged(t, Channel{Label: "Rptr", Mode: mode}, iq, log)
+}
+
+// runChannelLogged is runModeChannelLogged for a whole channel (a p25
+// channel's nac and demod, say). Its frequency, squelch and hangtime are the
+// harness's own.
+func runChannelLogged(t *testing.T, ch Channel, iq []complex64, log *slog.Logger) *fakeEngine {
+	t.Helper()
 	const freq = 442_387_500
+	ch.FrequencyHz, ch.SquelchDbFS, ch.Hangtime = freq, -50, 300*time.Millisecond
+	mode := ch.Mode
 	tuner := &fakeTuner{}
 	eng := &fakeEngine{}
 	// Trailing silence, more chunks than fakeIQ's 8-deep channel holds: once
@@ -230,10 +240,7 @@ func runModeChannelLogged(t *testing.T, mode string, iq []complex64, log *slog.L
 	s, err := New(Options{
 		Tuner: tuner, IQ: src, Engine: eng, Recorder: fakeRecorder{},
 		DeviceSerial: "CONV-" + mode + "-GATE",
-		Channels: []Channel{{
-			Label: "Rptr", FrequencyHz: freq, Mode: mode,
-			SquelchDbFS: -50, Hangtime: 300 * time.Millisecond,
-		}},
+		Channels:     []Channel{ch},
 		SampleRateHz: amTestRate,
 		// The scan window is wall-clock, and every window that expires
 		// re-tunes and resets the call gate. Under -race on a loaded runner

@@ -47,6 +47,20 @@ for tagged releases.
 - **The D-STAR voice chain's start line no longer calls it unverified on
   air (#1261).** A live D-STAR call has been decoded (278 voice frames,
   "muffled but intelligible"); the docs say so too.
+- **A `p25` scan-list channel without `nac` opens only on P25 frames.** It
+  used to squelch on its level alone, so any signal above `squelch_dbfs` (an
+  analog FM carrier, a DMR or NXDN transmission, a neighbour, an
+  automatic-gain noise floor) opened a "p25" call and recorded it. An empty
+  `nac` now works as `F7E`: any NAC, but the channel opens and holds only
+  while it decodes P25 frame syncs and NIDs, as every other digital mode on
+  the scan list already does. On synthetic signals with added noise, the
+  gate and the P25 voice chain lose frame sync at the same signal level, so
+  a call too weak to open the channel would not have decoded either. The NAC
+  gate (with or without `nac`) now lengthens only its own channel's scan
+  window, to half a second while that channel hears a signal, instead of
+  every channel's visit on a list that has one. A p25 channel held open by a
+  signal with no P25 frames logs the call-gate note the other digital modes
+  log.
 
 ### Fixed
 - **`capture` warns about overload on a slice capture (#1261).** It counted

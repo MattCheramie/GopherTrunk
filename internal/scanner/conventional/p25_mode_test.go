@@ -6,25 +6,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/MattCheramie/GopherTrunk/internal/dsp/demod"
 	"github.com/MattCheramie/GopherTrunk/internal/trunking"
 )
 
-// A P25 conventional channel (issue #1239) opens on in-channel power like an
-// FM channel, grants as protocol "p25" so the composer runs its P25 Phase 1
-// voice chain, marks the grant Conventional so that chain does not gate on
-// the synthetic GroupID, and ends on hangtime when the carrier drops.
+// A P25 conventional channel (issue #1239) opens on in-channel power and a
+// decoded NID (any NAC when the channel sets none), grants as protocol "p25"
+// so the composer runs its P25 Phase 1 voice chain, marks the grant
+// Conventional so that chain does not gate on the synthetic GroupID, and ends
+// on hangtime when the carrier drops.
 func TestP25ChannelGrantsP25AndEndsOnCarrierDrop(t *testing.T) {
 	const freq = 155_752_500 // VCALL10, the VHF P25 calling channel
 	r := rand.New(rand.NewSource(7))
-	dibits := make([]uint8, 720) // 0.15 s of 4800-baud C4FM
-	for i := range dibits {
-		dibits[i] = uint8(r.Intn(4))
-	}
-	sig := demod.ModulateP25C4FM(dibits, amTestRate, 1800)
-	for i := range sig {
-		sig[i] *= 0.1 // ≈ -20 dBFS, well over the -50 squelch
-	}
+	sig := p25C4FMCallAt2400k(t, 0x293, 8, 7) // ≈ -8 dBFS, well over the -50 squelch
 	idle := make([]complex64, amTestRate/2)
 	for i := range idle {
 		idle[i] = complex(float32(r.NormFloat64()*1e-4), float32(r.NormFloat64()*1e-4))
@@ -41,6 +34,10 @@ func TestP25ChannelGrantsP25AndEndsOnCarrierDrop(t *testing.T) {
 			AudioGainDB: 6,
 		}},
 		SampleRateHz: amTestRate,
+		// The scan window is wall-clock and the NAC gate runs a P25
+		// receiver, slower than real time under -race: one long window
+		// makes the outcome depend on the IQ alone.
+		MinDwellPerChannel: 30 * time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -48,10 +45,10 @@ func TestP25ChannelGrantsP25AndEndsOnCarrierDrop(t *testing.T) {
 	if s.powerMeterFor(0) == nil {
 		t.Fatal("a P25 channel must squelch on in-channel power, like FM")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	go func() { _ = s.Run(ctx) }()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(60 * time.Second)
 	for time.Now().Before(deadline) && eng.normalEndCount() == 0 {
 		time.Sleep(10 * time.Millisecond)
 	}

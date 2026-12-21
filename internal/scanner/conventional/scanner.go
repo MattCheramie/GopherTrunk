@@ -137,8 +137,9 @@ type Channel struct {
 	// and holds the channel only while it decodes a NID carrying this NAC,
 	// so another system's P25 traffic on the frequency is skipped like a
 	// wrong CTCSS tone. NACReceiveAny / NACReceiveAnyRepeat accept any
-	// NAC (but still only P25). Unset: any carrier above the squelch.
-	// See nac.go (issue #1262).
+	// NAC (but still only P25). Unset is the same as NACReceiveAny: a p25
+	// channel opens on a decoded NID, never on a carrier alone. See nac.go
+	// (issue #1262).
 	NAC    uint16
 	NACSet bool
 	// P25Phase1DemodMode is a p25 channel's demod, "" / "c4fm" (default)
@@ -773,9 +774,9 @@ func validateTone(t ToneConfig) error {
 func minToneDwell(channels []Channel) time.Duration {
 	var d time.Duration
 	for _, ch := range channels {
-		if ch.Mode == ModeP25 && ch.NACSet {
-			d = max(d, nacMinDwell)
-		}
+		// A p25 channel's NAC gate is a call gate: it extends its own
+		// channel's window (nacMinDwell) once that channel's squelch breaks,
+		// so it no longer lengthens every channel's visit.
 		switch ch.Tone.Mode {
 		case "ctcss":
 			d = max(d, ctcssMinDwell)
@@ -809,9 +810,9 @@ type toneDetector interface {
 }
 
 // buildChannelDetector returns the gate the scanner checks alongside the
-// channel's carrier power: the NAC gate on a p25 channel with a NAC filter
-// (issue #1262), else the CTCSS / DCS detector from its tone config, else
-// nil (no gate).
+// channel's carrier power: the NAC gate on every p25 channel (its own NAC,
+// or any NAC when it has none; issue #1262), a digital mode's call gate,
+// else the CTCSS / DCS detector from its tone config, else nil (no gate).
 func buildChannelDetector(ch Channel, sampleHz float64, log *slog.Logger) toneDetector {
 	if ch.Mode == ModeP25 {
 		return buildNACDetector(ch, sampleHz, log)
@@ -1211,13 +1212,30 @@ func (s *Scanner) scanWindow(ctx context.Context, idx int, ch Channel, stream <-
 				if powerOK {
 					gateExtended = true
 				}
+				nd, isNAC := gate.(*NACDetector)
+				if isNAC {
+					if nac, foreign := nd.TakeForeign(); foreign {
+						s.log.Debug("conv: P25 carrier with another NAC; channel skipped",
+							"freq_hz", ch.FrequencyHz, "label", ch.Label,
+							"heard_nac", fmt.Sprintf("%03X", nac), "want_nac", fmt.Sprintf("%03X", nd.Want()))
+					}
+				}
 				if present {
 					s.gateOpened(ch)
-				} else if powerOK {
+				} else if powerOK && !(isNAC && nd.foreignHeld()) {
+					// Another system's P25 on a nac channel is the filter
+					// working, not a signal the gate cannot hear.
 					s.noteGateShut(ch, gate, len(iq), lv)
 				}
 				if openOK && present {
-					s.log.Info("conv: call gate opened", "gate", gate.gateName(), "freq_hz", ch.FrequencyHz, "label", ch.Label)
+					if isNAC {
+						s.logSquelchOpened(idx, ch, lv, nsq)
+						s.log.Info("conv: NAC gate opened",
+							"freq_hz", ch.FrequencyHz, "label", ch.Label,
+							"nac", fmt.Sprintf("%03X", nd.lastNAC))
+					} else {
+						s.log.Info("conv: call gate opened", "gate", gate.gateName(), "freq_hz", ch.FrequencyHz, "label", ch.Label)
+					}
 					s.noteLapWindow(idx, ch, maxLevel, nsq, true)
 					return true
 				}
@@ -1247,11 +1265,6 @@ func (s *Scanner) scanWindow(ctx context.Context, idx int, ch Channel, stream <-
 				}
 				s.logSquelchOpened(idx, ch, lv, nsq)
 				s.noteLapWindow(idx, ch, maxLevel, nsq, true)
-				if nd, ok := det.(*NACDetector); ok {
-					s.log.Info("conv: NAC gate opened",
-						"freq_hz", ch.FrequencyHz, "label", ch.Label,
-						"nac", fmt.Sprintf("%03X", nd.lastNAC))
-				}
 				if dcs, ok := det.(*DCSDetector); ok {
 					s.log.Info("conv: DCS gate opened",
 						"freq_hz", ch.FrequencyHz, "label", ch.Label,
@@ -1261,13 +1274,6 @@ func (s *Scanner) scanWindow(ctx context.Context, idx int, ch Channel, stream <-
 			}
 			if dcs, ok := det.(*DCSDetector); ok && dcs.TakeOppositeHeard() {
 				s.warnDCSOppositePolarity(idx, ch, dcs)
-			}
-			if nd, ok := det.(*NACDetector); ok {
-				if nac, foreign := nd.TakeForeign(); foreign {
-					s.log.Debug("conv: P25 carrier with another NAC; channel skipped",
-						"freq_hz", ch.FrequencyHz, "label", ch.Label,
-						"heard_nac", fmt.Sprintf("%03X", nac), "want_nac", fmt.Sprintf("%03X", nd.Want()))
-				}
 			}
 		}
 	}

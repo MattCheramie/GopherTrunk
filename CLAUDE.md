@@ -3530,8 +3530,10 @@ confirmation before any close-as-completed.
   gets one 60 ms extension. `loudChunk` (a DC carrier) passes the gate, noise used as a "signal"
   would not. `noise_squelch: false` is the A/B. A broadcast FM station (±75 kHz) reads 1.0, like
   noise, in the ±8 kHz channel and never opens (steadily; ±12 kHz still opens every window): the
-  scan list has no wide-FM mode. NOT covered: a `p25` channel without `nac` still opens on the
-  level alone (`nac: F7E` is its remedy). Not run on a PlutoSky (#764/#771).
+  scan list has no wide-FM mode. A `p25` channel without `nac` used to open on the level alone; it now
+  gets the receive-any NAC gate (as `F7E`), a callGate like the other digital modes (its window
+  extends per channel, no longer every channel's); measured on AWGN, it and the voice chain's
+  receiver lose frame sync at the same C/N. Not run on a PlutoSky (#764/#771).
   **The wait for the meter's first reading counts SIGNAL, not time (10 Dec).** The reading takes
   25 ms of signal and `scanWindow`'s timer is wall-clock; one 60 ms extension ended with the meter
   still short of samples on a CPU slower than real time, and the carrier was passed over. That is
