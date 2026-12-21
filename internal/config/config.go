@@ -906,6 +906,15 @@ type SDRConfig struct {
 	// (issue #1329). Each entry becomes one pool device. Plaintext like
 	// rtl_tcp — use on trusted networks only.
 	IIO []IIOConfig `yaml:"iio"`
+	// ESPSDR lists ESP32-family boards running ESPARGOS's ESP-SDR firmware,
+	// reached over the board's USB serial port. Each becomes a pool device
+	// reserved for the live views (Spectrum / waterfall, Signal Lab
+	// capture): a board captures short bursts with gaps between them, so no
+	// decoder, scanner or hunt takes it. The radios receive about
+	// 1.85-2.95 GHz depending on the chip, plus 5.18-5.8 GHz on the
+	// ESP32-C5. Not tested on hardware yet. See
+	// docs/design/esp-sdr-driver.md.
+	ESPSDR []ESPSDRConfig `yaml:"esp_sdr"`
 	// Sidecar lists external IQ producers to mount as virtual tuners. A
 	// sidecar is any process that owns a radio and writes raw IQ to a pipe or
 	// socket — a UHD/RFNoC program, a GNU Radio flowgraph, a hardware-specific
@@ -1299,6 +1308,45 @@ type IIOConfig struct {
 	// ConnectTimeoutMs caps the TCP dial and each control command in
 	// milliseconds. Zero picks the driver default (5000).
 	ConnectTimeoutMs int `yaml:"connect_timeout_ms"`
+}
+
+// ESPSDRConfig describes one ESP-SDR board. Port is required.
+type ESPSDRConfig struct {
+	// Port is the board's serial port: /dev/ttyACM0 (native USB),
+	// /dev/ttyUSB0 (a USB-UART bridge), /dev/cu.usbmodem1101, COM5.
+	// `gophertrunk espsdr list` names the candidates.
+	Port string `yaml:"port"`
+	// Serial is the device serial reported by the pool. Empty derives one
+	// from the port ("espsdr:ttyACM0").
+	Serial string `yaml:"serial"`
+	// Baud is the UART rate for a board behind a USB-UART bridge; 0 is
+	// 2000000 (1000000 is tried as well). A native USB port ignores it.
+	Baud int `yaml:"baud"`
+	// Reset is what to do with the DTR/RTS lines on open: auto (default),
+	// none, bridge, s2 or jtag.
+	Reset string `yaml:"reset"`
+	// SampleRate is the burst rate in S/s, one the chip offers (16, 40 or
+	// 80 MS/s on most chips; `gophertrunk espsdr probe` lists them). 0 is
+	// the board's lowest rate of 16 MS/s or more.
+	SampleRate uint32 `yaml:"sample_rate"`
+	// CenterFreqHz tunes the board at start-up. 0 leaves it untuned until
+	// the Spectrum view tunes it. Above 4294967295 reaches the ESP32-C5's
+	// 5 GHz band.
+	CenterFreqHz uint64 `yaml:"center_freq_hz"`
+	// Gain is "auto" / "" for the chip's AGC, otherwise a manual gain index
+	// ×10 ("200" = index 20). Indices are not decibels.
+	Gain string `yaml:"gain"`
+	// PPM is the board crystal's error; the firmware has none of its own,
+	// so GopherTrunk applies it to the tuning and the sample clock.
+	PPM int `yaml:"ppm"`
+	// BandwidthMHz pins the analog filter; 0 takes the narrowest the chip
+	// offers at or above the sample rate.
+	BandwidthMHz int `yaml:"bandwidth_mhz"`
+	// Spectrum is where the Spectrum view's spectra come from: "auto"
+	// (default) uses the board's own on-chip FFT when it offers the view's
+	// FFT size at the current rate, and the IQ bursts otherwise; "bursts"
+	// always computes them from the bursts.
+	Spectrum string `yaml:"spectrum"`
 }
 
 type DeviceConfig struct {

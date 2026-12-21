@@ -48,6 +48,16 @@ describe("CaptureRow", () => {
     expect(screen.getByTestId("center-mhz")).toHaveTextContent("441.7000 MHz");
   });
 
+  it("marks a capture of bursts (an ESP-SDR board), and only that", () => {
+    renderRow({ capture: { ...longNamed, burst_samples: 8192 } });
+    expect(screen.getByTestId("capture-bursts")).toHaveTextContent("bursts of 8192");
+  });
+
+  it("does not mark a continuous capture as bursts", () => {
+    renderRow();
+    expect(screen.queryByTestId("capture-bursts")).toBeNull();
+  });
+
   it("omits the RF centre for an upload that has none", () => {
     renderRow();
     expect(screen.queryByTestId("center-mhz")).toBeNull();

@@ -75,6 +75,17 @@ export function CaptureRow({
               </span>
             </>
           )}
+          {capture.burst_samples ? (
+            <>
+              {" · "}
+              <span
+                data-testid="capture-bursts"
+                title={`Separate bursts of ${capture.burst_samples} samples with time missing between them: it cannot be decoded; download it to measure levels and find carriers`}
+              >
+                bursts of {capture.burst_samples}
+              </span>
+            </>
+          ) : null}
           {formatCapturedAt(capture.created_at) && (
             <>
               {" · "}

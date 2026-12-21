@@ -121,12 +121,16 @@ type siglabCaptureDTO struct {
 	// operator WHERE a grab was taken — the 15 Sep report's slice quietly
 	// landed at the tuner centre and nothing in the UI said so. 0 (omitted)
 	// for an upload or synthesised capture, whose centre is unknown here.
-	CenterHz uint32 `json:"center_hz,omitempty"`
+	CenterHz uint64 `json:"center_hz,omitempty"`
 	// Group is the id shared by the slices of one multi-centre live
 	// capture (sample-synchronous files); omitted for a single capture.
-	Group     string    `json:"capture_group,omitempty"`
-	Size      int64     `json:"size"`
-	CreatedAt time.Time `json:"created_at"`
+	Group string `json:"capture_group,omitempty"`
+	// BurstSamples marks a capture of separate bursts of this many samples
+	// with time missing between them (an ESP-SDR board): it is for levels
+	// and carriers, and the run / identify / wideband routes refuse it.
+	BurstSamples int       `json:"burst_samples,omitempty"`
+	Size         int64     `json:"size"`
+	CreatedAt    time.Time `json:"created_at"`
 }
 
 func captureDTO(c *siglabCapture) siglabCaptureDTO {
@@ -137,9 +141,20 @@ func captureDTO(c *siglabCapture) siglabCaptureDTO {
 		SampleRateHz: c.SampleRateHz,
 		CenterHz:     c.CenterHz,
 		Group:        c.Group,
+		BurstSamples: c.BurstSamples,
 		Size:         c.Size,
 		CreatedAt:    c.Created,
 	}
+}
+
+// burstCaptureRefusal is why a decoding route refuses a capture of bursts, or
+// "" for a continuous one: a decoder, filter or timing loop would run across
+// the joins, where time is missing.
+func burstCaptureRefusal(c *siglabCapture) string {
+	if c.BurstSamples <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("siglab: this capture holds separate bursts of %d samples with time missing between them (an ESP-SDR board), so nothing can decode it; download it to measure levels and find carriers", c.BurstSamples)
 }
 
 // handleSiglabUpload stages an uploaded raw-IQ capture under the service temp
@@ -217,6 +232,10 @@ func (s *Server) handleSiglabRun(w http.ResponseWriter, r *http.Request) {
 	cap, ok := s.siglab.getCapture(req.CaptureID)
 	if !ok {
 		s.writeError(w, http.StatusNotFound, "siglab: capture not found")
+		return
+	}
+	if why := burstCaptureRefusal(cap); why != "" {
+		s.writeError(w, http.StatusBadRequest, why)
 		return
 	}
 	cfg, err := req.Config.config(cap)
@@ -421,6 +440,10 @@ func (s *Server) handleSiglabIdentify(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusNotFound, "siglab: capture not found")
 		return
 	}
+	if why := burstCaptureRefusal(cap); why != "" {
+		s.writeError(w, http.StatusBadRequest, why)
+		return
+	}
 	formatStr := req.Format
 	if formatStr == "" {
 		formatStr = cap.Format.String()
@@ -484,6 +507,10 @@ func (s *Server) handleSiglabWideband(w http.ResponseWriter, r *http.Request) {
 	cap, ok := s.siglab.getCapture(req.CaptureID)
 	if !ok {
 		s.writeError(w, http.StatusNotFound, "siglab: capture not found")
+		return
+	}
+	if why := burstCaptureRefusal(cap); why != "" {
+		s.writeError(w, http.StatusBadRequest, why)
 		return
 	}
 	formatStr := req.Format

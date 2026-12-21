@@ -39,9 +39,10 @@ const (
 	// payloadIdle is how long a capture's binary block may stall before
 	// the transfer is taken as broken.
 	payloadIdle = time.Second
-	// maxReplyLine bounds a reply line; the longest the firmware sends
-	// (CAPS, LIMITS, VERSION) are under 200 bytes.
-	maxReplyLine = 1024
+	// maxReplyLine bounds a reply line. CAPS, LIMITS and VERSION are under
+	// 200 bytes; SPECINFO lists every (rate, FFT size) profile and runs to
+	// about 1 KiB on a chip with six rates.
+	maxReplyLine = 8192
 )
 
 // errLineTooLong is a reply line longer than any the firmware sends: the

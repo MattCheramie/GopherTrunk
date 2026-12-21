@@ -40,6 +40,11 @@ export interface SpectrumDevice {
   members?: string[];
   // Frequencies (Hz) where one member's slice hands over to the next.
   seams_hz?: number[];
+  // A device whose IQ arrives in bursts with gaps between them (an ESP-SDR
+  // board): each burst's length. Its spectra are snapshots.
+  burst_samples?: number;
+  // FFT sizes the device computes itself at its current rate.
+  on_chip_fft_sizes?: number[];
 }
 
 // groupMemberAt names the member of a group device whose slice holds hz:

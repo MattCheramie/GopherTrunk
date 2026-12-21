@@ -102,7 +102,9 @@ type Broker struct {
 	// publisher to stamp frames with the correct frequency context
 	// without forcing every sdr.Device implementation to grow a
 	// CenterFreq() getter. Setters that fail leave these untouched.
-	centerHz atomic.Uint32
+	// centerHz is 64-bit: a device tuned through SetCenterFreqHz can sit
+	// above 4294.967295 MHz (a HackRF, an ESP32-C5 at 5 GHz).
+	centerHz atomic.Uint64
 	rateHz   atomic.Uint32
 }
 
@@ -201,6 +203,19 @@ func (b *Broker) SetCenterFreq(hz uint32) error {
 	if err := b.inner.SetCenterFreq(hz); err != nil {
 		return err
 	}
+	b.centerHz.Store(uint64(hz))
+	return nil
+}
+
+// SetCenterFreqHz implements sdr.WideTuner: it tunes the wrapped device
+// through sdr.TuneHz, so a frequency above 4294.967295 MHz reaches a device
+// that tunes there and is refused, naming the driver, by one that does not.
+func (b *Broker) SetCenterFreqHz(hz uint64) error {
+	b.innerMu.RLock()
+	defer b.innerMu.RUnlock()
+	if err := sdr.TuneHz(b.inner, hz); err != nil {
+		return err
+	}
 	b.centerHz.Store(hz)
 	return nil
 }
@@ -216,9 +231,21 @@ func (b *Broker) SetSampleRate(hz uint32) error {
 }
 
 // CenterHz returns the most-recent value successfully programmed via
-// SetCenterFreq. Zero before the first SetCenterFreq call. Used by
-// the spectrum publisher to stamp frames with frequency context.
-func (b *Broker) CenterHz() uint32 { return b.centerHz.Load() }
+// SetCenterFreq or SetCenterFreqHz. Zero before the first call, and zero
+// ("not known") while the device is tuned above 4294.967295 MHz: the
+// decoders and scopes that read it carry 32-bit frequencies. Readers that
+// carry 64-bit Hz (the spectrum view, captures) use CenterFreqHz.
+func (b *Broker) CenterHz() uint32 {
+	hz := b.centerHz.Load()
+	if hz > math.MaxUint32 {
+		return 0
+	}
+	return uint32(hz)
+}
+
+// CenterFreqHz is CenterHz in 64-bit Hz: the tuning as programmed, above
+// 4294.967295 MHz too.
+func (b *Broker) CenterFreqHz() uint64 { return b.centerHz.Load() }
 
 // SampleRateHz returns the most-recent value successfully programmed
 // via SetSampleRate. Zero before the first call.
@@ -232,7 +259,7 @@ func (b *Broker) SampleRateHz() uint32 { return b.rateHz.Load() }
 // unchanged so callers can seed one field at a time.
 func (b *Broker) Seed(centerHz, rateHz uint32) {
 	if centerHz != 0 {
-		b.centerHz.Store(centerHz)
+		b.centerHz.Store(uint64(centerHz))
 	}
 	if rateHz != 0 {
 		b.rateHz.Store(rateHz)

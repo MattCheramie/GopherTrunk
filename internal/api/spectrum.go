@@ -18,7 +18,7 @@ type SpectrumDevice struct {
 	Driver       string `json:"driver"`
 	Product      string `json:"product,omitempty"`
 	Role         string `json:"role"`
-	CenterHz     uint32 `json:"center_hz"`
+	CenterHz     uint64 `json:"center_hz"`
 	SampleRateHz uint32 `json:"sample_rate_hz"`
 	// ControlChannelHz, SymbolProto and P25Modulation are ONE answer: the
 	// control channel this SDR's symbol panels open, and how that channel
@@ -57,6 +57,15 @@ type SpectrumDevice struct {
 	// SeamsHz are the frequencies where one member's slice of the panorama
 	// hands over to the next.
 	SeamsHz []uint32 `json:"seams_hz,omitempty"`
+	// BurstSamples marks a device whose IQ arrives in bursts with gaps
+	// between them (an ESP-SDR board): each burst's length. Its spectra
+	// are snapshots, an FFT longer than a burst is refused, and listen and
+	// the demodulating views refuse it.
+	BurstSamples int `json:"burst_samples,omitempty"`
+	// OnChipFFTSizes are the FFT sizes the device computes itself at its
+	// current rate; a spectrum stream at one of them uses the device's own
+	// spectra while no IQ stream holds it.
+	OnChipFFTSizes []int `json:"on_chip_fft_sizes,omitempty"`
 }
 
 // SpectrumGroupProvider is optionally implemented by a SpectrumProvider
@@ -89,7 +98,7 @@ func (s *Server) isSpectrumGroup(serial string) bool {
 // SpectrumFrame is the wire shape of one frame on the WS stream.
 type SpectrumFrame struct {
 	TimestampNs  int64     `json:"ts_ns"`
-	CenterHz     uint32    `json:"center_hz"`
+	CenterHz     uint64    `json:"center_hz"`
 	SampleRateHz uint32    `json:"sample_rate_hz"`
 	Bins         []float32 `json:"bins"`
 }
@@ -110,12 +119,12 @@ type SpectrumProvider interface {
 	// Tune programs the named SDR's centre frequency in Hz. Used by
 	// the web panel's click-to-tune handler. Returns an error if the
 	// serial isn't known or the underlying device rejects the value.
-	Tune(serial string, centerHz uint32) error
+	Tune(serial string, centerHz uint64) error
 }
 
 // TuneRequest is the body shape POST'd to /api/v1/spectrum/devices/{serial}/tune.
 type TuneRequest struct {
-	CenterHz uint32 `json:"center_hz"`
+	CenterHz uint64 `json:"center_hz"`
 }
 
 // handleSpectrumDevices answers GET /api/v1/spectrum/devices.

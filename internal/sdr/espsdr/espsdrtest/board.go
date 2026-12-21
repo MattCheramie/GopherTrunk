@@ -169,6 +169,14 @@ type Board struct {
 	ErrReplies     []string
 	PPM            float64 // crystal error: LO and sample clock run (1+ppm·10⁻⁶) fast
 
+	// SpecInfo is the SPECINFO? reply; empty answers ERR command.
+	SpecInfo string
+	// Spectrum faults, each for the next runs or frames.
+	SpecNoEnd        int // stops answered with no SPECEND (the end is lost)
+	SpecCorruptFrame int // frames sent with a wrong CRC
+	SpecEndOnOwn     int // runs the board ends itself (status 7) after SpecEndAfter frames
+	SpecEndAfter     int
+
 	toHost, toBoard *queue
 
 	mu         sync.Mutex
@@ -178,6 +186,8 @@ type Board struct {
 	dtr, rts   bool
 	unexpected []string
 	freqMHz    int // FREQ last asked for
+	specRuns   int // SPEC commands run
+	specFrames int // SPC1 frames sent
 	loMHz      int // where the LO is
 	bwMHz      int // last BANDWIDTH; 0 the widest
 	rng        *rand.Rand
@@ -210,6 +220,11 @@ func NewBoard(t testing.TB) *Board {
 		rng:          rand.New(rand.NewPCG(1, 2)),
 		BandwidthMin: 13,
 		BandwidthMax: 69,
+		// The S3's continuous profiles on native USB: three rates, four sizes.
+		SpecInfo: `SPECINFO {"continuous":true,"transports":["USB"],"profiles":[` +
+			`[80000000,0,256,1,1,1],[80000000,0,512,1,1,1],[80000000,0,1024,1,1,1],[80000000,0,2048,1,1,1],` +
+			`[40000000,1,256,1,1,1],[40000000,1,512,1,1,1],[40000000,1,1024,1,1,1],[40000000,1,2048,1,1,1],` +
+			`[16000000,6,256,1,1,1],[16000000,6,512,1,1,1],[16000000,6,1024,1,1,1],[16000000,6,2048,1,1,1]]}`,
 	}
 	t.Cleanup(func() {
 		b.mu.Lock()
@@ -328,6 +343,10 @@ func (b *Board) serve() {
 			if silent {
 				continue
 			}
+			if strings.HasPrefix(line, "SPEC ") {
+				pending = b.spectrum(line, pending, in)
+				continue
+			}
 			b.handle(line)
 		}
 	}
@@ -397,6 +416,12 @@ func (b *Board) handle(line string) {
 		} else {
 			b.send(b.Version + "\n")
 		}
+	case line == "SPECINFO?":
+		if b.SpecInfo == "" {
+			b.reject(line)
+			return
+		}
+		b.send(b.SpecInfo + "\n")
 	case line == "RELEASE", line == "GAIN HARDWARE":
 		b.send("OK\n")
 	case gainRE.MatchString(line):
@@ -499,45 +524,14 @@ func (b *Board) capture(n, code, bits int) {
 	if stall {
 		b.StallPayload--
 	}
-	scaleClock := 1 + b.PPM*1e-6
-	lo := float64(b.loMHz) * 1e6 * scaleClock
-	// The analog filter: a tone outside the set bandwidth never reaches
-	// the converter (an ideal brick wall; the widest when none is set).
-	bw := b.bwMHz
-	if bw == 0 {
-		bw = b.BandwidthMax
-	}
-	var tones []Tone
-	for _, t := range append([]Tone{{Hz: b.ToneHz, Amp: b.ToneAmp}}, b.Tones...) {
-		if math.Abs(t.Hz-lo) <= float64(bw)*1e6/2 {
-			tones = append(tones, t)
-		}
-	}
-	noise := make([]complex128, n)
-	for j := range noise {
-		noise[j] = complex(b.rng.NormFloat64(), b.rng.NormFloat64()) * complex(b.Noise/math.Sqrt2, 0)
-	}
 	b.mu.Unlock()
-	rate := float64(rateCodes[code]) * scaleClock
-	freqs := make([]float64, len(tones))
-	for i, t := range tones {
-		freqs[i] = (t.Hz - lo) / rate
-	}
-	scale := 511.0
-	if bits == 8 {
-		scale = 127
-	}
+	iq := b.air(n, code, bits)
+	rate := float64(rateCodes[code]) * (1 + b.PPM*1e-6)
 	payload := make([]byte, (n*bits*2+7)/8)
 	var acc uint64
 	held, k := 0, 0
 	for j := range n {
-		s := b.DC + noise[j]
-		for i, t := range tones {
-			ph := 2 * math.Pi * freqs[i] * float64(j)
-			s += complex(t.Amp*math.Cos(ph), t.Amp*math.Sin(ph))
-		}
-		i := clampInt(int(math.Round(real(s)*scale)), int(scale))
-		q := -clampInt(int(math.Round(imag(s)*scale)), int(scale))
+		i, q := iq[2*j], iq[2*j+1]
 		if bits == 8 {
 			payload[2*j], payload[2*j+1] = byte(int8(i)), byte(int8(q))
 			continue
@@ -564,4 +558,265 @@ func (b *Board) capture(n, code, bits int) {
 		return
 	}
 	b.send(string(payload))
+}
+
+// air is n samples of what the board's converter sees at rate code code, as
+// the integers the firmware holds: (I, -Q) pairs at bits per component. The
+// tones the analog filter passes, noise, and the DC offset at the LO.
+func (b *Board) air(n, code, bits int) []int {
+	b.mu.Lock()
+	scaleClock := 1 + b.PPM*1e-6
+	lo := float64(b.loMHz) * 1e6 * scaleClock
+	// The analog filter: a tone outside the set bandwidth never reaches
+	// the converter (an ideal brick wall; the widest when none is set).
+	bw := b.bwMHz
+	if bw == 0 {
+		bw = b.BandwidthMax
+	}
+	var tones []Tone
+	for _, t := range append([]Tone{{Hz: b.ToneHz, Amp: b.ToneAmp}}, b.Tones...) {
+		if math.Abs(t.Hz-lo) <= float64(bw)*1e6/2 {
+			tones = append(tones, t)
+		}
+	}
+	noise := make([]complex128, n)
+	for j := range noise {
+		noise[j] = complex(b.rng.NormFloat64(), b.rng.NormFloat64()) * complex(b.Noise/math.Sqrt2, 0)
+	}
+	dc := b.DC
+	b.mu.Unlock()
+	rate := float64(rateCodes[code]) * scaleClock
+	freqs := make([]float64, len(tones))
+	for i, t := range tones {
+		freqs[i] = (t.Hz - lo) / rate
+	}
+	scale := 511.0
+	if bits == 8 {
+		scale = 127
+	}
+	out := make([]int, 2*n)
+	for j := range n {
+		s := dc + noise[j]
+		for i, t := range tones {
+			ph := 2 * math.Pi * freqs[i] * float64(j)
+			s += complex(t.Amp*math.Cos(ph), t.Amp*math.Sin(ph))
+		}
+		out[2*j] = clampInt(int(math.Round(real(s)*scale)), int(scale))
+		out[2*j+1] = -clampInt(int(math.Round(imag(s)*scale)), int(scale))
+	}
+	return out
+}
+
+// SetSpecNoEnd makes the next n stops send no SPECEND.
+func (b *Board) SetSpecNoEnd(n int) {
+	b.mu.Lock()
+	b.SpecNoEnd = n
+	b.mu.Unlock()
+}
+
+// SetSpecCorruptFrame makes the next n SPC1 frames carry a wrong CRC.
+func (b *Board) SetSpecCorruptFrame(n int) {
+	b.mu.Lock()
+	b.SpecCorruptFrame = n
+	b.mu.Unlock()
+}
+
+// SetSpecEndOnOwn makes the next runs runs end on the board's side (status
+// 7) once each has sent after frames.
+func (b *Board) SetSpecEndOnOwn(runs, after int) {
+	b.mu.Lock()
+	b.SpecEndOnOwn, b.SpecEndAfter = runs, after
+	b.mu.Unlock()
+}
+
+// SpecRuns is how many SPEC commands the board has run.
+func (b *Board) SpecRuns() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.specRuns
+}
+
+// SpecFrames is how many SPC1 frames the board has sent.
+func (b *Board) SpecFrames() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.specFrames
+}
+
+var specRE = regexp.MustCompile(`^SPEC ([0-9]+) ([0-9]+) ([0-9]+) ([0-9]+) ([0-9]+) ([0-9]+)( [01])?$`)
+
+// spectrum runs a SPEC command the way the firmware does: the start line,
+// then SPC1 frames until any byte arrives (the stop: one byte is taken,
+// the rest stays for the command reader) or the milliseconds run out, then
+// SPECEND. It returns the bytes left after the stop byte.
+func (b *Board) spectrum(line string, pending []byte, in *queue) []byte {
+	b.mu.Lock()
+	b.commands = append(b.commands, line)
+	b.mu.Unlock()
+	m := specRE.FindStringSubmatch(line)
+	if m == nil {
+		b.reject(line)
+		return pending
+	}
+	arg := func(i int) int { v, _ := strconv.Atoi(m[i]); return v }
+	ms, stride, units, det, code, n := arg(1), arg(2), arg(3), arg(4), arg(5), arg(6)
+	if stride != 1 || units < 1 || units > 8 || det > 1 || code >= len(rateCodes) ||
+		n < 256 || n > 2048 || n&(n-1) != 0 || !b.offersSpectrum(code, n) {
+		b.reject(line)
+		return pending
+	}
+	b.mu.Lock()
+	b.specRuns++
+	mhz := b.freqMHz
+	b.mu.Unlock()
+	rate := int(math.Round(rateCodes[code]))
+	b.send(fmt.Sprintf("SPEC %d %d %d %d\n", n, rate, n, mhz))
+	window := make([]float64, n)
+	for j := range n {
+		window[j] = math.Round(16383.5 * (1 - math.Cos(2*math.Pi*float64(j)/float64(n))))
+	}
+	start := time.Now()
+	buf := make([]byte, 256)
+	var frames, ffts int
+	var status int
+	stopped := false
+	for {
+		if len(pending) > 0 {
+			pending, stopped = pending[1:], true
+			break
+		}
+		got, err := in.read(buf, time.Now().Add(3*time.Millisecond))
+		if got > 0 {
+			pending, stopped = append(pending, buf[1:got]...), true
+			break
+		}
+		if err != nil && !errors.Is(err, os.ErrDeadlineExceeded) {
+			return pending // the host closed the line
+		}
+		b.mu.Lock()
+		done, corrupt := b.done, b.SpecCorruptFrame > 0
+		if corrupt {
+			b.SpecCorruptFrame--
+		}
+		endOwn := b.SpecEndOnOwn > 0 && frames >= b.SpecEndAfter
+		if endOwn {
+			b.SpecEndOnOwn--
+		}
+		b.mu.Unlock()
+		if done {
+			return pending
+		}
+		if endOwn {
+			status = 7
+			break
+		}
+		if ms > 0 && time.Since(start) >= time.Duration(ms)*time.Millisecond {
+			break
+		}
+		b.send(string(b.specFrame(n, code, units, frames, window, corrupt)))
+		frames++
+		ffts += units
+		b.mu.Lock()
+		b.specFrames++
+		b.mu.Unlock()
+	}
+	b.mu.Lock()
+	lose := stopped && b.SpecNoEnd > 0
+	if lose {
+		b.SpecNoEnd--
+	}
+	b.mu.Unlock()
+	if lose {
+		return pending
+	}
+	stop := 0
+	if stopped {
+		stop = 1
+	}
+	b.send(fmt.Sprintf("SPECEND %d 0 %d %d %d 0 0 %d 0 0 %d %d\n",
+		status, ffts, ffts*n, time.Since(start).Microseconds(), frames, ffts, stop))
+	return pending
+}
+
+// offersSpectrum reports whether SpecInfo lists n bins at rate code code.
+func (b *Board) offersSpectrum(code, n int) bool {
+	return strings.Contains(b.SpecInfo, fmt.Sprintf("[%d,%d,%d,", int(math.Round(rateCodes[code])), code, n))
+}
+
+// specFrame is one SPC1 frame of units FFTs of the air, as the firmware
+// computes it: the 10-bit words as held (Q not negated), times the
+// periodic Hann window scaled to 32767, shifted down 9 bits, an FFT scaled
+// by 1/n, the mean power of each bin over the FFTs, and 20·log10 of that
+// power rounded and clamped to 0..255 (0 below a power of 1). Bins go out
+// in natural FFT order.
+func (b *Board) specFrame(n, code, units, seq int, window []float64, corrupt bool) []byte {
+	power := make([]float64, n)
+	re, im := make([]float64, n), make([]float64, n)
+	for range units {
+		iq := b.air(n, code, 10)
+		for j := range n {
+			re[j] = float64(iq[2*j]) * window[j] / 512
+			im[j] = float64(iq[2*j+1]) * window[j] / 512
+		}
+		fft(re, im)
+		for k := range n {
+			x, y := re[k]/float64(n), im[k]/float64(n)
+			power[k] += (x*x + y*y) / float64(units)
+		}
+	}
+	frame := make([]byte, 28+n+4)
+	copy(frame, "SPC1")
+	putU32 := func(at int, v uint32) {
+		frame[at], frame[at+1], frame[at+2], frame[at+3] = byte(v), byte(v>>8), byte(v>>16), byte(v>>24)
+	}
+	putU32(4, uint32(seq))
+	start := uint64(seq) * uint64(units*n)
+	putU32(8, uint32(start))
+	putU32(12, uint32(start>>32))
+	putU32(16, uint32(units*n))
+	frame[20], frame[21] = byte(units), byte(units>>8)
+	frame[26] = byte(math.Round(math.Log2(float64(n))))
+	frame[27] = 2
+	for k, p := range power {
+		code := 0
+		if p >= 1 {
+			code = int(math.Round(20 * math.Log10(p)))
+		}
+		frame[28+k] = byte(max(0, min(255, code)))
+	}
+	crc := crc32.ChecksumIEEE(frame[:28+n])
+	if corrupt {
+		crc ^= 1
+	}
+	putU32(28+n, crc)
+	return frame
+}
+
+// fft is an in-place radix-2 FFT (forward, unscaled) of len(re) points.
+func fft(re, im []float64) {
+	n := len(re)
+	for i, j := 1, 0; i < n; i++ {
+		bit := n >> 1
+		for ; j&bit != 0; bit >>= 1 {
+			j ^= bit
+		}
+		j |= bit
+		if i < j {
+			re[i], re[j] = re[j], re[i]
+			im[i], im[j] = im[j], im[i]
+		}
+	}
+	for size := 2; size <= n; size <<= 1 {
+		ang := -2 * math.Pi / float64(size)
+		for start := 0; start < n; start += size {
+			for k := range size / 2 {
+				c, s := math.Cos(ang*float64(k)), math.Sin(ang*float64(k))
+				a, bb := start+k, start+k+size/2
+				tr := re[bb]*c - im[bb]*s
+				ti := re[bb]*s + im[bb]*c
+				re[bb], im[bb] = re[a]-tr, im[a]-ti
+				re[a], im[a] = re[a]+tr, im[a]+ti
+			}
+		}
+	}
 }

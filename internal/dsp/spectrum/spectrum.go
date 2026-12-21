@@ -42,7 +42,7 @@ import (
 // Bins[len-1] corresponds to (CenterHz + SampleRate/2 - SampleRate/N).
 type Frame struct {
 	Timestamp  time.Time
-	CenterHz   uint32
+	CenterHz   uint64
 	SampleRate uint32
 	Bins       []float32
 }
@@ -63,7 +63,7 @@ type Options struct {
 	// downstream clients can map bins to absolute frequencies
 	// without consulting a side channel. Callers should update them
 	// when the device retunes (Producer.SetCenter / SetSampleRate).
-	CenterFreqHz uint32
+	CenterFreqHz uint64
 	SampleRateHz uint32
 }
 
@@ -83,7 +83,7 @@ type Producer struct {
 	bufIQ  []complex128 // reusable FFT input buffer (windowed)
 	bufOut []complex128 // reusable FFT output buffer
 
-	centerHz atomic.Uint32
+	centerHz atomic.Uint64
 	rateHz   atomic.Uint32
 
 	dropped atomic.Uint64
@@ -121,7 +121,7 @@ func New(opts Options) (*Producer, error) {
 
 // SetCenter updates the centre frequency stamped on subsequent
 // Frames. Call after the underlying device retunes.
-func (p *Producer) SetCenter(hz uint32) { p.centerHz.Store(hz) }
+func (p *Producer) SetCenter(hz uint64) { p.centerHz.Store(hz) }
 
 // SetSampleRate updates the sample rate stamped on subsequent
 // Frames. Call after the underlying device changes rates.

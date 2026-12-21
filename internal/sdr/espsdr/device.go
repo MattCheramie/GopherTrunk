@@ -47,12 +47,17 @@ type Spec struct {
 	// AllowOldFirmware opens a board whose firmware predates MinimumBuild
 	// (for probing it); without it such a board is refused.
 	AllowOldFirmware bool
+	// BurstSpectraOnly keeps the board's on-chip spectra unused, so a
+	// spectrum is always computed from IQ bursts (sdr.esp_sdr spectrum:
+	// bursts).
+	BurstSpectraOnly bool
 }
 
 // Driver implements sdr.Driver over configured boards.
 type Driver struct {
 	specs []Spec
 	log   *slog.Logger
+	open  func(Spec, *slog.Logger) (*Device, error)
 }
 
 // New builds a Driver over the given boards.
@@ -60,7 +65,16 @@ func New(specs []Spec, log *slog.Logger) *Driver {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Driver{specs: specs, log: log}
+	return &Driver{specs: specs, log: log, open: Open}
+}
+
+// WithOpener has the driver open its boards through open instead of Open: a
+// caller's own seam (a test board) for every board the pool opens.
+func (d *Driver) WithOpener(open func(Spec, *slog.Logger) (*Device, error)) *Driver {
+	if open != nil {
+		d.open = open
+	}
+	return d
 }
 
 // Name implements sdr.Driver.
@@ -84,7 +98,7 @@ func (d *Driver) Open(idx int) (sdr.Device, error) {
 	if idx < 0 || idx >= len(d.specs) {
 		return nil, fmt.Errorf("espsdr: index %d out of range", idx)
 	}
-	return Open(d.specs[idx], d.log)
+	return d.open(d.specs[idx], d.log)
 }
 
 func serialFor(s Spec) string {
@@ -133,6 +147,13 @@ type Device struct {
 
 	bursts, damagedBursts atomic.Uint64
 	lastClip              atomic.Uint64 // math.Float64bits
+
+	// On-chip spectra (spectrum_stream.go), under mu.
+	specInfo *SpectrumInfo // SPECINFO? reply; nil until asked
+	specSess *specSession  // the spectrum stream; nil none
+	// broken is set when the line to the board could not be brought back
+	// to a known state after a spectrum run: the board must be reopened.
+	broken error
 }
 
 // Open connects to the board in spec, checks its firmware, and sets it to
@@ -318,6 +339,10 @@ func (d *Device) SetSampleRate(hz uint32) error {
 	if err := d.usable(); err != nil {
 		return err
 	}
+	if err := d.haltSpectrumLocked(); err != nil {
+		return err
+	}
+	defer d.resumeSpectrumLocked()
 	d.rate, d.rateCode = hz, code
 	if err := d.applyBandwidthLocked(); err != nil {
 		return err
@@ -411,6 +436,10 @@ func (d *Device) SetCenterFreqHz(hz uint64) error {
 	if err := d.usable(); err != nil {
 		return err
 	}
+	if err := d.haltSpectrumLocked(); err != nil {
+		return err
+	}
+	defer d.resumeSpectrumLocked()
 	if err := d.tuneLocked(hz); err != nil {
 		return err
 	}
@@ -475,6 +504,10 @@ func (d *Device) SetPPM(ppm int) error {
 	if err := d.usable(); err != nil {
 		return err
 	}
+	if err := d.haltSpectrumLocked(); err != nil {
+		return err
+	}
+	defer d.resumeSpectrumLocked()
 	d.ppm = ppm
 	if d.tuned {
 		if err := d.tuneLocked(d.centerHz); err != nil {
@@ -494,6 +527,10 @@ func (d *Device) SetGain(tenthDB int) error {
 	if err := d.usable(); err != nil {
 		return err
 	}
+	if err := d.haltSpectrumLocked(); err != nil {
+		return err
+	}
+	defer d.resumeSpectrumLocked()
 	if !d.board.Caps.Has("GAIN") {
 		if tenthDB < 0 {
 			return nil
@@ -542,7 +579,7 @@ func (d *Device) usable() error {
 	if d.closed {
 		return errors.New("espsdr: device closed")
 	}
-	return nil
+	return d.broken
 }
 
 // StreamErr implements sdr.StreamEnder: why the last stream ended on its
@@ -580,11 +617,24 @@ func (d *Device) StreamIQ(ctx context.Context) (<-chan []complex64, error) {
 	sctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	d.mu.Lock()
+	// On-chip spectra pause while IQ streams: the board does one or the
+	// other. They resume when the IQ stream ends.
+	if err := d.haltSpectrumLocked(); err != nil {
+		d.mu.Unlock()
+		d.streaming.Store(false)
+		cancel()
+		return nil, err
+	}
 	d.stopStream, d.streamDone = cancel, done
 	d.mu.Unlock()
 	d.streamErr.Store(nil)
 	out := make(chan []complex64, burstDepth)
 	go func() {
+		defer func() {
+			d.mu.Lock()
+			d.resumeSpectrumLocked()
+			d.mu.Unlock()
+		}()
 		defer close(done)
 		defer d.streaming.Store(false)
 		defer close(out)
@@ -691,6 +741,13 @@ func (d *Device) Close() error {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.closed {
+		return nil
+	}
+	_ = d.haltSpectrumLocked()
+	if s := d.specSess; s != nil {
+		d.endSpectrumLocked(s)
+	}
 	d.closed = true
 	if d.board.Caps.Has("SERIALLEASE") || d.board.Caps.Has("DUALSERIAL") {
 		_ = d.c.expect("RELEASE", "OK")

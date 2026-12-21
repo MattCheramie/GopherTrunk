@@ -176,6 +176,15 @@ of each burst, and every `burst_samples` samples the signal jumps to a later
 moment. Such a file is for looking at levels and spectra; a decoder replaying it
 sees a discontinuity at every burst edge.
 
+The same holds for a live capture of a board configured under `sdr.esp_sdr`:
+Signal Lab records the full band (a `center_hz` / `bandwidth_hz` slice is
+refused, because its filter would run across the joins) for the seconds asked,
+counted on the clock, since the board delivers a small share of its rate. The
+staged capture is marked `bursts of N`, carries `burst_samples` in its sidecar
+and its JSON, and the run, identify and wideband routes refuse it; download it
+instead. While the capture runs, the board's on-chip spectrum in the Spectrum
+view pauses.
+
 ## Demod benchmark: `gophertrunk siglab sweep`
 
 Synthesizes P25 Phase 1 at a ladder of injected SNRs on both demod paths,

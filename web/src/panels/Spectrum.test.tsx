@@ -95,6 +95,38 @@ describe("Spectrum panel", () => {
     expect(callArgs?.serial).toBe("rtl-1");
   });
 
+  it("says what an ESP-SDR board's spectrum is: on chip, or snapshots of bursts", async () => {
+    const board = {
+      serial: "espsdr:ttyACM0",
+      driver: "espsdr",
+      role: "dedicated",
+      center_hz: 2_440_000_000,
+      sample_rate_hz: 16_000_000,
+      burst_samples: 8192,
+    };
+    vi.mocked(openSpectrumStream).mockReturnValue({ close: vi.fn() });
+    vi.mocked(fetchSpectrumDevices).mockResolvedValue([{ ...board, on_chip_fft_sizes: [256, 2048] }]);
+    const { unmount } = render(<Spectrum />);
+    const note = await screen.findByTestId("burst-device-note");
+    expect(note.textContent).toMatch(/computes the spectrum itself/);
+    expect(note.textContent).toMatch(/Listening needs a continuous stream/);
+    unmount();
+
+    vi.mocked(fetchSpectrumDevices).mockResolvedValue([board]);
+    render(<Spectrum />);
+    expect((await screen.findByTestId("burst-device-note")).textContent).toMatch(/bursts of 8192 samples/);
+  });
+
+  it("shows no board note for a continuous SDR", async () => {
+    vi.mocked(fetchSpectrumDevices).mockResolvedValue([
+      { serial: "rtl-1", driver: "rtlsdr", role: "control", center_hz: 851_012_500, sample_rate_hz: 2_048_000 },
+    ]);
+    vi.mocked(openSpectrumStream).mockReturnValue({ close: vi.fn() });
+    render(<Spectrum />);
+    await waitFor(() => expect(openSpectrumStream).toHaveBeenCalled());
+    expect(screen.queryByTestId("burst-device-note")).toBeNull();
+  });
+
   it("surfaces an error message when device discovery fails", async () => {
     vi.mocked(fetchSpectrumDevices).mockRejectedValue(new Error("kaboom"));
     render(<Spectrum />);
@@ -825,8 +857,11 @@ describe("parseTuneMHz", () => {
     expect(parseTuneMHz(" 442,3875 ")).toBe(442_387_500);
     expect(parseTuneMHz("851")).toBe(851_000_000);
   });
+  it("passes frequencies above 4294.967295 MHz (an ESP32-C5 at 5 GHz)", () => {
+    expect(parseTuneMHz("5805.25")).toBe(5_805_250_000);
+  });
   it("rejects anything that is not a positive frequency", () => {
-    for (const bad of ["", "abc", "-5", "0", "1e3", "16x2", "5000"]) {
+    for (const bad of ["", "abc", "-5", "0", "1e3", "16x2", "2000000"]) {
       expect(parseTuneMHz(bad)).toBeNull();
     }
   });

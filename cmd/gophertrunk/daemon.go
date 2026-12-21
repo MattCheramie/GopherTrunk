@@ -54,6 +54,7 @@ import (
 	"github.com/MattCheramie/GopherTrunk/internal/sdr"
 	"github.com/MattCheramie/GopherTrunk/internal/sdr/baseband"
 	"github.com/MattCheramie/GopherTrunk/internal/sdr/decimate"
+	"github.com/MattCheramie/GopherTrunk/internal/sdr/espsdr"
 	"github.com/MattCheramie/GopherTrunk/internal/sdr/iio"
 	"github.com/MattCheramie/GopherTrunk/internal/sdr/iqtap"
 	"github.com/MattCheramie/GopherTrunk/internal/sdr/ka9qradio"
@@ -300,6 +301,12 @@ func sdrInputDecimator(cfg config.Config, log *slog.Logger) func(sdr.Device) sdr
 	log.Info("sdr: input pre-decimation enabled",
 		"input_sample_rate_hz", native, "sample_rate_hz", decode, "factor", m)
 	return func(dev sdr.Device) sdr.Device {
+		if _, burst := sdr.IsBurstDevice(dev); burst {
+			// A decimating filter run across the gaps between bursts
+			// smears one burst into the next; a burst board (ESP-SDR)
+			// runs at its own rate instead (Hint.OwnRate).
+			return dev
+		}
 		return decimate.New(dev, m)
 	}
 }
@@ -1211,7 +1218,7 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 	if len(cfg.SDR.Devices) > 0 || len(cfg.Baseband.Replay) > 0 ||
 		len(cfg.SDR.RTLTCP) > 0 || len(cfg.SDR.SoapyRemote) > 0 ||
 		len(cfg.SDR.Ka9qRadio) > 0 || len(cfg.SDR.Sidecar) > 0 ||
-		len(cfg.SDR.IIO) > 0 {
+		len(cfg.SDR.IIO) > 0 || len(cfg.SDR.ESPSDR) > 0 {
 		d.pool = sdr.NewPool(log)
 		d.pool.SetBus(d.bus)
 		var hints []sdr.Hint
@@ -1467,6 +1474,19 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 				log.Info("iio (Pluto) boards mounted", "count", len(ispecs))
 			}
 		}
+		// ESP32 boards running the ESP-SDR firmware, over a serial port.
+		// They deliver IQ in bursts with gaps between them, so no decoder,
+		// scanner or hunt may take one: each opens dedicated, and the
+		// Spectrum view and Signal Lab reach it through the viewer pump.
+		// Not tested on hardware yet.
+		if len(cfg.SDR.ESPSDR) > 0 {
+			especs, ehints := espSDRSpecs(cfg.SDR.ESPSDR, log)
+			hints = append(hints, ehints...)
+			if len(especs) > 0 {
+				sdr.Register(espsdr.New(especs, log).WithOpener(openESPSDR))
+				log.Info("ESP-SDR boards mounted", "count", len(especs))
+			}
+		}
 		if len(cfg.SDR.Sidecar) > 0 {
 			var sdspecs []sidecar.Spec
 			for _, sc := range cfg.SDR.Sidecar {
@@ -1533,6 +1553,7 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 		} else {
 			d.wrapBasebandRecorders(cfg, log)
 			d.wrapIQBrokers(cfg, log)
+			d.tuneESPSDRBoards(cfg, log)
 		}
 	} else if len(cfg.Trunking.Systems) > 0 {
 		// Trunked systems configured but no SDR devices listed —
@@ -5895,6 +5916,15 @@ func (d *Daemon) wrapBasebandRecorders(cfg config.Config, log *slog.Logger) {
 	for _, e := range d.pool.Entries() {
 		rc, ok := recBySerial[e.Info.Serial]
 		if !ok {
+			continue
+		}
+		if _, burst := sdr.IsBurstDevice(e.Device); burst {
+			// Bursts with gaps between them written as one stream would
+			// replay as a continuous signal that never was.
+			log.Warn("baseband recording is not available on a board that delivers IQ in bursts; use Signal Lab capture instead",
+				"serial", e.Info.Serial)
+			d.addWarning("baseband.record names " + e.Info.Serial +
+				", which delivers IQ in bursts with gaps between them; it is not recorded (use Signal Lab capture)")
 			continue
 		}
 		rec := baseband.NewRecordingDevice(e.Device, rc.Dir, rc.RecordFormat(), log)

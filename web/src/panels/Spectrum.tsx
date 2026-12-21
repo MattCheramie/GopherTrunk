@@ -504,6 +504,19 @@ export function Spectrum() {
         </div>
       )}
 
+      {selectedDevice?.burst_samples ? (
+        <div
+          role="note"
+          data-testid="burst-device-note"
+          className="rounded border border-border bg-surface text-muted text-xs px-3 py-2"
+        >
+          {(selectedDevice.on_chip_fft_sizes ?? []).includes(FFT_BINS)
+            ? `This board computes the spectrum itself (a ${FFT_BINS}-point FFT on chip) and pauses it while Signal Lab captures IQ. Its LO tunes in whole megahertz, so the centre can sit up to 0.5 MHz from the frequency you asked for.`
+            : `This board sends IQ in bursts of ${selectedDevice.burst_samples} samples with gaps between them, so each waterfall line is a snapshot.`}{" "}
+          Listening needs a continuous stream and is not available on it.
+        </div>
+      ) : null}
+
       <form
         className="flex flex-wrap items-center gap-2 text-xs"
         aria-label="Listen to a frequency inside this SDR's span"
@@ -736,14 +749,21 @@ function xRatioToHz(frame: SpectrumFrame, xRatio: number): number {
 // decimal comma "162,55") to Hz. Returns null for anything that is not a
 // positive finite number — never a silent fallback (a NaN that quietly
 // became "no change" is how a typed frequency got lost in Signal Lab).
+// Frequencies above 4294.967295 MHz pass: an SDR that tunes there (a
+// HackRF, an ESP32-C5 at 5 GHz) takes them, and the daemon refuses one
+// the SDR cannot tune with the driver's reason.
 export function parseTuneMHz(text: string): number | null {
   const t = text.trim().replace(",", ".");
   if (!/^\d+(\.\d+)?$/.test(t)) return null;
   const mhz = Number(t);
   if (!Number.isFinite(mhz) || mhz <= 0) return null;
   const hz = Math.round(mhz * 1e6);
-  return hz > 0xffffffff ? null : hz;
+  return hz > MAX_TUNE_HZ ? null : hz;
 }
+
+// MAX_TUNE_HZ is the highest frequency the tune box sends (1000 GHz, the
+// daemon's own ceiling for a sweep range).
+const MAX_TUNE_HZ = 1e12;
 
 // formatHz renders a frequency for the hover readout. Mirrors the
 // formatter used by the scanner panels (MHz with 4 decimals in the

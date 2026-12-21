@@ -52,5 +52,5 @@ func AverageDB(iq []complex64, centerHz uint32, sampleRateHz float64, n int) Fra
 			bins[i] = float32(acc[i] / float64(frames))
 		}
 	}
-	return Frame{CenterHz: centerHz, SampleRate: uint32(math.Round(sampleRateHz)), Bins: bins}
+	return Frame{CenterHz: uint64(centerHz), SampleRate: uint32(math.Round(sampleRateHz)), Bins: bins}
 }
