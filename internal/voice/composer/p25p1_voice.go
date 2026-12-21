@@ -297,6 +297,12 @@ func (c *Composer) runP25Phase1VoiceChain(ctx context.Context, serial, system st
 		adp = newP25ADPState(c, serial, system, grantTG)
 		defer adp.finish(writeFrame)
 	}
+	// The receiver's soft / symbol taps for one piece of IQ, handed to the
+	// boundary tracker once the piece has been processed.
+	var (
+		heldSoft []float32
+		heldSyms []complex64
+	)
 	rx = p25p1rx.New(p25p1rx.Options{
 		SampleRateHz: symbolHz,
 		DeviationHz:  p25p1DeviationHz,
@@ -312,8 +318,13 @@ func (c *Composer) runP25Phase1VoiceChain(ctx context.Context, serial, system st
 		// The tracker computes one figure at end-of-call and stamps it onto the
 		// CallEnd, so operators get a per-call demod-quality number to compare
 		// against SDRTrunk (issue #878 follow-up).
-		SoftSink:   bt.observeSoft,
-		SymbolSink: bt.observeSymbols,
+		//
+		// The taps are held and handed over after each piece of IQ is
+		// processed (see the loop below), so that the LDUs decoded from a
+		// piece reach the tracker before its symbols do: the window then
+		// keeps only symbols between two decoded voice frames.
+		SoftSink:   func(s []float32) { heldSoft = append(heldSoft, s...) },
+		SymbolSink: func(s []complex64) { heldSyms = append(heldSyms, s...) },
 		Sink: func(ldu []byte) {
 			duid, derr := phase1.LDUDuid(ldu)
 			// A Terminator Data Unit (with or without LC) marks the end
@@ -600,6 +611,21 @@ func (c *Composer) runP25Phase1VoiceChain(ctx context.Context, serial, system st
 			// pass-through (issue #1492): a few per key-up is normal, a count
 			// that keeps climbing means the signal is too poor for it.
 			attrs = append(attrs, "equalizer_reseeds", rx.CQPSKEqualizerReseeds())
+			// The coarse carrier seed, measured window by window until one
+			// holds the carrier (the chain starts before the key-up).
+			// carrier_seed=none: no window held one for 3 s; the receiver
+			// is on the fine loop's ±600 Hz and still looking, one window
+			// every 0.25 s.
+			switch seedHz, measured, decided, at := rx.CQPSKCarrierSeed(); {
+			case measured:
+				attrs = append(attrs, "carrier_seed", "measured",
+					"carrier_seed_hz", int(math.Round(seedHz)),
+					"carrier_seed_ms", at*1000/int64(math.Round(symbolHz)))
+			case decided:
+				attrs = append(attrs, "carrier_seed", "none")
+			default:
+				attrs = append(attrs, "carrier_seed", "measuring")
+			}
 		}
 		return attrs
 	}
@@ -654,7 +680,21 @@ func (c *Composer) runP25Phase1VoiceChain(ctx context.Context, serial, system st
 				// In-place is safe (NCO.Mix supports dst aliasing src).
 				samples = atNCO.Mix(samples, samples)
 			}
-			rx.Process(samples)
+			// In pieces, each piece's symbols handed to the call's EVM/SNR
+			// window after the LDUs decoded from it: the window keeps only
+			// symbols between two decoded voice frames
+			// (boundaryTracker.demodVoice), so the empty channel before the
+			// key-up and after the unkey is never measured. A chunk holding
+			// several LDUs (a replay, a pre-roll) in one piece would hand its
+			// symbols over after all of them, and none would be kept.
+			for len(samples) > 0 {
+				n := min(len(samples), p25p1ProcessPiece)
+				rx.Process(samples[:n])
+				samples = samples[n:]
+				bt.observeSoft(heldSoft)
+				bt.observeSymbols(heldSyms)
+				heldSoft, heldSyms = heldSoft[:0], heldSyms[:0]
+			}
 			// The symbol rate, off the timing loop (issue #1438). A decoded
 			// LDU within the last 0.4 s is the evidence that the loop is on
 			// the call's carrier, and an LDU that arrived short says the
@@ -666,6 +706,11 @@ func (c *Composer) runP25Phase1VoiceChain(ctx context.Context, serial, system st
 		}
 	}
 }
+
+// p25p1ProcessPiece is the most IQ the P25 Phase 1 chain hands its receiver
+// in one call: 960 samples, 20 ms (96 symbols) at the 48 kHz the front end
+// delivers. The receiver is the same whatever the piece size.
+const p25p1ProcessPiece = 960
 
 // captureCryptoFrame records one encrypted LDU2 superframe to the crypto-frame
 // sink: the Message Indicator becomes the IV and the concatenated (still

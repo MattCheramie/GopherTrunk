@@ -20,7 +20,7 @@ Receiver / pipeline capabilities per protocol after the parity series
 |---|---|---|---|---|---|---|---|
 | Complex equalizer | SnapshotCMA on (rx) + SnapshotLMS **opt-in (`tetra_traffic_lms`)** | n/a (nonlinear path) | FSE always-on | CMA opt-in (`p25_phase2_equalizer`) | n/a | n/a | n/a |
 | Soft-decision FEC | full (soft Viterbi RCPC/RM/TCH/S) | **opt-in (`p25_phase1_soft_decision`)** | — | opt-in (`p25_phase2_soft_decision`) | — | — | **opt-in (`nxdn_soft_decision`)** |
-| Carrier recovery | carrierAFC (alias-reject, re-prime) | CoarseAFC (+opt-in DDA) | CV-gated seed + Costas | seed **now CV-gated** + Costas | CoarseAFC (post-clock) | CoarseAFC (post-clock) | **opt-in (`nxdn_afc`, post-clock CoarseAFC)** |
+| Carrier recovery | carrierAFC (alias-reject, re-prime) | CoarseAFC (+opt-in DDA) | CV-gated seed, re-measured until a window holds a carrier, + Costas | seed **now CV-gated** + Costas | CoarseAFC (post-clock) | CoarseAFC (post-clock) | **opt-in (`nxdn_afc`, post-clock CoarseAFC)** |
 | DC block | voice paths | voice path | voice path | **opt-in (`p25_phase2_dc_block`)** | — | — | — |
 | Decode-drought resync watchdog | checkResync + payload escalation | **yes (resyncGuard)** | **yes** | **yes** | **yes** | n/a (conventional) | **yes** |
 | Diagnostic taps (soft/eye) | soft (complex diffs) | full | constellation | soft diffs | full | full | **full** |

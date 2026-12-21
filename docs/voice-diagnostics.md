@@ -235,7 +235,10 @@ them). Which counters appear depends on the protocol:
   call ended within those 3 s).
 - **P25 Phase 1**: `ldus`, `uncorrectable_ldus`, `gated_ldus`,
   `corrected_bit_errs`, `short_ldus`, `missing_symbols` and the RS
-  failure counts.
+  failure counts. On a `cqpsk` system also `equalizer_reseeds` and the
+  carrier measurement, `carrier_seed`, as for Phase 2 above, except that
+  the CQPSK fine loop pulls in about ±600 Hz (see
+  [voice calibration](voice-calibration.md)).
 - **DMR**: the quality counters, plus `unrouted_superframes` (superframes
   the slot router gave to the other timeslot) and the slot the chain bound.
 - **TETRA, NXDN, dPMR, YSF, D-STAR, TETRA DMO, analog FM / AM**: the

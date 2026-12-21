@@ -82,10 +82,10 @@ const (
 // π/4-DQPSK tolerates having none only because its 18000-baud rate
 // rotates 3.75× less per symbol than P25's 4800.)
 //
-// cqpskSeedClampHz bounds the one-shot coarse seed; a residual that needs
+// cqpskSeedClampHz bounds the coarse seed; a residual that needs
 // more than this is an un-channelised / mis-tuned stream the upstream DDC
 // + PPM correction should have handled (the channel would not even fit the
-// 48 kHz passband otherwise). cqpskSeedMinSamples is the sample count the
+// 48 kHz passband otherwise). cqpskSeedMinSamples is the window length the
 // coarse estimate needs to be usable. cqpskCostasLoopBWHz / cqpskCostasDamping
 // tune the fine loop, a frequency-only loop on the differential
 // (sync.QPSKCostas; the differential decode needs no carrier phase): ~2.5% of
@@ -113,6 +113,21 @@ const (
 	cqpskSeedMaxModulusCV = 0.24
 	cqpskCostasLoopBWHz   = 120.0
 	cqpskCostasDamping    = 0.707
+)
+
+// cqpskSeedMaxSeconds / cqpskSeedRetrySeconds: how long the coarse carrier
+// seed measures every window, and how often it measures after that. A voice
+// chain starts at the grant, before the transmitter keys up, so the first
+// window is often the channel's noise. The seed used to be measured once, on
+// that window, rejected, and left at 0 Hz for the life of the call, so a
+// tuner more than the fine loop's ±600 Hz off decoded nothing however strong
+// the carrier became. Each window (half-overlapping) is now measured in turn
+// for cqpskSeedMaxSeconds, then one window every cqpskSeedRetrySeconds for the
+// life of the stream, until one passes the coherence and multipath gates. The
+// P25 Phase 2 receiver does the same (issue #1438); the values are its.
+const (
+	cqpskSeedMaxSeconds   = 3.0
+	cqpskSeedRetrySeconds = 0.25
 )
 
 // robustSeedHz estimates the residual carrier offset (Hz) of an oversampled
@@ -188,29 +203,9 @@ func (c *cqpskDemod) robustSeedHz(x []complex64) (hz float64, ok bool) {
 // π/4-DQPSK symbols at constant modulus (low CV), whereas a multipath-biased
 // estimate leaves the ISI that blurs the modulus (high CV).
 func (c *cqpskDemod) seedModulusCV(x []complex64, slopeRadPerSample float64) float64 {
-	der := make([]complex64, len(x))
-	for n := range x {
-		ph := -slopeRadPerSample * float64(n)
-		cs, sn := math.Cos(ph), math.Sin(ph)
-		xr, xi := float64(real(x[n])), float64(imag(x[n]))
-		der[n] = complex(float32(xr*cs-xi*sn), float32(xr*sn+xi*cs))
-	}
-	mf := demod.NewPiOver4DQPSK(c.seedSps, c.seedSpan, c.seedAlpha, lsmRotation)
-	y := mf.MatchedFilter(nil, der)
-	if len(y) < c.seedSps {
+	y, bestPhase := c.seedSymbols(x, slopeRadPerSample)
+	if y == nil {
 		return 0
-	}
-	bestPhase, bestMean := 0, -1.0
-	for ph := 0; ph < c.seedSps; ph++ {
-		var sum float64
-		var n int
-		for i := ph; i < len(y); i += c.seedSps {
-			sum += math.Hypot(float64(real(y[i])), float64(imag(y[i])))
-			n++
-		}
-		if n > 0 && sum/float64(n) > bestMean {
-			bestMean, bestPhase = sum/float64(n), ph
-		}
 	}
 	var sum, sum2 float64
 	var n int
@@ -232,6 +227,84 @@ func (c *cqpskDemod) seedModulusCV(x []complex64, slopeRadPerSample float64) flo
 		varr = 0
 	}
 	return math.Sqrt(varr) / mean
+}
+
+// seedSymbols de-rotates x by the per-sample carrier rotation
+// slopeRadPerSample, runs the RRC matched filter, and returns its output with
+// the timing phase (of sps) whose samples have the largest mean modulus; nil
+// when x is shorter than a symbol.
+func (c *cqpskDemod) seedSymbols(x []complex64, slopeRadPerSample float64) ([]complex64, int) {
+	der := make([]complex64, len(x))
+	for n := range x {
+		ph := -slopeRadPerSample * float64(n)
+		cs, sn := math.Cos(ph), math.Sin(ph)
+		xr, xi := float64(real(x[n])), float64(imag(x[n]))
+		der[n] = complex(float32(xr*cs-xi*sn), float32(xr*sn+xi*cs))
+	}
+	mf := demod.NewPiOver4DQPSK(c.seedSps, c.seedSpan, c.seedAlpha, lsmRotation)
+	y := mf.MatchedFilter(nil, der)
+	if len(y) < c.seedSps {
+		return nil, 0
+	}
+	bestPhase, bestMean := 0, -1.0
+	for ph := 0; ph < c.seedSps; ph++ {
+		var sum float64
+		var n int
+		for i := ph; i < len(y); i += c.seedSps {
+			sum += math.Hypot(float64(real(y[i])), float64(imag(y[i])))
+			n++
+		}
+		if n > 0 && sum/float64(n) > bestMean {
+			bestMean, bestPhase = sum/float64(n), ph
+		}
+	}
+	return y, bestPhase
+}
+
+// cqpskSeedMaxResidualHz is how far a later window's carrier estimate may sit
+// from the symbol stream's own reading of it (seedSymbolResidualHz) and still
+// be applied. Measured on synthetic LSM, 20 s each, windows that passed
+// robustSeedHz's gates: on a clean channel 95-96 % of windows agree to within
+// it at every SNR tried; behind a half-symbol echo at 0.4 to 0.95 of the main
+// path's amplitude (the #492 simulcast case) none does, because those
+// windows' estimates carry the channel's 580-870 Hz bias and the residual
+// shows it; and every window that agreed, multipath or not, gave a seed
+// within 52 Hz of the true offset once the residual was added.
+const cqpskSeedMaxResidualHz = 200.0
+
+// seedSymbolResidualHz measures the carrier offset left in x after
+// de-rotating it by hzEst, from the symbols themselves: π/4-DQPSK moves the
+// phase ±π/4 or ±3π/4 per symbol, so the fourth power of every differential
+// symbol is -1 on the right carrier, and a residual Δf turns it by
+// 4·2π·Δf/SymbolRate. That reading is unambiguous within ±SymbolRate/8
+// (±600 Hz). It does not share robustSeedHz's failure mode: a multipath
+// channel tilts the spectrum, which moves the autocorrelation's phase, but
+// not the symbols' decision points by a constant rotation. ok is false when
+// the two disagree by more than cqpskSeedMaxResidualHz; otherwise residual is
+// the correction to add to hzEst.
+func (c *cqpskDemod) seedSymbolResidualHz(x []complex64, hzEst float64) (residual float64, ok bool) {
+	y, phase := c.seedSymbols(x, 2*math.Pi*hzEst/c.fs)
+	if y == nil {
+		return 0, false
+	}
+	var sr, si float64
+	for i := phase + c.seedSps; i < len(y); i += c.seedSps {
+		cur, prev := complex128(y[i]), complex128(y[i-c.seedSps])
+		d := cur * complex(real(prev), -imag(prev))
+		d2 := d * d
+		d4 := d2 * d2
+		sr += real(d4)
+		si += imag(d4)
+	}
+	if sr == 0 && si == 0 {
+		return 0, false
+	}
+	// On the right carrier d⁴ = -|d|⁴; arg(-Σd⁴) = 4·2π·Δf/SymbolRate.
+	residual = math.Atan2(-si, -sr) / 4 * SymbolRate / (2 * math.Pi)
+	if math.Abs(residual) > cqpskSeedMaxResidualHz {
+		return residual, false
+	}
+	return residual, true
 }
 
 // cqpskDemod is the LSM / linear-CQPSK symbol recovery chain for P25
@@ -261,8 +334,21 @@ type cqpskDemod struct {
 	costas  *sync.QPSKCostas // fine carrier tracking on the symbol stream
 
 	fs     float64 // IQ sample rate, for the NCO seed and Hz reporting
-	seeded bool    // coarse carrier seed applied
+	seeded bool    // a window held a carrier and its seed is applied; measuring has stopped
 	seedHz float64 // coarse carrier offset the NCO removes (Hz)
+
+	// The seed's measurement state. firstDone: the first window has been
+	// measured (whatever it said). late: cqpskSeedMaxSeconds passed with no
+	// window holding a carrier; the receiver goes on measuring one window
+	// every cqpskSeedRetrySeconds. seedAt: the raw sample at which the seed
+	// was applied, or at which cqpskSeedMaxSeconds ran out. rawSamples counts
+	// the raw samples fed since the last reset; seedSkip, the samples to pass
+	// over before the next window at the slow cadence.
+	seedFirstDone bool
+	seedLate      bool
+	seedAt        int64
+	rawSamples    int64
+	seedSkip      int
 
 	// RRC parameters, retained so the seed's multipath gate can build a
 	// throwaway matched filter to measure post-de-rotation ISI (issue #492).
@@ -270,15 +356,15 @@ type cqpskDemod struct {
 	seedSpan  int
 	seedAlpha float64
 
-	// seedBuf collects raw IQ until cqpskSeedMinSamples are available for the
-	// one-shot coarse carrier estimate. Production feeds the receiver only
+	// seedBuf collects raw IQ until cqpskSeedMinSamples are available for a
+	// coarse carrier estimate. Production feeds the receiver only
 	// ~160–200 complex samples per process() call (the ccdecoder DDC output),
 	// far below cqpskSeedMinSamples, so the estimate cannot key off a single
 	// chunk's length — it must accumulate across calls, then fire once. Without
 	// this the per-call gate never trips on a streamed input and the NCO stays
 	// an identity mix (issue #492). The buffer is an estimation tap only: the
 	// live stream is still de-rotated and demodulated chunk by chunk below, and
-	// the buffer is released once the seed fires.
+	// the buffer is released once a seed is applied.
 	seedBuf []complex64
 
 	// cmaErr is the equalizer's most recent |y|²−R² convergence proxy,
@@ -341,26 +427,14 @@ func (c *cqpskDemod) process(iq []complex64) []uint8 {
 	// simulcast channel biases the bare lag-1 angle into a spurious offset that
 	// would mis-tune the NCO and rail the loop (issue #492), so on that signal
 	// the NCO is left identity and the in-range offset is recovered by the loop.
+	//
+	// A window with no usable carrier is not the answer (issue #1438): a voice
+	// chain's first window is often the channel's noise before the key-up, so
+	// the receiver measures the next window, and so on (feedSeed).
 	if !c.seeded {
-		c.seedBuf = append(c.seedBuf, iq...)
-		if len(c.seedBuf) >= cqpskSeedMinSamples {
-			if hz, ok := c.robustSeedHz(c.seedBuf); ok {
-				c.seedHz = hz
-				c.nco.SetOffset(c.seedHz, c.fs)
-			}
-			c.seeded = true
-			c.seedBuf = nil
-			// The pre-seed samples ran through with an identity NCO, so the
-			// Costas frequency integrator wound toward the uncorrected offset
-			// (railing at its ±baud/8 clamp) and the equalizer adapted to a
-			// spinning constellation. Reset both so they re-acquire on the
-			// now-centred signal instead of over-de-rotating. Gardner is left
-			// running — it re-locks on clean input within a few symbols, and
-			// leaving it preserves symbol timing/alignment.
-			c.costas.Reset()
-			c.fse.Reset()
-		}
+		c.feedSeed(iq)
 	}
+	c.rawSamples += int64(len(iq))
 	c.rotated = c.nco.Mix(c.rotated, iq)
 	c.matched = c.dq.MatchedFilter(c.matched, c.rotated)
 
@@ -398,6 +472,114 @@ func (c *cqpskDemod) process(iq []complex64) []uint8 {
 	return c.dibits
 }
 
+// feedSeed adds one chunk of raw IQ to the coarse carrier seed's measurement
+// and applies the seed once a window holds a carrier. The NCO mixes the whole
+// chunk at the offset decided.
+//
+// The first window is measured exactly as the one-shot seed was: on every
+// sample buffered once cqpskSeedMinSamples are in, after which the Costas loop
+// and the equalizer are reset whatever the window said. A stream whose first
+// window holds its carrier (a control channel, a call joined mid-transmission)
+// is therefore demodulated as before. When it does not, the receiver measures
+// half-overlapping windows of cqpskSeedMinSamples for cqpskSeedMaxSeconds,
+// then one every cqpskSeedRetrySeconds for the life of the stream. The first
+// to pass robustSeedHz's gates AND agree with the symbols' own reading of the
+// carrier (seedSymbolResidualHz) is applied like the first would have been,
+// with that reading's correction, and measuring stops. Receiver noise fails
+// the gates (weak lag-1 coherence, or a Rayleigh symbol modulus), and a
+// multipath channel whose estimate is biased (issue #492) fails either the
+// modulus gate or the agreement, so neither moves the NCO.
+func (c *cqpskDemod) feedSeed(iq []complex64) {
+	if !c.seedFirstDone {
+		c.seedBuf = append(c.seedBuf, iq...)
+		if len(c.seedBuf) < cqpskSeedMinSamples {
+			return
+		}
+		c.seedFirstDone = true
+		hz, ok := c.robustSeedHz(c.seedBuf)
+		at := c.rawSamples + int64(len(iq))
+		if ok {
+			c.applySeed(hz, at)
+		} else {
+			// As before: the pre-seed samples ran through an identity NCO,
+			// so the loops are reset at the end of the first window either
+			// way. Keep the window's newest half for the next one.
+			c.costas.Reset()
+			c.fse.Reset()
+			keep := cqpskSeedMinSamples / 2
+			c.seedBuf = c.seedBuf[:copy(c.seedBuf, c.seedBuf[len(c.seedBuf)-keep:])]
+		}
+		return
+	}
+	for off := 0; off < len(iq) && !c.seeded; {
+		if c.seedSkip > 0 {
+			n := min(c.seedSkip, len(iq)-off)
+			c.seedSkip -= n
+			off += n
+			continue
+		}
+		n := min(cqpskSeedMinSamples-len(c.seedBuf), len(iq)-off)
+		c.seedBuf = append(c.seedBuf, iq[off:off+n]...)
+		off += n
+		if len(c.seedBuf) < cqpskSeedMinSamples {
+			return
+		}
+		at := c.rawSamples + int64(off)
+		if hz, ok := c.robustSeedHz(c.seedBuf); ok {
+			// A later window must also agree with the symbols' own reading of
+			// the carrier. The first window never measured anything but the
+			// channel's start; re-measuring for the life of the stream meets
+			// every window of a simulcast channel, and a moderate echo passes
+			// robustSeedHz's gates on most of them with its bias intact (an
+			// echo at 0.4: 893 of 936 windows, 576 Hz high, which loses the
+			// call the fine loop alone decodes). The agreement test rejects
+			// all of those.
+			if res, agree := c.seedSymbolResidualHz(c.seedBuf, hz); agree {
+				c.applySeed(max(-cqpskSeedClampHz, min(cqpskSeedClampHz, hz+res)), at)
+				return
+			}
+		}
+		if float64(at) < cqpskSeedMaxSeconds*c.fs {
+			keep := cqpskSeedMinSamples / 2
+			c.seedBuf = c.seedBuf[:copy(c.seedBuf, c.seedBuf[len(c.seedBuf)-keep:])]
+			continue
+		}
+		if !c.seedLate {
+			c.seedLate = true
+			c.seedAt = at
+		}
+		c.seedBuf = c.seedBuf[:0]
+		c.seedSkip = max(0, int(cqpskSeedRetrySeconds*c.fs)-cqpskSeedMinSamples)
+	}
+}
+
+// applySeed tunes the NCO to a measured carrier offset and stops measuring.
+// The samples before it ran through an identity NCO, so the Costas frequency
+// integrator wound toward the uncorrected offset (railing at its ±baud/8
+// clamp) and the equalizer adapted to a spinning constellation: both are
+// reset so they re-acquire on the now-centred signal instead of
+// over-de-rotating. Gardner is left running; it re-locks on clean input
+// within a few symbols, and leaving it preserves symbol timing/alignment.
+func (c *cqpskDemod) applySeed(hz float64, at int64) {
+	c.seedHz = hz
+	c.nco.SetOffset(c.seedHz, c.fs)
+	c.seeded = true
+	c.seedAt = at
+	c.seedBuf = nil
+	c.costas.Reset()
+	c.fse.Reset()
+}
+
+// carrierSeed reports the coarse carrier seed: hz, the offset the NCO
+// removes; measured, true once a window held a carrier and hz was applied;
+// decided, true once hz was measured or cqpskSeedMaxSeconds passed without a
+// carrier (the receiver still measures one window every
+// cqpskSeedRetrySeconds after that); at, the raw sample (since the last
+// reset) at which it was decided.
+func (c *cqpskDemod) carrierSeed() (hz float64, measured, decided bool, at int64) {
+	return c.seedHz, c.seeded, c.seeded || c.seedLate, c.seedAt
+}
+
 // carrierOffsetHz reports the carrier-recovery loop's current estimate
 // of the residual carrier-frequency offset in Hz: the coarse block seed
 // plus the fine Costas loop's tracked residual.
@@ -416,4 +598,9 @@ func (c *cqpskDemod) reset() {
 	c.seeded = false
 	c.seedHz = 0
 	c.seedBuf = nil
+	c.seedFirstDone = false
+	c.seedLate = false
+	c.seedAt = 0
+	c.rawSamples = 0
+	c.seedSkip = 0
 }

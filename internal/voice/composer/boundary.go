@@ -85,6 +85,16 @@ type boundaryTracker struct {
 	demodMu sync.Mutex
 	softBuf []float32   // C4FM 4-level soft symbols (FM-discriminator path)
 	symBuf  []complex64 // CQPSK / linear constellation points
+	// softPend / symPend hold the symbols received since the last decoded
+	// voice frame or transmission end; demodOpen is true from a
+	// transmission's first decoded voice frame to its end. Symbols reach
+	// softBuf / symBuf only when a later decoded voice frame (or the
+	// transmission's terminator) shows they were the transmission's, so the
+	// figure is measured on the carrier and never on the empty channel
+	// before the key-up or after the unkey. See demodVoice.
+	softPend  []float32
+	symPend   []complex64
+	demodOpen bool
 
 	// diag is the call's voice diagnostic record, nil unless
 	// log.voice_diagnostics was on when the call started (issue #1438).
@@ -231,6 +241,7 @@ func (bt *boundaryTracker) onVoice(tg uint32) bool {
 		bt.voiceSinceRoll = true
 		bt.diag.noteVoice(now)
 	}
+	bt.demodVoice(bt.lastMatch)
 	return bt.lastMatch
 }
 
@@ -239,6 +250,7 @@ func (bt *boundaryTracker) onVoice(tg uint32) bool {
 // KindCallSegment event — but only when audio was written since the last
 // roll, so a run of terminators / idle frames doesn't spawn empty files.
 func (bt *boundaryTracker) onTransmissionEnd() {
+	bt.demodTransmissionEnd()
 	if !bt.c.splitTx || !bt.voiceSinceRoll {
 		return
 	}
@@ -250,6 +262,58 @@ func (bt *boundaryTracker) onTransmissionEnd() {
 			At:           time.Now(),
 		},
 	})
+}
+
+// demodPendingMax bounds the symbols held back while no voice frame decodes:
+// four LDUs (720 ms). A transmission that goes that long without one has
+// faded or ended without a terminator, so the symbols held are dropped and
+// measuring waits for the next decoded voice frame.
+const demodPendingMax = 4 * 864
+
+// demodVoice is the per-call EVM/SNR window's half of onVoice. A voice chain
+// starts at the grant, before the transmitter keys up, and outlives it by the
+// hangtime, so the receiver's first symbols are often the empty channel. The
+// window used to take the call's first symbols whatever they were, and a call
+// whose grant came a second before the key-up was measured mostly on noise.
+// Now symbols count only between decoded voice frames of the call's own
+// talkgroup: the first decoded frame of a transmission opens the window and
+// drops what came before it (the empty channel, and the frame's own symbols,
+// which arrived before it decoded), each later frame commits the symbols
+// received since the one before, and a frame of another talkgroup closes it.
+func (bt *boundaryTracker) demodVoice(matched bool) {
+	bt.demodMu.Lock()
+	defer bt.demodMu.Unlock()
+	if matched && bt.demodOpen {
+		bt.commitDemodLocked()
+	}
+	bt.softPend = bt.softPend[:0]
+	bt.symPend = bt.symPend[:0]
+	bt.demodOpen = matched
+}
+
+// demodTransmissionEnd is the window's half of onTransmissionEnd: the
+// symbols up to a decoded terminator are the transmission's, and those after
+// it are not, until the next transmission's first decoded voice frame.
+func (bt *boundaryTracker) demodTransmissionEnd() {
+	bt.demodMu.Lock()
+	defer bt.demodMu.Unlock()
+	if bt.demodOpen {
+		bt.commitDemodLocked()
+	}
+	bt.softPend = bt.softPend[:0]
+	bt.symPend = bt.symPend[:0]
+	bt.demodOpen = false
+}
+
+// commitDemodLocked moves the held symbols into the call's buffers, up to the
+// warm-up prefix plus demodMaxSymbols. demodMu must be held.
+func (bt *boundaryTracker) commitDemodLocked() {
+	if room := demodWarmupSkip + demodMaxSymbols - len(bt.softBuf); room > 0 {
+		bt.softBuf = append(bt.softBuf, bt.softPend[:min(room, len(bt.softPend))]...)
+	}
+	if room := demodWarmupSkip + demodMaxSymbols - len(bt.symBuf); room > 0 {
+		bt.symBuf = append(bt.symBuf, bt.symPend[:min(room, len(bt.symPend))]...)
+	}
 }
 
 // run drives the hangtime timer and throttled Touch heartbeat until ctx
@@ -362,46 +426,49 @@ func (bt *boundaryTracker) signalDbFS() (float64, bool) {
 
 // observeSoft accumulates a batch of C4FM 4-level soft symbols (the
 // FM-discriminator path's post-matched-filter symbol values) for the call's
-// EVM/SNR estimate, capped at the warm-up prefix plus demodMaxSymbols. Called
-// from the chain goroutine via the receiver's SoftSink.
+// EVM/SNR estimate, capped at the warm-up prefix plus demodMaxSymbols. They are
+// held until a decoded voice frame shows they were the call's (demodVoice).
+// Called from the chain goroutine via the receiver's SoftSink.
 func (bt *boundaryTracker) observeSoft(soft []float32) {
 	if len(soft) == 0 {
 		return
 	}
 	bt.demodMu.Lock()
-	if room := demodWarmupSkip + demodMaxSymbols - len(bt.softBuf); room > 0 {
-		if len(soft) > room {
-			soft = soft[:room]
-		}
+	if len(bt.softBuf) < demodWarmupSkip+demodMaxSymbols {
 		// A sample that is not finite is not a measurement: one NaN in the
 		// buffer made the nearest-rail search return +Inf for the call's
 		// whole EVM (issue #1492).
 		for _, v := range soft {
 			if finite32(v) {
-				bt.softBuf = append(bt.softBuf, v)
+				bt.softPend = append(bt.softPend, v)
 			}
+		}
+		if len(bt.softPend) > demodPendingMax {
+			bt.softPend = bt.softPend[:0]
+			bt.demodOpen = false
 		}
 	}
 	bt.demodMu.Unlock()
 }
 
 // observeSymbols accumulates a batch of complex constellation points (the
-// linear CQPSK/LSM path) for the call's EVM/SNR estimate. Called from the chain
-// goroutine via the receiver's SymbolSink.
+// linear CQPSK/LSM path) for the call's EVM/SNR estimate, held like
+// observeSoft's. Called from the chain goroutine via the receiver's SymbolSink.
 func (bt *boundaryTracker) observeSymbols(pts []complex64) {
 	if len(pts) == 0 {
 		return
 	}
 	bt.demodMu.Lock()
-	if room := demodWarmupSkip + demodMaxSymbols - len(bt.symBuf); room > 0 {
-		if len(pts) > room {
-			pts = pts[:room]
-		}
+	if len(bt.symBuf) < demodWarmupSkip+demodMaxSymbols {
 		// As in observeSoft: a point that is not finite is not a measurement.
 		for _, v := range pts {
 			if finite32(real(v)) && finite32(imag(v)) {
-				bt.symBuf = append(bt.symBuf, v)
+				bt.symPend = append(bt.symPend, v)
 			}
+		}
+		if len(bt.symPend) > demodPendingMax {
+			bt.symPend = bt.symPend[:0]
+			bt.demodOpen = false
 		}
 	}
 	bt.demodMu.Unlock()
