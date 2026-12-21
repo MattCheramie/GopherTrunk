@@ -104,6 +104,15 @@ for tagged releases.
   hop, the sweep stops with an error rather than write the other program's
   frequencies. Local SDRs and `-rtltcp` cannot be read back and are not
   checked; neither are the daemon and `capture`. Not run on a board.
+- **`encrypted_calls: ignore` on a system with `encryption_keys` no longer
+  ends an encrypted call the instant it starts.** A grant flagged encrypted
+  is let through on such a system so that the voice channel can name the
+  call's key first, but the policy then ran on the grant, which names no
+  key, and ended the call at once, so a call you hold the key for was never
+  recorded. The call is now followed until its key is named: your key keeps
+  it, another key ends it as before. A call whose key is never named (no
+  encryption sync decoded) is followed to its end. `metadata` mode is
+  unchanged.
 - **DMR: a Motorola Capacity Max site with RAS on decodes (#1567).** The
   site authenticates its signalling: each CSBK's CRC, the RS(12,9) parity
   of each Voice LC Header and Terminator, and each embedded link control's

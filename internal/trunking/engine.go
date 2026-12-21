@@ -1537,6 +1537,16 @@ func (e *Engine) startCall(d *VoiceDevice, g Grant, tg *TalkGroup) {
 // metadata arms the watchdog to release it after the follow window;
 // follow does nothing. Synthetic (conventional-FM) calls aren't pool-
 // bound, so this is a no-op for them. Issue #711.
+//
+// Under ignore, on a system the operator holds keys for, a call is ended
+// only once its key has been named (keyNamed): by the voice channel's
+// encryption sync, or by a grant that carries a key id. Until then the
+// encrypted flag says that the call is encrypted, not with which key.
+// HandleGrant lets such a grant through for exactly that reason, and
+// ending it here started and ended the call in the same instant, before
+// the voice channel could name a key the operator holds. A call whose key
+// is never named (no encryption sync decoded) is followed to its end, as
+// under follow.
 func (e *Engine) applyEncryptedPolicy(serial string, g Grant, encrypted bool) {
 	if !encrypted {
 		return
@@ -1547,6 +1557,11 @@ func (e *Engine) applyEncryptedPolicy(serial string, g Grant, encrypted bool) {
 	}
 	switch e.encModeFor(g.System) {
 	case EncryptedIgnore:
+		if e.systemHasKeys(g.System) && !keyNamed(g) {
+			e.log.Info("following encrypted call until its voice channel names the key (encrypted_calls mode: ignore, system has encryption_keys)",
+				"device", serial, "grant", g.String())
+			return
+		}
 		e.mu.Lock()
 		ac := e.calls[serial]
 		e.mu.Unlock()
@@ -1558,6 +1573,15 @@ func (e *Engine) applyEncryptedPolicy(serial string, g Grant, encrypted bool) {
 	case EncryptedMetadata:
 		e.pool.ArmEncryptedRelease(serial, e.now().Add(e.encMetadataFollowFor(g.System)))
 	}
+}
+
+// keyNamed reports whether anything has named the call's encryption key:
+// an encryption sync from the voice channel (handleCallEncryption sets the
+// algorithm and key together; a clear sync, algorithmClear, names none) or
+// a grant that carries a key id itself. A grant flagged encrypted with
+// neither says that the call is encrypted, not with which key.
+func keyNamed(g Grant) bool {
+	return (g.AlgorithmID != 0 && g.AlgorithmID != algorithmClear) || g.KeyID != 0
 }
 
 // handleTalkerAlias short-circuits the metadata-mode hold: once a system's

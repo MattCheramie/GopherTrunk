@@ -36,10 +36,13 @@ per-system — it moved there from a global key as a breaking change — so one 
   first (0 uses the 1500 ms engine default).
 - `mode: ignore` — never tie up a voice SDR on an encrypted call.
 
-A system with a configured decryption key is exempt and always followed. Note GopherTrunk
-does not decrypt P25 in-process; only DMR RC4 (Enhanced Privacy) keys are accepted (and applied
-in-process by the DMR voice chain, see [DMR encryption](/dmr-encryption.html)), so the exemption is
-effectively DMR-only.
+A call whose key you hold (a matching `encryption_keys` entry) is exempt and always followed.
+The grant seldom names the key; the voice channel does, in its encryption sync. So under
+`ignore`, on a system with `encryption_keys`, a call flagged encrypted is followed until its key is
+named: your key keeps it, another key ends it. A call whose key is never named (no encryption sync
+decoded) is followed to its end, as under `follow`. On a system with no keys an encrypted grant is
+not followed at all. The keys GopherTrunk applies in-process (P25 ADP / DES / AES, DMR Enhanced
+Privacy, the NXDN scrambler) are listed in [encryption](/dmr-encryption.html).
 
 ## Encryption is often not known at grant time
 

@@ -1152,10 +1152,13 @@ confirmation before any close-as-completed.
     P25 grant form must set `serviceOptionsKnown` (P1 `voiceGrant`) / be listed in
     `grantCarriesServiceOptions` (P2) if it carries service options. Engine-tested only; whether a
     system sends a full grant for each new talker inside a held conversation is NOT known, and it
-    decides how often the backstop is what picks up a clear reply (#764/#771). Found on the way and
-    NOT fixed: under `ignore`, a grant flagged encrypted on a system WITH keys is started and ended
-    in the same instant (`startCall` → `applyEncryptedPolicy` with key id 0), although
-    `HandleGrant` lets it through so that the in-call handlers can decide.
+    decides how often the backstop is what picks up a clear reply (#764/#771). Found on the way,
+    fixed 20 Dec: under `ignore`, a grant flagged encrypted on a system WITH keys was started and
+    ended in the same instant (`startCall` → `applyEncryptedPolicy` with key id 0), although
+    `HandleGrant` lets it through so that the in-call handlers can decide. The ignore policy now
+    ends such a call only once its key is named (`keyNamed`: a non-clear encryption sync, or a grant
+    that carries a key id; a P25 Phase 2 source update names none); a call whose key is never named
+    is followed to its end, as under `follow`. Metadata mode is unchanged.
   - **P25 Phase 1 encryption is a property of a TRANSMISSION, not of a call (contributor PR #1470,
     18 Dec).** One LDU2 Encryption Sync used to mark the call encrypted to its end: a clear reply was
     muted (`mute_encrypted`), deleted (`skip_encrypted`), and with a key configured "decrypted" into
