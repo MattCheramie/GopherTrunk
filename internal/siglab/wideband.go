@@ -231,7 +231,7 @@ func SurveyWidebandIQ(iq []complex64, source string, cfg WidebandConfig) (*Wideb
 	frame, cands := detectCarriers(iq, cfg, fftSize, guard)
 	if cfg.CollectSpectrum {
 		out.Spectrum = &SurveySpectrum{
-			CenterHz:     frame.CenterHz,
+			CenterHz:     cfg.CenterHz,
 			SampleRateHz: frame.SampleRate,
 			Bins:         frame.Bins,
 		}

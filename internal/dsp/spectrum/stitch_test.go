@@ -38,7 +38,7 @@ func memberFrame(center uint32, level float32, tones ...uint32) Frame {
 			bins[idx] = level + 30
 		}
 	}
-	return Frame{CenterHz: center, SampleRate: stRate, Bins: bins}
+	return Frame{CenterHz: uint64(center), SampleRate: stRate, Bins: bins}
 }
 
 func outIndex(s *Stitcher, f uint32) int {

@@ -82,6 +82,9 @@ func (p *symbolProvider) OpenSymbolStream(ctx context.Context, serial, proto str
 	if !ok {
 		return nil, nil, fmt.Errorf("symbol: serial %q is not a known SDR: %w", serial, api.ErrUnknownDevice)
 	}
+	if reason := burstIQRefusal(serial, br, "demodulating symbols"); reason != "" {
+		return nil, nil, errors.New("symbol: " + reason)
+	}
 	protocol, demod, err := symbolProtoToReceiver(proto)
 	if err != nil {
 		return nil, nil, err

@@ -7,6 +7,24 @@ for tagged releases.
 
 ## [Unreleased]
 ### Added
+- **ESP-SDR boards in the daemon, with their on-chip spectra (phase 3 of 7;
+  not tested on hardware yet).** A new `sdr.esp_sdr` section mounts boards
+  by serial port (`port`, `serial`, `baud`, `reset`, `sample_rate`,
+  `center_freq_hz`, `gain`, `ppm`, `bandwidth_mhz`, `spectrum`). A board
+  opens as a dedicated SDR, so no trunking, voice or decoder role ever
+  takes it. The Spectrum view and waterfall show it: when the firmware
+  offers on-chip spectra (`SPEC`) at the view's FFT size, the board computes
+  the spectrum itself and sends frames of power codes, which GopherTrunk
+  averages and shows at the same level a host FFT of the board's bursts
+  would read; otherwise the view takes snapshots from the bursts. Signal
+  Lab records a board's full band for the seconds asked, marks the staged
+  capture `bursts of N` and refuses to run, identify or survey it; listening,
+  the mixer, the symbol scope, slices and `baseband.record` are refused for
+  a burst board, each saying why. The daemon's frequency path (IQ brokers,
+  the Spectrum API, Signal Lab capture) is now 64-bit, so a board tunes to
+  the ESP32-C5's 5 GHz band there too, and the Spectrum view's frequency
+  entry takes frequencies above 4.29 GHz. A view on a board tuned to a fraction of a megahertz shows
+  the on-chip spectrum around the whole megahertz the board's LO sits on.
 - **Tuning above 4.29 GHz, and `gophertrunk espsdr survey` (ESP-SDR phase 2
   of 7; not tested on hardware yet).** GopherTrunk frequencies were 32-bit Hz,
   which ends at 4294.967295 MHz. The ESP-SDR and HackRF drivers now tune

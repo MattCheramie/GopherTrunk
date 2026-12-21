@@ -17,6 +17,7 @@ import type {
   ConvChannelConfig,
   DeviceChannelConfig,
   DeviceConfig,
+  ESPSDRConfig,
   EncryptionKey,
   IIOConfig,
   RTLTCPConfig,
@@ -204,6 +205,50 @@ export function SDRSection() {
               <NumberField label="RF bandwidth (Hz)" value={b.RFBandwidthHz} onChange={(v) => set({ ...b, RFBandwidthHz: v })} placeholder="0 = follow sample rate" />
               <TextField label="RF port" value={b.RFPort} onChange={(v) => set({ ...b, RFPort: v })} placeholder="A_BALANCED" />
               <NumberField label="Connect timeout (ms)" value={b.ConnectTimeoutMs} onChange={(v) => set({ ...b, ConnectTimeoutMs: v })} />
+            </div>
+          )}
+        />
+      </Fieldset>
+
+      <Fieldset legend="ESP-SDR boards (ESP32, serial port)">
+        <ListEditor<ESPSDRConfig>
+          label="ESP-SDR boards"
+          items={cfg.ESPSDR}
+          onChange={(x) => set({ ...cfg, ESPSDR: x })}
+          makeNew={() => ({ Port: "", Serial: "", Baud: 0, Reset: "", SampleRate: 0, CenterFreqHz: 0, Gain: "", PPM: 0, BandwidthMHz: 0, Spectrum: "" })}
+          itemTitle={(b) => b.Port || "esp_sdr"}
+          emptyHint="ESP32 boards running the ESP-SDR firmware. They feed the Spectrum view and Signal Lab only (IQ comes in bursts, which no decoder can use). Not tested on hardware yet."
+          renderItem={(b, set) => (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <TextField label="Port" value={b.Port} onChange={(v) => set({ ...b, Port: v })} placeholder="/dev/ttyACM0 or COM5" />
+              <TextField label="Serial" value={b.Serial} onChange={(v) => set({ ...b, Serial: v })} placeholder="empty = espsdr:<port name>" />
+              <SelectField
+                label="Reset"
+                value={b.Reset}
+                onChange={(v) => set({ ...b, Reset: v })}
+                options={[
+                  { value: "", label: "(auto)" },
+                  { value: "none", label: "none" },
+                  { value: "bridge", label: "bridge (USB-UART)" },
+                  { value: "s2", label: "s2 (USB OTG)" },
+                  { value: "jtag", label: "jtag (USB Serial/JTAG)" },
+                ]}
+              />
+              <NumberField label="Baud" value={b.Baud} onChange={(v) => set({ ...b, Baud: v })} placeholder="0 = 2000000 (USB-UART only)" />
+              <NumberField label="Sample rate (S/s)" value={b.SampleRate} onChange={(v) => set({ ...b, SampleRate: v })} placeholder="0 = the board's lowest of 16 MS/s or more" />
+              <NumberField label="Centre frequency (Hz)" value={b.CenterFreqHz} onChange={(v) => set({ ...b, CenterFreqHz: v })} placeholder="0 = untuned; 2440000000" />
+              <TextField label="Gain" value={b.Gain} onChange={(v) => set({ ...b, Gain: v })} placeholder="empty = board's own; auto; index x10 (200)" />
+              <NumberField label="PPM" value={b.PPM} onChange={(v) => set({ ...b, PPM: v })} />
+              <NumberField label="Bandwidth (MHz)" value={b.BandwidthMHz} onChange={(v) => set({ ...b, BandwidthMHz: v })} placeholder="0 = narrowest at or above the rate" />
+              <SelectField
+                label="Spectrum"
+                value={b.Spectrum}
+                onChange={(v) => set({ ...b, Spectrum: v })}
+                options={[
+                  { value: "", label: "(auto: on-chip when offered)" },
+                  { value: "bursts", label: "bursts (always from IQ)" },
+                ]}
+              />
             </div>
           )}
         />

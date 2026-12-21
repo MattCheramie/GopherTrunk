@@ -50,6 +50,9 @@ type spectrumProvider struct {
 	// groups is the sdr.groups plans: each group is listed as one stitched
 	// device (group:<name>) whose frames combine its members' spectra.
 	groups []config.SDRGroupPlan
+	// onChip shares an ESP-SDR board's on-chip spectra among the views
+	// open on it.
+	onChip onChipHub
 	log    *slog.Logger
 }
 
@@ -76,19 +79,22 @@ func (p *spectrumProvider) Devices() []api.SpectrumDevice {
 		if !ok {
 			continue
 		}
-		centerHz := br.CenterHz()
 		sampleRateHz := br.SampleRateHz()
-		ctl := resolveDeviceControl(p.systems, live, e.Info.Serial, centerHz, sampleRateHz)
+		// Control channels are 32-bit: an SDR tuned above 4294.967295 MHz
+		// (CenterHz reads 0 there) has none in its passband.
+		ctl := resolveDeviceControl(p.systems, live, e.Info.Serial, br.CenterHz(), sampleRateHz)
 		out = append(out, api.SpectrumDevice{
 			Serial:           e.Info.Serial,
 			Driver:           e.Info.Driver,
 			Product:          e.Info.Product,
 			Role:             e.Role.String(),
-			CenterHz:         centerHz,
+			CenterHz:         br.CenterFreqHz(),
 			SampleRateHz:     sampleRateHz,
 			P25Modulation:    ctl.P25Modulation,
 			SymbolProto:      ctl.SymbolProto,
 			ControlChannelHz: ctl.ControlChannelHz,
+			BurstSamples:     burstSamplesOf(br),
+			OnChipFFTSizes:   onChipSizesOf(br),
 		})
 	}
 	return out
@@ -344,7 +350,7 @@ func symbolProtoOf(s trunking.System) string {
 // (the spectrum + constellation frame stamps follow), the change
 // survives pool.Reacquire, and external rigctld clients see the
 // same view.
-func (p *spectrumProvider) Tune(serial string, centerHz uint32) error {
+func (p *spectrumProvider) Tune(serial string, centerHz uint64) error {
 	if p == nil {
 		return errors.New("spectrum: provider not wired")
 	}
@@ -362,7 +368,7 @@ func (p *spectrumProvider) Tune(serial string, centerHz uint32) error {
 	if !ok {
 		return fmt.Errorf("spectrum: serial %q is not a known SDR: %w", serial, api.ErrUnknownDevice)
 	}
-	if err := br.SetCenterFreq(centerHz); err != nil {
+	if err := br.SetCenterFreqHz(centerHz); err != nil {
 		return fmt.Errorf("spectrum: tune %s to %d Hz: %w", serial, centerHz, err)
 	}
 	return nil
@@ -384,10 +390,17 @@ func (p *spectrumProvider) OpenStream(ctx context.Context, serial string, fftSiz
 	if !ok {
 		return nil, nil, fmt.Errorf("spectrum: serial %q is not a known SDR: %w", serial, api.ErrUnknownDevice)
 	}
+	chip, err := spectrumSourceFor(serial, br, fftSize)
+	if err != nil {
+		return nil, nil, err
+	}
+	if chip != nil {
+		return p.openOnChipStream(ctx, serial, chip, fftSize, fps)
+	}
 	prod, err := spectrum.New(spectrum.Options{
 		FFTSize:      fftSize,
 		FrameRate:    fps,
-		CenterFreqHz: br.CenterHz(),
+		CenterFreqHz: br.CenterFreqHz(),
 		SampleRateHz: br.SampleRateHz(),
 	})
 	if err != nil {
@@ -417,7 +430,7 @@ func (p *spectrumProvider) OpenStream(ctx context.Context, serial string, fftSiz
 					return
 				}
 				// Refresh stamp in case the device retuned mid-stream.
-				prod.SetCenter(br.CenterHz())
+				prod.SetCenter(br.CenterFreqHz())
 				prod.SetSampleRate(br.SampleRateHz())
 				select {
 				case wireOut <- api.SpectrumFrame{

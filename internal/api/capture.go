@@ -54,7 +54,7 @@ type CaptureProvider interface {
 	// buffering the whole capture), and returns the device's current sample
 	// rate and centre frequency. A sink error aborts the capture and is
 	// returned. ctx cancels an in-flight capture.
-	CaptureStream(ctx context.Context, serial string, seconds int, sink func(iq []complex64) error) (sampleRateHz, centerHz uint32, err error)
+	CaptureStream(ctx context.Context, serial string, seconds int, sink func(iq []complex64) error) (sampleRateHz uint32, centerHz uint64, err error)
 }
 
 // CaptureGroupResolver is optionally implemented by a CaptureProvider whose
@@ -75,11 +75,11 @@ type CaptureGroupResolver interface {
 func resolveCaptureGroupSerial(gr CaptureGroupResolver, req captureRequest) (string, bool, error) {
 	centers := req.CentersHz
 	if len(centers) == 0 && req.CenterHz != 0 {
-		centers = []uint32{req.CenterHz}
+		centers = []uint64{req.CenterHz}
 	}
-	lo, hi := uint32(0), uint32(0)
+	lo, hi := uint64(0), uint64(0)
 	for i, c := range centers {
-		l, h := c-min(c, req.BandwidthHz/2), c+req.BandwidthHz/2
+		l, h := c-min(c, uint64(req.BandwidthHz/2)), c+uint64(req.BandwidthHz/2)
 		if i == 0 || l < lo {
 			lo = l
 		}
@@ -87,7 +87,12 @@ func resolveCaptureGroupSerial(gr CaptureGroupResolver, req captureRequest) (str
 			hi = h
 		}
 	}
-	serial, isGroup, err := gr.ResolveCaptureGroup(req.Serial, lo, hi)
+	if hi > math.MaxUint32 {
+		// Groups are planned in 32-bit Hz: a slice above 4294.967295 MHz is
+		// not in any group, so the serial is taken as a device's.
+		return "", false, nil
+	}
+	serial, isGroup, err := gr.ResolveCaptureGroup(req.Serial, uint32(lo), uint32(hi))
 	if !isGroup {
 		return "", false, nil
 	}
@@ -120,9 +125,9 @@ type captureRequest struct {
 	Format      string   `json:"format"`
 	Protocol    string   `json:"protocol,omitempty"`
 	Source      string   `json:"source,omitempty"`
-	CenterHz    uint32   `json:"center_hz,omitempty"`
+	CenterHz    uint64   `json:"center_hz,omitempty"`
 	BandwidthHz uint32   `json:"bandwidth_hz,omitempty"`
-	CentersHz   []uint32 `json:"centers_hz,omitempty"`
+	CentersHz   []uint64 `json:"centers_hz,omitempty"`
 }
 
 // maxCaptureSlices bounds how many synchronous slices one request may carve:
@@ -155,7 +160,7 @@ type captureSliceResponse struct {
 // that carves it (nil for a full-band grab) and the encoder/container writing
 // its staged file.
 type captureSlice struct {
-	center  uint32
+	center  uint64
 	ddc     *siglab.StreamDownconverter
 	id      string
 	path    string
@@ -187,7 +192,7 @@ func (sl *captureSlice) close() error {
 // maxCaptureSlices is an error, and any list needs bandwidth_hz (a capture is
 // carved from the live stream without retuning, so a centre only means
 // something for a slice).
-func resolveCaptureCenters(req captureRequest, tunerCenterHz uint32) ([]uint32, error) {
+func resolveCaptureCenters(req captureRequest, tunerCenterHz uint64) ([]uint64, error) {
 	if len(req.CentersHz) == 0 {
 		if req.CenterHz == 0 && req.BandwidthHz == 0 {
 			return nil, nil
@@ -205,7 +210,7 @@ func resolveCaptureCenters(req captureRequest, tunerCenterHz uint32) ([]uint32, 
 			}
 			return nil, nil
 		}
-		return []uint32{req.CenterHz}, nil
+		return []uint64{req.CenterHz}, nil
 	}
 	if req.CenterHz != 0 {
 		return nil, errors.New("center_hz and centers_hz are mutually exclusive — put every slice centre in centers_hz")
@@ -216,7 +221,7 @@ func resolveCaptureCenters(req captureRequest, tunerCenterHz uint32) ([]uint32, 
 	if len(req.CentersHz) > maxCaptureSlices {
 		return nil, fmt.Errorf("centers_hz lists %d slices, at most %d can be recorded together", len(req.CentersHz), maxCaptureSlices)
 	}
-	seen := map[uint32]bool{}
+	seen := map[uint64]bool{}
 	for _, c := range req.CentersHz {
 		if c == 0 {
 			return nil, errors.New("centers_hz entries must be non-zero frequencies in Hz")
@@ -226,7 +231,7 @@ func resolveCaptureCenters(req captureRequest, tunerCenterHz uint32) ([]uint32, 
 		}
 		seen[c] = true
 	}
-	return append([]uint32(nil), req.CentersHz...), nil
+	return append([]uint64(nil), req.CentersHz...), nil
 }
 
 // handleSiglabCaptureDevices answers GET /api/v1/siglab/capture/devices with
@@ -287,11 +292,22 @@ func (s *Server) handleSiglabCapture(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	rate, centerHz := captureDeviceRateCenter(s.capture.Devices(), req.Serial)
+	devices := s.capture.Devices()
+	rate, centerHz := captureDeviceRateCenter(devices, req.Serial)
+	burst := captureDeviceBurst(devices, req.Serial)
 
 	centers, err := resolveCaptureCenters(req, centerHz)
 	if err != nil {
 		s.writeError(w, http.StatusBadRequest, "siglab: "+err.Error())
+		return
+	}
+	// A board that sends IQ in bursts (ESP-SDR) records the bursts back to
+	// back; a slice's filter would run across the joins, where time is
+	// missing, and smear one burst into the next.
+	if burst > 0 && len(centers) > 0 {
+		s.writeError(w, http.StatusBadRequest, fmt.Sprintf(
+			"siglab: %s sends IQ in bursts of %d samples with time missing between them, so a slice's filter would run across the joins: capture the full band (no center_hz / bandwidth_hz)",
+			req.Serial, burst))
 		return
 	}
 
@@ -332,7 +348,12 @@ func (s *Server) handleSiglabCapture(w http.ResponseWriter, r *http.Request) {
 	// footprint. Skipped when the rate is unknown (device not streaming yet) —
 	// then maxCaptureSeconds is the only bound.
 	if rate > 0 {
-		estBytes := int64(req.Seconds) * int64(outRate) * int64(bytesPerSample(format)) * int64(len(slices))
+		perSecond := int64(outRate)
+		if burst > 0 {
+			// The board's link, not its rate, bounds what a second holds.
+			perSecond = min(perSecond, burstCaptureSamplesPerSecond)
+		}
+		estBytes := int64(req.Seconds) * perSecond * int64(bytesPerSample(format)) * int64(len(slices))
 		if estBytes > maxCaptureIQBytes {
 			hint := "reduce seconds or request a narrowband slice (center_hz + bandwidth_hz)"
 			if len(centers) > 0 {
@@ -436,6 +457,9 @@ func (s *Server) handleSiglabCapture(w http.ResponseWriter, r *http.Request) {
 	if multi {
 		startAttrs = append(startAttrs, "capture_group", group, "slices", len(slices), "centers_hz", centers)
 	}
+	if burst > 0 {
+		startAttrs = append(startAttrs, "burst_samples", burst)
+	}
 	s.log.Info("siglab: capture started", startAttrs...)
 	// A capture runs for up to req.Seconds and Shutdown would wait it out, so
 	// a daemon stop cancels it the same way a client hangup does.
@@ -503,8 +527,9 @@ func (s *Server) handleSiglabCapture(w http.ResponseWriter, r *http.Request) {
 			Protocol:     req.Protocol,
 			Source:       req.Source,
 			SampleRateHz: float64(outRate),
-			CenterFreqHz: uint64(sl.center),
+			CenterFreqHz: sl.center,
 			Format:       format.String(),
+			BurstSamples: burst,
 		}
 		if multi {
 			// The group ties the sample-synchronous slices together for
@@ -530,6 +555,7 @@ func (s *Server) handleSiglabCapture(w http.ResponseWriter, r *http.Request) {
 			SampleRateHz: float64(outRate),
 			CenterHz:     sl.center,
 			Group:        group,
+			BurstSamples: burst,
 			Size:         stagedCaptureSize(sl.path, sl.samples(), format),
 			Created:      started,
 		}
@@ -598,7 +624,7 @@ func (s *Server) handleSiglabCaptureDownload(w http.ResponseWriter, r *http.Requ
 // carved from the live stream without retuning — and returns the channel's
 // offset from the tuner centre and its resolved centre (== wantCenterHz, or the
 // tuner centre when wantCenterHz is 0). The offset drives the streaming DDC.
-func narrowbandParams(rateHz, tunerCenterHz, wantCenterHz, wantBWHz uint32) (offsetHz int64, center uint32, err error) {
+func narrowbandParams(rateHz uint32, tunerCenterHz, wantCenterHz uint64, wantBWHz uint32) (offsetHz int64, center uint64, err error) {
 	center = wantCenterHz
 	if center == 0 {
 		center = tunerCenterHz
@@ -628,7 +654,7 @@ func abs64(x int64) int64 {
 // captureDeviceRateCenter returns the current sample rate and centre frequency
 // of the device with the given serial from the capture picker's device list, or
 // (0, 0) when the device is unknown or has no rate yet (not streaming).
-func captureDeviceRateCenter(devices []SpectrumDevice, serial string) (rate, center uint32) {
+func captureDeviceRateCenter(devices []SpectrumDevice, serial string) (rate uint32, center uint64) {
 	for _, d := range devices {
 		if d.Serial == serial {
 			return d.SampleRateHz, d.CenterHz
@@ -637,13 +663,29 @@ func captureDeviceRateCenter(devices []SpectrumDevice, serial string) (rate, cen
 	return 0, 0
 }
 
+// captureDeviceBurst is the device's burst length when it sends IQ in bursts
+// with gaps between them (an ESP-SDR board), 0 for a continuous stream.
+func captureDeviceBurst(devices []SpectrumDevice, serial string) int {
+	for _, d := range devices {
+		if d.Serial == serial {
+			return d.BurstSamples
+		}
+	}
+	return 0
+}
+
+// burstCaptureSamplesPerSecond bounds what a second of a burst board's
+// capture holds, for the size budget: the serial link carries about 1 MB/s
+// at best, 2.5 bytes a sample, so about 400,000 samples; this allows more.
+const burstCaptureSamplesPerSecond = 1_000_000
+
 // captureName builds a friendly staged-capture name from the device + tuning.
 // Four decimals: the standard 6.25 / 12.5 kHz channel steps land on quarter-
 // kilohertz centres (442.3875, 443.2375 MHz), and three decimals silently
 // renamed a 442.3875 MHz slice "442.387MHz" (10 Sep report) — every other
 // frequency-bearing name in the tree (survey/hunt captures, rfscope labels)
 // already uses %.4f.
-func captureName(serial string, centerHz uint32) string {
+func captureName(serial string, centerHz uint64) string {
 	if centerHz > 0 {
 		return fmt.Sprintf("capture-%s-%.4fMHz", serial, float64(centerHz)/1e6)
 	}

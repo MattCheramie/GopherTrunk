@@ -43,6 +43,19 @@ func checkDeviceRate(dev Device, want uint32) error {
 	return nil
 }
 
+// deviceOwnRate is the rate dev runs at, or 0 when it cannot say.
+func deviceOwnRate(dev Device) uint32 {
+	ar, ok := dev.(interface{ ActualSampleRate() (uint32, error) })
+	if !ok {
+		return 0
+	}
+	r, err := ar.ActualSampleRate()
+	if err != nil {
+		return 0
+	}
+	return r
+}
+
 // SampleRateHz is the rate this entry's device was programmed at: its own
 // Hint.SampleRateHz when set (issue #1260), else poolRate.
 func (e *PoolEntry) SampleRateHz(poolRate uint32) uint32 {
@@ -171,6 +184,13 @@ type Hint struct {
 	// 912 kS/s, so it cannot share the RTL-SDRs' 2.4 MS/s). Honoured by
 	// OpenWith and Reacquire alike.
 	SampleRateHz uint32
+	// OwnRate, with SampleRateHz zero, keeps the rate the device opened
+	// at (read back through ActualSampleRate) instead of programming the
+	// pool-wide one: for a radio whose rates are its own and known only
+	// once it is open (an ESP-SDR board offers 16, 40, 80 MS/s or 20 and
+	// below by chip). The rate found is recorded as SampleRateHz, so a
+	// reacquire programs it again.
+	OwnRate bool
 	// GainElements overrides named gain stages after Gain is applied
 	// (sdr.devices[].gain_elements, issue #1431), e.g. {"VGA": 5} on an
 	// Airspy. Applied only to a device implementing GainElementSetter;
@@ -377,6 +397,11 @@ func (p *Pool) OpenWith(opts PoolOpenOptions) error {
 			dev = p.wrapDevice(dev)
 		}
 		devRate := rate
+		if hinted && hint.SampleRateHz == 0 && hint.OwnRate {
+			if r := deviceOwnRate(dev); r != 0 {
+				hint.SampleRateHz = r
+			}
+		}
 		if hinted && hint.SampleRateHz != 0 {
 			devRate = hint.SampleRateHz
 		}

@@ -10,6 +10,7 @@ import (
 	"math"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -268,6 +269,32 @@ func (c Config) validateSDR() []error {
 			errs = append(errs, err)
 		}
 	}
+	// Validate ESP-SDR boards. An ESP-SDR serial shared with an sdr.devices
+	// entry is refused: a board is reserved for the live views, and an
+	// sdr.devices entry would give it a role a decoder takes.
+	for i, b := range c.SDR.ESPSDR {
+		if err := validateESPSDRFields(i, b); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		serial := b.Serial
+		if serial == "" {
+			serial = ESPSDRSerial(b)
+		}
+		if prev, dup := seenSerials[SerialKey(serial)]; dup {
+			errs = append(errs, fmt.Errorf("sdr.esp_sdr[%d]: serial %q is also %s: an ESP-SDR board is reserved for the live views and takes no sdr.devices entry", i, serial, prev))
+			continue
+		}
+		if err := claimRemote(fmt.Sprintf("sdr.esp_sdr[%d]", i), serial); err != nil {
+			errs = append(errs, err)
+		}
+		// A single-channel decoder (APRS, POCSAG, ADS-B, …) needs a
+		// continuous stream; the bursts would reach it with a gap between
+		// every two of them.
+		if decoders := c.SingleChannelDecoderSerials(); decoders[serial] || decoders[b.Serial] {
+			errs = append(errs, fmt.Errorf("sdr.esp_sdr[%d]: serial %q is named by a decoder section; an ESP-SDR board delivers IQ in bursts with gaps between them, which no decoder can use (it serves the Spectrum view and Signal Lab)", i, serial))
+		}
+	}
 	// Validate sidecar endpoints. Same serial-collision rule; the transport
 	// and format must be ones the driver implements, and the sample rate is
 	// required because nothing can probe an opaque external producer for it.
@@ -375,6 +402,52 @@ func validateIIOFields(i int, b IIOConfig, sampleRate uint32) error {
 	}
 	if b.ConnectTimeoutMs < 0 {
 		return fmt.Errorf("sdr.iio[%d]: connect_timeout_ms must not be negative", i)
+	}
+	return nil
+}
+
+// espSDRRates are the burst rates the ESP-SDR firmware has codes for, across
+// every chip (each chip offers some of them).
+var espSDRRates = []uint32{80_000_000, 40_000_000, 32_000_000, 20_000_000, 16_000_000, 10_666_667, 10_000_000, 8_000_000, 6_400_000, 4_000_000}
+
+// ESPSDRSerial is the pool serial an sdr.esp_sdr entry gets: its serial, else
+// "espsdr:" and the port's last path element (the driver's own rule).
+func ESPSDRSerial(b ESPSDRConfig) string {
+	if b.Serial != "" {
+		return b.Serial
+	}
+	p := strings.TrimRight(strings.ReplaceAll(b.Port, "\\", "/"), "/")
+	if i := strings.LastIndex(p, "/"); i >= 0 {
+		p = p[i+1:]
+	}
+	return "espsdr:" + p
+}
+
+func validateESPSDRFields(i int, b ESPSDRConfig) error {
+	if strings.TrimSpace(b.Port) == "" {
+		return fmt.Errorf("sdr.esp_sdr[%d]: port is required (the board's serial port, e.g. /dev/ttyACM0; gophertrunk espsdr list names them)", i)
+	}
+	switch strings.ToLower(strings.TrimSpace(b.Reset)) {
+	case "", "auto", "none", "bridge", "s2", "jtag":
+	default:
+		return fmt.Errorf("sdr.esp_sdr[%d]: reset must be auto, none, bridge, s2 or jtag", i)
+	}
+	if b.Baud < 0 {
+		return fmt.Errorf("sdr.esp_sdr[%d]: baud must not be negative", i)
+	}
+	if b.SampleRate != 0 && !slices.Contains(espSDRRates, b.SampleRate) {
+		return fmt.Errorf("sdr.esp_sdr[%d]: sample_rate %d is not a rate the firmware has (80000000, 40000000, 32000000, 20000000, 16000000, 10666667, 10000000, 8000000, 6400000 or 4000000; each chip offers some of them, gophertrunk espsdr probe lists which)", i, b.SampleRate)
+	}
+	if b.CenterFreqHz != 0 && (b.CenterFreqHz < 100_000_000 || b.CenterFreqHz > 6_000_000_000) {
+		return fmt.Errorf("sdr.esp_sdr[%d]: center_freq_hz must be 100-6000 MHz, the range the firmware takes (the chips receive about 1850-2950 MHz, plus 5180-5800 MHz on the ESP32-C5)", i)
+	}
+	if b.BandwidthMHz < 0 {
+		return fmt.Errorf("sdr.esp_sdr[%d]: bandwidth_mhz must not be negative", i)
+	}
+	switch strings.ToLower(strings.TrimSpace(b.Spectrum)) {
+	case "", "auto", "bursts":
+	default:
+		return fmt.Errorf("sdr.esp_sdr[%d]: spectrum must be auto or bursts", i)
 	}
 	return nil
 }

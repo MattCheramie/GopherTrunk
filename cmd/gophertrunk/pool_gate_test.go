@@ -36,6 +36,9 @@ func TestRemoteOnlySDRConfigsRegisterTheirDriver(t *testing.T) {
 		{"iio only", "iio", func(c *config.Config) {
 			c.SDR.IIO = []config.IIOConfig{{Addr: "127.0.0.1:1", Serial: "gate-iio"}}
 		}},
+		{"esp_sdr only", "espsdr", func(c *config.Config) {
+			c.SDR.ESPSDR = []config.ESPSDRConfig{{Port: "/nonexistent/ttyGATE", Serial: "gate-espsdr"}}
+		}},
 		{"rtl_tcp only", "rtltcp", func(c *config.Config) {
 			c.SDR.RTLTCP = []config.RTLTCPConfig{{Addr: "127.0.0.1:1", Serial: "gate-rtltcp"}}
 		}},

@@ -67,7 +67,7 @@ func detectOfflineCarriers(iq []complex64, rate uint32, fftSize int, peakOpts Pe
 	// uint32 frequency, which would underflow for a carrier below a near-zero
 	// centre. Use a synthetic centre of one full sample rate so every carrier in
 	// ±rate/2 maps to a positive frequency, then recover the signed offset.
-	frame := spectrum.Frame{CenterHz: rate, SampleRate: rate, Bins: avg}
+	frame := spectrum.Frame{CenterHz: uint64(rate), SampleRate: rate, Bins: avg}
 	peaks := DetectPeaks(frame, peakOpts)
 	out := make([]offlineCarrier, 0, len(peaks))
 	for _, p := range peaks {

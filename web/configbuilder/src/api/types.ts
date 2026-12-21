@@ -197,6 +197,23 @@ export interface IIOConfig {
   ConnectTimeoutMs: number;
 }
 
+// An ESP32 board running the ESP-SDR firmware, on a serial port
+// (sdr.esp_sdr). It serves the Spectrum view and Signal Lab only.
+export interface ESPSDRConfig {
+  Port: string;
+  Serial: string;
+  Baud: number;
+  // "" / "auto" | "none" | "bridge" | "s2" | "jtag".
+  Reset: string;
+  SampleRate: number;
+  CenterFreqHz: number;
+  Gain: string;
+  PPM: number;
+  BandwidthMHz: number;
+  // "" / "auto" | "bursts".
+  Spectrum: string;
+}
+
 // A group of role: wideband SDRs tiling one span (sdr.groups).
 export interface SDRGroupConfig {
   Name: string;
@@ -220,6 +237,7 @@ export interface SDRConfig {
   Sidecar?: SidecarConfig[] | null;
   Ka9qRadio?: Ka9qRadioConfig[] | null;
   IIO?: IIOConfig[] | null;
+  ESPSDR?: ESPSDRConfig[] | null;
   [k: string]: unknown;
 }
 

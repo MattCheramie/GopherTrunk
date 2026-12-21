@@ -74,7 +74,7 @@ func (p *spectrumProvider) Groups() []api.SpectrumDevice {
 			Driver:       "group",
 			Product:      fmt.Sprintf("%d-SDR group", len(plan.Members)),
 			Role:         "group",
-			CenterHz:     c,
+			CenterHz:     uint64(c),
 			SampleRateHz: span,
 			Group:        true,
 		}
@@ -144,7 +144,7 @@ func (p *spectrumProvider) openGroupStream(ctx context.Context, plan config.SDRG
 		}
 		prod, err := spectrum.New(spectrum.Options{
 			FFTSize: memberFFT, FrameRate: fps,
-			CenterFreqHz: br.CenterHz(), SampleRateHz: br.SampleRateHz(),
+			CenterFreqHz: br.CenterFreqHz(), SampleRateHz: br.SampleRateHz(),
 		})
 		if err != nil {
 			cleanup()
@@ -160,7 +160,7 @@ func (p *spectrumProvider) openGroupStream(ctx context.Context, plan config.SDRG
 		}()
 		go func(idx int, br *iqtap.Broker) {
 			for f := range out {
-				f.CenterHz, f.SampleRate = br.CenterHz(), br.SampleRateHz()
+				f.CenterHz, f.SampleRate = br.CenterFreqHz(), br.SampleRateHz()
 				select {
 				case frames <- memberFrame{idx, f}:
 				case <-streamCtx.Done():
@@ -197,7 +197,7 @@ func (p *spectrumProvider) openGroupStream(ctx context.Context, plan config.SDRG
 			}
 			select {
 			case wireOut <- api.SpectrumFrame{
-				TimestampNs: time.Now().UnixNano(), CenterHz: center, SampleRateHz: span, Bins: bins,
+				TimestampNs: time.Now().UnixNano(), CenterHz: uint64(center), SampleRateHz: span, Bins: bins,
 			}:
 				return true
 			case <-streamCtx.Done():

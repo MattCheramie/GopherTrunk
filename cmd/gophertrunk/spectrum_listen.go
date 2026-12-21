@@ -68,6 +68,9 @@ func (p *spectrumProvider) OpenListen(ctx context.Context, serial string, req ap
 	if !ok {
 		return nil, 0, nil, fmt.Errorf("spectrum: serial %q is not a known SDR: %w", serial, api.ErrUnknownDevice)
 	}
+	if reason := burstIQRefusal(serial, br, "listening"); reason != "" {
+		return nil, 0, nil, &api.ListenRefusedError{Reason: reason}
+	}
 	if p.pool != nil {
 		if e := p.pool.FindBySerial(serial); e != nil {
 			if reason := listenRoleRefusal(serial, e.Role, br.Stats().Streaming); reason != "" {

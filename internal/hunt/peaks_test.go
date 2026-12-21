@@ -16,7 +16,7 @@ func frameWithTones(n int, centerHz, rateHz uint32, floor float32, tones map[int
 	for idx, db := range tones {
 		bins[idx] = db
 	}
-	return spectrum.Frame{CenterHz: centerHz, SampleRate: rateHz, Bins: bins}
+	return spectrum.Frame{CenterHz: uint64(centerHz), SampleRate: rateHz, Bins: bins}
 }
 
 func TestDetectPeaks_FindsTonesAtCorrectHz(t *testing.T) {

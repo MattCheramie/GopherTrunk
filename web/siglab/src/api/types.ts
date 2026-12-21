@@ -324,6 +324,11 @@ export interface CaptureDTO {
   // Id shared by the sample-synchronous slices of one multi-centre live
   // capture; omitted for a single capture.
   capture_group?: string;
+  // A capture of separate bursts of this many samples with time missing
+  // between them (an ESP-SDR board); omitted for a continuous one. The
+  // daemon refuses to run, identify or survey it: it is for levels and
+  // carriers, downloaded.
+  burst_samples?: number;
   size: number;
   created_at: string;
 }

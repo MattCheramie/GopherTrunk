@@ -34,10 +34,10 @@ func (f *fakeSpectrumProvider) Devices() []SpectrumDevice { return f.devices }
 
 type tunedCall struct {
 	Serial   string
-	CenterHz uint32
+	CenterHz uint64
 }
 
-func (f *fakeSpectrumProvider) Tune(serial string, centerHz uint32) error {
+func (f *fakeSpectrumProvider) Tune(serial string, centerHz uint64) error {
 	if f.tuneErr != nil {
 		return f.tuneErr
 	}

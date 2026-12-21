@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"time"
 
 	"github.com/MattCheramie/GopherTrunk/internal/api"
@@ -48,7 +49,7 @@ func (p *captureProvider) Devices() []api.SpectrumDevice {
 // The api handler's sink encodes each chunk straight to disk, so a long or
 // high-rate capture no longer holds the whole stream (and a second encoded copy)
 // in RAM.
-func (p *captureProvider) CaptureStream(ctx context.Context, serial string, seconds int, sink func([]complex64) error) (uint32, uint32, error) {
+func (p *captureProvider) CaptureStream(ctx context.Context, serial string, seconds int, sink func([]complex64) error) (uint32, uint64, error) {
 	if p == nil {
 		return 0, 0, errors.New("capture: provider not wired")
 	}
@@ -60,8 +61,16 @@ func (p *captureProvider) CaptureStream(ctx context.Context, serial string, seco
 	if rate == 0 {
 		return 0, 0, errors.New("capture: device has no sample rate yet")
 	}
-	center := br.CenterHz()
+	center := br.CenterFreqHz()
 	target := int64(seconds) * int64(rate)
+	limit := time.Duration(seconds)*time.Second + 5*time.Second
+	if _, burst := sdr.IsBurstDevice(br.Inner()); burst {
+		// A board that sends IQ in bursts delivers a small share of its
+		// rate (the serial link is the limit), so the request's seconds
+		// are wall-clock time: the bursts that arrive in them.
+		target = math.MaxInt64
+		limit = time.Duration(seconds) * time.Second
+	}
 
 	defer p.viewerIQ.acquire(serial)()
 	sub := br.Subscribe()
@@ -74,7 +83,7 @@ func (p *captureProvider) CaptureStream(ctx context.Context, serial string, seco
 	// backoff the device delivers nothing, so a receive-then-check deadline
 	// would block forever on sub.C and wedge the HTTP request ("Capturing…"
 	// never ends). See internal/sdr/iqtap/broker.go.
-	timer := time.NewTimer(time.Duration(seconds)*time.Second + 5*time.Second)
+	timer := time.NewTimer(limit)
 	defer timer.Stop()
 	var got int64
 loop:

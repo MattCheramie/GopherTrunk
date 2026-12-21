@@ -24,7 +24,7 @@ type fakeCaptureProvider struct {
 	devices []SpectrumDevice
 	iq      []complex64
 	rate    uint32
-	center  uint32
+	center  uint64
 	chunks  int // number of chunks to deliver f.iq in (0 → a small default)
 	err     error
 }
@@ -46,7 +46,7 @@ func (f *fakeCaptureProvider) Devices() []SpectrumDevice {
 	return out
 }
 
-func (f *fakeCaptureProvider) CaptureStream(_ context.Context, _ string, _ int, sink func([]complex64) error) (uint32, uint32, error) {
+func (f *fakeCaptureProvider) CaptureStream(_ context.Context, _ string, _ int, sink func([]complex64) error) (uint32, uint64, error) {
 	if f.err != nil {
 		return 0, 0, f.err
 	}
@@ -441,14 +441,14 @@ type slowCaptureProvider struct {
 	delay  time.Duration
 	iq     []complex64
 	rate   uint32
-	center uint32
+	center uint64
 }
 
 func (p *slowCaptureProvider) Devices() []SpectrumDevice {
 	return []SpectrumDevice{{Serial: "SDR1", Driver: "mock"}}
 }
 
-func (p *slowCaptureProvider) CaptureStream(ctx context.Context, _ string, _ int, sink func([]complex64) error) (uint32, uint32, error) {
+func (p *slowCaptureProvider) CaptureStream(ctx context.Context, _ string, _ int, sink func([]complex64) error) (uint32, uint64, error) {
 	select {
 	case <-time.After(p.delay):
 	case <-ctx.Done():
@@ -527,7 +527,7 @@ func TestCaptureNameKeepsQuarterKilohertz(t *testing.T) {
 		443_237_500: "capture-x-443.2375MHz",
 		460_000_000: "capture-x-460.0000MHz",
 	} {
-		if got := captureName("x", hz); got != want {
+		if got := captureName("x", uint64(hz)); got != want {
 			t.Errorf("captureName(%d) = %q, want %q", hz, got, want)
 		}
 	}

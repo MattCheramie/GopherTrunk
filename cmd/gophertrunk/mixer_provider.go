@@ -51,6 +51,9 @@ func (p *mixerProvider) OpenMixerStream(ctx context.Context, serial, proto strin
 	if !ok {
 		return nil, nil, fmt.Errorf("mixer: serial %q is not a known SDR: %w", serial, api.ErrUnknownDevice)
 	}
+	if reason := burstIQRefusal(serial, br, "demodulating audio"); reason != "" {
+		return nil, nil, errors.New("mixer: " + reason)
+	}
 	protocol, demod, err := symbolProtoToReceiver(proto)
 	if err != nil {
 		return nil, nil, err

@@ -7,13 +7,15 @@ nav_group: Reference
 
 # Design: ESP32 boards running the ESP-SDR firmware
 
-**Status:** phases 1 and 2 of 7 are implemented: `internal/serialport`,
+**Status:** phases 1 to 3 of 7 are implemented: `internal/serialport`,
 `internal/sdr/espsdr`, `gophertrunk espsdr list` / `probe` / `survey`, and
 `-espsdr` on `power` and `capture`, with tuning across the firmware's whole
-accepted range (the ESP32-C5's 5 GHz band included). Every behaviour below that involves a board is **not
-tested on hardware yet**: no board was available when it was written. The
-protocol is pinned by literal vectors and a fake board; nothing has been run
-against a real chip.
+accepted range (the ESP32-C5's 5 GHz band included); and in the daemon, an
+`sdr.esp_sdr` config section, the Spectrum view (from the board's on-chip FFT
+where it offers one) and Signal Lab capture. Every behaviour below that
+involves a board is **not tested on hardware yet**: no board was available
+when it was written. The protocol is pinned by literal vectors and a fake
+board; nothing has been run against a real chip.
 **Scope:** receive only. The stock ESP-SDR firmware (`ESPARGOS/esp-sdr`) in
 burst mode, protocol version 6, on every chip it supports.
 
@@ -89,15 +91,15 @@ Seven phases, one pull request each (revision 3 of the plan, approved
 1. **Foundation and burst capture** (done, PR #1579): serial-port layer, burst
    protocol, identity and firmware checks, gain / bandwidth / ppm,
    `espsdr probe`, `-espsdr` on `power` and `capture`, this document.
-2. **Wide tuning** (this): a 64-bit frequency path through the drivers and the
+2. **Wide tuning** (done, PR #1582): a 64-bit frequency path through the drivers and the
    one-shot tools (GopherTrunk frequencies were 32-bit Hz, which ends at
    4.29 GHz, below the C5's 5 GHz band), accepted and expected ranges with
    warnings, and `espsdr survey` to map where a given board receives.
-3. **Daemon and on-chip spectra:** an `sdr.esp_sdr` config section, the
-   firmware's on-chip `SPC1` spectra, Spectrum / waterfall and Signal Lab, and
-   the 64-bit frequency path through the daemon (its IQ brokers, Spectrum API
-   and capture routes still carry 32-bit Hz; moved here from phase 2, because
-   the board joins the daemon in this phase).
+3. **Daemon and on-chip spectra** (this): an `sdr.esp_sdr` config section,
+   the firmware's on-chip `SPC1` spectra, Spectrum / waterfall and Signal Lab,
+   and the 64-bit frequency path through the daemon (its IQ brokers, Spectrum
+   API and capture routes; moved here from phase 2, because the board joins
+   the daemon in this phase).
 4. **ESP32-S3 continuous IQ** as a streaming device (up to 250 kS/s), with gap
    accounting, 1 kHz tuning and spur avoidance.
 5. **ESP32-S31 streaming over Ethernet** (HTTP control, `ESR2` over UDP).
@@ -234,7 +236,12 @@ and HackRF drivers implement both (the HackRF's own tuning command was always
 `power -f` checks the sweep against the device's range before tuning: a
 driver without the interfaces is refused above 4294.967295 MHz, one with them
 outside its range; a 32-bit driver's own `FreqRange` is not checked, as it was
-not before. The daemon is still 32-bit: see phase 3.
+not before. In the daemon (phase 3) the IQ broker keeps the tuning as 64-bit
+Hz (`SetCenterFreqHz`, `CenterFreqHz`), and the Spectrum frames, the device
+list, the Spectrum view's tune box and route, and the Signal Lab capture
+routes, sidecars and staged captures carry it; `CenterHz` on the broker stays
+32-bit for the decoders and reads 0 above 4294.967295 MHz, where no decoder
+runs.
 
 ### The survey
 
@@ -268,6 +275,85 @@ the top edge's own step reading stuck because its second look is past the
 edge. What the stock firmware's LO does after a failed lock is not known
 (another firmware keeps the previous LO): a fake board that keeps the
 previous LO is what the tests use.
+
+### In the daemon
+
+`sdr.esp_sdr` lists boards by serial port (`config.ESPSDRConfig`). Each one
+opens in the SDR pool **dedicated**: its IQ arrives in bursts with gaps
+between them, which no decoder, scanner, hunt or voice chain can use, so no
+by-role consumer may take it, and validation refuses a serial that an
+`sdr.devices` entry or a decoder section names. A board with no
+`sample_rate` keeps the rate it opened at (`sdr.Hint.OwnRate`; no chip has
+`sdr.sample_rate`'s 2.4 MS/s), `sdr.input_sample_rate`'s decimator and
+`baseband.record` skip it (`sdr.BurstDevice`), `center_freq_hz` tunes it at
+start-up through its broker, and an empty `gain` leaves the board's own (a
+chip with no hardware AGC refuses `auto`). Listening, the audio mixer and
+the symbol panels refuse it with the reason; the Spectrum view and Signal Lab
+reach it through the viewer pump like any idle SDR.
+
+### On-chip spectra
+
+Firmware that advertises `SPEC SPECN SPECCAPS` computes spectra itself. The
+facts the driver relies on, from upstream `docs/spectrum.md` and the
+firmware's `spectrum.c` / `spectrum_math.h`:
+
+- `SPECINFO?` answers `SPECINFO` and JSON: `continuous`, `transports`, and
+  `profiles` of `[rate_hz, rate_code, fft_bins, stride, units_per_frame,
+  continuous]`, the sixth field optional (a five-field profile takes the top
+  level's). The reply describes the connection it was asked on: a C6 offers
+  continuous 256-bin spectra on native USB and snapshots over a UART; S3
+  spectra need native USB. It can run to about 1 KiB, so the client's longest
+  reply line is now 8 KiB.
+- `SPEC 0 <stride> <units> 0 <rate_code> <bins>` runs until any byte arrives
+  (the driver sends `\n`); 0 is the mean detector. The firmware refuses a
+  stride other than 1 or more than 8 units. It answers
+  `SPEC <bins> <rate_hz> <bins> <MHz>`, then binary frames.
+- `SPC1` frame: the marker, sequence (u32), first sample index (u64), samples
+  spanned (u32), FFTs (u16), flags (bit 0 max-hold, 1 skipped work, 2 an
+  earlier frame dropped, 3 gaps between FFTs), gain byte, drop count (u16),
+  log₂ bins, the dB step (2), one byte per bin in natural FFT order, and a
+  CRC-32 over all of it; little-endian. A record whose length, marker bytes
+  or CRC do not check is skipped a byte at a time.
+- A code is `20·log10` of the bin's power, so code / 2 is `10·log10|X|²`, with
+  `X = FFT(IQ10 · 64 · w) / n`, `w` the periodic Hann window, on the samples
+  as the board holds them (Q not negated), clamped to 0..255.
+- `SPECEND` and twelve numbers end a run: status (0 normal), detail, units,
+  pairs, elapsed µs, latest lateness, longest work, frames, drops, abandoned
+  work, FFTs, stopped by host. An end report inside a frame's span means the
+  frame was cut short. When the end cannot be found the stream's boundary is
+  unknown; the driver resynchronizes with `SYNC` and treats a failure as a
+  board to reopen.
+
+On the host, GopherTrunk's sample is the board's with Q negated, so host bin
+k is board bin −k: `SpectrumFrame.PowerDB` mirrors the bins, puts DC in the
+middle and maps a code to what `spectrum.PowerDB` computes from the same
+samples: `code/2 + 10·log10(8 / (3·2³⁰))` dB (a full-scale tone reads
+−1.76 dB on both). A run gives the serial line back for every command:
+retuning, gain, rate or ppm stop it, send the command and start it again
+(frames carry the LO of their own run, in whole megahertz with the crystal
+error applied, so a view shows where its bins are); an IQ stream pauses it
+until the stream ends; a run the board ends on its own is started again,
+three times in ten seconds at most. Several Spectrum views share one run; the
+board computes one size at a time, so a view at another size is refused while
+it runs. The frames that arrive between two display frames are averaged in
+power, weighted by their FFT counts (a board can send hundreds a second).
+
+The Spectrum view uses the board's FFT when the board offers the view's size
+(2048) at its current rate and no IQ stream holds the board; otherwise it
+computes from the bursts and refuses an FFT longer than a burst (every
+chip's burst is at least 4096 samples). `spectrum: bursts` keeps a board on
+the bursts. Max-hold and the statistics records (`SPS1`, parsed) are not
+requested.
+
+### Signal Lab
+
+A capture of a board records whole bursts back to back for the seconds asked,
+counted on the clock: the board delivers a small share of its rate, so a
+count of samples would never be reached. The full band only: a slice's
+filter would run across the joins. The sidecar and the staged capture carry
+`burst_samples`; the run, identify and wideband routes refuse such a capture,
+which is for levels and carriers, downloaded. A capture pauses on-chip spectra
+for its length.
 
 ## The tools
 
@@ -329,6 +415,26 @@ levels and finds carriers; it cannot feed a decoder. Continuous IQ is phase 4
   a cancel keeps the steps measured. The verdict rule is pinned on hand-built
   spectra, a wide signal included. Swapping the looks at the top or widening
   the shift tolerance fails a test (checked).
+- **On-chip spectra:** `SPECINFO` replies (the upstream document's example,
+  five-field and boolean profiles, refusals); `SPC1` / `SPS1` / `SPECEND`
+  fed in any pieces, with noise, a damaged frame, a frame cut short and a
+  frame of another size; the bin mirror and dB mapping on literal codes. The
+  fake board computes its spectra as the firmware does (its own FFT, the
+  periodic Hann window scaled to 32767, the shift, the 20·log10 code) from
+  the same air as its bursts, and an on-chip spectrum of two tones matches
+  `spectrum.PowerDB` of a burst bin for bin within 0.6 dB (a wrong mirror or a
+  1 dB offset fails it, checked). Retune / ppm / gain restart the run; a rate
+  without the size ends the stream; an IQ stream pauses and resumes it; a
+  damaged frame is skipped, a lost `SPECEND` resynchronized, a run the board
+  ends restarted up to the limit.
+- **The daemon:** a board opens dedicated at its own rate, tuned to
+  `center_freq_hz` (5805 MHz too), unwrapped by the input decimator; a gain
+  index reaches it and an empty gain sends none; the pool gate registers the
+  driver from `sdr.esp_sdr` alone; validation of every field and serial
+  clash. The Spectrum provider takes 2048 bins from the board's FFT with no
+  bursts, shares the run between views and refuses another size; takes 128
+  from bursts; refuses 16384 and listening; a Signal Lab capture of one second
+  writes whole bursts, pauses the on-chip view and lets it resume.
 - **The serial layer** runs on pseudo-terminals on Linux (raw mode with all
   256 byte values, deadlines, close, hang-up, baud). macOS and Windows build
   and vet; their serial code is not tested on hardware yet.
@@ -345,7 +451,11 @@ All of the following are not tested on hardware yet:
 - how a tune outside a chip's band looks in the data, and so whether the
   survey's verdicts hold: the stock firmware's LO after a failed lock, and
   whether a board's own spurs outweigh what is on the air;
-- macOS and Windows control-line behaviour on each USB serial driver.
+- macOS and Windows control-line behaviour on each USB serial driver;
+- the on-chip spectra: whether the dB mapping matches the bursts' on a real
+  chip, how fast each chip sends frames over each link, whether a stop byte
+  always ends a run cleanly, and what a snapshot chip's gaps look like in the
+  waterfall.
 
 `gophertrunk espsdr probe` is the first instrument for each.
 

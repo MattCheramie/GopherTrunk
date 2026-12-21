@@ -320,7 +320,7 @@ func (s *Sweeper) captureFrame(ctx context.Context, centerHz, rate uint32, frame
 	}
 	return spectrum.Frame{
 		Timestamp:  time.Now(),
-		CenterHz:   centerHz,
+		CenterHz:   uint64(centerHz),
 		SampleRate: rate,
 		Bins:       bins,
 	}, nil

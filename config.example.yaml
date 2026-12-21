@@ -1015,6 +1015,33 @@ sdr:
   #     rf_port: ""                 # e.g. "A_BALANCED"; empty = board default
   #     connect_timeout_ms: 5000
 
+  # ESP32 boards running the ESP-SDR firmware (ESPARGOS/esp-sdr), on a
+  # serial port: native USB (/dev/ttyACM0, COM5) or a USB-UART bridge
+  # (/dev/ttyUSB0). The board captures IQ in bursts of a few thousand
+  # samples with gaps between them, so it serves the Spectrum view and
+  # Signal Lab only: no decoder, scanner or hunt takes it, and it may not
+  # share a serial with sdr.devices or a decoder section. The chips
+  # receive about 1850-2950 MHz, plus 5180-5800 MHz on the ESP32-C5
+  # (center_freq_hz above 4294967295 reaches that band); the firmware
+  # takes 100-6000 MHz. `gophertrunk espsdr list` names the ports,
+  # `gophertrunk espsdr probe` what a board offers. Not tested on
+  # hardware yet.
+  #
+  # esp_sdr:
+  #   - port: "/dev/ttyACM0"
+  #     serial: ""                  # empty = "espsdr:ttyACM0"
+  #     baud: 0                     # USB-UART bridge only; 0 = 2000000
+  #     reset: auto                 # auto | none | bridge | s2 | jtag
+  #     sample_rate: 0              # 0 = the board's lowest of 16 MS/s or more
+  #                                 #  (sdr.sample_rate does not apply)
+  #     center_freq_hz: 2_440_000_000  # tuned at start-up; 0 = untuned
+  #     gain: ""                    # empty = board's own; "auto" (chip AGC);
+  #                                 #  or a gain-table index x10 ("200")
+  #     ppm: 0                      # crystal error; the firmware has no trim
+  #     bandwidth_mhz: 0            # 0 = narrowest at or above the rate
+  #     spectrum: auto              # auto = on-chip FFT when the board offers
+  #                                 #  the view's size; bursts = from IQ
+
 # Paging decoders. The pocsag / flex lists each dedicate one SDR to a
 # single paging frequency: the SDR is tuned directly to FrequencyHz
 # (full sample-rate IQ, no DDC). The wideband list groups several

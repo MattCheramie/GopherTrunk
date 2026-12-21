@@ -112,3 +112,67 @@ func TestPoolRefusesDeviceThatCannotRunItsSampleRate(t *testing.T) {
 		t.Error("HF-OK runs exactly its 768 kS/s and should be in the pool")
 	}
 }
+
+// ownRateDevice opens at a rate of its own and takes only its table (an
+// ESP-SDR board: 16, 40, 80 MS/s on most chips).
+type ownRateDevice struct {
+	*fakeDevice
+	rate uint32
+}
+
+func (d *ownRateDevice) SetSampleRate(hz uint32) error {
+	if hz != 16_000_000 && hz != 40_000_000 && hz != 80_000_000 {
+		return errRefusedRate
+	}
+	d.rate = hz
+	d.sampleRate = hz
+	return nil
+}
+
+func (d *ownRateDevice) ActualSampleRate() (uint32, error) { return d.rate, nil }
+
+var errRefusedRate = errorString("rate not offered")
+
+type errorString string
+
+func (e errorString) Error() string { return string(e) }
+
+type ownRateDriver struct{ reacquireDriver }
+
+func (o *ownRateDriver) Open(idx int) (Device, error) {
+	dev, err := o.reacquireDriver.Open(idx)
+	if err != nil {
+		return nil, err
+	}
+	return &ownRateDevice{fakeDevice: dev.(*fakeDevice), rate: 16_000_000}, nil
+}
+
+// TestPoolKeepsADevicesOwnRate: with OwnRate the pool keeps the rate the
+// device opened at instead of programming its shared 2.4 MS/s, which the
+// device would refuse, and a reacquire programs that rate again.
+func TestPoolKeepsADevicesOwnRate(t *testing.T) {
+	drv := &ownRateDriver{reacquireDriver{name: "fake-own-rate", infos: []Info{
+		{Driver: "fake-own-rate", Index: 0, Serial: "ESP"},
+	}}}
+	registerDriver(t, drv.name, drv)
+
+	p := NewPool(nil)
+	if err := p.Open(2_400_000, []Hint{{Serial: "ESP", Role: RoleDedicated, Dedicated: true, OwnRate: true}}); err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	e := p.FindBySerial("ESP")
+	if e == nil {
+		t.Fatal("the device was refused: the pool programmed a rate it does not offer")
+	}
+	if got := e.SampleRateHz(2_400_000); got != 16_000_000 {
+		t.Fatalf("entry reports %d S/s, want the device's own 16000000", got)
+	}
+	got, err := p.Reacquire("ESP", 2_400_000)
+	if err != nil {
+		t.Fatalf("Reacquire: %v", err)
+	}
+	if r := got.Device.(*ownRateDevice).rate; r != 16_000_000 {
+		t.Errorf("after reacquire it runs at %d S/s", r)
+	}
+}

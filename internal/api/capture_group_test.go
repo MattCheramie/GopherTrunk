@@ -23,7 +23,7 @@ func (f *fakeGroupResolver) ResolveCaptureGroup(name string, lo, hi uint32) (str
 
 func TestResolveCaptureGroupSerial(t *testing.T) {
 	r := &fakeGroupResolver{}
-	serial, isGroup, err := resolveCaptureGroupSerial(r, captureRequest{Serial: "south", CentersHz: []uint32{851_100_000, 851_200_000}, BandwidthHz: 25_000})
+	serial, isGroup, err := resolveCaptureGroupSerial(r, captureRequest{Serial: "south", CentersHz: []uint64{851_100_000, 851_200_000}, BandwidthHz: 25_000})
 	if err != nil || !isGroup || serial != "M1" {
 		t.Fatalf("resolve = %q %v %v", serial, isGroup, err)
 	}
