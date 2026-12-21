@@ -12,6 +12,7 @@ import (
 	"math"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -21,6 +22,7 @@ import (
 	"github.com/MattCheramie/GopherTrunk/internal/listen"
 	"github.com/MattCheramie/GopherTrunk/internal/powersweep"
 	"github.com/MattCheramie/GopherTrunk/internal/sdr"
+	"github.com/MattCheramie/GopherTrunk/internal/sdr/espsdr"
 	"github.com/MattCheramie/GopherTrunk/internal/voice/player"
 )
 
@@ -73,6 +75,32 @@ var (
 	errListenCmdReaderGone = errors.New("the program reading the audio has gone away")
 )
 
+// listenCmdESPRate is the rate `listen -espsdr` runs at without -rate: the
+// ESP32-S3 stream's highest.
+const listenCmdESPRate = 250_000
+
+// listenCmdESPCheck refuses an ESP-SDR board that would deliver bursts at
+// rate: a demodulator needs continuous IQ, which only an ESP32-S3 on its
+// native USB port sends, at its stream rates.
+func listenCmdESPCheck(dev sdr.Device, rate uint32) error {
+	_, _, burst, err := espSourceAt(dev, true, rate)
+	if err != nil {
+		return fmt.Errorf("%w (listen needs continuous IQ: an ESP32-S3 on its native USB port, at %s S/s)", err, listenCmdStreamRates())
+	}
+	if burst {
+		return fmt.Errorf("-rate %d is one of the board's burst rates, with gaps between bursts that a demodulator cannot run across: use one of its stream rates, %s S/s", rate, listenCmdStreamRates())
+	}
+	return nil
+}
+
+func listenCmdStreamRates() string {
+	var s []string
+	for _, r := range espsdr.StreamRates() {
+		s = append(s, strconv.FormatUint(uint64(r), 10))
+	}
+	return strings.Join(s, ", ")
+}
+
 // runListen is `gophertrunk listen`.
 func runListen(args []string) {
 	fs := flag.NewFlagSet("listen", flag.ExitOnError)
@@ -90,11 +118,12 @@ func runListen(args []string) {
 	rate := fs.Uint("rate", 2_400_000, "SDR sample rate in S/s; a lower rate costs less CPU")
 	offset := fs.String("offset", "auto", `how far below the wanted frequency the tuner is centred, so its DC line misses the channel: "auto", 0 (tune straight onto it), or a frequency with k/M suffixes (negative puts the tuner above)`)
 	gain := fs.String("gain", "auto", `tuner gain: "auto", or tenths of a dB ("280" = 28 dB; "28.0" also reads as 28 dB)`)
-	ppm := fs.Int("ppm", 0, "frequency correction in ppm")
+	ppm := fs.Float64("ppm", 0, "frequency correction in ppm (a fraction only on a driver that takes one, such as an ESP-SDR board)")
 	biasTee := fs.Bool("bias-tee", false, "enable the bias-tee (local dongles and rtl_tcp servers that support it)")
 	serial := fs.String("serial", "", "local SDR serial (required when more than one is attached)")
 	rtlTCP := fs.String("rtltcp", "", "host:port of an rtl_tcp server to listen through instead of a local SDR")
 	iioAddr := fs.String("iio", "", "address of a Pluto / PlutoSky board's iiod (e.g. 192.168.2.1) to listen through instead of a local SDR")
+	espsdrPort := fs.String("espsdr", "", espsdrFlagHelp+"; listen needs the S3's continuous stream, at 250 kS/s unless -rate names another of its stream rates")
 	verboseFlag := fs.Bool("verbose-errors", false, "print full error chain + stack on failures")
 	fs.Usage = func() {
 		fmt.Fprintln(fs.Output(), `gophertrunk listen — tune an SDR to one frequency and hear it (rtl_fm-style).
@@ -102,7 +131,7 @@ func runListen(args []string) {
 USAGE:
   gophertrunk listen -f frequency [-M fm|wbfm|am|usb|lsb] [-e duration]
                      [-out file.wav | -out - | file | -] [-format raw|wav] [-r Hz]
-                     [-rtltcp host:port | -iio addr | -serial S] [-gain G] [-ppm N] [-rate S/s]
+                     [-rtltcp host:port | -iio addr | -espsdr port | -serial S] [-gain G] [-ppm N] [-rate S/s]
 
 OUTPUT:
   With no -out the audio plays on this computer's default audio output.
@@ -123,6 +152,10 @@ EXAMPLES:
 
   # From an ADALM-Pluto / PlutoSky over its iiod, at 48 kHz for a fixed-rate consumer
   gophertrunk listen -iio 192.168.2.1 -rate 1200000 -gain 400 -f 145.5M -r 48000 - | play -t raw -e s -b 16 -c 1 -r 48000 -
+
+  # A 13 cm amateur FM channel from an ESP32-S3 running the ESP-SDR firmware,
+  # streaming continuous IQ over its native USB port (not tested on hardware yet)
+  gophertrunk listen -espsdr /dev/ttyACM0 -gain 600 -f 2350.5M
 
 FLAGS:`)
 		fs.PrintDefaults()
@@ -178,7 +211,7 @@ FLAGS:`)
 	}
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	dev, name, err := openPowerDevice(*rtlTCP, *iioAddr, *serial, log)
+	dev, name, err := openSourceDevice(sdrSource{rtlTCP: *rtlTCP, iio: *iioAddr, espsdr: *espsdrPort, serial: *serial}, log)
 	if err != nil {
 		rep.Fatal(1, noSDRWithConfigHint("listen", err))
 	}
@@ -187,6 +220,15 @@ FLAGS:`)
 	fatal := func(code int, err error) {
 		closeSDRBounded(dev, sdrCloseTimeout, os.Stderr, "listen")
 		rep.Fatal(code, err)
+	}
+	if *espsdrPort != "" {
+		if !explicitFlags(fs)["rate"] {
+			*rate = listenCmdESPRate
+		}
+		if err := listenCmdESPCheck(dev, uint32(*rate)); err != nil {
+			fatal(2, err)
+		}
+		fmt.Fprint(os.Stderr, burstGainNote("listen", gainTenthDB))
 	}
 	ses, err := prepareListenCmd(dev, listenCmdOptions{
 		freqHz: freqHz, mode: m, deemphUs: *deemph, sdrRateHz: uint32(*rate), offset: *offset,
@@ -248,7 +290,7 @@ type listenCmdOptions struct {
 	offset      string // -offset as given
 	audioRateHz uint32 // -r; 0 = the demodulator's own
 	gainTenthDB int
-	ppm         int
+	ppm         float64
 	biasTee     bool
 }
 
@@ -298,7 +340,7 @@ func prepareListenCmd(dev sdr.Device, o listenCmdOptions, notes io.Writer) (*lis
 		ses.audioRateHz = o.audioRateHz
 	}
 	if o.ppm != 0 {
-		if err := dev.SetPPM(o.ppm); err != nil {
+		if err := setToolPPM(dev, o.ppm); err != nil {
 			return nil, fmt.Errorf("set ppm: %w", err)
 		}
 	}

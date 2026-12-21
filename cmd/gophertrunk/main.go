@@ -170,8 +170,9 @@ USAGE:
   gophertrunk listen [flags]          rtl_fm-style receiver: one frequency (FM / AM / SSB) to the speakers, a file or a pipe
   gophertrunk iio probe [flags]       check a Pluto / PlutoSky (iiod) board read-only and save its device list
   gophertrunk espsdr list             list the serial ports an ESP-SDR board could be on (opens none)
-  gophertrunk espsdr probe [flags]    check an ESP32 board running the ESP-SDR firmware and take one test burst
+  gophertrunk espsdr probe [flags]    check an ESP32 board running the ESP-SDR firmware and take one test burst (and an S3's stream)
   gophertrunk espsdr survey [flags]   map where an ESP-SDR board really receives across the tuning range
+  gophertrunk espsdr ppm [flags]      measure an ESP-SDR board's crystal error against a known carrier
   gophertrunk wmbus [flags]           Wireless M-Bus (868 MHz utility meter) telegram decoder, live or from a capture
   gophertrunk ekc <cmd> [flags]       KFDtool key containers (.ekc): list|create|add|remove|passwd|import (no key material printed)
   gophertrunk bundle <cmd> [flags]    build/inspect a GopherTrunk Bundle (.gtb.tar.gz): pack|info|verify|extract|add|commit

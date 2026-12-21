@@ -42,7 +42,7 @@ func runCapture(args []string) {
 	freq := fs.Uint64("freq", 0, "centre frequency in Hz (required); above 4294967295 only on an SDR that tunes there (a HackRF, an ESP32-C5)")
 	sampleRate := fs.Uint("sample-rate", 2_400_000, "sample rate in Hz")
 	gain := fs.Int("gain", -1, "tuner gain in tenths of a dB (-1 selects automatic gain control)")
-	ppm := fs.Int("ppm", 0, "frequency-correction in PPM")
+	ppm := fs.Float64("ppm", 0, "frequency-correction in PPM (a fraction only on a driver that takes one, such as an ESP-SDR board)")
 	seconds := fs.Float64("seconds", 10, "capture length in seconds (required, > 0)")
 	out := fs.String("out", "capture.cfile", "output capture path")
 	format := fs.String("format", "f32", "capture sample format: u8 | f32 | cs16 | wav | flac (f32 = GNU Radio cfile; cs16 = headerless 16-bit raw; wav = cs16 body in a RIFF container; flac = lossless compressed cs16, typically 30-50% smaller)")
@@ -158,13 +158,18 @@ FLAGS:`)
 	}
 	defer closeSDRBounded(dev, sdrCloseTimeout, os.Stderr, "capture")
 
-	burst, isBurst := dev.(burstSource)
+	burst, isESP, isBurst, err := espSourceAt(dev, explicitFlags(fs)["sample-rate"], uint32(*sampleRate))
+	if err != nil {
+		rep.Fatal(1, err)
+	}
 	if isBurst {
 		if err := burstCaptureSettings(explicitFlags(fs), burst, sampleRate, seconds,
 			*bandwidthHz > 0 || *decimate > 1 || *centersList != "" || *bundleOut != ""); err != nil {
 			rep.Fatal(2, err)
 		}
 		fmt.Fprint(os.Stderr, burstBanner("capture", burst.BurstSamples(), uint32(*sampleRate)))
+	}
+	if isESP {
 		fmt.Fprint(os.Stderr, burstGainNote("capture", *gain))
 	}
 
@@ -183,7 +188,7 @@ FLAGS:`)
 		rep.Fatal(1, fmt.Errorf("set centre frequency: %w", err))
 	}
 	if *ppm != 0 {
-		if err := dev.SetPPM(*ppm); err != nil {
+		if err := setToolPPM(dev, *ppm); err != nil {
 			rep.Fatal(1, fmt.Errorf("set ppm: %w", err))
 		}
 	}

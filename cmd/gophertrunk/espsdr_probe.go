@@ -21,9 +21,11 @@ func runESPSDR(args []string) {
 			os.Exit(runESPSDRProbe(args[1:]))
 		case "survey":
 			os.Exit(runESPSDRSurvey(args[1:]))
+		case "ppm":
+			os.Exit(runESPSDRPPM(args[1:]))
 		}
 	}
-	fmt.Fprintln(os.Stderr, "usage: gophertrunk espsdr list | gophertrunk espsdr probe -port <serial port> [flags] | gophertrunk espsdr survey -port <serial port> [flags]")
+	fmt.Fprintln(os.Stderr, "usage: gophertrunk espsdr list | gophertrunk espsdr probe -port <serial port> [flags] | gophertrunk espsdr survey -port <serial port> [flags] | gophertrunk espsdr ppm -port <serial port> -carrier <frequency> [flags]")
 	os.Exit(2)
 }
 
@@ -60,7 +62,9 @@ func runESPSDRProbe(args []string) int {
 	reset := fs.String("reset", "auto", "what to do with DTR/RTS on open: auto | none | bridge | s2 | jtag")
 	freqMHz := fs.Float64("freq", 2440, "test-burst frequency in MHz (0 skips the burst)")
 	rate := fs.Uint("rate", 0, "test-burst sample rate in S/s (default: the board's lowest rate of 16 MS/s or more)")
-	gain := fs.Int("gain", -1, "test-burst gain: -1 for the chip's AGC, else a manual gain index ×10 (400 = index 40; indices are not dB)")
+	gain := fs.Int("gain", -1, "test gain: -1 for the chip's AGC, else a manual gain index ×10 (400 = index 40; indices are not dB)")
+	stream := fs.Duration("stream", 0, "after the burst, run an ESP32-S3's continuous stream this long (e.g. 5s) and count what arrived and what was lost; 0 runs none")
+	streamRate := fs.Uint("stream-rate", 250_000, "the stream run's sample rate in S/s: 15625, 31250, 62500, 125000 or 250000")
 	fs.Usage = func() {
 		fmt.Fprintln(fs.Output(), `gophertrunk espsdr probe — check an ESP32 board running the ESP-SDR burst firmware.
 
@@ -68,10 +72,13 @@ It connects over the board's serial port, prints what the board reports
 (chip, firmware build, capabilities, tuning range, rates, bandwidth, gain),
 says whether the firmware is new enough for GopherTrunk, and takes one
 test burst: how long it took over the link, its level and whether the
-converter clipped. Not tested on hardware yet.
+converter clipped. It says whether the board can stream continuous IQ
+(an ESP32-S3 on its native USB port), and with -stream runs the stream
+for a while and reports the samples that arrived, those lost on the board
+or the line, and damaged frames. Not tested on hardware yet.
 
 USAGE:
-  gophertrunk espsdr probe -port /dev/ttyACM0 [-freq 2440] [-gain -1]
+  gophertrunk espsdr probe -port /dev/ttyACM0 [-freq 2440] [-gain -1] [-stream 5s]
 
 FLAGS:`)
 		fs.PrintDefaults()
@@ -92,7 +99,18 @@ FLAGS:`)
 		return 2
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	rep, err := espsdr.Probe(espsdr.Spec{Port: *port, Baud: *baud, Reset: r}, uint64(*freqMHz*1e6+0.5), uint32(*rate), *gain, log)
+	if *stream < 0 {
+		fmt.Fprintf(os.Stderr, "espsdr probe: -stream %v is negative\n", *stream)
+		return 2
+	}
+	if *stream > 0 && *freqMHz == 0 {
+		fmt.Fprintln(os.Stderr, "espsdr probe: -stream needs a frequency (-freq is 0)")
+		return 2
+	}
+	rep, err := espsdr.ProbeWith(espsdr.Spec{Port: *port, Baud: *baud, Reset: r}, espsdr.ProbeOptions{
+		FreqHz: uint64(*freqMHz*1e6 + 0.5), RateHz: uint32(*rate), GainTenth: *gain,
+		StreamFor: *stream, StreamRateHz: uint32(*streamRate),
+	}, log)
 	if rep != nil {
 		fmt.Print(rep.String())
 	}
@@ -101,6 +119,10 @@ FLAGS:`)
 		return 1
 	}
 	if !rep.FirmwareCurrent {
+		return 1
+	}
+	if *stream > 0 && !rep.StreamOK {
+		fmt.Fprintf(os.Stderr, "espsdr probe: no stream run: %s\n", rep.StreamWhy)
 		return 1
 	}
 	return 0

@@ -1,23 +1,27 @@
 ---
 layout: page
 title: "Design: ESP32 boards running the ESP-SDR firmware"
-description: A pure-Go driver for ESP32-family chips running ESPARGOS's ESP-SDR burst firmware over a serial port, what those radios can and cannot receive, and the plan for the rest of the firmware's features
+description: A pure-Go driver for ESP32-family chips running ESPARGOS's ESP-SDR firmware over a serial port (bursts on every chip, the ESP32-S3's continuous IQ stream), what those radios can and cannot receive, and the plan for the rest of the firmware's features
 nav_group: Reference
 ---
 
 # Design: ESP32 boards running the ESP-SDR firmware
 
-**Status:** phases 1 to 3 of 7 are implemented: `internal/serialport`,
-`internal/sdr/espsdr`, `gophertrunk espsdr list` / `probe` / `survey`, and
-`-espsdr` on `power` and `capture`, with tuning across the firmware's whole
-accepted range (the ESP32-C5's 5 GHz band included); and in the daemon, an
-`sdr.esp_sdr` config section, the Spectrum view (from the board's on-chip FFT
-where it offers one) and Signal Lab capture. Every behaviour below that
+**Status:** phases 1 to 4 of 7 are implemented: `internal/serialport`,
+`internal/sdr/espsdr`, `gophertrunk espsdr list` / `probe` / `survey` /
+`ppm`, and `-espsdr` on `power`, `capture` and `listen`, with tuning across
+the firmware's whole accepted range (the ESP32-C5's 5 GHz band included); in
+the daemon, an `sdr.esp_sdr` config section, the Spectrum view (from the
+board's on-chip FFT where it offers one) and Signal Lab capture; and the
+ESP32-S3's continuous IQ stream (15.625 to 250 kS/s over its native USB
+port) as an ordinary streaming SDR, which `listen` and the single-channel
+decoders can use. Every behaviour below that
 involves a board is **not tested on hardware yet**: no board was available
 when it was written. The protocol is pinned by literal vectors and a fake
 board; nothing has been run against a real chip.
 **Scope:** receive only. The stock ESP-SDR firmware (`ESPARGOS/esp-sdr`) in
-burst mode, protocol version 6, on every chip it supports.
+burst mode, protocol version 6, on every chip it supports, and its `IQS1`
+stream on the ESP32-S3.
 
 ## What these boards are
 
@@ -95,13 +99,15 @@ Seven phases, one pull request each (revision 3 of the plan, approved
    one-shot tools (GopherTrunk frequencies were 32-bit Hz, which ends at
    4.29 GHz, below the C5's 5 GHz band), accepted and expected ranges with
    warnings, and `espsdr survey` to map where a given board receives.
-3. **Daemon and on-chip spectra** (this): an `sdr.esp_sdr` config section,
+3. **Daemon and on-chip spectra** (done, PR #1583): an `sdr.esp_sdr` config section,
    the firmware's on-chip `SPC1` spectra, Spectrum / waterfall and Signal Lab,
    and the 64-bit frequency path through the daemon (its IQ brokers, Spectrum
    API and capture routes; moved here from phase 2, because the board joins
    the daemon in this phase).
-4. **ESP32-S3 continuous IQ** as a streaming device (up to 250 kS/s), with gap
-   accounting, 1 kHz tuning and spur avoidance.
+4. **ESP32-S3 continuous IQ** (this) as a streaming device (up to 250 kS/s),
+   with gap accounting, 1 kHz tuning, spur warnings, `listen` and the
+   single-channel decoders on the stream, and `espsdr ppm` to measure a
+   board's crystal against a known carrier.
 5. **ESP32-S31 streaming over Ethernet** (HTTP control, `ESR2` over UDP).
 6. **Board controls:** GPIO outputs (antenna switches), DC correction mode, a
    status view.
@@ -200,6 +206,8 @@ for the part of the tuning the board cannot do:
 - **ppm.** The firmware has none, so the driver applies `SetPPM` itself: the
   board's LO is taken to run at `MHz × (1 + ppm·10⁻⁶)` and its sample clock at
   `rate × (1 + ppm·10⁻⁶)`, and the whole-MHz choice and the remainder follow.
+  Fractions are allowed (`SetPPMFloat`, `Spec.PPM`, `sdr.esp_sdr` `ppm`): at
+  2.4 GHz one ppm is 2.4 kHz.
 - **Bandwidth.** The narrowest analog filter at or above the sample rate in
   MHz, or the widest above the chip's largest. A rate below 16 MS/s, or one
   wider than its filter, logs one aliasing warning.
@@ -291,6 +299,18 @@ chip with no hardware AGC refuses `auto`). Listening, the audio mixer and
 the symbol panels refuse it with the reason; the Spectrum view and Signal Lab
 reach it through the viewer pump like any idle SDR.
 
+A board whose `sample_rate` is one of the ESP32-S3's stream rates (15625,
+31250, 62500, 125000, 250000) opens streaming instead (below). It is still
+dedicated, but nothing about it is a burst any more (`BurstSamples` is 0, so
+`sdr.IsBurstDevice` is false): listening, the mixer, the symbol panels,
+`baseband.record` and Signal Lab treat it as any SDR, and validation lets a
+single-channel decoder section (APRS, M17, …) name its serial. Another chip,
+or an S3 on its UART, refuses the rate, and the pool leaves the board out
+with the driver's reason in the log. A decoder that finds its SDR still
+delivering bursts does not start (`runSingleChannelDecoder`, the last guard).
+The `ppm` rides the driver spec, not the pool hint, because the pool applies
+a hint's ppm in whole ppm.
+
 ### On-chip spectra
 
 Firmware that advertises `SPEC SPECN SPECCAPS` computes spectra itself. The
@@ -355,12 +375,99 @@ filter would run across the joins. The sidecar and the staged capture carry
 which is for levels and carriers, downloaded. A capture pauses on-chip spectra
 for its length.
 
+### The ESP32-S3 stream (`IQS1`)
+
+The S3 firmware streams gapless, decimated IQ over its native USB port. The
+facts the driver relies on, from upstream `docs/iq-stream.md`, the firmware's
+`receiver.c` / `ring_capture.c` and esp-sdr-bridge's measurements:
+
+- `IQS <ms> <dec> <bits> <rate_code> [shift] [mode]`: the decimation is a
+  power of two from 64 to 1024, bits 4, 8 or 16, the shift at most 24
+  (default `15 − bits`, 0 for 16 bits), mode 0 or 2. Only ring rate code 6
+  (16 MS/s) is practical (about 12 cycles per input pair on a 240 MHz core),
+  so the output rates are 15.625, 31.25, 62.5, 125 and 250 kS/s. `ms` 0 runs
+  until any byte arrives from the host, or until output has been blocked
+  for 2 s. Anywhere but native USB the answer is `ERR transport`.
+- The start line is `IQS <ring_rate_hz> <dec> <bits> <shift> <mode> <MHz>`
+  (the first field is the ring's rate, 16000000). The end is `IQSEND` and the
+  twelve fields of `SPECEND`.
+- An `IQS1` frame: the marker, sequence (u32, from 0 a run, not advanced by a
+  dropped frame), first sample index (u64, need not start at 0), samples
+  (u16), bits, flags (bit 0 a gap before it, bit 1 frames dropped before it),
+  decimation (u16), the gain byte (the ring word >> 20), the shift, then up to
+  1024 bytes of interleaved I, Q (int8 or int16; 4 bits: I in the low nibble,
+  Q in the high, both signed) and a CRC-32 over the header and payload;
+  little-endian.
+- The filter's output is the 10-bit sample × 32, so full scale is
+  `16384 >> shift` and one count is worth `2^shift / 16384` of the ±1 a CAP20
+  burst is scaled to. The board sends (I, −Q), as in a burst; the driver
+  negates Q.
+- Mode 2 multiplies the ring by `j^n` (+fs/4) before the filter, with the LO
+  tuned a quarter of the ring rate (4 MHz) below the centre, so the board's
+  DC and LO leakage fall outside the output band. The driver always uses it
+  and so removes no DC.
+- `FOFS <kHz>` (−1000 to 1000) offsets the PLL from the next `FREQ`, giving
+  1 kHz steps. Neither `FOFS` nor `IQS` is in `CAPS`; both are S3-only and in
+  every build since 2 October 2026, before the 14 November minimum. The board
+  keeps `FOFS` until it reboots, whatever program set it.
+
+What the driver does with them:
+
+- **Stream mode is a rate.** `SetSampleRate` with a stream rate puts an S3 on
+  its native USB port into stream mode; every other board refuses it with
+  the reason. Switching between bursts and the stream while `StreamIQ` runs
+  is refused. 250 kS/s streams 8-bit samples, the lower rates 16-bit: 16-bit
+  at 250 kS/s was measured to deliver only about 80 % of its samples, and
+  8-bit at 250 kS/s and 16-bit at 125 kS/s to be gapless (60 s runs).
+- **Tuning.** The LO goes to `centre/(1 + ppm·10⁻⁶) − 4 MHz` in whole MHz
+  (`FREQ`) plus kilohertz (`FOFS`), and the host mixes the rest (under
+  500 Hz) with a phase that follows the board's sample index, so the mix is
+  continuous across frames and gaps. The first tune of a session always
+  sends `FOFS`, since another program may have left one set; an S3 taking
+  bursts sends `FOFS 0` once for the same reason, and no other chip is ever
+  sent it.
+- **Spurs.** With the LO on a multiple of 20 MHz a PLL spur hump sits at the
+  band's centre (seen at 2.2–2.4 GHz), and the crystal's harmonics sit at
+  multiples of 40 MHz (2400, 2440, 2480 MHz). Mode 2 pins the band's centre
+  to the LO plus 4 MHz, so the LO cannot be moved off the grid without
+  moving the band: the driver keeps the quarter-rate mode (DC out of band)
+  and warns when the LO is within 250 kHz of the grid or a harmonic falls in
+  the band, once each time the warning changes.
+- **Gaps.** A jump in the sample index is samples the board lost (abandoned
+  work, a dropped frame) or a frame damaged on the line. The driver delivers
+  what came before the jump, counts the samples lost and the gap
+  (`StreamStats`) and calls `sdr.NotifyIQDrop`, so a chunk never spans a gap.
+  Chunks are about 20 ms; when the consumer falls more than 24 behind, the
+  newest is dropped and counted.
+- **Settings.** Every command stops the run (any byte, then `IQSEND`, or
+  `SYNC` when the end is lost), is sent, and starts it again with the new
+  settings: a retune costs a gap of about the 80 ms the bridge measured. A
+  run the board ends on its own is started again, three times in ten
+  seconds at most. `ERR gain` re-applies the gain once. On-chip spectra pause
+  while the stream runs, as for bursts.
+- **The crystal.** The bridge measured one S3 at about 1 ppm with a ±0.1 ppm
+  sawtooth from `FOFS`'s 1 kHz steps. `espsdr ppm` measures a board against a
+  carrier of known frequency: it tunes the stream 31.25 kHz below the
+  carrier (bursts 1 MHz below, on another chip), takes a coarse peak from an
+  averaged spectrum, then the median phase advance between 10 ms blocks
+  mixed down by it (a gap spoils one step only), and reports the board's
+  whole error with a standard error; a carrier under 15 dB over the noise is
+  refused rather than read.
+
+8 bits a component leave about 48 dB between full scale and one count, and
+the usable band is about ±100 kHz at 250 kS/s (the filter's edge).
+
 ## The tools
 
 - `gophertrunk espsdr list` names the USB serial ports and what is behind them,
   without opening any (opening a port behind a bridge can reset its board).
 - `gophertrunk espsdr probe -port <port>` reports the board, its firmware, its
-  capabilities and limits, and takes one test burst (`-freq 0` skips it).
+  capabilities and limits, whether it can stream (and why not), and takes one
+  test burst (`-freq 0` skips it). `-stream 5s` then runs an S3's stream and
+  reports the samples that arrived, those lost on the board or the line, the
+  host's drops, damaged frames and restarts.
+- `gophertrunk espsdr ppm -port <port> -carrier 2412.5M` measures the
+  crystal (above) and prints the `ppm:` line for the board's entry.
 - `gophertrunk espsdr survey -port <port>` maps where the board receives
   (above). Defaults: the whole accepted range in 10 MHz steps, the board's
   default rate, the chip's AGC, 2 bursts a look. Over USB Serial/JTAG a step
@@ -372,6 +479,11 @@ for its length.
   A plan whose FFT is longer than a burst is refused with the bin width that
   fits. Each hop averages far fewer samples than real time gives; the note
   says so and the CSV's `samples` column has each hop's count.
+- `gophertrunk listen -espsdr <port> -f 2350.5M` plays an S3's stream, at
+  250 kS/s unless `-rate` names another stream rate; a board that cannot
+  stream, or a burst rate, is refused.
+- `-ppm` on `power`, `capture` and `listen` takes a fraction on a driver that
+  does (an ESP-SDR board); a driver that takes whole ppm refuses one.
 - `gophertrunk capture -espsdr <port>` writes the bursts back to back. The
   file is not a continuous recording: the sidecar's `burst_samples` says how
   long each burst is. Without `-seconds` it records 64 bursts; filtering
@@ -382,8 +494,9 @@ for its length.
 What bursts cost: GopherTrunk's default burst of 8192 10-bit samples is
 20,480 bytes, about 0.10 s at 2 Mbaud, 0.20 s at 1 Mbaud and about 31 ms over
 USB Serial/JTAG, for 512 µs of signal at 16 MS/s. A burst board measures
-levels and finds carriers; it cannot feed a decoder. Continuous IQ is phase 4
-(S3) and phase 5 (S31).
+levels and finds carriers; it cannot feed a decoder. An S3 at a stream rate
+records, sweeps and captures continuously like any SDR. The S31's stream is
+phase 5.
 
 ## Tests
 
@@ -435,6 +548,28 @@ levels and finds carriers; it cannot feed a decoder. Continuous IQ is phase 4
   bursts, shares the run between views and refuses another size; takes 128
   from bursts; refuses 16384 and listening; a Signal Lab capture of one second
   writes whole bursts, pauses the on-chip view and lets it resume.
+- **The S3 stream:** literal `IQS1` frames worked out by hand at 4, 8 and 16
+  bits (the Q negation and the scale), the start line, the tuning arithmetic
+  (`FREQ`, `FOFS` and the host's remainder, a fractional ppm, an LO past the
+  top of the range), the spur notes, and the decoder fed in pieces with
+  noise, a damaged frame, a frame of another format and a frame cut short. The fake board streams paced frames from
+  the same air as its bursts, quarter-rate offset included, with dropped and
+  damaged frames, runs it ends itself and lost ends on request: a tone lands
+  where it is on the air to well under a hertz and its phase runs on across
+  frames; a 125 kS/s run is 16-bit at the right level; gaps are counted from
+  the index and reported as IQ drops; a retune, a rate change and a run the
+  board ends restart it; a UART, a C6 and a mode switch under a running
+  stream are refused; `Close` ends it. Without the Q negation, with the host
+  mix restarted each frame, with `FOFS` never sent or with the 16-bit scale
+  halved, a test fails (checked). `espsdr ppm` recovers the fake board's
+  crystal on the stream (to 0.02 ppm, whatever correction it was opened
+  with) and on a C6's bursts, and refuses an absent or far-off carrier;
+  flipping the correction's sign or dropping the SNR check fails a test
+  (checked). `probe -stream` reports a dropped frame as one gap. `listen
+  -espsdr` plays a 1 kHz tone from the stream; the daemon feeds a
+  single-channel decoder from a board at 250 kS/s and refuses one on a burst
+  board; validation takes stream rates, fractional ppm and a decoder on a
+  streaming board.
 - **The serial layer** runs on pseudo-terminals on Linux (raw mode with all
   256 byte values, deadlines, close, hang-up, baud). macOS and Windows build
   and vet; their serial code is not tested on hardware yet.
@@ -455,9 +590,15 @@ All of the following are not tested on hardware yet:
 - the on-chip spectra: whether the dB mapping matches the bursts' on a real
   chip, how fast each chip sends frames over each link, whether a stop byte
   always ends a run cleanly, and what a snapshot chip's gaps look like in the
-  waterfall.
+  waterfall;
+- the S3 stream: whether the driver's scale and Q sign match a real board's
+  (a tone on a known frequency settles both), how much a retune really
+  costs, how often a busy host loses frames at 250 kS/s over each operating
+  system's USB stack, how strong the grid spur and the crystal harmonics are
+  in the band, and how well `espsdr ppm` agrees with a counter.
 
-`gophertrunk espsdr probe` is the first instrument for each.
+`gophertrunk espsdr probe` (with `-stream` on an S3) is the first instrument
+for each.
 
 ## Licence
 
@@ -484,7 +625,9 @@ Read 20 December 2026, upstream firmware at commit 3ab3b65.
   connection recipe), [SoapyESPSDR](https://github.com/ESPARGOS/SoapyESPSDR),
   [esp-sdr-bridge](https://github.com/z2labs/esp-sdr-bridge) (the converter
   demonstration), [sdrpp-esp-sdr-source](https://github.com/z2labs/sdrpp-esp-sdr-source)
-  and its [measurements](https://github.com/z2labs/sdrpp-esp-sdr-source/blob/main/docs/MEASUREMENTS.md).
+  and its [measurements](https://github.com/z2labs/sdrpp-esp-sdr-source/blob/main/docs/MEASUREMENTS.md);
+  esp-sdr-bridge's [S3 stream measurements](https://github.com/z2labs/esp-sdr-bridge/blob/main/docs/MEASUREMENTS.md)
+  (rates, retune time, crystal error, the grid spur).
 - Other firmwares the identity check tells apart: [eSpDR](https://github.com/h0m3us3r/eSpDR),
   [esp32-sdr-trx](https://github.com/jochenhammes/esp32-sdr-trx),
   [widscan58](https://github.com/CapnBry/widscan58).

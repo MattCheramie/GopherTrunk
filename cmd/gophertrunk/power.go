@@ -42,7 +42,7 @@ func runPower(args []string) {
 	rate := fs.Uint("rate", 2_400_000, "sample rate in S/s; each hop covers rate·(1−crop) Hz")
 	crop := fs.Float64("crop", 0.25, "fraction of each FFT dropped at the band edges, where the tuner filter rolls off (0..0.9)")
 	gain := fs.String("gain", "auto", `tuner gain: "auto", or tenths of a dB ("280" = 28 dB; "28.0" also reads as 28 dB)`)
-	ppm := fs.Int("ppm", 0, "frequency correction in ppm")
+	ppm := fs.Float64("ppm", 0, "frequency correction in ppm (a fraction only on a driver that takes one, such as an ESP-SDR board)")
 	biasTee := fs.Bool("bias-tee", false, "enable the bias-tee (local dongles and rtl_tcp servers that support it)")
 	serial := fs.String("serial", "", "local SDR serial (required when more than one is attached)")
 	rtlTCP := fs.String("rtltcp", "", "host:port of an rtl_tcp server to sweep instead of a local SDR")
@@ -145,7 +145,13 @@ FLAGS:`)
 		rep.Fatal(1, noSDRWithConfigHint("power", err))
 	}
 	defer closeSDRBounded(dev, sdrCloseTimeout, os.Stderr, "power")
-	burst, isBurst := dev.(burstSource)
+	burst, isESP, isBurst, err := espSourceAt(dev, explicitFlags(fs)["rate"], uint32(*rate))
+	if err != nil {
+		rep.Fatal(1, err)
+	}
+	if isESP {
+		fmt.Fprint(os.Stderr, burstGainNote("power", gainTenthDB))
+	}
 	if isBurst {
 		// A burst board has a handful of rates; without -rate, take the
 		// one it opened at.
@@ -160,7 +166,6 @@ FLAGS:`)
 		if err := burstFFTCheck(plan, burst.BurstSamples()); err != nil {
 			rep.Fatal(2, err)
 		}
-		fmt.Fprint(os.Stderr, burstGainNote("power", gainTenthDB))
 	}
 	if err := dev.SetSampleRate(uint32(*rate)); err != nil {
 		rep.Fatal(1, fmt.Errorf("set sample rate: %w", err))
@@ -175,7 +180,7 @@ FLAGS:`)
 		}
 	}
 	if *ppm != 0 {
-		if err := dev.SetPPM(*ppm); err != nil {
+		if err := setToolPPM(dev, *ppm); err != nil {
 			rep.Fatal(1, fmt.Errorf("set ppm: %w", err))
 		}
 	}

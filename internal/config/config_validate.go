@@ -289,10 +289,11 @@ func (c Config) validateSDR() []error {
 			errs = append(errs, err)
 		}
 		// A single-channel decoder (APRS, POCSAG, ADS-B, …) needs a
-		// continuous stream; the bursts would reach it with a gap between
-		// every two of them.
-		if decoders := c.SingleChannelDecoderSerials(); decoders[serial] || decoders[b.Serial] {
-			errs = append(errs, fmt.Errorf("sdr.esp_sdr[%d]: serial %q is named by a decoder section; an ESP-SDR board delivers IQ in bursts with gaps between them, which no decoder can use (it serves the Spectrum view and Signal Lab)", i, serial))
+		// continuous stream; bursts would reach it with a gap between every
+		// two of them. Only an ESP32-S3 at one of its stream rates sends one.
+		if decoders := c.SingleChannelDecoderSerials(); (decoders[serial] || decoders[b.Serial]) && !slices.Contains(ESPSDRStreamRates, b.SampleRate) {
+			errs = append(errs, fmt.Errorf("sdr.esp_sdr[%d]: serial %q is named by a decoder section; at a burst rate an ESP-SDR board delivers IQ in bursts with gaps between them, which no decoder can use: "+
+				"set sample_rate to one of the ESP32-S3's stream rates (15625, 31250, 62500, 125000 or 250000) for continuous IQ over its native USB port", i, serial))
 		}
 	}
 	// Validate sidecar endpoints. Same serial-collision rule; the transport
@@ -410,6 +411,10 @@ func validateIIOFields(i int, b IIOConfig, sampleRate uint32) error {
 // every chip (each chip offers some of them).
 var espSDRRates = []uint32{80_000_000, 40_000_000, 32_000_000, 20_000_000, 16_000_000, 10_666_667, 10_000_000, 8_000_000, 6_400_000, 4_000_000}
 
+// ESPSDRStreamRates are the ESP32-S3's continuous-stream rates: 16 MS/s
+// decimated by 64 to 1024 (espsdr.StreamRates).
+var ESPSDRStreamRates = []uint32{15_625, 31_250, 62_500, 125_000, 250_000}
+
 // ESPSDRSerial is the pool serial an sdr.esp_sdr entry gets: its serial, else
 // "espsdr:" and the port's last path element (the driver's own rule).
 func ESPSDRSerial(b ESPSDRConfig) string {
@@ -435,8 +440,12 @@ func validateESPSDRFields(i int, b ESPSDRConfig) error {
 	if b.Baud < 0 {
 		return fmt.Errorf("sdr.esp_sdr[%d]: baud must not be negative", i)
 	}
-	if b.SampleRate != 0 && !slices.Contains(espSDRRates, b.SampleRate) {
-		return fmt.Errorf("sdr.esp_sdr[%d]: sample_rate %d is not a rate the firmware has (80000000, 40000000, 32000000, 20000000, 16000000, 10666667, 10000000, 8000000, 6400000 or 4000000; each chip offers some of them, gophertrunk espsdr probe lists which)", i, b.SampleRate)
+	if b.SampleRate != 0 && !slices.Contains(espSDRRates, b.SampleRate) && !slices.Contains(ESPSDRStreamRates, b.SampleRate) {
+		return fmt.Errorf("sdr.esp_sdr[%d]: sample_rate %d is not a rate the firmware has (bursts at 80000000, 40000000, 32000000, 20000000, 16000000, 10666667, 10000000, 8000000, 6400000 or 4000000, each chip offering some of them; "+
+			"or the ESP32-S3's continuous stream at 15625, 31250, 62500, 125000 or 250000; gophertrunk espsdr probe lists a board's)", i, b.SampleRate)
+	}
+	if math.IsNaN(b.PPM) || math.Abs(b.PPM) > 200 {
+		return fmt.Errorf("sdr.esp_sdr[%d]: ppm must be within ±200 (the chips' crystals are specified to ±10; gophertrunk espsdr ppm measures a board's)", i)
 	}
 	if b.CenterFreqHz != 0 && (b.CenterFreqHz < 100_000_000 || b.CenterFreqHz > 6_000_000_000) {
 		return fmt.Errorf("sdr.esp_sdr[%d]: center_freq_hz must be 100-6000 MHz, the range the firmware takes (the chips receive about 1850-2950 MHz, plus 5180-5800 MHz on the ESP32-C5)", i)

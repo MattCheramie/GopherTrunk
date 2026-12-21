@@ -99,10 +99,10 @@ your dongle runs that rate without dropping samples.
 | `-out` | stdout | CSV path. A trailing positional file name also works, as with rtl_power. |
 | `-rtltcp host:port` | (none) | Sweep the dongle behind an rtl_tcp server instead of a local SDR. |
 | `-iio addr` | (none) | Sweep an ADALM-Pluto / PlutoSky through the iiod on the board (`192.168.2.1` on the USB link, or its LAN address) instead of a local SDR. The one-shot tools read no config file, so an `sdr.iio` entry in `config.yaml` does not apply here; name the board on the command line. |
-| `-espsdr port` | (none) | Sweep an ESP32 board running the ESP-SDR burst firmware on this serial port (`/dev/ttyACM0`, `/dev/cu.usbmodem1101`, `COM5`) instead of a local SDR. See [ESP-SDR boards](#esp-sdr-boards). Not tested on hardware yet. |
+| `-espsdr port` | (none) | Sweep an ESP32 board running the ESP-SDR firmware on this serial port (`/dev/ttyACM0`, `/dev/cu.usbmodem1101`, `COM5`) instead of a local SDR. See [ESP-SDR boards](#esp-sdr-boards). Not tested on hardware yet. |
 | `-serial` | (none) | Pick a local SDR when several are attached. |
 | `-gain` | `auto` | `auto`, or tenths of a dB as everywhere in GopherTrunk: `280` is 28 dB, and `28.0` also reads as 28 dB. |
-| `-ppm` | `0` | Frequency correction. |
+| `-ppm` | `0` | Frequency correction; a fraction only on an SDR whose driver takes one (an ESP-SDR board). |
 | `-rate` | `2400000` | Sample rate. Each hop covers `rate × (1 − crop)` Hz. |
 | `-crop` | `0.25` | Fraction of each FFT dropped at the edges, where the tuner's filter rolls off. |
 | `-settle` | 50 ms local, 250 ms rtl_tcp / iio, 10 ms ESP-SDR | Samples discarded after each retune. |
@@ -136,13 +136,17 @@ receives. All of this is not tested on hardware yet; the
   bursts, so a bin narrower than `rate ÷ 8192` (1953 Hz at 16 MS/s) is
   refused with the width that fits.
 - **`-rate`** defaults to the board's lowest rate of 16 MS/s or more; the
-  board takes only the rates `gophertrunk espsdr probe` lists.
+  board takes only the rates `gophertrunk espsdr probe` lists. An ESP32-S3
+  on its native USB port also takes its continuous-stream rates (15625 to
+  250000): no gaps, but a hop of at most a few hundred kilohertz.
 - **`-gain`** selects an entry in the chip's gain table, written ×10:
   `-gain 200` is index 20, not 20 dB. `auto` is the chip's AGC, which is built
   for Wi-Fi packets and does not protect the converter from a strong
   continuous signal; a manual index avoids clipping.
-- **`-ppm`** is applied by GopherTrunk: the firmware has no frequency
-  correction. Crystals are specified at ±10 ppm, ±24 kHz at 2.4 GHz.
+- **`-ppm`** is applied by GopherTrunk, fractions allowed: the firmware has
+  no frequency correction. Crystals are specified at ±10 ppm, ±24 kHz at
+  2.4 GHz; `gophertrunk espsdr ppm` measures a board against a known
+  carrier.
 - Check a board first with `gophertrunk espsdr probe -port <port>`: it reports
   the chip, the firmware (a build from 14 November 2026 or later is needed)
   and one test burst.

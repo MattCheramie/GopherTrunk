@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"math"
 	"strings"
 	"time"
 
@@ -22,8 +23,9 @@ type sdrSource struct {
 	rtlTCP, iio, espsdr, serial string
 }
 
-// espsdrFlagHelp is the -espsdr flag's text on `power` and `capture`.
-const espsdrFlagHelp = "serial port of an ESP32 board running the ESP-SDR burst firmware (e.g. /dev/ttyACM0, /dev/cu.usbmodem1101, COM5) to use instead of a local SDR; it captures gapped bursts around 1.85-2.95 GHz (not tested on hardware yet)"
+// espsdrFlagHelp is the -espsdr flag's text on `power`, `capture` and
+// `listen`.
+const espsdrFlagHelp = "serial port of an ESP32 board running the ESP-SDR firmware (e.g. /dev/ttyACM0, /dev/cu.usbmodem1101, COM5) to use instead of a local SDR; around 1.85-2.95 GHz it captures gapped bursts, or on an ESP32-S3 over native USB streams continuous IQ at 15.625-250 kS/s (not tested on hardware yet)"
 
 // openESPSDR opens an ESP-SDR board; tests replace it with a fake board.
 var openESPSDR = espsdr.Open
@@ -67,11 +69,47 @@ func openSourceDevice(src sdrSource, log *slog.Logger) (sdr.Device, string, erro
 	return dev, fmt.Sprintf("%s[%s]", info.Driver, info.Serial), nil
 }
 
-// burstSource is a device whose StreamIQ chunks are separate bursts with
-// gaps between them (an ESP-SDR board).
+// burstSource is a device whose StreamIQ chunks may be separate bursts
+// with gaps between them (an ESP-SDR board); BurstSamples is 0 while it
+// streams continuously.
 type burstSource interface {
 	BurstSamples() int
 	ActualSampleRate() (uint32, error)
+}
+
+// espSourceAt reports whether dev is an ESP-SDR board (espsdr) and, if so,
+// whether it delivers bursts at the rate the tool will run (burst). An
+// explicit rate is set first, since an ESP32-S3 streams continuously at
+// its stream rates (15.625 to 250 kS/s) and captures bursts at the others.
+func espSourceAt(dev sdr.Device, explicitRate bool, rate uint32) (src burstSource, espsdr, burst bool, err error) {
+	src, espsdr = dev.(burstSource)
+	if !espsdr {
+		return nil, false, false, nil
+	}
+	if explicitRate {
+		if err := dev.SetSampleRate(rate); err != nil {
+			return nil, true, false, fmt.Errorf("set sample rate: %w", err)
+		}
+	}
+	return src, true, src.BurstSamples() > 0, nil
+}
+
+// fractionalPPM is a device that takes a fractional ppm correction (an
+// ESP-SDR board, whose crystal error at 2.4 GHz is 2.4 kHz per ppm).
+type fractionalPPM interface {
+	SetPPMFloat(ppm float64) error
+}
+
+// setToolPPM applies a one-shot tool's -ppm. A device whose driver takes
+// whole ppm only refuses a fraction rather than rounding it.
+func setToolPPM(dev sdr.Device, ppm float64) error {
+	if f, ok := dev.(fractionalPPM); ok {
+		return f.SetPPMFloat(ppm)
+	}
+	if ppm != math.Trunc(ppm) {
+		return fmt.Errorf("-ppm %g: this SDR's driver takes whole ppm", ppm)
+	}
+	return dev.SetPPM(int(ppm))
 }
 
 // explicitFlags is the set of flags given on the command line.

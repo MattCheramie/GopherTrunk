@@ -185,6 +185,12 @@ and its JSON, and the run, identify and wideband routes refuse it; download it
 instead. While the capture runs, the board's on-chip spectrum in the Spectrum
 view pauses.
 
+An ESP32-S3 on its native USB port, set to one of its continuous-stream rates
+(`sample_rate` 15625 to 250000 under `sdr.esp_sdr`, or `capture -espsdr …
+-sample-rate 250000`), sends no bursts: its captures are continuous recordings like
+any SDR's, slices included. A board that loses samples on the link says so as
+IQ drops, as other SDRs do.
+
 ## Demod benchmark: `gophertrunk siglab sweep`
 
 Synthesizes P25 Phase 1 at a ladder of injected SNRs on both demod paths,

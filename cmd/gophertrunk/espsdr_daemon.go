@@ -41,12 +41,15 @@ func espSDRSpecs(entries []config.ESPSDRConfig, log *slog.Logger) ([]espsdr.Spec
 			Reset:            reset,
 			BandwidthMHz:     b.BandwidthMHz,
 			BurstSpectraOnly: strings.EqualFold(strings.TrimSpace(b.Spectrum), "bursts"),
+			// The correction rides the spec, not the hint: the pool
+			// applies a hint's ppm in whole ppm, and at 2.4 GHz a
+			// fraction of one is kilohertz.
+			PPM: b.PPM,
 		})
 		h := sdr.Hint{
 			Serial:       serial,
 			Role:         sdr.RoleDedicated,
 			Dedicated:    true,
-			PPM:          b.PPM,
 			SampleRateHz: b.SampleRate,
 			OwnRate:      b.SampleRate == 0,
 		}

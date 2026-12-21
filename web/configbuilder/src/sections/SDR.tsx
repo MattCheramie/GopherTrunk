@@ -217,7 +217,7 @@ export function SDRSection() {
           onChange={(x) => set({ ...cfg, ESPSDR: x })}
           makeNew={() => ({ Port: "", Serial: "", Baud: 0, Reset: "", SampleRate: 0, CenterFreqHz: 0, Gain: "", PPM: 0, BandwidthMHz: 0, Spectrum: "" })}
           itemTitle={(b) => b.Port || "esp_sdr"}
-          emptyHint="ESP32 boards running the ESP-SDR firmware. They feed the Spectrum view and Signal Lab only (IQ comes in bursts, which no decoder can use). Not tested on hardware yet."
+          emptyHint="ESP32 boards running the ESP-SDR firmware. At a burst rate they feed the Spectrum view and Signal Lab only (IQ comes in bursts, which no decoder can use); an ESP32-S3 on its native USB port streams continuous IQ at 15625 to 250000 S/s, which a single-channel decoder can use too. Not tested on hardware yet."
           renderItem={(b, set) => (
             <div className="grid gap-3 sm:grid-cols-2">
               <TextField label="Port" value={b.Port} onChange={(v) => set({ ...b, Port: v })} placeholder="/dev/ttyACM0 or COM5" />
@@ -235,10 +235,10 @@ export function SDRSection() {
                 ]}
               />
               <NumberField label="Baud" value={b.Baud} onChange={(v) => set({ ...b, Baud: v })} placeholder="0 = 2000000 (USB-UART only)" />
-              <NumberField label="Sample rate (S/s)" value={b.SampleRate} onChange={(v) => set({ ...b, SampleRate: v })} placeholder="0 = the board's lowest of 16 MS/s or more" />
+              <NumberField label="Sample rate (S/s)" value={b.SampleRate} onChange={(v) => set({ ...b, SampleRate: v })} placeholder="0 = bursts at 16 MS/s or more; 250000 = ESP32-S3 stream" />
               <NumberField label="Centre frequency (Hz)" value={b.CenterFreqHz} onChange={(v) => set({ ...b, CenterFreqHz: v })} placeholder="0 = untuned; 2440000000" />
               <TextField label="Gain" value={b.Gain} onChange={(v) => set({ ...b, Gain: v })} placeholder="empty = board's own; auto; index x10 (200)" />
-              <NumberField label="PPM" value={b.PPM} onChange={(v) => set({ ...b, PPM: v })} />
+              <NumberField label="PPM" value={b.PPM} onChange={(v) => set({ ...b, PPM: v })} step={0.01} placeholder="crystal error; gophertrunk espsdr ppm measures it" />
               <NumberField label="Bandwidth (MHz)" value={b.BandwidthMHz} onChange={(v) => set({ ...b, BandwidthMHz: v })} placeholder="0 = narrowest at or above the rate" />
               <SelectField
                 label="Spectrum"

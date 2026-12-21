@@ -1017,27 +1017,34 @@ sdr:
 
   # ESP32 boards running the ESP-SDR firmware (ESPARGOS/esp-sdr), on a
   # serial port: native USB (/dev/ttyACM0, COM5) or a USB-UART bridge
-  # (/dev/ttyUSB0). The board captures IQ in bursts of a few thousand
-  # samples with gaps between them, so it serves the Spectrum view and
-  # Signal Lab only: no decoder, scanner or hunt takes it, and it may not
-  # share a serial with sdr.devices or a decoder section. The chips
-  # receive about 1850-2950 MHz, plus 5180-5800 MHz on the ESP32-C5
-  # (center_freq_hz above 4294967295 reaches that band); the firmware
-  # takes 100-6000 MHz. `gophertrunk espsdr list` names the ports,
-  # `gophertrunk espsdr probe` what a board offers. Not tested on
-  # hardware yet.
+  # (/dev/ttyUSB0). At a burst rate the board captures IQ in bursts of a
+  # few thousand samples with gaps between them, so it serves the
+  # Spectrum view and Signal Lab only. An ESP32-S3 on its native USB port
+  # streams continuous IQ instead at sample_rate 15625, 31250, 62500,
+  # 125000 or 250000 (about +-100 kHz usable at 250000), which a
+  # single-channel decoder section can name as its serial too. No
+  # scanner or hunt takes a board, and it may not share a serial with
+  # sdr.devices. The chips receive about 1850-2950 MHz, plus
+  # 5180-5800 MHz on the ESP32-C5 (center_freq_hz above 4294967295
+  # reaches that band); the firmware takes 100-6000 MHz.
+  # `gophertrunk espsdr list` names the ports, `gophertrunk espsdr probe`
+  # what a board offers, `gophertrunk espsdr ppm` its crystal error.
+  # Not tested on hardware yet.
   #
   # esp_sdr:
   #   - port: "/dev/ttyACM0"
   #     serial: ""                  # empty = "espsdr:ttyACM0"
   #     baud: 0                     # USB-UART bridge only; 0 = 2000000
   #     reset: auto                 # auto | none | bridge | s2 | jtag
-  #     sample_rate: 0              # 0 = the board's lowest of 16 MS/s or more
+  #     sample_rate: 0              # 0 = the board's lowest burst rate of
+  #                                 #  16 MS/s or more; 15625-250000 = the
+  #                                 #  ESP32-S3's continuous stream
   #                                 #  (sdr.sample_rate does not apply)
   #     center_freq_hz: 2_440_000_000  # tuned at start-up; 0 = untuned
   #     gain: ""                    # empty = board's own; "auto" (chip AGC);
   #                                 #  or a gain-table index x10 ("200")
-  #     ppm: 0                      # crystal error; the firmware has no trim
+  #     ppm: 0                      # crystal error, fractions allowed
+  #                                 #  (-1.07); the firmware has no trim
   #     bandwidth_mhz: 0            # 0 = narrowest at or above the rate
   #     spectrum: auto              # auto = on-chip FFT when the board offers
   #                                 #  the view's size; bursts = from IQ
