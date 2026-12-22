@@ -232,7 +232,10 @@ them). Which counters appear depends on the protocol:
   ended up), `none` (no window in the call held a carrier, so the receiver
   had only its fine loop, which pulls in ±750 Hz; it measures every window
   for the first 3 s and one every 0.25 s after that), or `measuring` (the
-  call ended within those 3 s).
+  call ended within those 3 s). When the frame sync steers the carrier
+  (issue #1466), `carrier_steps` and `carrier_reseeds` count the quarter-turn
+  steps and the re-seeds the framer drove, and `carrier_offset_hz` is printed
+  after a step even when no window measured a seed.
 - **P25 Phase 1**: `ldus`, `uncorrectable_ldus`, `gated_ldus`,
   `corrected_bit_errs`, `short_ldus`, `missing_symbols` and the RS
   failure counts. On a `cqpsk` system also `equalizer_reseeds` and the

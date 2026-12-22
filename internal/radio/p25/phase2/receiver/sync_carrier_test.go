@@ -78,14 +78,12 @@ func shiftCarrier(iq []complex64, offHz, fs float64) []complex64 {
 // that keyed up after seedMaxSeconds) and left the NCO at 0 Hz, and the
 // tuner is off by a multiple of a quarter turn of the symbol rate. The
 // Costas loop locks k·1500 Hz off the carrier and every dibit comes out
-// turned. Without the framer the receiver decodes nothing at ±3000 and
-// ±4500 Hz through the 0.20 roll-off receive filter (the matched filter sits
-// off the carrier; at ±1500 Hz the rotated framer alone decodes part of it;
-// a wider receive filter passes enough of this clean carrier for the rotated
-// framer to decode it uncentered). With it, the window estimate re-seeds
-// the NCO while the framer has no grid, or the rotated S-ISCH steps it, and
-// the fixture decodes (measured: 6 of 6 after a step at ±1500 and ±3000,
-// 4 of 6 after a re-seed at ±4500).
+// turned. The receive filter is wide enough (the 0.20 roll-off filter went
+// with #1581) that the rotated framer decodes this clean carrier uncentered,
+// so without the framer the fixture still reads 6 of 6 at every offset below
+// — but the NCO stays k·1500 Hz off, wrong for the vocoder. With the framer
+// the rotated S-ISCH steps the NCO onto the carrier, so it ends centered and
+// still decodes (measured: 6 of 6 after a step at every offset here).
 func TestSyncCarrierRecoversQuarterTurnLock(t *testing.T) {
 	iq := loadCS16(t, mmrPhase2Fixture)
 	gaveUp := func(r *Receiver) { r.seeded = true }
@@ -311,6 +309,37 @@ func TestSyncCarrierStepsOnAnOffRateStream(t *testing.T) {
 					t.Errorf("%.1f Hz, carrier %+.0f Hz: chunk %d gave crc %d, %d steps, %d reseeds; chunk 655 gave %d, %d, %d",
 						rate, off, chunk, got.crc, got.steps, got.reseeds, first.crc, first.steps, first.reseeds)
 				}
+			}
+		}
+	}
+}
+
+// The step's gate is measured where the carrier will sit, lock+step, not at
+// the NCO's new seed seedHz+step. Within 2 kHz of tuned, gating seedHz+step
+// reads what the Costas loop already tracked as a multipath residual and
+// refuses a real step, leaving the loop on its quarter-turn alias. The other
+// sync tests use carriers at exactly 1500/3000/4500 Hz, where the loop sits
+// ~44 Hz off and the two gate points agree; this sweeps 1500 and 3000 Hz
+// ± 600, so the loop's own offset is up to 600 Hz and the points differ. With
+// the seed given up and re-seeding held off, every carrier must step once and
+// the loop must end on the carrier. (Measured against the seedHz+step gate:
+// about half do not step, their total offset stuck at the alias.)
+func TestSyncCarrierStepGatedAtCarrier(t *testing.T) {
+	iq := loadCS16(t, mmrPhase2Fixture)
+	noReseed := func(r *Receiver) { r.seeded, r.reseedWait = true, math.MaxInt }
+	for _, base := range []float64{-3000, -1500, 1500, 3000} {
+		for _, d := range []float64{-600, -300, 0, 300, 600} {
+			off := base + d
+			in := shiftCarrier(iq, off, 48_000)
+			got := runSync(in, true, 655, noReseed)
+			total := got.rx.CarrierOffsetHz()
+			t.Logf("%+5.0f Hz: steps %d, re-seeds %d, total offset %.0f Hz, crc %d",
+				off, got.steps, got.reseeds, total, got.crc)
+			if got.steps != 1 || got.reseeds != 0 {
+				t.Errorf("%+.0f Hz: %d steps, %d re-seeds, want one step", off, got.steps, got.reseeds)
+			}
+			if math.Abs(total-off) > 300 {
+				t.Errorf("%+.0f Hz: loop ends at %.0f Hz, want on the carrier", off, total)
 			}
 		}
 	}

@@ -979,6 +979,21 @@ func (r *Receiver) trackCarrier(iq []complex64) {
 		if len(r.estBuf) < seedMinSamples {
 			return
 		}
+		// Nothing reads the estimate while the framer holds its grid at
+		// rotation 0: a re-seed needs no grid, and a later rotated step
+		// measures the tail on demand (estHave false). Skip the two select
+		// passes there — 4.1 % of a core at 48 kHz with the channel select,
+		// some of these chains run on a Pi — but keep estBuf rolling so the
+		// step's gate still has a window.
+		if rot, _ := r.framer.Rotation(); r.framer.Locked() && rot == 0 {
+			r.estHave, r.estPrevOK = false, false
+			if r.reseedWait > 0 {
+				r.reseedWait--
+			}
+			keep := seedMinSamples / 2
+			r.estBuf = r.estBuf[:copy(r.estBuf, r.estBuf[len(r.estBuf)-keep:])]
+			continue
+		}
 		hz, ok := r.estimateSeed(r.estBuf)
 		if ok && r.sel != nil {
 			hz = r.refineSeed(r.estBuf, hz)
@@ -1067,10 +1082,13 @@ func (r *Receiver) stepFromSync() {
 		step = alt
 	}
 	newHz := r.seedHz + step
-	// The step must pass the seed's gate at the new offset: a neighbour up
-	// first with the tuner a few kHz off gives the framer a grid under a
-	// rotation, but no carrier sits where the step would tune the NCO.
-	if !r.seedGatePasses(newHz) {
+	// Gate where the carrier will sit, lock+step, not the NCO's new seed
+	// seedHz+step. lock already holds what the Costas loop tracked, so within
+	// 2 kHz of tuned the residual gate on seedHz+step reads the loop's own
+	// offset as a multipath residual and refuses a real step; and a neighbour
+	// up first with the tuner a few kHz off gives the framer a grid under a
+	// rotation but leaves no carrier where the step would land.
+	if !r.seedGatePasses(lock + step) {
 		return
 	}
 	r.seedHz = newHz

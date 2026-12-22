@@ -7,6 +7,15 @@ for tagged releases.
 
 ## [Unreleased]
 ### Added
+- **P25 Phase 2 steers the carrier loop from the frame sync (#1438).** When the
+  gated carrier seed gives up on a weak or late carrier and the Costas loop
+  locks a quarter turn of the symbol rate off, the frame sync's rotated S-ISCH
+  now names the quarter turn and steps the NCO onto the carrier (or re-seeds it
+  where no grid forms), so the matched filter ends centered for the vocoder. On
+  a dedicated SDR the step's estimate and gate run through the channel select,
+  so an adjacent channel never pulls it. The Phase 2 voice chain's decode-status
+  line gains `carrier_steps` and `carrier_reseeds`, and prints `carrier_offset_hz`
+  after a step.
 - **Tuning above 4.29 GHz, and `gophertrunk espsdr survey` (ESP-SDR phase 2
   of 7; not tested on hardware yet).** GopherTrunk frequencies were 32-bit Hz,
   which ends at 4294.967295 MHz. The ESP-SDR and HackRF drivers now tune
