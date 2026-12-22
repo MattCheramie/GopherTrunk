@@ -1029,6 +1029,14 @@ sdr:
   # reaches that band); the firmware takes 100-6000 MHz.
   # `gophertrunk espsdr list` names the ports, `gophertrunk espsdr probe`
   # what a board offers, `gophertrunk espsdr ppm` its crystal error.
+  # An ESP32-S31 running the separate esp32s31-stream firmware is named
+  # by host instead of port and streams continuous 8-bit IQ over
+  # Ethernet (HTTP control, UDP packets) at up to 20 MS/s, tuning
+  # 2150-2800 MHz; `gophertrunk espsdr probe -host` checks it. Its own
+  # 4 and 8 MS/s take every n-th sample with no filter, so neighbours
+  # alias in: on a Gigabit link a sample_rate below 16 MS/s is filtered
+  # down on the host from the board streaming 16 or 20 MS/s instead. A
+  # 100 Mbit/s link carries the board's unfiltered 4 MS/s only.
   # Not tested on hardware yet.
   #
   # esp_sdr:
@@ -1048,6 +1056,24 @@ sdr:
   #     bandwidth_mhz: 0            # 0 = narrowest at or above the rate
   #     spectrum: auto              # auto = on-chip FFT when the board offers
   #                                 #  the view's size; bursts = from IQ
+  #   - host: "192.168.1.50"        # an ESP32-S31 on the network (or
+  #                                 #  "http://esp-sdr.local"); no port,
+  #                                 #  baud, reset or spectrum
+  #     serial: ""                  # empty = "espsdr:192.168.1.50"
+  #     sample_rate: 20_000_000     # 16 or 20 MS/s, or a whole fraction
+  #                                 #  of either from 1.25 MS/s (filtered
+  #                                 #  on the host); 0 = the board's own
+  #                                 #  rate (20 MS/s from a board at 40)
+  #     board_rate: 40_000_000      # pins what the board streams at, and
+  #                                 #  GopherTrunk filters it down to
+  #                                 #  sample_rate; 0 = chosen from
+  #                                 #  sample_rate. 40 MS/s needs Gigabit
+  #                                 #  Ethernet end to end
+  #     center_freq_hz: 2_440_000_000  # 2150-2800 MHz
+  #     gain: ""                    # as above; the index tops at gain_max
+  #     ppm: 0
+  #     bandwidth_mhz: 0            # 0 = follow the rate (13 MHz at least),
+  #                                 #  else 13-54
 
 # Paging decoders. The pocsag / flex lists each dedicate one SDR to a
 # single paging frequency: the SDR is tuned directly to FrequencyHz

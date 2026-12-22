@@ -1474,11 +1474,14 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 				log.Info("iio (Pluto) boards mounted", "count", len(ispecs))
 			}
 		}
-		// ESP32 boards running the ESP-SDR firmware, over a serial port.
-		// They deliver IQ in bursts with gaps between them, so no decoder,
-		// scanner or hunt may take one: each opens dedicated, and the
-		// Spectrum view and Signal Lab reach it through the viewer pump.
-		// Not tested on hardware yet.
+		// ESP32 boards running the ESP-SDR firmware, over a serial port or
+		// (an ESP32-S31) over Ethernet. A serial board delivers IQ in
+		// bursts with gaps between them unless it streams (an S3 on its
+		// native USB port), and every board covers one band near 2.4 GHz,
+		// so no by-role decoder, scanner or hunt may take one: each opens
+		// dedicated, a decoder that names its serial may use a streaming
+		// board, and the Spectrum view and Signal Lab reach it through the
+		// viewer pump. Not tested on hardware yet.
 		if len(cfg.SDR.ESPSDR) > 0 {
 			especs, ehints := espSDRSpecs(cfg.SDR.ESPSDR, log)
 			hints = append(hints, ehints...)
@@ -6139,7 +6142,7 @@ func (d *Daemon) runSingleChannelDecoder(ctx context.Context, name, serial strin
 		// the last guard.
 		if n, burst := sdr.IsBurstDevice(br.Inner()); burst {
 			msg := fmt.Sprintf("%s: %s delivers IQ in bursts of %d samples with gaps between them, which a decoder cannot use; "+
-				"an ESP32-S3 on its native USB port streams continuous IQ with sdr.esp_sdr sample_rate 15625 to 250000", name, serial, n)
+				"an ESP32-S3 on its native USB port streams continuous IQ with sdr.esp_sdr sample_rate 15625 to 250000, and an ESP32-S31 on the network (sdr.esp_sdr host) always streams", name, serial, n)
 			d.log.Warn(msg+" — receiver not started", "serial", serial, "freq_hz", freq)
 			return nil
 		}

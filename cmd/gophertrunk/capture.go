@@ -64,7 +64,7 @@ func runCapture(args []string) {
 		fmt.Fprintln(fs.Output(), `gophertrunk capture — record raw IQ off a live SDR to a .cfile + metadata sidecar.
 
 USAGE:
-  gophertrunk capture -freq <hz> [-serial <s> | -rtltcp <host:port> | -iio <addr> | -espsdr <port>] [-sample-rate <hz>] -seconds <n> -out <path>
+  gophertrunk capture -freq <hz> [-serial <s> | -rtltcp <host:port> | -iio <addr> | -espsdr <port|addr>] [-sample-rate <hz>] -seconds <n> -out <path>
 
 EXAMPLES:
   # 30 s of P25 control-channel IQ at 2.4 MS/s → cfile + sidecar
@@ -171,6 +171,10 @@ FLAGS:`)
 	}
 	if isESP {
 		fmt.Fprint(os.Stderr, burstGainNote("capture", *gain))
+	}
+	if isESP && !isBurst {
+		// An ESP32-S31 on the network streams at a handful of rates.
+		espNetRate(dev, explicitFlags(fs)["sample-rate"], sampleRate)
 	}
 
 	if err := dev.SetSampleRate(uint32(*sampleRate)); err != nil {

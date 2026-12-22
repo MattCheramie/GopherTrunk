@@ -210,18 +210,19 @@ export function SDRSection() {
         />
       </Fieldset>
 
-      <Fieldset legend="ESP-SDR boards (ESP32, serial port)">
+      <Fieldset legend="ESP-SDR boards (ESP32, serial port or network)">
         <ListEditor<ESPSDRConfig>
           label="ESP-SDR boards"
           items={cfg.ESPSDR}
           onChange={(x) => set({ ...cfg, ESPSDR: x })}
-          makeNew={() => ({ Port: "", Serial: "", Baud: 0, Reset: "", SampleRate: 0, CenterFreqHz: 0, Gain: "", PPM: 0, BandwidthMHz: 0, Spectrum: "" })}
-          itemTitle={(b) => b.Port || "esp_sdr"}
-          emptyHint="ESP32 boards running the ESP-SDR firmware. At a burst rate they feed the Spectrum view and Signal Lab only (IQ comes in bursts, which no decoder can use); an ESP32-S3 on its native USB port streams continuous IQ at 15625 to 250000 S/s, which a single-channel decoder can use too. Not tested on hardware yet."
+          makeNew={() => ({ Port: "", Host: "", Serial: "", Baud: 0, Reset: "", SampleRate: 0, BoardRate: 0, CenterFreqHz: 0, Gain: "", PPM: 0, BandwidthMHz: 0, Spectrum: "" })}
+          itemTitle={(b) => b.Port || b.Host || "esp_sdr"}
+          emptyHint="ESP32 boards running the ESP-SDR firmware. At a burst rate they feed the Spectrum view and Signal Lab only (IQ comes in bursts, which no decoder can use); an ESP32-S3 on its native USB port streams continuous IQ at 15625 to 250000 S/s, and an ESP32-S31 on the network (Host) at 4 to 20 MS/s, which a single-channel decoder can use too. Not tested on hardware yet."
           renderItem={(b, set) => (
             <div className="grid gap-3 sm:grid-cols-2">
-              <TextField label="Port" value={b.Port} onChange={(v) => set({ ...b, Port: v })} placeholder="/dev/ttyACM0 or COM5" />
-              <TextField label="Serial" value={b.Serial} onChange={(v) => set({ ...b, Serial: v })} placeholder="empty = espsdr:<port name>" />
+              <TextField label="Port" value={b.Port} onChange={(v) => set({ ...b, Port: v })} placeholder="/dev/ttyACM0 or COM5 (or give a Host)" />
+              <TextField label="Host" value={b.Host} onChange={(v) => set({ ...b, Host: v })} placeholder="ESP32-S31 on the network: 192.168.1.50" />
+              <TextField label="Serial" value={b.Serial} onChange={(v) => set({ ...b, Serial: v })} placeholder="empty = espsdr:<port name or host>" />
               <SelectField
                 label="Reset"
                 value={b.Reset}
@@ -236,6 +237,7 @@ export function SDRSection() {
               />
               <NumberField label="Baud" value={b.Baud} onChange={(v) => set({ ...b, Baud: v })} placeholder="0 = 2000000 (USB-UART only)" />
               <NumberField label="Sample rate (S/s)" value={b.SampleRate} onChange={(v) => set({ ...b, SampleRate: v })} placeholder="0 = bursts at 16 MS/s or more; 250000 = ESP32-S3 stream" />
+              <NumberField label="Board rate (S/s, Host only)" value={b.BoardRate} onChange={(v) => set({ ...b, BoardRate: v })} placeholder="0 = the sample rate; 40000000 = filtered to 20 MS/s" />
               <NumberField label="Centre frequency (Hz)" value={b.CenterFreqHz} onChange={(v) => set({ ...b, CenterFreqHz: v })} placeholder="0 = untuned; 2440000000" />
               <TextField label="Gain" value={b.Gain} onChange={(v) => set({ ...b, Gain: v })} placeholder="empty = board's own; auto; index x10 (200)" />
               <NumberField label="PPM" value={b.PPM} onChange={(v) => set({ ...b, PPM: v })} step={0.01} placeholder="crystal error; gophertrunk espsdr ppm measures it" />

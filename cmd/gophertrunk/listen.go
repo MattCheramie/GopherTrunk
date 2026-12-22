@@ -79,11 +79,21 @@ var (
 // ESP32-S3 stream's highest.
 const listenCmdESPRate = 250_000
 
+// listenCmdS31Rate is the rate `listen` runs an ESP32-S31 on the network
+// at without -rate: filtered down from 16 MS/s on a Gigabit link, and the
+// board's own (unfiltered) 4 MS/s on a 100 Mbit/s one, which carries no
+// more.
+const listenCmdS31Rate = 4_000_000
+
 // listenCmdESPCheck refuses an ESP-SDR board that would deliver bursts at
-// rate: a demodulator needs continuous IQ, which only an ESP32-S3 on its
-// native USB port sends, at its stream rates.
+// rate: a demodulator needs continuous IQ, which a serial board sends only
+// as an ESP32-S3 on its native USB port at its stream rates (an ESP32-S31
+// on the network always streams, and refuses only a rate it cannot give).
 func listenCmdESPCheck(dev sdr.Device, rate uint32) error {
 	_, _, burst, err := espSourceAt(dev, true, rate)
+	if _, net := dev.(*espsdr.NetDevice); net && err != nil {
+		return err
+	}
 	if err != nil {
 		return fmt.Errorf("%w (listen needs continuous IQ: an ESP32-S3 on its native USB port, at %s S/s)", err, listenCmdStreamRates())
 	}
@@ -123,7 +133,7 @@ func runListen(args []string) {
 	serial := fs.String("serial", "", "local SDR serial (required when more than one is attached)")
 	rtlTCP := fs.String("rtltcp", "", "host:port of an rtl_tcp server to listen through instead of a local SDR")
 	iioAddr := fs.String("iio", "", "address of a Pluto / PlutoSky board's iiod (e.g. 192.168.2.1) to listen through instead of a local SDR")
-	espsdrPort := fs.String("espsdr", "", espsdrFlagHelp+"; listen needs the S3's continuous stream, at 250 kS/s unless -rate names another of its stream rates")
+	espsdrPort := fs.String("espsdr", "", espsdrFlagHelp+"; listen needs a continuous stream: an ESP32-S3's at 250 kS/s unless -rate names another of its stream rates, or an ESP32-S31's at 4 MS/s unless -rate names another it streams")
 	verboseFlag := fs.Bool("verbose-errors", false, "print full error chain + stack on failures")
 	fs.Usage = func() {
 		fmt.Fprintln(fs.Output(), `gophertrunk listen — tune an SDR to one frequency and hear it (rtl_fm-style).
@@ -131,7 +141,7 @@ func runListen(args []string) {
 USAGE:
   gophertrunk listen -f frequency [-M fm|wbfm|am|usb|lsb] [-e duration]
                      [-out file.wav | -out - | file | -] [-format raw|wav] [-r Hz]
-                     [-rtltcp host:port | -iio addr | -espsdr port | -serial S] [-gain G] [-ppm N] [-rate S/s]
+                     [-rtltcp host:port | -iio addr | -espsdr port|addr | -serial S] [-gain G] [-ppm N] [-rate S/s]
 
 OUTPUT:
   With no -out the audio plays on this computer's default audio output.
@@ -224,6 +234,9 @@ FLAGS:`)
 	if *espsdrPort != "" {
 		if !explicitFlags(fs)["rate"] {
 			*rate = listenCmdESPRate
+			if espsdrOnNetwork(*espsdrPort) {
+				*rate = listenCmdS31Rate
+			}
 		}
 		if err := listenCmdESPCheck(dev, uint32(*rate)); err != nil {
 			fatal(2, err)

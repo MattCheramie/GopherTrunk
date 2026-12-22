@@ -16,6 +16,7 @@ import (
 
 	"github.com/MattCheramie/GopherTrunk/internal/powersweep"
 	"github.com/MattCheramie/GopherTrunk/internal/sdr"
+	"github.com/MattCheramie/GopherTrunk/internal/sdr/espsdr"
 )
 
 // Retune settle defaults for `gophertrunk power`. A local dongle's samples
@@ -59,7 +60,7 @@ func runPower(args []string) {
 
 USAGE:
   gophertrunk power -f lower:upper:bin [-i interval] [-e duration | -1]
-                    [-rtltcp host:port | -iio addr | -espsdr port | -serial S] [-gain G] [-ppm N]
+                    [-rtltcp host:port | -iio addr | -espsdr port|addr | -serial S] [-gain G] [-ppm N]
                     [-rate S/s] [-crop F] [-out file.csv | file.csv]
 
 OUTPUT (rtl_power's CSV layout, one line per hop):
@@ -152,6 +153,15 @@ FLAGS:`)
 	if isESP {
 		fmt.Fprint(os.Stderr, burstGainNote("power", gainTenthDB))
 	}
+	if before := *rate; isESP && !isBurst {
+		// An ESP32-S31 on the network streams at a handful of rates.
+		espNetRate(dev, explicitFlags(fs)["rate"], rate)
+		if *rate != before {
+			if plan, err = powersweep.NewPlan(r, float64(*rate), *crop); err != nil {
+				rep.Fatal(2, err)
+			}
+		}
+	}
 	if isBurst {
 		// A burst board has a handful of rates; without -rate, take the
 		// one it opened at.
@@ -211,6 +221,10 @@ FLAGS:`)
 			// cross a socket.
 			settleFor = powerSettleRTLTCP
 		}
+		// An ESP32-S31 on the network keeps the local settle: its packets
+		// carry the epoch of the settings they were taken with, and the
+		// driver drops every packet of an earlier epoch, so nothing from
+		// the old frequency reaches the sweep after a retune.
 	}
 	src, err := newPowerIQSource(ctx, dev, uint32(*rate), settleFor, log)
 	if err != nil {
@@ -264,6 +278,9 @@ FLAGS:`)
 
 	sched := powerSchedule{every: every, stopAfter: stopAfter, single: *single, dcReport: *dcReport, fixedGain: gainTenthDB >= 0,
 		link: powerLinkFor(*rtlTCP, *iioAddr)}
+	if espsdrOnNetwork(*espsdrPort) {
+		sched.link = powerLink{network: true, wireBits: espsdr.S31LinkMbps(1_000_000)}
+	}
 	if isBurst {
 		sched.link.burstSamples = burst.BurstSamples()
 	}
@@ -344,12 +361,13 @@ type powerSchedule struct {
 // separate bursts of burstSamples (an ESP-SDR board).
 type powerLink struct {
 	network      bool
-	wireBits     int
+	wireBits     float64
 	burstSamples int
 }
 
 // powerLinkFor names the link for the source flags: iiod sends two 16-bit
-// words per sample, rtl_tcp two bytes.
+// words per sample, rtl_tcp two bytes. (An ESP32-S31 sends about 17.2 bits
+// a sample on the wire: two bytes and its packets' headers.)
 func powerLinkFor(rtlTCP, iioAddr string) powerLink {
 	switch {
 	case iioAddr != "":

@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
+	"net/netip"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -290,8 +292,9 @@ func (c Config) validateSDR() []error {
 		}
 		// A single-channel decoder (APRS, POCSAG, ADS-B, …) needs a
 		// continuous stream; bursts would reach it with a gap between every
-		// two of them. Only an ESP32-S3 at one of its stream rates sends one.
-		if decoders := c.SingleChannelDecoderSerials(); (decoders[serial] || decoders[b.Serial]) && !slices.Contains(ESPSDRStreamRates, b.SampleRate) {
+		// two of them. Only an ESP32-S3 at one of its stream rates and an
+		// ESP32-S31 on the network send one.
+		if decoders := c.SingleChannelDecoderSerials(); (decoders[serial] || decoders[b.Serial]) && strings.TrimSpace(b.Host) == "" && !slices.Contains(ESPSDRStreamRates, b.SampleRate) {
 			errs = append(errs, fmt.Errorf("sdr.esp_sdr[%d]: serial %q is named by a decoder section; at a burst rate an ESP-SDR board delivers IQ in bursts with gaps between them, which no decoder can use: "+
 				"set sample_rate to one of the ESP32-S3's stream rates (15625, 31250, 62500, 125000 or 250000) for continuous IQ over its native USB port", i, serial))
 		}
@@ -415,11 +418,66 @@ var espSDRRates = []uint32{80_000_000, 40_000_000, 32_000_000, 20_000_000, 16_00
 // decimated by 64 to 1024 (espsdr.StreamRates).
 var ESPSDRStreamRates = []uint32{15_625, 31_250, 62_500, 125_000, 250_000}
 
+// ESPSDRNetRates are the ESP32-S31 streaming firmware's rates
+// (espsdr.S31Rates); a stream at 40 MS/s is delivered at 20 MS/s at most.
+var ESPSDRNetRates = []uint32{4_000_000, 8_000_000, 16_000_000, 20_000_000, 40_000_000}
+
+// ESPSDRHost splits an sdr.esp_sdr host as the driver does
+// (espsdr.S31Address): "http://" and a host name, or an IPv4 address,
+// with an optional port (80 when none).
+func ESPSDRHost(s string) (host string, port int, ok bool) {
+	s = strings.TrimSpace(s)
+	explicit := false
+	if rest, found := strings.CutPrefix(strings.ToLower(s), "http://"); found {
+		s, explicit = s[len(s)-len(rest):], true
+	}
+	s = strings.TrimRight(s, "/")
+	if s == "" {
+		return "", 0, false
+	}
+	host, port = s, 80
+	if h, p, err := net.SplitHostPort(s); err == nil {
+		n, err := strconv.Atoi(p)
+		if err != nil || n <= 0 || n > 65535 {
+			return "", 0, false
+		}
+		host, port = h, n
+	}
+	if explicit {
+		return host, port, host != ""
+	}
+	a, err := netip.ParseAddr(host)
+	if err != nil {
+		return "", 0, false
+	}
+	return a.String(), port, true
+}
+
 // ESPSDRSerial is the pool serial an sdr.esp_sdr entry gets: its serial, else
-// "espsdr:" and the port's last path element (the driver's own rule).
+// "espsdr:" and the port's last path element, or "espsdr:" and the host
+// with every character but letters, digits, '.', '-' and '_' made '-' (the
+// driver's own rule).
 func ESPSDRSerial(b ESPSDRConfig) string {
 	if b.Serial != "" {
 		return b.Serial
+	}
+	if strings.TrimSpace(b.Host) != "" {
+		h, port, ok := ESPSDRHost(b.Host)
+		if !ok {
+			h, port = strings.TrimSpace(b.Host), 80
+		}
+		if port != 80 {
+			h = fmt.Sprintf("%s:%d", h, port)
+		}
+		out := []byte(h)
+		for i, c := range out {
+			switch {
+			case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '.', c == '-', c == '_':
+			default:
+				out[i] = '-'
+			}
+		}
+		return "espsdr:" + string(out)
 	}
 	p := strings.TrimRight(strings.ReplaceAll(b.Port, "\\", "/"), "/")
 	if i := strings.LastIndex(p, "/"); i >= 0 {
@@ -429,8 +487,17 @@ func ESPSDRSerial(b ESPSDRConfig) string {
 }
 
 func validateESPSDRFields(i int, b ESPSDRConfig) error {
-	if strings.TrimSpace(b.Port) == "" {
-		return fmt.Errorf("sdr.esp_sdr[%d]: port is required (the board's serial port, e.g. /dev/ttyACM0; gophertrunk espsdr list names them)", i)
+	port, host := strings.TrimSpace(b.Port), strings.TrimSpace(b.Host)
+	switch {
+	case port != "" && host != "":
+		return fmt.Errorf("sdr.esp_sdr[%d]: give port or host, not both (port is a board on a serial port, host an ESP32-S31 on the network)", i)
+	case host != "":
+		return validateESPSDRNet(i, b)
+	case port == "":
+		return fmt.Errorf("sdr.esp_sdr[%d]: port is required (the board's serial port, e.g. /dev/ttyACM0; gophertrunk espsdr list names them), or host for an ESP32-S31 on the network", i)
+	}
+	if b.BoardRate != 0 {
+		return fmt.Errorf("sdr.esp_sdr[%d]: board_rate applies to an ESP32-S31 on the network (host), not a board on a serial port", i)
 	}
 	switch strings.ToLower(strings.TrimSpace(b.Reset)) {
 	case "", "auto", "none", "bridge", "s2", "jtag":
@@ -457,6 +524,49 @@ func validateESPSDRFields(i int, b ESPSDRConfig) error {
 	case "", "auto", "bursts":
 	default:
 		return fmt.Errorf("sdr.esp_sdr[%d]: spectrum must be auto or bursts", i)
+	}
+	return nil
+}
+
+// validateESPSDRNet checks an ESP32-S31 on the network.
+func validateESPSDRNet(i int, b ESPSDRConfig) error {
+	if _, _, ok := ESPSDRHost(b.Host); !ok {
+		return fmt.Errorf("sdr.esp_sdr[%d]: host %q is not an IPv4 address (192.168.1.50, 192.168.1.50:8080) or http:// and a host name (http://esp-sdr.local)", i, b.Host)
+	}
+	switch strings.ToLower(strings.TrimSpace(b.Reset)) {
+	case "", "auto":
+	default:
+		return fmt.Errorf("sdr.esp_sdr[%d]: reset applies to a board on a serial port, not one on the network", i)
+	}
+	if b.Baud != 0 {
+		return fmt.Errorf("sdr.esp_sdr[%d]: baud applies to a board on a serial port, not one on the network", i)
+	}
+	if s := strings.ToLower(strings.TrimSpace(b.Spectrum)); s != "" && s != "auto" {
+		return fmt.Errorf("sdr.esp_sdr[%d]: spectrum applies to a board on a serial port: the ESP32-S31's spectra are always computed from its stream", i)
+	}
+	const most = 20_000_000
+	if b.BoardRate != 0 && !slices.Contains(ESPSDRNetRates, b.BoardRate) {
+		return fmt.Errorf("sdr.esp_sdr[%d]: board_rate %d is not a rate the ESP32-S31 streams at (4000000, 8000000, 16000000, 20000000 or 40000000)", i, b.BoardRate)
+	}
+	switch r := b.SampleRate; {
+	case r == 0:
+	case r > most:
+		return fmt.Errorf("sdr.esp_sdr[%d]: sample_rate %d is above 20000000, the most GopherTrunk takes from an SDR: for the board's 40 MS/s give board_rate: 40000000 and sample_rate: 20000000, which GopherTrunk filters down", i, r)
+	case b.BoardRate == 0 && !slices.Contains(ESPSDRNetRates, r) && (r < 1_250_000 || (16_000_000%r != 0 && 20_000_000%r != 0)):
+		// The driver filters a rate below 16 MS/s down from 16 or 20
+		// (espsdr's s31RatePlan): the firmware's own 4 and 8 MS/s alias.
+		return fmt.Errorf("sdr.esp_sdr[%d]: sample_rate %d is not a rate the ESP32-S31 streams at (4000000, 8000000, 16000000 or 20000000) nor a whole fraction of 16000000 or 20000000 from 1250000 up, which GopherTrunk filters down from them", i, r)
+	case b.BoardRate != 0 && (b.BoardRate%r != 0 || r < 1_250_000):
+		return fmt.Errorf("sdr.esp_sdr[%d]: sample_rate %d is not a whole fraction of board_rate %d from 1250000 up", i, r, b.BoardRate)
+	}
+	if math.IsNaN(b.PPM) || math.Abs(b.PPM) > 200 {
+		return fmt.Errorf("sdr.esp_sdr[%d]: ppm must be within ±200 (the chips' crystals are specified to ±10)", i)
+	}
+	if b.CenterFreqHz != 0 && (b.CenterFreqHz < 2_150_000_000 || b.CenterFreqHz > 2_800_000_000) {
+		return fmt.Errorf("sdr.esp_sdr[%d]: center_freq_hz must be 2150-2800 MHz, the range the ESP32-S31 streaming firmware tunes", i)
+	}
+	if b.BandwidthMHz != 0 && (b.BandwidthMHz < 13 || b.BandwidthMHz > 54) {
+		return fmt.Errorf("sdr.esp_sdr[%d]: bandwidth_mhz must be 0 (follow the rate) or 13-54 on an ESP32-S31", i)
 	}
 	return nil
 }

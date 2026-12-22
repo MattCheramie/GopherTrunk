@@ -40,6 +40,9 @@ gophertrunk listen -iio 192.168.2.1 -rate 1200000 -gain 400 -f 446.00625M -out p
 
 # An ESP32-S3 running the ESP-SDR firmware, on its native USB port (2.4 GHz)
 gophertrunk listen -espsdr /dev/ttyACM0 -gain 600 -f 2350.5M -M usb
+
+# An ESP32-S31 running the esp32s31-stream firmware, on the network
+gophertrunk listen -espsdr 192.168.1.50 -gain 300 -f 2350.5M -M usb
 ```
 
 Before the audio starts the command prints, on stderr, which SDR it opened,
@@ -118,6 +121,7 @@ running at a rate too low to leave room (under about 430 kS/s, or about
 | `-rtltcp host:port` | A dongle behind an `rtl_tcp` server. |
 | `-iio addr` | A Pluto / PlutoSky board's iiod. |
 | `-espsdr port` | An ESP32-S3 running the ESP-SDR firmware, on its native USB serial port (`/dev/ttyACM0`, `COM5`). Not tested on hardware yet; see below. |
+| `-espsdr addr` | An ESP32-S31 running the `esp32s31-stream` firmware, by network address (`192.168.1.50`, `http://esp-sdr.local`). Not tested on hardware yet; see below. |
 
 `-rate` is the SDR's sample rate (default 2400000), `-gain` its gain in
 **tenths of a dB** or `auto`, `-ppm` its frequency correction (a fraction
@@ -143,6 +147,14 @@ The chip receives about 1.85–2.75 GHz. Its crystal is specified at
 ±10 ppm, ±24 kHz at 2.4 GHz: `gophertrunk espsdr ppm` measures it, and the
 result goes in `-ppm`. See [the design document](design/esp-sdr-driver.md)
 and [the hardware page](hardware.md#esp32-boards-running-esp-sdr).
+
+An ESP32-S31 on the network streams continuously at every rate, tuning
+2150–2800 MHz. `-rate` defaults to 4000000 there and takes 16 or 20 MS/s or
+a whole fraction of either from 1.25 MS/s. On a Gigabit link the board
+streams 16 or 20 MS/s and GopherTrunk filters it down to `-rate`; on a
+100 Mbit/s link `-rate 4000000` is the board's own, unfiltered 4 MS/s, in
+which signals beside the band alias in (GopherTrunk warns). `-gain` is an
+index ×10 here too.
 
 ## What differs from rtl_fm
 

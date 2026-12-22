@@ -1,27 +1,30 @@
 ---
 layout: page
 title: "Design: ESP32 boards running the ESP-SDR firmware"
-description: A pure-Go driver for ESP32-family chips running ESPARGOS's ESP-SDR firmware over a serial port (bursts on every chip, the ESP32-S3's continuous IQ stream), what those radios can and cannot receive, and the plan for the rest of the firmware's features
+description: A pure-Go driver for ESP32-family chips running ESPARGOS's ESP-SDR firmware over a serial port (bursts on every chip, the ESP32-S3's continuous IQ stream) and the ESP32-S31's stream over Ethernet, what those radios can and cannot receive, and the plan for the rest of the firmware's features
 nav_group: Reference
 ---
 
 # Design: ESP32 boards running the ESP-SDR firmware
 
-**Status:** phases 1 to 4 of 7 are implemented: `internal/serialport`,
+**Status:** phases 1 to 5 of 7 are implemented: `internal/serialport`,
 `internal/sdr/espsdr`, `gophertrunk espsdr list` / `probe` / `survey` /
 `ppm`, and `-espsdr` on `power`, `capture` and `listen`, with tuning across
 the firmware's whole accepted range (the ESP32-C5's 5 GHz band included); in
 the daemon, an `sdr.esp_sdr` config section, the Spectrum view (from the
-board's on-chip FFT where it offers one) and Signal Lab capture; and the
+board's on-chip FFT where it offers one) and Signal Lab capture; the
 ESP32-S3's continuous IQ stream (15.625 to 250 kS/s over its native USB
 port) as an ordinary streaming SDR, which `listen` and the single-channel
-decoders can use. Every behaviour below that
+decoders can use; and the ESP32-S31's stream over Ethernet (up to 20 MS/s
+delivered), an `sdr.esp_sdr` entry with a `host`, `-espsdr <address>` on the
+tools and `espsdr probe -host`. Every behaviour below that
 involves a board is **not tested on hardware yet**: no board was available
-when it was written. The protocol is pinned by literal vectors and a fake
-board; nothing has been run against a real chip.
+when it was written. The protocol is pinned by literal vectors and fake
+boards; nothing has been run against a real chip.
 **Scope:** receive only. The stock ESP-SDR firmware (`ESPARGOS/esp-sdr`) in
-burst mode, protocol version 6, on every chip it supports, and its `IQS1`
-stream on the ESP32-S3.
+burst mode, protocol version 6, on every chip it supports; its `IQS1`
+stream on the ESP32-S3; and the separate `esp32s31-stream` firmware's
+`ESR2` stream (protocol 2) on the ESP32-S31, over Ethernet only.
 
 ## What these boards are
 
@@ -104,11 +107,14 @@ Seven phases, one pull request each (revision 3 of the plan, approved
    and the 64-bit frequency path through the daemon (its IQ brokers, Spectrum
    API and capture routes; moved here from phase 2, because the board joins
    the daemon in this phase).
-4. **ESP32-S3 continuous IQ** (this) as a streaming device (up to 250 kS/s),
+4. **ESP32-S3 continuous IQ** (done, PR #1584) as a streaming device (up to 250 kS/s),
    with gap accounting, 1 kHz tuning, spur warnings, `listen` and the
    single-channel decoders on the stream, and `espsdr ppm` to measure a
    board's crystal against a known carrier.
-5. **ESP32-S31 streaming over Ethernet** (HTTP control, `ESR2` over UDP).
+5. **ESP32-S31 streaming over Ethernet** (this): HTTP control, `ESR2` over
+   UDP, epoch and position loss accounting, socket buffer sizing, a filter on
+   the host below 16 MS/s and from 40 to 20 MS/s, and a check on the stream
+   for the firmware builds before 8 November 2026.
 6. **Board controls:** GPIO outputs (antenna switches), DC correction mode, a
    status view.
 7. **(Optional) 2.4 GHz LoRa bandwidths** (203 / 406 / 812 / 1625 kHz) in the
@@ -457,6 +463,117 @@ What the driver does with them:
 8 bits a component leave about 48 dB between full scale and one count, and
 the usable band is about ±100 kHz at 250 kS/s (the filter's edge).
 
+### The ESP32-S31 stream over Ethernet (`ESR2`)
+
+The S31 runs a separate firmware build, `esp32s31-stream`, which speaks
+neither the burst protocol nor `IQS1`. The facts the driver relies on, from
+upstream `docs/s31-streaming.md`, the firmware's `streaming/control.c`,
+`network.c` and `receiver.c`, and SoapyESPSDR's transport:
+
+- **Control** is `POST /api/rx` with a JSON body of 1 to 511 bytes; any other
+  size is HTTP 400 with the plain text `Invalid request size`, and a refusal
+  is HTTP 400 with `{"error": …}`. The operations are `status`, `configure`,
+  `start` (with the UDP `port`) and `stop`; every one but `status` takes
+  settings: `frequency` (2150 to 2800 MHz in whole MHz), `rate` (4, 8, 16, 20
+  or 40 MS/s), `gain` (an index up to the status's `gain_max`), `agc`,
+  `dc_correction` and `bandwidth` (0 to follow the rate, else 13 to 54 MHz).
+  Numbers must be whole; keys the firmware does not know are ignored.
+- **Status** names the product (`ESP-SDR RX`), protocol 2, the transport
+  that owns the receiver (`idle`, `ethernet` or `usb`), the epoch, every
+  setting, the board's own drop counters (`capture_drops`,
+  `capture_overruns`, `ring_drops`, `transport_drops`), its IP address and
+  its Ethernet link speed. It reports no firmware version.
+- **The stream** goes to the address the `start` request came from, at the
+  `port` it names, from source port 54609. Each UDP datagram is 1376 bytes:
+  `ESR2`, version 2, 8 bits, the epoch (u32), the rate (u32), the position of
+  its first sample in the epoch (u64), the board's clock in microseconds at
+  that sample (u64), then 672 int8 (I, Q) pairs, little-endian. The pairs are
+  true I + jQ (no negation, unlike a burst or `IQS1`); full scale is 128.
+- **Epochs.** Every `configure`, `start` or `stop` begins a new epoch with
+  positions from 0, and the board begins one on its own when its receive
+  calibration goes stale. The clock field is the start of the epoch plus the
+  position at the rate, so the time between two epochs can be read from it.
+- **Refusals that matter:** `Receiver is owned by the other transport` (a
+  program streams over USB), and `Invalid UDP destination`, which the board
+  returns when its ARP cache does not hold the host yet; the refusal itself
+  sends an ARP request.
+- **Rates.** The converter's samples reach memory through a parallel port
+  clocked off 80 MHz; the lower rates take every n-th sample with no digital
+  filter, and the analog filter is at least 13 MHz wide, so 4 and 8 MS/s
+  alias. Only 8-bit samples are offered.
+- **Firmware before 8 November 2026** (upstream issue #21, commits ddc31f9
+  and 89193f1) misplaced part of each DMA block by one ring lap with every
+  drop counter at zero; 89193f1 also stopped the PHY's packet-search
+  watchdog, which held I and Q still for about 1.7 µs every 139 ms. Since the
+  firmware reports no version, the host has to look at the samples.
+
+What the driver does with them (`s31.go`, `s31_stream.go`, `s31_check.go`,
+`s31_halfband.go`):
+
+- **Opening** reads the status and changes nothing: the board keeps its
+  rate, frequency and gain until a stream starts. A board that names another
+  product is warned about, one that speaks another protocol refused. The
+  serial is `espsdr:` and the host (its port when not 80).
+- **Rates.** GopherTrunk takes at most 20 MS/s. 16 and 20 MS/s stream as
+  they are. A lower rate is filtered down on the host from the first of 16
+  or 20 MS/s it divides when the link carries that (4 and 8 MS/s therefore
+  come from 16), because the firmware's own 4 and 8 alias; the firmware's 4
+  and 8 are used as they are only on a link that carries nothing faster,
+  with one warning. A board found at 40 MS/s is delivered at 20, filtered
+  down; `board_rate` (or `Spec.BoardRate`) pins the board's rate. Halving
+  steps use a 39-tap half-band filter (Kaiser β 6, flat over the inner 80 %
+  of each output band), cascaded for 4 and 8; other ratios use the general
+  polyphase filter (Kaiser β 8). 40 to 20 MS/s costs about 12 µs a packet on
+  a 2.1 GHz server core, against 16.8 µs of real time; 16 to 4 about 13 µs
+  against 42.
+- **Tuning.** The board tunes whole MHz; the driver picks the nearest within
+  2150 to 2800 MHz (after the crystal's ppm) and mixes the rest, up to half a
+  MHz, on the host with a phase taken from the packet's position, so the mix
+  runs on across packets and losses. The residual must stay within 0.45 of
+  the delivered rate, which is why nothing below 1.25 MS/s is offered. A
+  retune within the same MHz sends nothing to the board.
+- **Gain:** −1 is the AGC (`agc: 1`), anything else index `tenths / 10`
+  with `agc: 0`, refused above `gain_max`.
+- **DC.** The firmware calibrates its DC at each start in manual gain; the
+  host removes what is left with a 10 Hz one-pole tracker, started from the
+  first packet's mean and again at each epoch.
+- **Starting.** The driver asks for the status, refuses a stream the link
+  cannot carry (more than 95 % of the link: 1442 bytes on the wire a packet,
+  so 40 MS/s needs about 687 Mbit/s and a 100 Mbit/s link carries about
+  5.8 MS/s) and one another program owns over USB, opens a UDP port, asks
+  the system for a 32 MiB receive buffer and warns (with the Linux sysctl)
+  when what it grants holds less than 20 ms, then sends `start` with every
+  setting and the port, retrying `Invalid UDP destination` three times.
+- **Settings while streaming** go out as one `configure`. While a request of
+  the driver's own is in flight, packets of any other epoch are dropped; a
+  newer epoch the driver did not ask for is the board's own restart (or
+  another client's change): its lost time is read from the board's clock
+  and counted, and settings another client changed are put back.
+- **Loss.** Within an epoch a position that jumps forward is board samples
+  lost (on the board or the network), counted with the gap and reported
+  through `sdr.NotifyIQDrop`; a position that goes back is a duplicate and
+  an older epoch is stale, both dropped and counted (`StreamStats`). Chunks
+  of 5 ms are delivered; 400 ms may wait for the consumer before the newest
+  is dropped and counted. The reader takes 32 packets a batch from a pool of
+  256 batches, so a slow consumer costs counted drops, never a blocked
+  socket.
+- **Stalls.** After 1.5 s with no packet the driver asks for the status: the
+  receiver gone to USB is an error, an idle or restarted board is started
+  again (three times in 30 s at most), and nothing ever arriving gets a hint
+  about a firewall in front of UDP. A board that does not answer for 10 s
+  ends the stream with an error. The stalled time is counted as lost.
+- **The check for old firmware** runs on the first second of each stream
+  at 16 MS/s or more (`StreamCheck`): it looks for one I/Q value held for at
+  least 60 % of 1.7 µs (8 samples or more, values at the converter's limit
+  excluded) three times or more, and reports `old-firmware` with a warning
+  naming the minimum build. Where chance could produce such holds (a
+  repeating signal, too few samples in a hold below 16 MS/s) the verdict is
+  `inconclusive`. It detects the watchdog's hold, which the same fix
+  removed, not the misplaced samples themselves.
+- **In the daemon** a board with a `host` opens dedicated like every other
+  board; a single-channel decoder that names its serial may use it, as the
+  Spectrum view, Signal Lab and Listen may.
+
 ## The tools
 
 - `gophertrunk espsdr list` names the USB serial ports and what is behind them,
@@ -466,6 +583,14 @@ the usable band is about ±100 kHz at 250 kS/s (the filter's edge).
   test burst (`-freq 0` skips it). `-stream 5s` then runs an S3's stream and
   reports the samples that arrived, those lost on the board or the line, the
   host's drops, damaged frames and restarts.
+- `gophertrunk espsdr probe -host <address>` reports an ESP32-S31 on the
+  network: its status (link speed and what it carries, the transport that
+  owns the receiver, tuning, rate, gain, bandwidth, DC calibration, the
+  board's drop counters), then runs a test stream (2 s by default, at
+  16 MS/s on a Gigabit link and 4 MS/s on a slower one; `-rate`, `-freq`,
+  `-gain`, `-stream`) and reports what arrived, what was lost and where, the
+  level, the share of samples at the converter's limit and the check for old
+  firmware, whose verdict `old-firmware` exits 1.
 - `gophertrunk espsdr ppm -port <port> -carrier 2412.5M` measures the
   crystal (above) and prints the `ppm:` line for the board's entry.
 - `gophertrunk espsdr survey -port <port>` maps where the board receives
@@ -482,6 +607,12 @@ the usable band is about ±100 kHz at 250 kS/s (the filter's edge).
 - `gophertrunk listen -espsdr <port> -f 2350.5M` plays an S3's stream, at
   250 kS/s unless `-rate` names another stream rate; a board that cannot
   stream, or a burst rate, is refused.
+- `-espsdr <address>` (an IPv4 address with an optional HTTP port, or
+  `http://` and a host name) on `power`, `capture` and `listen` streams from
+  an ESP32-S31 instead of a serial board. Without a rate `power` and
+  `capture` take the rate the board is set to (20 MS/s from a board at 40)
+  and `listen` takes 4 MS/s; the S31 streams like any SDR, so nothing is
+  refused for gaps.
 - `-ppm` on `power`, `capture` and `listen` takes a fraction on a driver that
   does (an ESP-SDR board); a driver that takes whole ppm refuses one.
 - `gophertrunk capture -espsdr <port>` writes the bursts back to back. The
@@ -495,8 +626,8 @@ What bursts cost: GopherTrunk's default burst of 8192 10-bit samples is
 20,480 bytes, about 0.10 s at 2 Mbaud, 0.20 s at 1 Mbaud and about 31 ms over
 USB Serial/JTAG, for 512 µs of signal at 16 MS/s. A burst board measures
 levels and finds carriers; it cannot feed a decoder. An S3 at a stream rate
-records, sweeps and captures continuously like any SDR. The S31's stream is
-phase 5.
+records, sweeps and captures continuously like any SDR, and so does an S31
+on the network, at up to 20 MS/s.
 
 ## Tests
 
@@ -570,6 +701,34 @@ phase 5.
   single-channel decoder from a board at 250 kS/s and refuses one on a burst
   board; validation takes stream rates, fractional ppm and a decoder on a
   streaming board.
+- **The S31 stream:** a literal `ESR2` header worked out by hand; the link
+  arithmetic (1442 bytes a packet on the wire, 686.7 Mbit/s at 40 MS/s,
+  5.8 MS/s on 100 Mbit/s); addresses and serials; the rate plan, link speed
+  included. A fake board (`espsdrtest.S31Board`, its own encoder, no import
+  of the driver) answers `/api/rx` as the firmware does, refusing what the
+  firmware refuses and failing a test on any key or operation it does not
+  know, and streams paced packets from the same air (a tone, noise, a DC
+  offset, a crystal error) with faults on request: dropped, duplicated,
+  stale and malformed packets, a restart of its own with a gap on its clock,
+  a change by another client, a board that stops, ARP misses, a USB owner, a
+  100 Mbit/s link and the old firmware's holds. Against it: a tone lands
+  where it is on the air, the DC is gone and the start carries only what the
+  firmware takes; ppm moves the tone right; every kind of loss is counted
+  as such; a retune loses nothing and one within the MHz sends nothing; a
+  restart of the board's own costs exactly its gap (to tens of samples); a
+  changed setting is put back; a stopped board is started again; an ARP
+  miss is retried; a slow link and a USB owner are refused with the reason;
+  a 40 MS/s board folds less than −40 dB into its 20 MS/s, and so does
+  4 MS/s filtered from 16, while the firmware's own 4 MS/s on a 100 Mbit/s
+  link aliases and is warned about once; the half-band filter matches a
+  direct convolution in any chunking; the check flags the old firmware's
+  holds, passes noise and rail clipping and is inconclusive at 4 MS/s.
+  Without the filter, the rail exclusion, or with a retune taken for the
+  board's own restart, a test fails (checked); `power` at 4 MS/s found the
+  aliasing before the filter below 16 MS/s existed. `power`, `capture`,
+  `listen` and `espsdr probe -host` run against the fake board, and the
+  daemon opens it dedicated under the serial its config derives, tunes it
+  to `center_freq_hz` and feeds a single-channel decoder from it.
 - **The serial layer** runs on pseudo-terminals on Linux (raw mode with all
   256 byte values, deadlines, close, hang-up, baud). macOS and Windows build
   and vet; their serial code is not tested on hardware yet.
@@ -597,8 +756,16 @@ All of the following are not tested on hardware yet:
   system's USB stack, how strong the grid spur and the crystal harmonics are
   in the band, and how well `espsdr ppm` agrees with a counter.
 
-`gophertrunk espsdr probe` (with `-stream` on an S3) is the first instrument
-for each.
+- the S31 stream: whether the samples are I + jQ as the documents say (a
+  tone on a known frequency settles it), how often a restart of the board's
+  own costs samples and how many, whether `Invalid UDP destination` clears
+  within the retries on each network, how much a busy host loses at 16 and
+  20 MS/s with each operating system's socket buffers, whether 40 to 20
+  MS/s keeps up on smaller computers, and whether the old-firmware check
+  ever fires on a current build (or misses an old one).
+
+`gophertrunk espsdr probe` (with `-stream` on an S3, or `-host` for an S31)
+is the first instrument for each.
 
 ## Licence
 
@@ -616,7 +783,10 @@ Read 20 December 2026, upstream firmware at commit 3ab3b65.
   [receive controls](https://github.com/ESPARGOS/esp-sdr/blob/main/docs/rx-controls.md),
   [firmware version](https://github.com/ESPARGOS/esp-sdr/blob/main/docs/firmware-version.md),
   [continuous IQ](https://github.com/ESPARGOS/esp-sdr/blob/main/docs/iq-stream.md),
-  [S31 streaming](https://github.com/ESPARGOS/esp-sdr/blob/main/docs/s31-streaming.md),
+  [S31 streaming](https://github.com/ESPARGOS/esp-sdr/blob/main/docs/s31-streaming.md)
+  and its fixes of 8 November 2026 ([ddc31f9](https://github.com/ESPARGOS/esp-sdr/commit/ddc31f9),
+  [89193f1](https://github.com/ESPARGOS/esp-sdr/commit/89193f1), issue
+  [#21](https://github.com/ESPARGOS/esp-sdr/issues/21)),
   [spectra](https://github.com/ESPARGOS/esp-sdr/blob/main/docs/spectrum.md),
   [ESP32-C2](https://github.com/ESPARGOS/esp-sdr/blob/main/docs/esp32c2.md),
   [ESP32-H2](https://github.com/ESPARGOS/esp-sdr/blob/main/docs/esp32h2.md);

@@ -1310,14 +1310,22 @@ type IIOConfig struct {
 	ConnectTimeoutMs int `yaml:"connect_timeout_ms"`
 }
 
-// ESPSDRConfig describes one ESP-SDR board. Port is required.
+// ESPSDRConfig describes one ESP-SDR board: one on a serial port, or an
+// ESP32-S31 running the esp32s31-stream firmware on the network. Exactly
+// one of Port and Host is required.
 type ESPSDRConfig struct {
 	// Port is the board's serial port: /dev/ttyACM0 (native USB),
 	// /dev/ttyUSB0 (a USB-UART bridge), /dev/cu.usbmodem1101, COM5.
 	// `gophertrunk espsdr list` names the candidates.
 	Port string `yaml:"port"`
+	// Host is instead the network address of an ESP32-S31 running the
+	// esp32s31-stream firmware, which streams continuous 8-bit IQ over
+	// Ethernet: an IPv4 address with an optional HTTP port (192.168.1.50,
+	// 192.168.1.50:8080), or http:// and a host name
+	// (http://esp-sdr.local). Not tested on hardware yet.
+	Host string `yaml:"host"`
 	// Serial is the device serial reported by the pool. Empty derives one
-	// from the port ("espsdr:ttyACM0").
+	// from the port ("espsdr:ttyACM0") or the host ("espsdr:192.168.1.50").
 	Serial string `yaml:"serial"`
 	// Baud is the UART rate for a board behind a USB-UART bridge; 0 is
 	// 2000000 (1000000 is tried as well). A native USB port ignores it.
@@ -1331,8 +1339,23 @@ type ESPSDRConfig struct {
 	// Signal Lab. On an ESP32-S3 over its native USB port 15625, 31250,
 	// 62500, 125000 or 250000 streams continuous IQ instead, which a
 	// single-channel decoder section can use too. 0 is the board's lowest
-	// burst rate of 16 MS/s or more.
+	// burst rate of 16 MS/s or more. On a board with a Host: 16000000 or
+	// 20000000, or a whole fraction of either from 1250000 up (4000000,
+	// 2000000, 2500000 …), which GopherTrunk filters down from the board
+	// streaming 16 or 20 MS/s when its link carries that; on a slower link
+	// 4000000 and 8000000 stream as the board makes them, unfiltered (its
+	// neighbours alias in). With a BoardRate: any whole fraction of it from
+	// 1250000 to 20000000. 0 keeps the board's own rate (20 MS/s from a
+	// board at 40).
 	SampleRate uint32 `yaml:"sample_rate"`
+	// BoardRate, on a board with a Host, pins the rate the board streams at
+	// (4000000, 8000000, 16000000, 20000000 or 40000000); GopherTrunk
+	// filters and decimates it to SampleRate. The board takes every n-th
+	// sample at 4 and 8 MS/s with no filter, so their neighbours alias in;
+	// 40000000 with a sample_rate of 20000000 gives 20 MS/s with a sharper
+	// band edge than the board's own 20 (Gigabit Ethernet only, about 687
+	// Mbit/s). 0 lets GopherTrunk choose from SampleRate.
+	BoardRate uint32 `yaml:"board_rate"`
 	// CenterFreqHz tunes the board at start-up. 0 leaves it untuned until
 	// the Spectrum view tunes it. Above 4294967295 reaches the ESP32-C5's
 	// 5 GHz band.

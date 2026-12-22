@@ -32,6 +32,10 @@ gophertrunk power -iio 192.168.2.1 -f 88M:108M:10k -gain 400 -out fm.csv
 # 100 kHz bins (bursts over a serial port; not tested on hardware yet)
 gophertrunk power -espsdr /dev/ttyACM0 -f 2400M:2484M:100k -i 10 -out ism.csv
 
+# The same band from an ESP32-S31 on the network, streaming 20 MS/s
+# (not tested on hardware yet)
+gophertrunk power -espsdr 192.168.1.50 -f 2390M:2490M:100k -rate 20000000 -i 10 -out ism.csv
+
 # One sweep of the 2 m band to the terminal, integrating for 1 s
 gophertrunk power -f 144M:148M:5k -i 1 -1
 
@@ -99,13 +103,13 @@ your dongle runs that rate without dropping samples.
 | `-out` | stdout | CSV path. A trailing positional file name also works, as with rtl_power. |
 | `-rtltcp host:port` | (none) | Sweep the dongle behind an rtl_tcp server instead of a local SDR. |
 | `-iio addr` | (none) | Sweep an ADALM-Pluto / PlutoSky through the iiod on the board (`192.168.2.1` on the USB link, or its LAN address) instead of a local SDR. The one-shot tools read no config file, so an `sdr.iio` entry in `config.yaml` does not apply here; name the board on the command line. |
-| `-espsdr port` | (none) | Sweep an ESP32 board running the ESP-SDR firmware on this serial port (`/dev/ttyACM0`, `/dev/cu.usbmodem1101`, `COM5`) instead of a local SDR. See [ESP-SDR boards](#esp-sdr-boards). Not tested on hardware yet. |
+| `-espsdr port` | (none) | Sweep an ESP32 board running the ESP-SDR firmware on this serial port (`/dev/ttyACM0`, `/dev/cu.usbmodem1101`, `COM5`), or an ESP32-S31 running the `esp32s31-stream` firmware at this network address (`192.168.1.50`), instead of a local SDR. See [ESP-SDR boards](#esp-sdr-boards). Not tested on hardware yet. |
 | `-serial` | (none) | Pick a local SDR when several are attached. |
 | `-gain` | `auto` | `auto`, or tenths of a dB as everywhere in GopherTrunk: `280` is 28 dB, and `28.0` also reads as 28 dB. |
 | `-ppm` | `0` | Frequency correction; a fraction only on an SDR whose driver takes one (an ESP-SDR board). |
 | `-rate` | `2400000` | Sample rate. Each hop covers `rate × (1 − crop)` Hz. |
 | `-crop` | `0.25` | Fraction of each FFT dropped at the edges, where the tuner's filter rolls off. |
-| `-settle` | 50 ms local, 250 ms rtl_tcp / iio, 10 ms ESP-SDR | Samples discarded after each retune. |
+| `-settle` | 50 ms local and ESP32-S31, 250 ms rtl_tcp / iio, 10 ms ESP-SDR bursts | Samples discarded after each retune. |
 | `-keep-dc` | off | Leave the tuner's DC spike at the centre of every hop in the output (see below). |
 | `-fill-dc` | off | When part of that spike is still at a hop's centre after the removal, fill those three bins in from the bins beside them, as rtl_power does. It also hides a narrowband signal that sits exactly on a hop's centre (see below). |
 | `-dc-check` | off | Measure every hop that has something at its centre a second time, with the tuner moved a quarter of a hop, and say whether it is on the air or the tuner's own (see below). Takes a fifth of each hop's integration time. |
@@ -150,6 +154,20 @@ receives. All of this is not tested on hardware yet; the
 - Check a board first with `gophertrunk espsdr probe -port <port>`: it reports
   the chip, the firmware (a build from 14 November 2026 or later is needed)
   and one test burst.
+
+An **ESP32-S31** running the `esp32s31-stream` firmware is named by address
+(`-espsdr 192.168.1.50`) and streams without gaps, so none of the burst
+limits above apply. It tunes 2150–2800 MHz. Without `-rate` the sweep runs
+at the rate the board is set to (20 MS/s from a board at 40); with one, at
+16 or 20 MS/s or a whole fraction of either from 1.25 MS/s. Below 16 MS/s
+the board streams 16 or 20 and GopherTrunk filters down, because the
+board's own 4 and 8 MS/s take every n-th sample with no filter and a signal
+in the next hop's band folds into this one; only on a 100 Mbit/s link,
+which carries about 5.8 MS/s, does `power` take the board's unfiltered
+4 MS/s (and warn). Each retune begins a new epoch of the board's stream and
+nothing from the old frequency reaches the sweep, so the local settle
+applies. `gophertrunk espsdr probe -host <address>` checks the board first,
+the old-firmware check included.
 
 ## Things to know
 

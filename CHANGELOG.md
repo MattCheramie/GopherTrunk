@@ -7,6 +7,27 @@ for tagged releases.
 
 ## [Unreleased]
 ### Added
+- **The ESP32-S31's stream over Ethernet (ESP-SDR phase 5 of 7; not tested
+  on hardware yet).** An ESP32-S31 running the `esp32s31-stream` firmware is
+  named by network address: `host` under `sdr.esp_sdr`, `-espsdr
+  192.168.1.50` on `power`, `capture` and `listen`, and `gophertrunk espsdr
+  probe -host <address>`. It tunes 2150–2800 MHz and delivers continuous 8-bit
+  IQ at 16 or 20 MS/s, or a whole fraction of either from 1.25 MS/s. The
+  board's own 4 and 8 MS/s take every n-th sample with no filter, so on a
+  Gigabit link GopherTrunk streams it at 16 or 20 MS/s and filters down
+  itself; a board set to 40 MS/s (or `board_rate: 40000000`) is filtered to
+  20, GopherTrunk's limit. Samples lost on the board or the network are
+  counted from the packets' positions and reported as IQ drops, a restart
+  the board makes on its own is counted from its clock, settings another
+  program changed are put back, and a stalled stream is started again.
+  Starting refuses a rate the board's link cannot carry (a 100 Mbit/s link
+  carries about 5.8 MS/s) and warns when the system's UDP receive buffer
+  holds less than 20 ms. The firmware reports no version, and builds before
+  8 November 2026 misplaced samples without counting them: `espsdr probe
+  -host` runs a test stream (2 s by default) and checks it for the old
+  build's signature, and the daemon checks the first second of every stream.
+  In the daemon the board opens reserved like every ESP-SDR board, and a
+  single-channel decoder section may name it.
 - **The ESP32-S3's continuous IQ stream, and `gophertrunk espsdr ppm`
   (ESP-SDR phase 4 of 7; not tested on hardware yet).** An ESP32-S3 running
   the ESP-SDR firmware streams gapless IQ over its native USB port, and
