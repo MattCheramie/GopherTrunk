@@ -7,6 +7,22 @@ for tagged releases.
 
 ## [Unreleased]
 ### Added
+- **ESP-SDR board controls: GPIO outputs, the S31's DC correction, and a
+  status view (ESP-SDR phase 6 of 7; not tested on hardware yet).** The
+  burst firmware's spare GPIO pins (Z, 0 or 1, for an antenna switch or a
+  filter) are driven by `gpio: ["4=1", "14=0"]` in an `sdr.esp_sdr` entry or
+  `-gpio 4=1,14=0` on `power`, `capture` and `listen`, every time the board
+  opens (a board behind a USB-UART bridge restarts when its port opens);
+  `gophertrunk espsdr gpio -port <port> [4=1 …]` lists or drives them. An
+  ESP32-S31 entry takes `dc_correction`, sent with every stream start and
+  put back if another client changes it. The web console's Devices page
+  shows an ESP-SDR board's status in its detail (firmware, mode, gain and
+  the index the last stream frame was taken at, what the bursts or stream
+  lost, an S31's link, drop counters and DC calibration, and the GPIO pins
+  with Z / 0 / 1 buttons when write access is on), served by the new
+  `GET /api/v1/devices/{serial}/status`; `POST /api/v1/devices/{serial}/gpio`
+  drives one pin and is gated like every mutation. `gophertrunk espsdr
+  status -port <port>` (or `-host <address>`, `-json`) prints the same.
 - **The ESP32-S31's stream over Ethernet (ESP-SDR phase 5 of 7; not tested
   on hardware yet).** An ESP32-S31 running the `esp32s31-stream` firmware is
   named by network address: `host` under `sdr.esp_sdr`, `-espsdr

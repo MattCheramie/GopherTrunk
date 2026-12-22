@@ -400,6 +400,7 @@ func (d *Device) readIQSWire(s *iqsSession, w *iqsWire) {
 				}
 				f := ev.frame
 				d.iqsGain.Store(uint32(f.Gain))
+				d.frameGain.Store(uint32(f.Gain) + 1)
 				if started && f.Index != next {
 					// The index jumped: samples the board never sent (or a
 					// frame lost on the line). Deliver what came before

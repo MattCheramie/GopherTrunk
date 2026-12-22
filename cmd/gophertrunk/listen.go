@@ -134,6 +134,7 @@ func runListen(args []string) {
 	rtlTCP := fs.String("rtltcp", "", "host:port of an rtl_tcp server to listen through instead of a local SDR")
 	iioAddr := fs.String("iio", "", "address of a Pluto / PlutoSky board's iiod (e.g. 192.168.2.1) to listen through instead of a local SDR")
 	espsdrPort := fs.String("espsdr", "", espsdrFlagHelp+"; listen needs a continuous stream: an ESP32-S3's at 250 kS/s unless -rate names another of its stream rates, or an ESP32-S31's at 4 MS/s unless -rate names another it streams")
+	espsdrGPIO := fs.String("gpio", "", espsdrGPIOFlagHelp)
 	verboseFlag := fs.Bool("verbose-errors", false, "print full error chain + stack on failures")
 	fs.Usage = func() {
 		fmt.Fprintln(fs.Output(), `gophertrunk listen — tune an SDR to one frequency and hear it (rtl_fm-style).
@@ -221,7 +222,7 @@ FLAGS:`)
 	}
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	dev, name, err := openSourceDevice(sdrSource{rtlTCP: *rtlTCP, iio: *iioAddr, espsdr: *espsdrPort, serial: *serial}, log)
+	dev, name, err := openSourceDevice(sdrSource{rtlTCP: *rtlTCP, iio: *iioAddr, espsdr: *espsdrPort, serial: *serial, gpio: *espsdrGPIO}, log)
 	if err != nil {
 		rep.Fatal(1, noSDRWithConfigHint("listen", err))
 	}

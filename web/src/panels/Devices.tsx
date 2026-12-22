@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { api } from "../api/client";
 import { Column, DataTable } from "../components/DataTable";
+import { BoardStatus } from "../components/BoardStatus";
 import { DetailField, DetailModal } from "../components/DetailModal";
 import { PageHeader } from "../components/ui/PageHeader";
 import { StaleIndicator } from "../components/ui/StaleIndicator";
@@ -135,6 +136,7 @@ export function Devices() {
               }
             />
           </div>
+          {selected.driver === "espsdr" && <BoardStatus serial={selected.serial} />}
         </DetailModal>
       )}
     </div>

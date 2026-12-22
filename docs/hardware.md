@@ -30,7 +30,7 @@ setup.
 | **Airspy HF+ Discovery / HF+ Dual Port / legacy HF+** | `airspyhf` | `0x03eb:0x800c` | Wire-protocol-complete; HF (9 kHz – 31 MHz) + VHF (60 – 260 MHz). A hardware-gated harness now exists (`internal/sdr/airspyhf/airspyhf_real_test.go`, `GOPHERTRUNK_AIRSPYHF_REAL`); on-air validation against attached hardware is still pending. |
 | **rtl_tcp remote** (any librtlsdr-shipped server) | `rtltcp` | TCP | Remote RTL-SDR mounted over the network. See [Remote rtl_tcp SDRs](#remote-rtl_tcp-sdrs). |
 | **ADALM-Pluto / PlutoSky** (Pluto-firmware AD936x boards) | `iio` | TCP | Talks to iiod, the libiio daemon on the board itself (port 30431); no SoapySDR or libiio on the host. 12-bit RX, 260.4 kS/s–61.44 MS/s. Probe and sample read confirmed on a PlutoSky; decode not yet confirmed on air. See [ADALM-Pluto, PlutoSky and other AD936x boards](#adalm-pluto-plutosky-and-other-ad936x-boards). |
-| **ESP32-family boards running ESP-SDR** (ESP32, C2, C3, C5, C6, C61, H2, S2, S3, S31) | `espsdr` | USB serial / UART; Ethernet (S31) | The chip's own Wi-Fi radio as a receive-only sampler, about 1.85–2.95 GHz depending on the chip. Bursts on every chip: `power -espsdr`, `capture -espsdr`, and in the daemon (`sdr.esp_sdr`) the Spectrum view and Signal Lab capture. An ESP32-S3 on its native USB port also streams continuous IQ at up to 250 kS/s, for `listen -espsdr` and the single-channel decoders, and an ESP32-S31 running the `esp32s31-stream` firmware streams up to 20 MS/s over Ethernet. Not tested on hardware yet. See [ESP32 boards running ESP-SDR](#esp32-boards-running-esp-sdr). |
+| **ESP32-family boards running ESP-SDR** (ESP32, C2, C3, C5, C6, C61, H2, S2, S3, S31) | `espsdr` | USB serial / UART; Ethernet (S31) | The chip's own Wi-Fi radio as a receive-only sampler, about 1.85–2.95 GHz depending on the chip. Bursts on every chip: `power -espsdr`, `capture -espsdr`, and in the daemon (`sdr.esp_sdr`) the Spectrum view and Signal Lab capture. An ESP32-S3 on its native USB port also streams continuous IQ at up to 250 kS/s, for `listen -espsdr` and the single-channel decoders, and an ESP32-S31 running the `esp32s31-stream` firmware streams up to 20 MS/s over Ethernet. GPIO outputs for an antenna switch, and a status view on the Devices page. Not tested on hardware yet. See [ESP32 boards running ESP-SDR](#esp32-boards-running-esp-sdr). |
 | **SoapySDRServer remote** (USRP / LimeSDR / bladeRF / ADALM-Pluto & PlutoSky / HackRF / Airspy / RTL-SDR / SDRplay …) | `soapyremote` | TCP | Any SoapySDR-supported radio mounted over the network with 16/32-bit IQ + control. Field-tested on air against USRP X310 and B210 rigs (single-branch; MRC diversity combining is still experimental). See [Remote SoapySDRServer SDRs](#remote-soapysdrserver-sdrs). |
 
 The HackRF and Airspy / Airspy HF+ drivers speak the documented
@@ -1659,6 +1659,47 @@ on Linux, `/dev/cu.usbmodem*` or `/dev/cu.usbserial*` on macOS, and `COMn` on
 Windows. On Linux the user needs access to the port (the `dialout` group on
 most distributions). Only one program can hold a board: the firmware answers
 another with `ERR busy`, and `probe` says so.
+
+### Board controls: GPIO, DC correction, status
+
+Not tested on hardware yet.
+
+- **GPIO outputs.** The burst firmware lets the host drive a board's spare
+  GPIO pins, for an antenna switch or a filter bank: each is `Z` (off, high
+  impedance), `0` or `1`, and all are `Z` when the chip starts. Which pins a
+  chip offers depends on the firmware; `gophertrunk espsdr gpio -port
+  /dev/ttyACM0` lists them. A board behind a USB-UART bridge restarts when a
+  program opens its port, so set the pins where the board is used: `gpio` in
+  its `sdr.esp_sdr` entry, or `-gpio` on `power`, `capture` and `listen`;
+  both drive them every time the board opens. The S31 streaming firmware has
+  no GPIO.
+- **DC correction** (`dc_correction`, an S31 entry only, on unless set
+  false) is the S31's analog DC calibration, which runs when a stream starts
+  under a manual gain. The status shows the offset before and after.
+- **Status.** The web console's **Devices** page shows an ESP-SDR board's
+  status in its detail: chip and firmware, mode and rate, the gain (and the
+  index the last stream frame was taken at, which shows what the AGC chose),
+  what the bursts or the stream lost, an S31's link, drop counters and DC
+  calibration, and the GPIO pins, with Z / 0 / 1 buttons when write access
+  is on. The same is at `GET /api/v1/devices/{serial}/status`, and
+  `POST /api/v1/devices/{serial}/gpio` drives a pin. A pin set there lasts
+  until the board is next opened.
+
+```yaml
+sdr:
+  esp_sdr:
+    - port: "/dev/ttyACM0"
+      gpio: ["4=1", "14=0"]    # an antenna switch on GPIO 4 and 14
+    - host: "192.168.1.50"
+      dc_correction: false
+```
+
+```sh
+gophertrunk espsdr gpio -port /dev/ttyACM0             # list the pins
+gophertrunk espsdr gpio -port /dev/ttyACM0 4=1 14=0    # drive two, list again
+gophertrunk espsdr status -port /dev/ttyACM0           # or -host 192.168.1.50; -json
+gophertrunk power -espsdr /dev/ttyACM0 -gpio 4=1 -f 2400M:2484M:100k -out ism.csv
+```
 
 ## USB disconnect recovery
 

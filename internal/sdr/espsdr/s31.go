@@ -49,6 +49,8 @@ type NetDevice struct {
 	gainSet   bool
 	bwHz      uint32
 	bwSet     bool
+	dcOn      bool // the analog DC calibration, when dcSet
+	dcSet     bool
 
 	sess      *s31Session
 	streamErr atomic.Pointer[error]
@@ -129,6 +131,13 @@ func OpenNet(spec Spec, log *slog.Logger) (*NetDevice, error) {
 			return nil, fmt.Errorf("espsdr: bandwidth %d MHz: the ESP32-S31 takes 13 to 54 MHz (or 0 to follow the rate)", spec.BandwidthMHz)
 		}
 		d.bwHz, d.bwSet = bw, true
+	}
+	if spec.DCCorrection != nil {
+		d.dcOn, d.dcSet = *spec.DCCorrection, true
+	}
+	if len(spec.GPIO) > 0 {
+		c.close()
+		return nil, errors.New("espsdr: the ESP32-S31's streaming firmware has no GPIO outputs (only the burst firmware does): leave gpio unset")
 	}
 	// The rate the board is at, unless the spec pins one. A board found
 	// at 40 MS/s is filtered down to 20 on the host; one at 4 or 8 MS/s
@@ -478,7 +487,17 @@ func (d *NetDevice) settingsLocked() map[string]uint64 {
 	if d.bwSet {
 		f["bandwidth"] = uint64(d.bwHz)
 	}
+	if d.dcSet {
+		f["dc_correction"] = boolField(d.dcOn)
+	}
 	return f
+}
+
+func boolField(on bool) uint64 {
+	if on {
+		return 1
+	}
+	return 0
 }
 
 // applyLocked sends a configure request while a stream runs; without one

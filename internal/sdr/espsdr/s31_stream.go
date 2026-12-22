@@ -625,7 +625,7 @@ func (d *NetDevice) restoreSettings(s *s31Session) {
 	}
 	changed := st.FrequencyHz != uint64(d.loMHz)*1_000_000 || st.Rate != d.boardRate ||
 		(d.gainSet && d.gain >= 0 && (st.Gain != d.gain || st.AGC)) || (d.gainSet && d.gain < 0 && st.HasAGC && !st.AGC) ||
-		(d.bwSet && st.BandwidthHz != d.bwHz)
+		(d.bwSet && st.BandwidthHz != d.bwHz) || (d.dcSet && st.DCCorrection != d.dcOn)
 	if !changed {
 		return
 	}

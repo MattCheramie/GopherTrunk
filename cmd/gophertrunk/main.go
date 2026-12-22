@@ -173,6 +173,8 @@ USAGE:
   gophertrunk espsdr probe [flags]    check an ESP32 board running the ESP-SDR firmware and take one test burst (and an S3's stream)
   gophertrunk espsdr survey [flags]   map where an ESP-SDR board really receives across the tuning range
   gophertrunk espsdr ppm [flags]      measure an ESP-SDR board's crystal error against a known carrier
+  gophertrunk espsdr status [flags]   show an ESP-SDR board's status: firmware, gain, GPIO, an S31's link and DC calibration
+  gophertrunk espsdr gpio [flags]     list or drive an ESP-SDR board's GPIO outputs (antenna switches)
   gophertrunk wmbus [flags]           Wireless M-Bus (868 MHz utility meter) telegram decoder, live or from a capture
   gophertrunk ekc <cmd> [flags]       KFDtool key containers (.ekc): list|create|add|remove|passwd|import (no key material printed)
   gophertrunk bundle <cmd> [flags]    build/inspect a GopherTrunk Bundle (.gtb.tar.gz): pack|info|verify|extract|add|commit

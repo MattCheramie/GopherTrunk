@@ -35,6 +35,7 @@ func espSDRSpecs(entries []config.ESPSDRConfig, log *slog.Logger) ([]espsdr.Spec
 				BandwidthMHz: b.BandwidthMHz,
 				BoardRate:    b.BoardRate,
 				PPM:          b.PPM,
+				DCCorrection: b.DCCorrection,
 			})
 			hints = append(hints, espSDRHint(serial, b, log))
 			continue
@@ -48,9 +49,17 @@ func espSDRSpecs(entries []config.ESPSDRConfig, log *slog.Logger) ([]espsdr.Spec
 			log.Warn("daemon: sdr.esp_sdr entry has an unknown reset; using auto", "index", i, "err", err)
 			reset = espsdr.ResetAuto
 		}
+		gpio, err := espsdr.ParseGPIOSettings(b.GPIO...)
+		if err != nil {
+			// Validate refused this already; a hand-built config gets
+			// the board with its pins as they are.
+			log.Warn("daemon: sdr.esp_sdr entry has a gpio setting the driver cannot read; leaving the pins as they are", "index", i, "err", err)
+			gpio = nil
+		}
 		serial := config.ESPSDRSerial(b)
 		specs = append(specs, espsdr.Spec{
 			Port:             b.Port,
+			GPIO:             gpio,
 			Serial:           serial,
 			Role:             "dedicated",
 			Baud:             b.Baud,

@@ -204,6 +204,85 @@ export interface DeviceDTO {
   bias_tee?: boolean;
 }
 
+// GET /api/v1/devices/{serial}/status: what a device's driver reports about
+// it. Only the ESP-SDR driver reports one (espsdr.Status).
+export interface DeviceStatusResponse {
+  serial: string;
+  driver: string;
+  status: BoardStatusDTO;
+}
+
+export interface GPIOPinDTO {
+  pin: number;
+  // "Z" (off, high impedance), "0" (low) or "1" (high).
+  state: string;
+}
+
+// An ESP-SDR board's status (internal/sdr/espsdr/status.go).
+export interface BoardStatusDTO {
+  // "serial": the burst firmware over a serial port; "ethernet": an
+  // ESP32-S31 running the esp32s31-stream firmware.
+  kind: "serial" | "ethernet";
+  chip: string;
+  connection: string;
+  firmware?: {
+    protocol: number;
+    revision?: string;
+    build_timestamp?: string;
+    profile?: string;
+    current: boolean;
+    note?: string;
+  };
+  // "idle" | "bursts" | "stream" | "spectra"
+  mode: string;
+  sample_rate_hz: number;
+  board_rate_hz?: number;
+  center_hz: number;
+  tuned_mhz?: number;
+  ppm: number;
+  gain: {
+    mode: "agc" | "manual";
+    index?: number;
+    max: number;
+    // The gain index the last stream / on-chip spectrum frame was taken at.
+    frame_index?: number;
+  };
+  bandwidth_mhz: number;
+  bits: number;
+  has_gpio: boolean;
+  gpio: GPIOPinDTO[];
+  bursts?: { samples: number; delivered: number; damaged: number; clip_fraction: number };
+  stream?: {
+    samples: number;
+    lost_samples: number;
+    gaps: number;
+    host_dropped: number;
+    restarts: number;
+    crc_errors?: number;
+    stale?: number;
+    duplicates?: number;
+    invalid?: number;
+    rail_fraction?: number;
+  };
+  board?: {
+    transport: string;
+    epoch: number;
+    ip: string;
+    ethernet_mbps: number;
+    usb_connected: boolean;
+    capture_overruns: number;
+    ring_drops: number;
+    transport_drops: number;
+    dc_correction: boolean;
+    dc_before: [number, number];
+    dc_after: [number, number];
+    dc_steps: number;
+    uptime_seconds: number;
+  };
+  board_error?: string;
+  stream_check?: string;
+}
+
 export interface AudioStatusDTO {
   backend_enabled: boolean;
   // Why the host-speaker backend failed to open, when audio.enabled was

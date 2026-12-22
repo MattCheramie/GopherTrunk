@@ -76,6 +76,7 @@ func TestMutations_Disabled_ReturnForbidden(t *testing.T) {
 		{"PATCH", "/api/v1/talkgroups/42"},
 		{"POST", "/api/v1/retention/sweep"},
 		{"POST", "/api/v1/devices/abc/tone-reset"},
+		{"POST", "/api/v1/devices/abc/gpio"},
 	} {
 		req, _ := http.NewRequest(c.method, base+c.path, nil)
 		resp, err := http.DefaultClient.Do(req)

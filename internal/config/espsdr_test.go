@@ -49,6 +49,12 @@ func TestValidateESPSDR(t *testing.T) {
 		{"negative bandwidth", board(func(b *ESPSDRConfig) { b.BandwidthMHz = -1 }), "bandwidth_mhz"},
 		{"bad spectrum", board(func(b *ESPSDRConfig) { b.Spectrum = "chip" }), "spectrum must be"},
 		{"board_rate on a serial board", board(func(b *ESPSDRConfig) { b.BoardRate = 40_000_000 }), "board_rate applies"},
+		{"gpio", board(func(b *ESPSDRConfig) { b.GPIO = []string{"4=1", "14=z", "5=off,6=high"} }), ""},
+		{"gpio without a state", board(func(b *ESPSDRConfig) { b.GPIO = []string{"4"} }), "<pin>=<state>"},
+		{"gpio state 2", board(func(b *ESPSDRConfig) { b.GPIO = []string{"4=2"} }), "the state is Z"},
+		{"gpio pin 64", board(func(b *ESPSDRConfig) { b.GPIO = []string{"64=1"} }), "0 to 63"},
+		{"gpio pin twice", board(func(b *ESPSDRConfig) { b.GPIO = []string{"4=1", "4=0"} }), "set twice"},
+		{"dc_correction on a serial board", board(func(b *ESPSDRConfig) { off := false; b.DCCorrection = &off }), "dc_correction applies"},
 
 		// An ESP32-S31 on the network.
 		{"host", net(nil), ""},
@@ -58,6 +64,8 @@ func TestValidateESPSDR(t *testing.T) {
 		}), ""},
 		{"host at 4 MS/s from 40", net(func(b *ESPSDRConfig) { b.SampleRate, b.BoardRate = 4_000_000, 40_000_000 }), ""},
 		{"host and port", net(func(b *ESPSDRConfig) { b.Port = "/dev/ttyACM0" }), "not both"},
+		{"host, dc_correction off", net(func(b *ESPSDRConfig) { off := false; b.DCCorrection = &off }), ""},
+		{"host, gpio", net(func(b *ESPSDRConfig) { b.GPIO = []string{"4=1"} }), "no GPIO outputs"},
 		{"host that is no address", net(func(b *ESPSDRConfig) { b.Host = "esp-sdr.local" }), "http:// and a host name"},
 		{"host at 40 MS/s", net(func(b *ESPSDRConfig) { b.SampleRate = 40_000_000 }), "board_rate: 40000000"},
 		{"host at a rate it lacks", net(func(b *ESPSDRConfig) { b.SampleRate = 2_400_000 }), "whole fraction of 16000000 or 20000000"},
@@ -166,5 +174,19 @@ func TestESPSDRSerial(t *testing.T) {
 		if got := ESPSDRSerial(tc.b); got != tc.want {
 			t.Errorf("ESPSDRSerial(%+v) = %q, want %q", tc.b, got, tc.want)
 		}
+	}
+}
+
+// TestESPSDRBoardControlsFromYAML: gpio is a list of pin=state strings,
+// dc_correction a boolean that stays unset when absent.
+func TestESPSDRBoardControlsFromYAML(t *testing.T) {
+	var c Config
+	src := "sdr:\n  esp_sdr:\n    - port: /dev/ttyACM0\n      gpio: [\"4=1\", \"14=0\"]\n    - host: 192.168.1.50\n      dc_correction: false\n    - host: 192.168.1.51\n"
+	if err := yaml.Unmarshal([]byte(src), &c); err != nil {
+		t.Fatal(err)
+	}
+	b := c.SDR.ESPSDR
+	if len(b) != 3 || strings.Join(b[0].GPIO, " ") != "4=1 14=0" || b[1].DCCorrection == nil || *b[1].DCCorrection || b[2].DCCorrection != nil {
+		t.Fatalf("parsed %+v", b)
 	}
 }

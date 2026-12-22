@@ -1376,6 +1376,21 @@ type ESPSDRConfig struct {
 	// FFT size at the current rate, and the IQ bursts otherwise; "bursts"
 	// always computes them from the bursts.
 	Spectrum string `yaml:"spectrum"`
+	// GPIO drives the burst firmware's spare outputs (an antenna switch)
+	// each time the board opens: "<pin>=<state>", a silicon GPIO number
+	// and Z (off, high impedance), 0 (low) or 1 (high), e.g. ["4=1",
+	// "14=0"]. `gophertrunk espsdr gpio` lists the pins a board offers. A
+	// board that resets when its port opens (behind a USB-UART bridge, an
+	// ESP32-S2) comes up with every pin at Z, so the settings are sent on
+	// every open. Not on a board with a Host: the streaming firmware has
+	// no GPIO outputs.
+	GPIO []string `yaml:"gpio"`
+	// DCCorrection, on a board with a Host, switches the ESP32-S31's
+	// analog DC calibration on (true, the board's default) or off. It runs
+	// whenever reception starts under a manual gain, and GopherTrunk puts
+	// the setting back if another client changes it. Unset leaves the
+	// board's own setting.
+	DCCorrection *bool `yaml:"dc_correction,omitempty"`
 }
 
 type DeviceConfig struct {
