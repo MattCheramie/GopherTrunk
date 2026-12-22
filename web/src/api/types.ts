@@ -187,13 +187,19 @@ export interface ActiveCallDTO {
   following?: boolean;
 }
 
+// One SDR in the pool, as GET /api/v1/devices (sdr.SDRStatus) sends it.
 export interface DeviceDTO {
   serial: string;
   driver: string;
-  tuner?: string;
+  product?: string;
+  tuner_name?: string;
   role?: string;
   attached?: boolean;
-  gain?: string;
+  sample_rate_hz?: number;
+  // The configured gain: tenths of a dB (an ESP-SDR board's gain index
+  // ×10), or the AGC when gain_auto is set.
+  gain_tenth_db?: number;
+  gain_auto?: boolean;
   ppm?: number;
   bias_tee?: boolean;
 }

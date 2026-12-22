@@ -143,6 +143,10 @@ for tagged releases.
   carrier-seed multipath defect listed under Fixed.
 
 ### Fixed
+- **The web console's Devices page shows each SDR's tuner and gain.** It
+  read `tuner` and `gain` from `GET /api/v1/devices`, which sends
+  `tuner_name`, `gain_tenth_db` and `gain_auto`, so the Tuner column and the
+  detail's Gain read "—" for every SDR.
 - **Single-channel decoders come back after their SDR drops off USB.**
   APRS, AIS, DSC, POCSAG, FLEX, M17, MDC1200, FleetSync, LoRa, ADS-B and
   `paging.wideband` groups restarted on the dropped handle, which can never
