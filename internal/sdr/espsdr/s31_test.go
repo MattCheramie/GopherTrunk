@@ -11,6 +11,7 @@ import (
 	"math/rand/v2"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -65,6 +66,42 @@ func drainAll(ch <-chan []complex64) {
 		for range ch {
 		}
 	}()
+}
+
+// onSlowLink puts the fake board on a 100 Mbit/s link, so a 4 MS/s stream
+// is the board's own 4 MS/s: a quarter of the packets of the 16 MS/s a
+// Gigabit link gets. A test that counts loss exactly uses it, because a
+// loaded test runner's default socket buffer (208 KiB on Linux) holds only
+// a few milliseconds of 16 MS/s, and a packet the kernel drops is real
+// loss the driver counts.
+func onSlowLink(b *espsdrtest.S31Board) {
+	b.Set(func(b *espsdrtest.S31Board) { b.LinkMbps = 100 })
+}
+
+// untilTone discards chunks until one holds a tone at cyc cycles per
+// sample, as a stream reaches it after a retune.
+func untilTone(t *testing.T, ch <-chan []complex64, cyc float64) {
+	t.Helper()
+	deadline := time.After(10 * time.Second)
+	for {
+		select {
+		case c, ok := <-ch:
+			if !ok {
+				t.Fatal("stream closed before the tone")
+			}
+			if len(c) >= 4096 && toneLevel(c[len(c)-4096:], cyc) > 0.1 {
+				return
+			}
+		case <-deadline:
+			t.Fatal("the tone never appeared")
+		}
+	}
+}
+
+// hasPrefix reports whether got begins with want: the supervisor may ask
+// for a status at any time on a slow runner.
+func hasPrefix(got, want []string) bool {
+	return len(got) >= len(want) && slices.Equal(got[:len(want)], want)
 }
 
 // TestESR2HeaderLayout pins the packet's byte offsets to literal bytes
@@ -222,13 +259,14 @@ func TestS31StreamDeliversTheAir(t *testing.T) {
 	if freq != 2_412_000_000 || rate != 16_000_000 || transport != "ethernet" {
 		t.Errorf("board at %d Hz, %d S/s, %s; want 2412 MHz, 16 MS/s, ethernet", freq, rate, transport)
 	}
-	if got := b.Ops(); !slices.Equal(got, []string{"status", "status", "start"}) {
+	if got := b.Ops(); !hasPrefix(got, []string{"status", "status", "start"}) {
 		t.Errorf("requests %v, want status (open), status, start", got)
 	}
 	if got := b.RequestKeys("start"); !slices.Equal(got, []string{"frequency,op,port,rate"}) {
 		t.Errorf("start carried %v", got)
 	}
-	if st := d.StreamStats(); st.LostSamples != 0 || st.Gaps != 0 || st.Samples == 0 {
+	// Loss is counted exactly in the tests on the slow link.
+	if st := d.StreamStats(); st.Samples == 0 {
 		t.Errorf("stats %+v", st)
 	}
 }
@@ -253,6 +291,7 @@ func TestS31AppliesPPM(t *testing.T) {
 // that is not ESR2 invalid; the stream runs on through all of them.
 func TestS31CountsWhatIsLost(t *testing.T) {
 	b := espsdrtest.NewS31Board(t)
+	onSlowLink(b)
 	d := openS31(t, b, Spec{})
 	ch := streamS31(t, d, 4_000_000, 2_412_000_000)
 	collect(t, ch, 50_000)
@@ -274,6 +313,7 @@ func TestS31CountsWhatIsLost(t *testing.T) {
 // configure request; its new epoch's samples are not counted as lost.
 func TestS31RetuneLosesNothing(t *testing.T) {
 	b := espsdrtest.NewS31Board(t)
+	onSlowLink(b)
 	b.Set(func(b *espsdrtest.S31Board) { b.ToneHz = 2_420_150_000 })
 	d := openS31(t, b, Spec{})
 	ch := streamS31(t, d, 4_000_000, 2_412_000_000)
@@ -284,8 +324,9 @@ func TestS31RetuneLosesNothing(t *testing.T) {
 	if got := b.RequestKeys("configure"); !slices.Equal(got, []string{"frequency,op"}) {
 		t.Errorf("configure carried %v", got)
 	}
-	// Let the old epoch's packets drain, then measure the tone.
-	collect(t, ch, 40_000)
+	// What was queued before the retune comes first; then measure the
+	// tone.
+	untilTone(t, ch, 50_000/4e6)
 	iq, _ := collect(t, ch, 100_000)
 	if hz, _ := toneHz(iq, 4e6); math.Abs(hz-50_000) > 50 {
 		t.Errorf("tone at %.1f Hz after the retune, want +50 kHz", hz)
@@ -307,6 +348,7 @@ func TestS31RetuneLosesNothing(t *testing.T) {
 // own (its recalibration); the time it lost is read from its clock.
 func TestS31CountsARestartOfTheBoardsOwn(t *testing.T) {
 	b := espsdrtest.NewS31Board(t)
+	onSlowLink(b)
 	d := openS31(t, b, Spec{})
 	ch := streamS31(t, d, 4_000_000, 2_412_000_000)
 	collect(t, ch, 40_000)
@@ -314,10 +356,10 @@ func TestS31CountsARestartOfTheBoardsOwn(t *testing.T) {
 	drainAll(ch)
 	eventually(t, "the restart", func() bool { return d.StreamStats().Restarts == 1 })
 	eventually(t, "the loss", func() bool { return d.StreamStats().LostSamples > 0 })
-	// 5 ms of the board's 16 MS/s (4 MS/s delivered), give or take the
-	// clock's whole microseconds.
-	if lost := d.StreamStats().LostSamples; lost < 79_960 || lost > 80_040 {
-		t.Errorf("lost %d board samples, want about 80000", lost)
+	// 5 ms at the board's 4 MS/s, give or take the clock's whole
+	// microseconds.
+	if lost := d.StreamStats().LostSamples; lost < 19_990 || lost > 20_010 {
+		t.Errorf("lost %d board samples, want about 20000", lost)
 	}
 	if ops := b.Ops(); slices.Contains(ops, "configure") {
 		t.Errorf("settings were unchanged, yet the driver sent %v", ops)
@@ -348,8 +390,17 @@ func TestS31StartsAgainAfterTheBoardStops(t *testing.T) {
 	ch := streamS31(t, d, 4_000_000, 2_412_000_000)
 	collect(t, ch, 40_000)
 	b.StopStreaming()
-	time.Sleep(50 * time.Millisecond)
-	collect(t, ch, 200_000) // only arrives once the driver starts it again
+	// Count what arrives: what was queued before the stop first, then,
+	// after the stall, what the started stream brings.
+	var got atomic.Int64
+	go func() {
+		for c := range ch {
+			got.Add(int64(len(c)))
+		}
+	}()
+	eventually(t, "the stream started again", func() bool { return d.StreamStats().Restarts == 1 })
+	at := got.Load()
+	eventually(t, "samples from the started stream", func() bool { return got.Load() > at+200_000 })
 	starts := 0
 	for _, op := range b.Ops() {
 		if op == "start" {
@@ -370,7 +421,7 @@ func TestS31RetriesAStartTheBoardCouldNotAddress(t *testing.T) {
 	d := openS31(t, b, Spec{})
 	ch := streamS31(t, d, 4_000_000, 2_412_000_000)
 	collect(t, ch, 20_000)
-	if got := b.Ops(); !slices.Equal(got, []string{"status", "status", "start", "start", "start"}) {
+	if got := b.Ops(); !hasPrefix(got, []string{"status", "status", "start", "start", "start"}) {
 		t.Errorf("requests %v", got)
 	}
 }
