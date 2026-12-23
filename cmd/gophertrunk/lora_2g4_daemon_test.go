@@ -128,7 +128,7 @@ func TestDaemonDecodes2G4LoRaFromAnS31(t *testing.T) {
 				continue
 			}
 			if f.PayloadHex != hexBytes(pl) || f.SF != sf || f.BandwidthHz != int(lora.BW812) || f.FrequencyHz != center+offset {
-				t.Fatalf("frame %+v, want %q at SF%d, 812500 Hz, %d Hz", f, pl, sf, center+offset)
+				t.Fatalf("frame %+v, want %q at SF%d, 812500 Hz, %d Hz", f, pl, sf, uint32(center+offset))
 			}
 			_, boardRate, _, _, transport := b.Settings()
 			if boardRate != 16_000_000 || transport != "ethernet" {
