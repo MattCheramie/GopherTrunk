@@ -79,11 +79,15 @@ type LoRaConfig struct {
 // LoRaChannelConfig describes one SDR fanned out into LoRa sub-channels.
 // Serial picks the SDR; the daemon tunes it to CenterHz and runs the
 // wide-band receiver against its full IQ stream. Bandwidth applies to every
-// sub-channel (one bank per bandwidth class). Oversample defaults to 2.
+// sub-channel (one bank per bandwidth class), in Hz: 125000, 250000 or
+// 500000 for sub-GHz LoRa, or one of the SX1280's 2.4 GHz bandwidths,
+// 203125, 406250, 812500 or 1625000; 0 is 125000. A 2.4 GHz bandwidth
+// written rounded (812000) is decoded at the exact value with a start-up
+// warning. Oversample defaults to 2.
 type LoRaChannelConfig struct {
 	Serial      string                 `yaml:"serial"`
 	CenterHz    uint32                 `yaml:"center_hz"`
-	Bandwidth   uint32                 `yaml:"bandwidth"`  // 125000 | 250000 | 500000
+	Bandwidth   uint32                 `yaml:"bandwidth"`  // Hz; see above
 	Oversample  int                    `yaml:"oversample"` // samples per chip; 0 → 2
 	SubChannels []LoRaSubChannelConfig `yaml:"sub_channels"`
 	LoRaWANKeys []LoRaWANKeyConfig     `yaml:"lorawan_keys"`
@@ -94,7 +98,8 @@ type LoRaChannelConfig struct {
 // SF (7..12); 0 auto-detects across SF7..12. SyncWord defaults to 0x12
 // (private); set 0x34 for LoRaWAN. LowDataRateOptimize is "auto" (default),
 // "on", or "off" — auto applies the Semtech Ts >= 16 ms rule (SF11/SF12 at
-// 125 kHz, SF12 at 250 kHz); set it explicitly for a network that deviates.
+// 125 kHz, SF12 at 250 kHz) and, at a 2.4 GHz bandwidth, the SX1280's rule
+// (SF11 and SF12 always); set it explicitly for a network that deviates.
 type LoRaSubChannelConfig struct {
 	OffsetHz            int32  `yaml:"offset_hz"`
 	SpreadingFactor     int    `yaml:"spreading_factor"`

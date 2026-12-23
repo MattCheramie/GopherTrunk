@@ -74,10 +74,11 @@ Meshtastic traffic is ordinary LoRa on sub-GHz ISM bands, so on an SDR
 [waterfall](/reference/waterfall-display/) it looks like LoRa's characteristic diagonal
 chirps in the 433/868/915 MHz [frequency bands](/reference/frequency-bands/). A general
 [software-defined radio](/reference/software-defined-radio/) plus a LoRa demodulator can
-detect and, with the channel key, decode packets — but this is squarely outside
-**GopherTrunk**, which decodes trunked land-mobile *voice* (P25, DMR, NXDN, TETRA, …) and
-implements neither the LoRa PHY nor the Meshtastic mesh protocol. Meshtastic is included
-here as context for the sub-GHz IoT signals a scanner operator will encounter on the band.
+detect and, with the channel key, decode packets. **GopherTrunk** decodes the LoRa
+frames themselves ([`lora.channels`](/reference/lora/)) but not the Meshtastic mesh
+protocol inside them, so it shows a Meshtastic packet as a LoRa frame with an undecoded
+payload. Meshtastic is included here as context for the sub-GHz IoT signals a scanner
+operator will encounter on the band.
 
 ## Sources
 

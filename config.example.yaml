@@ -1293,14 +1293,17 @@ sdr:
 #     - serial: "915-antenna"         # SDR serial (must be in sdr.devices
 #                                     #  or sdr.rtl_tcp), sampling >= 2 Msps
 #       center_hz: 915_000_000        # US ISM (868_000_000 in EU)
-#       bandwidth: 125_000            # 125k | 250k | 500k (per BW class)
+#       bandwidth: 125_000            # Hz: 125_000 | 250_000 | 500_000;
+#                                     #  2.4 GHz (SX1280): 203_125 | 406_250
+#                                     #  | 812_500 | 1_625_000 (exact values)
 #       oversample: 2                 # samples per chip (default 2)
 #       sub_channels:
 #         - offset_hz: -200_000       # carrier offset from center_hz
 #           spreading_factor: 0       # 0 = auto-detect SF7..12; or pin 7..12
 #           sync_word: 0x12           # 0x12 private, 0x34 LoRaWAN
 #           low_data_rate_optimize: auto  # auto (Ts>=16ms: SF11/12@125k,
-#                                     #  SF12@250k) | on | off
+#                                     #  SF12@250k; SF11/12 at any 2.4 GHz
+#                                     #  bandwidth) | on | off
 #           label: "LoRa 914.8"
 #         - offset_hz: 300_000
 #           spreading_factor: 7
@@ -1310,6 +1313,16 @@ sdr:
 #         - dev_addr: "26011BDA"
 #           nwk_skey: "0102030405060708090A0B0C0D0E0F10"
 #           app_skey: "A0A1A2A3A4A5A6A7A8A9AAABACADAEAF"
+#     # 2.4 GHz LoRa (SX1280) from an ESP32-S31 in sdr.esp_sdr (not tested
+#     # on hardware yet). The board's sample_rate must exceed bandwidth x
+#     # oversample: 2_000_000 for 812.5 kHz, 4_000_000 for 1625 kHz.
+#     - serial: "espsdr:192.168.1.50"
+#       center_hz: 2_440_000_000
+#       bandwidth: 812_500
+#       sub_channels:
+#         - offset_hz: 200_000
+#           spreading_factor: 0
+#           sync_word: 0x12
 
 trunking:
   # call_timeout_ms: inactivity window after which the engine's

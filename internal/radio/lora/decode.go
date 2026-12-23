@@ -61,6 +61,14 @@ func (m *Demodulator) DecodeFrom(buf []complex64, start int) (f Frame, end int, 
 		minNext = start + m.d.sps
 	}
 	if !ok {
+		if f.LongInterleaving {
+			// Past the header block: the preamble that locked is behind
+			// us, so a caller resuming here does not find the same frame
+			// again on its remaining preamble symbols.
+			if past := sync.dataStart + HeaderSymbols*m.d.sps; past > minNext {
+				minNext = past
+			}
+		}
 		return f, minNext, false
 	}
 	end = sync.dataStart + len(f.RawSymbols)*m.d.sps
@@ -121,7 +129,12 @@ func (m *Demodulator) decodeFrameAt(buf []complex64, dataStart int, cfoBins floa
 		return Frame{}, false
 	}
 	if !hdr.Valid {
-		return Frame{SF: m.d.sf, HeaderOK: false, LDRO: m.ldro}, false
+		f := Frame{SF: m.d.sf, BW: m.bw, LDRO: m.ldro}
+		if hdr.LongInterleaving {
+			f.HeaderOK, f.LongInterleaving, f.CR, f.HasCRC = true, true, hdr.CR, hdr.HasCRC
+			f.CFOHz = cfoBins * float64(int(m.bw)) / float64(m.d.n)
+		}
+		return f, false
 	}
 
 	total := FrameSymbolCount(m.d.sf, hdr.CR, hdr.PayloadLen, hdr.HasCRC, m.ldro)

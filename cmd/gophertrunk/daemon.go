@@ -3051,6 +3051,11 @@ func (d *Daemon) buildPeripheralReceivers(cfg config.Config, log *slog.Logger) {
 	// and a nil slot keeps indexing stable.
 	for _, lc := range cfg.LoRa.Channels {
 		spec := loraSpec{serial: lc.Serial, freq: lc.CenterHz}
+		if exact, rounded := lorapkg.Snap2G4(lorapkg.Bandwidth(lc.Bandwidth)); rounded {
+			d.addWarning(fmt.Sprintf("lora.channels[%s]: bandwidth %d is the SX1280's %d Hz written rounded; decoding at %d (set it exactly to silence this)",
+				lc.Serial, lc.Bandwidth, int(exact), int(exact)))
+			lc.Bandwidth = uint32(exact)
+		}
 		// The SDR's own rate, not sdr.sample_rate: a dongle a decoder pins
 		// may run its own sample_rate (#1316), as may an ESP-SDR board.
 		rcv, err := buildLoRaReceiver(d.decoderSDRRate(cfg, lc.Serial), lc, d.bus, log)

@@ -50,6 +50,7 @@ func sectionValidators() []sectionValidator {
 		{"transcription", Config.validateTranscription},
 		{"baseband", Config.validateBaseband},
 		{"web", Config.validateWeb},
+		{"lora", Config.validateLoRa},
 	}
 }
 

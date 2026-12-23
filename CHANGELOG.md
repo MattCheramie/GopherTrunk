@@ -7,6 +7,22 @@ for tagged releases.
 
 ## [Unreleased]
 ### Added
+- **2.4 GHz LoRa in the LoRa decoder (ESP-SDR phase 7 of 7; not tested on
+  hardware yet).** `lora.channels` takes the SX1280's four bandwidths,
+  `203125`, `406250`, `812500` and `1625000` Hz, for an ESP32-S31 streaming
+  from 1.25 MS/s up (or, marginally, an ESP32-S3's 250 kS/s stream at
+  203.125 kHz with `oversample: 1`). A value written rounded, as many
+  sources print them (812000, 1600000), is decoded at the exact bandwidth
+  with a start-up warning; rounded, nothing decodes.
+  `low_data_rate_optimize: auto` follows the SX1280 at these bandwidths:
+  SF11 and SF12 always at the reduced rate (its datasheet's time-on-air
+  formula), where the sub-GHz 16 ms rule leaves most of them off. A frame
+  whose header names one of the SX1280's long-interleaving coding rates is
+  recognised, counted and logged once per sub-channel, not decoded
+  (Semtech does not document that interleaver). `lora.channels` now refuses
+  a bandwidth written in kHz and a spreading factor outside 7 to 12, which
+  used to start a receiver that decoded nothing. See the hardware guide's
+  "LoRa at 2.4 GHz from a board" and the design document.
 - **ESP-SDR board controls: GPIO outputs, the S31's DC correction, and a
   status view (ESP-SDR phase 6 of 7; not tested on hardware yet).** The
   burst firmware's spare GPIO pins (Z, 0 or 1, for an antenna switch or a
