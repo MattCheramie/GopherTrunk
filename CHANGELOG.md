@@ -120,6 +120,12 @@ for tagged releases.
   and the slice holds nothing within 10 dB of it. The #1261 YSF capture was
   such a file: the slice rose 19 dB, evenly, with no carrier in it. The
   sidecar records the same checks as `capture_check`.
+- **The web Config Builder sets the recording format.** `recordings.format`
+  and `baseband.record[].format` (`wav` or `flac`) now have a selector in the
+  Recordings and Baseband sections. The test that holds the builder to the
+  configuration checked a field name anywhere in the builder's types, so
+  these passed on the SDR settings' `Format`; it now checks each field in its
+  own section's type.
 - **A digital scan-list channel says when a signal never opens it (#1261).**
   A `dmr`, `ysf`, `nxdn`, `dstar` or `dpmr` channel held above its squelch
   for two seconds with its call gate shut logs `conv: a signal held this
