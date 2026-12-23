@@ -87,10 +87,13 @@ contract, so they read identically.
 - **Not a demodulator UI.** This is a diagnostic view; to actually
   decode, configure the channel as a `trunking.systems` entry and let
   the production pipeline take over.
-- **One engine per panel.** Each open scope runs a full
-  down-converter + receiver on its own broker subscription; CPU scales
-  with the number of open scopes (the broker fan-out never
-  back-pressures the production decoder).
+- **One engine per channel, shared by the panels.** An engine is a
+  full down-converter + receiver on its own broker subscription. Every
+  panel and tab that shows the same SDR, protocol and offset reads the
+  same engine, so CPU scales with the number of different channels
+  being watched, not with the number of open panels. The engine stops
+  when its last panel closes (the broker fan-out never back-pressures
+  the production decoder).
 
 ## Implementation
 

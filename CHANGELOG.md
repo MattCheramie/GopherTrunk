@@ -136,6 +136,14 @@ for tagged releases.
 - **The D-STAR voice chain's start line no longer calls it unverified on
   air (#1261).** A live D-STAR call has been decoded (278 voice frames,
   "muffled but intelligible"); the docs say so too.
+- **Web panels that show the same channel's symbols share one receiver.**
+  Each symbol stream (`/api/v1/diag/symbols`) used to build its own
+  down-converter from the SDR's full rate and its own receiver, and one
+  browser tab opens three or four of them for the same channel (the
+  Dashboard, Scanner and Plots pages each measure signal quality, and the
+  Histogram opens another). Streams that ask for the same SDR, protocol
+  and offset now read one engine, which stops when the last of them
+  closes. A slow browser still drops only its own frames.
 - **A `p25` scan-list channel without `nac` opens only on P25 frames.** It
   used to squelch on its level alone, so any signal above `squelch_dbfs` (an
   analog FM carrier, a DMR or NXDN transmission, a neighbour, an
