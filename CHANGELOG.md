@@ -159,6 +159,16 @@ for tagged releases.
   carrier-seed multipath defect listed under Fixed.
 
 ### Fixed
+- **The LoRa receiver ran many times slower than real time, and lost
+  frames behind a failed one.** Its preamble search computed one
+  full-symbol FFT per chip: measured on noise, 14x real time at 125 kHz
+  with the spreading factor detected (the default) and 7x at SF12, so an
+  SDR feeding it dropped most of its IQ. It now steps one symbol at a time,
+  which also stops a single payload chirp passing for a preamble; a search
+  that started inside a frame, as it does after a frame that failed,
+  locked on it and then skipped the rest of the buffer. The same IQ now
+  takes 0.06x real time at 125 kHz and 0.2x at 812.5 kHz, and frames
+  decode at least as well near the sensitivity floor.
 - **LoRa frames that started between two chips often failed to decode.**
   The preamble search slid in from noise one chip at a time and locked on a
   window holding only the preamble's first chips, whose bin read up to 3

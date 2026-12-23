@@ -44,6 +44,11 @@ func (m *Demodulator) SymbolLen() int { return m.d.sps }
 func (m *Demodulator) DecodeFrom(buf []complex64, start int) (f Frame, end int, ok bool) {
 	sync := m.d.syncFrame(buf, start)
 	if !sync.ok {
+		if sync.locked {
+			// A preamble with no SFD after it: resume past it, not at the
+			// buffer's end, which would skip any frame behind it.
+			return Frame{}, max(sync.lockPos+m.d.sps, start+m.d.sps), false
+		}
 		return Frame{}, len(buf), false
 	}
 	f, ok = m.decodeFrameAt(buf, sync.dataStart, sync.cfoBins)
@@ -82,6 +87,10 @@ func (m *Demodulator) DecodeBuffer(buf []complex64) []Frame {
 	for start+m.d.sps <= len(buf) {
 		sync := m.d.syncFrame(buf, start)
 		if !sync.ok {
+			if sync.locked {
+				start = max(sync.lockPos+m.d.sps, start+m.d.sps)
+				continue
+			}
 			break
 		}
 		f, ok := m.decodeFrameAt(buf, sync.dataStart, sync.cfoBins)
