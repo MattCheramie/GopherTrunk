@@ -619,7 +619,7 @@ var fieldMetas = map[string]FieldMeta{
 	"PagingFLEXConfig.Serial":           {Help: "SDR serial to pin to this FLEX channel."},
 	"PagingFLEXConfig.FrequencyHz":      {Label: "Frequency", Hz: true, Help: "FLEX channel frequency."},
 	"PagingWidebandConfig.Serial":       {Help: "SDR serial for this wideband paging group."},
-	"PagingWidebandConfig.CenterFreqHz": {Label: "Center frequency", Hz: true, Help: "Dongle centre frequency. 0 auto-computes the midpoint of the channels."},
+	"PagingWidebandConfig.CenterFreqHz": {Label: "Center frequency", Hz: true, Help: "Dongle centre frequency. 0 picks one near the midpoint of the channels that keeps every channel at least 30 kHz from it (the tuner's DC spike sits at the centre)."},
 	"PagingWidebandConfig.Channels":     {Help: "Paging channels carved from this dongle's IQ band (any mix of POCSAG/FLEX)."},
 	"PagingWidebandChannel.Protocol":    {Help: "Decoder for this channel.", Options: opts("pocsag", "POCSAG", "flex", "FLEX")},
 	"PagingWidebandChannel.FrequencyHz": {Label: "Frequency", Hz: true, Help: "Channel frequency (must fall inside the group's IQ window)."},

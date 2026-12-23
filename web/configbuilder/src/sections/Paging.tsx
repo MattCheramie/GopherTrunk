@@ -76,7 +76,7 @@ export function PagingSection() {
                   label="Center frequency"
                   value={g.CenterFreqHz}
                   onChange={(v) => setG({ ...g, CenterFreqHz: v })}
-                  help="Optional; auto = midpoint of the channel frequencies when 0."
+                  help="Optional; 0 = near the channels' midpoint, keeping every channel 30 kHz from the tuner's DC spike."
                 />
               </div>
               <Fieldset legend="Channels" defaultOpen>

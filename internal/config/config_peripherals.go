@@ -263,8 +263,9 @@ type PagingConfig struct {
 }
 
 // PagingWidebandConfig groups multiple paging channels onto a single
-// SDR. The daemon tunes the dongle to CenterFreqHz (auto-computed as the
-// midpoint of the channel frequencies when left 0), then runs an
+// SDR. The daemon tunes the dongle to CenterFreqHz (when left 0, a centre
+// near the channels' midpoint that keeps every channel 30 kHz from the
+// tuner's DC spike), then runs an
 // internal/dsp/tuner DDC bank with one tap per channel — each tap feeds
 // the matching POCSAG / FLEX receiver. Every channel frequency must fall
 // within CenterFreqHz ± sample_rate/2 (with a small guard band); channels
