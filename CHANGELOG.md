@@ -159,6 +159,14 @@ for tagged releases.
   carrier-seed multipath defect listed under Fixed.
 
 ### Fixed
+- **LoRa frames that started between two chips often failed to decode.**
+  The preamble search slid in from noise one chip at a time and locked on a
+  window holding only the preamble's first chips, whose bin read up to 3
+  off under noise, and the timing solve dropped the preamble's fractional
+  bin, so a frame starting about half a chip off the sample grid read every
+  symbol half a chip late. Real frames start at any instant: on a 125 kHz
+  test grid at 14 to 24 dB SNR, 35 of 144 frames at SF7 to SF10 failed
+  through the receiver; none fail now.
 - **A LoRa receiver on an SDR with its own `sample_rate` decoded nothing.**
   `lora.channels` built its tuner bank for the shared `sdr.sample_rate`
   rather than the rate the pinned SDR streams at (the #1316 defect, fixed

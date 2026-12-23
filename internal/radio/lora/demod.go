@@ -122,6 +122,13 @@ func (d *dechirper) sfdPeak(window []complex64) peak  { return d.peakOf(window, 
 
 // --- frame-level demodulation -------------------------------------------
 
+// lockRefineMaxBins is how far the full-symbol preamble window may read
+// from the lock window and still be taken for the same preamble (see
+// syncFrame). Measured on noisy fixtures, a lock window that holds only the
+// preamble's first chips reads up to 3 bins off; the sync word's symbols
+// sit 8 or more bins from the preamble's.
+const lockRefineMaxBins = 4
+
 // preambleSyms is the minimum number of consecutive matching upchirp
 // windows that declares a preamble. Real LoRa preambles are 8+ symbols;
 // requiring 4 tolerates a late lock while rejecting noise.
@@ -186,6 +193,20 @@ func (d *dechirper) syncFrame(buf []complex64, start int) frameSync {
 	if lockPos < 0 {
 		return frameSync{}
 	}
+	// The window that completed the lock may hold only the preamble's first
+	// chips: the search steps in from noise one chip at a time, and a
+	// window counts once its sliver of chirp beats concThresh. A tone that
+	// short reads its bin a bin or two off under noise, and its fraction
+	// means nothing. The preamble repeats every symbol, so the window one
+	// symbol on reads the same bin from a whole symbol of preamble: take it
+	// when it agrees. (A lock late in the preamble can put that window on
+	// the sync word, whose symbols sit a multiple of 8 bins from the
+	// preamble's: then keep the lock's.)
+	if next := lockPos + sps; next+sps <= len(buf) {
+		if p := d.dataPeak(buf[next : next+sps]); p.conc > concThresh && abs(modCenter(p.bin-bu, n)) <= lockRefineMaxBins {
+			bu, buFrac = p.bin, p.frac
+		}
+	}
 
 	// 2. Realign to a symbol boundary using the preamble bin. Subtracting
 	//    bu*osf samples puts a preamble window's energy back at bin 0
@@ -215,18 +236,21 @@ func (d *dechirper) syncFrame(buf []complex64, start int) frameSync {
 		return frameSync{}
 	}
 
-	// 4. Recover the carrier offset from the SFD. On the bu-realigned grid
-	//    the residual timing equals -cfo, so up-dechirping the downchirp
-	//    yields bd = (cfo - timing) = 2*cfo. Hence cfo = bd/2.
-	cfo := float64(modCenter(bd, n))/2 + bdFrac/2
-	_ = buFrac
+	// 4. Recover the carrier offset from the SFD. The realignment moved the
+	//    grid by a whole number of chips, so on it the preamble reads only
+	//    the fraction it was found at: cfo + timing = buFrac. The SFD reads
+	//    bd = cfo - timing. Hence cfo = (bd + buFrac)/2 and the residual
+	//    timing is buFrac - cfo. Dropping buFrac (taking timing = -cfo) is
+	//    exact only for a frame that starts on the chip grid; one that
+	//    starts near half a chip off it then read every symbol half a chip
+	//    late, straddling two bins.
+	cfo := (float64(modCenter(bd, n)) + bdFrac + buFrac) / 2
 
-	// 5. The header begins 2.25 symbols after the SFD start. The grid is
-	//    cfo chips early (timing = -cfo), so nudge the read pointer forward
-	//    by cfo chips — at sample resolution, so a half-chip fractional
-	//    offset is corrected too. The fractional carrier offset that
-	//    remains is removed later by mixing.
-	timingSamples := int(math.Round(cfo * float64(osf)))
+	// 5. The header begins 2.25 symbols after the SFD start. Nudge the read
+	//    pointer forward by the grid's residual lead, cfo - buFrac chips, at
+	//    sample resolution. The fractional carrier offset that remains is
+	//    removed later by mixing.
+	timingSamples := int(math.Round((cfo - buFrac) * float64(osf)))
 	dataStart := sfdPos + 2*sps + sps/4 + timingSamples
 	if dataStart < 0 || dataStart+sps > len(buf) {
 		return frameSync{}
