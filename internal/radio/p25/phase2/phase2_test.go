@@ -119,71 +119,18 @@ func TestSyncDibitsEncodeRoundTrip(t *testing.T) {
 	}
 }
 
-func TestSyncDetectorExactMatch(t *testing.T) {
-	pat := OutboundSyncDibits()
-	det := NewSyncDetector(pat, 0)
-
-	// Place the sync at index 7, surrounded by zero dibits.
-	stream := make([]uint8, 7+len(pat)+5)
-	copy(stream[7:], pat)
-
-	hits, _ := det.Process(nil, stream, 0)
-	if len(hits) != 1 {
-		t.Fatalf("hits = %v, want exactly one", hits)
-	}
-	// Detector reports the index of the LAST dibit of the pattern.
-	want := 7 + len(pat) - 1
-	if hits[0] != want {
-		t.Errorf("hits[0] = %d, want %d", hits[0], want)
-	}
-}
-
-func TestSyncDetectorTolerance(t *testing.T) {
-	pat := OutboundSyncDibits()
-	det := NewSyncDetector(pat, 1)
-
-	// Place the pattern past the priming window so the comparison fires.
-	const offset = 30
-	stream := make([]uint8, offset+len(pat)+5)
-	copy(stream[offset:], pat)
-	stream[offset+3] = (stream[offset+3] + 1) & 0x3 // one dibit error
-
-	hits, _ := det.Process(nil, stream, 0)
-	if len(hits) != 1 {
-		t.Fatalf("hits = %v, want exactly 1 (tolerance=1, one mismatch)", hits)
-	}
-	if hits[0] != offset+len(pat)-1 {
-		t.Errorf("hits[0] = %d, want %d", hits[0], offset+len(pat)-1)
-	}
-}
-
-func TestSyncDetectorRejectsBadStream(t *testing.T) {
-	pat := OutboundSyncDibits()
-	det := NewSyncDetector(pat, 0)
-
-	stream := make([]uint8, 4*len(pat))
-	for i := range stream {
-		stream[i] = 0
-	}
-	hits, _ := det.Process(nil, stream, 0)
-	if len(hits) != 0 {
-		t.Errorf("hits = %v on zero stream", hits)
-	}
-}
-
-func TestSlotTypeClassification(t *testing.T) {
-	if !SlotTypeVoice4V.IsVoice() || !SlotTypeVoice2V.IsVoice() {
-		t.Error("Voice4V/Voice2V should classify as voice")
-	}
-	if SlotTypeMACPTT.IsVoice() || SlotTypeMACIdle.IsVoice() {
-		t.Error("MAC slots should not classify as voice")
-	}
-	if !SlotTypeMACPTT.IsMAC() || !SlotTypeMACEnd.IsMAC() ||
-		!SlotTypeMACSignaling.IsMAC() {
-		t.Error("MAC slots should classify as MAC")
-	}
-	if SlotTypeVoice4V.IsMAC() {
-		t.Error("Voice slot should not classify as MAC")
+// countGrants drains the subscription and returns the grants it held.
+func countGrants(sub *events.Subscription) []trunking.Grant {
+	var out []trunking.Grant
+	for {
+		select {
+		case ev := <-sub.C:
+			if ev.Kind == events.KindGrant {
+				out = append(out, ev.Payload.(trunking.Grant))
+			}
+		default:
+			return out
+		}
 	}
 }
 

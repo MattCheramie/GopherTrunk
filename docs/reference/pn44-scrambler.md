@@ -62,42 +62,41 @@ if seed == 0 { seed = (1 << 44) - 1 }
 
 // One clock: emit bit 43, feed back the tap XOR into bit 0.
 out := byte((state >> 43) & 1)
-fb := byte((state>>40 ^ state>>35 ^ state>>29 ^
-            state>>24 ^ state>>10 ^ state) & 1)
+fb := byte((state>>43 ^ state>>33 ^ state>>19 ^
+            state>>14 ^ state>>8 ^ state>>3) & 1)
 state = ((state << 1) | uint64(fb)) & ((1 << 44) - 1)
 ```
 
 The output is read from position 43 (the register's MSB) *before* the shift; the feedback bit is the
-XOR of the state bits at the polynomial's non-leading tap positions 0, 10, 24, 29, 35 and 40, and it
-clocks into position 0 as the register shifts left. The [Color Code](/reference/color-code/) that seeds
+XOR of state bits 43, 33, 19, 14, 8 and 3 (in this left-shifting form the polynomial's x^k term taps
+bit 43−k), and it clocks into position 0 as the register shifts left. The [Color Code](/reference/color-code/) that seeds
 it equals the Phase 1 NAC per the spec's derivation rule.
 
-## Directions, offsets, and blind probing
+## Directions and offsets
 
 The uplink and downlink use *different* PN44 phases. Per equation (8) the **inbound** seed is the
 outbound seed advanced by **243 LFSR cycles** — the SH(243) state-transition matrix in the spec's
 Figure 7-4, which GopherTrunk computes by simply clocking the register 243 times rather than
 transcribing a 44×44 matrix (the two are equivalent and the iterative form is trivially testable).
 
-The sequence restarts at the start of every **360 ms superframe (4320 bits)**, and each of the 12
-slots begins at a fixed **offset of k·360 bits** into that sequence (30 ms of channel bits per slot).
-A receiver that already has superframe sync descrambles at the known slot offset; one that does not can
-**blind-probe**, descrambling at each of the 12 candidate offsets and accepting the phase whose outer
-[Reed-Solomon RS(24,16,9)](/reference/reed-solomon-code/) syndromes come out zero. A wrong offset packs
-into random bytes that satisfy the 8-parity-symbol check with probability ≈2⁻⁴⁸, so the sweep never
-accepts garbage.
+The sequence restarts at the start of every **360 ms superframe (4320 bits)**. Each of the 12
+timeslots is a 20-dibit ISCH (never scrambled) and a 160-dibit body, and timeslot *t*'s body uses
+sequence bits **[20 + 360·t, 340 + 360·t)**. The framer names each burst's timeslot from the ISCH, so
+the receiver always knows which part of the sequence to apply; there is nothing to search for.
 
 One ordering detail cost real time: the scrambler wraps the *coded* burst, so the descramble must run
-**first**, on the raw channel dibits, before de-interleave and trellis decoding. Descrambling the
-recovered information bits *after* the trellis can never satisfy the outer RS check, because the trellis
-code does not commute with the XOR — the symptom was Phase 2 traffic decoding with `mac_rs_valid = 0`
-regardless of seed.
+**first**, on the raw channel dibits, before the Reed-Solomon decode. Descrambling anything recovered
+after the FEC cannot work, because the code does not commute with the XOR — the symptom was Phase 2
+traffic decoding with `mac_rs_valid = 0` regardless of seed. GopherTrunk's old working model also had
+the register's taps mirrored (it diverged from both reference decoders at bit 49) and placed the
+timeslots at k·360 bits; both are fixed, and a literal 4320-bit sequence from OP25 pins the register.
 
 ## Relevance to SDR
 
 `internal/radio/framing/pn44_p25_phase2.go` implements the whole primitive — `PN44Scrambler` with
-`Next`/`Advance`/`Apply`, `PN44SeedFromIdentity`, `PN44SeedInbound`, and the per-slot offset tables —
-and it is wired into the Phase 2 control-channel process adapter through the scrambler modes. The seed
+`Next`/`Advance`/`Apply`, `PN44SeedFromIdentity` and `PN44SeedInbound` — and
+`internal/radio/p25/phase2/airframe.go` builds each timeslot's descrambling mask from it
+(`AirScrambleMask`); scrambling is always applied as the burst's DUID says, with no setting. The seed
 is learned on air, never configured: a Phase 2 control channel reads it from its clear LCCH's Network
 Status Broadcast, a Phase 1 control channel of a hybrid site from its own Network Status Broadcast plus
 the NAC, and a voice call granted before either has arrived waits for the site's identity rather than

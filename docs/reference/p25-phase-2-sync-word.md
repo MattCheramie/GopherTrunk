@@ -57,8 +57,8 @@ genuine air is the true bits with **2 and 3 transposed**, so the standard sync `
 off the wire reading `0x565956A6AA`. Rather than matching the transposed constant — which would lock
 sync but leave the whole MAC and voice payload swapped, so fields like ALGID/KID never populate — the
 Phase 2 receiver applies a fixed **`[0,1,3,2]` remap** (`canonicalDibitRemap`, mirroring the verified
-Phase 1 CQPSK remap from issue #492) to *every* dibit before emitting it. After the remap the sync
-detector, the [ISCH](/reference/p25-isch/) decode, and the MAC FEC all match against the authoritative
+Phase 1 CQPSK remap from issue #492) to *every* dibit before emitting it. After the remap the S-ISCH
+search, the [ISCH](/reference/p25-isch/) decode, and the MAC FEC all match against the authoritative
 canonical values, and the transpose is corrected once for the entire chain.
 
 A historical bug is instructive: before this was understood, the outbound constant was a garbled

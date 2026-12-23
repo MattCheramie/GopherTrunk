@@ -161,11 +161,12 @@ type Grant struct {
 	// (issue #356 follow-up). Populated by the protocol layer when it
 	// publishes the grant; ignored for non-P25-Phase-1 grants.
 	P25Phase1DemodMode string
-	// P25Phase2Decode carries the per-channel FEC parameters the voice
+	// P25Phase2Decode carries the per-channel parameters the voice
 	// composer's Phase 2 chain needs to decode MAC PDUs that
-	// interleave with voice subframes on the traffic channel (talker
-	// alias, in-call signalling). Populated by the Phase 2 control
-	// channel when publishing the grant; zero on non-Phase-2 grants.
+	// interleave with voice bursts on the traffic channel (talker
+	// alias, in-call signalling): the descramble seed and the receiver
+	// options. Populated by the control channel when publishing a
+	// Phase 2 grant; zero on non-Phase-2 grants.
 	P25Phase2Decode P25Phase2Decode
 	At              time.Time
 	// heldFromWakeup is an engine-internal marker (never set by the protocol
@@ -192,22 +193,16 @@ type Grant struct {
 // p25/phase2.MACDecodeConfig: primitive fields so this struct lives
 // in the trunking package without pulling a Phase 2 import. The
 // composer translates back to phase2.MACDecodeConfig at use time.
-//
-// Trellis / RS / Interleave / Scrambler are numerically aligned to
-// the phase2 enum constants of the same name (TrellisOff = 0,
-// TrellisOn = 1, etc.). The composer round-trips them by casting.
 type P25Phase2Decode struct {
-	Trellis    uint8
-	RS         uint8
-	Interleave uint8
-	Scrambler  uint8
-	Seed       uint64
+	// Seed is the 44-bit PN44 descramble seed (WACN, System ID, Color
+	// Code), 0 while the site's identity is not yet known (issue #1364).
+	Seed uint64
 	// SoftDecision mirrors phase2.MACDecodeConfig.SoftDecision: when set,
-	// the voice composer / sigfollow build the Phase 2 traffic-channel
-	// receiver with soft-decision demod (per-bit soft Viterbi on the MAC
-	// trellis) instead of the hard slicer, recovering ~1.5-2 dB of coding
-	// gain on weak signals (issue #915). Default false keeps today's hard
-	// path byte-for-byte.
+	// the Phase 2 traffic-channel receiver is built with its soft-decision
+	// output (issue #915). The voice composer and sigfollow now run the
+	// soft path on every call (the MAC decode uses its reliabilities to
+	// retry a failed burst with symbols erased), so the flag no longer
+	// changes them.
 	SoftDecision bool
 	// Equalizer mirrors phase2.MACDecodeConfig.Equalizer: when set, the voice
 	// composer / sigfollow build the Phase 2 traffic-channel receiver with the

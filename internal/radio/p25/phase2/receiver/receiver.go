@@ -258,9 +258,11 @@ type Options struct {
 	GardnerGain float64
 	// SoftDecision enables soft-decision output: alongside the hard dibits the
 	// receiver emits, per dibit, the complex differential in the diagonal frame
-	// (b0 = Re<0, b1 = Im<0) via SoftSink, so the Phase 2 MAC path can run a
-	// true per-bit soft Viterbi (~1.5-2 dB of coding gain the hard slicer
-	// discards; issue #915). Requires SoftSink; the hard DibitSink is not
+	// (b0 = Re<0, b1 = Im<0) via SoftSink, so the Phase 2 MAC decode can
+	// retry a burst its hard Reed-Solomon decode cannot correct with the
+	// least reliable symbols erased (phase2.SoftReliability →
+	// AirFramer.ProcessSoft → DecodeAirMAC; issues #915, #1364). Requires
+	// SoftSink; the hard DibitSink is not
 	// called on the soft path. Default false ⇒ the hard path runs
 	// byte-identically. ClockGardner only.
 	SoftDecision bool
@@ -272,8 +274,8 @@ type Options struct {
 	// differential decode (issue #915). It removes the residual inter-symbol
 	// interference a real channel leaves on the absolute symbols — RRC
 	// pulse-shape mismatch, a fractional Gardner timing error, mild multipath —
-	// which widens the differential-phase decision and costs the outer
-	// RS(24,16,9) symbol errors on an otherwise-decodable burst. CMA is used
+	// which widens the differential-phase decision and costs the burst's
+	// RS(63,35) symbol errors on an otherwise-decodable burst. CMA is used
 	// (not decision-directed) because the H-DQPSK absolute symbols step ±π/4 or
 	// ±3π/4 each symbol and have no fixed phase grid; CMA is rotation-invariant.
 	// ClockGardner only. Default false ⇒ the symbol stream is untouched (an
@@ -353,9 +355,9 @@ const (
 // Options.SoftDecision boolean. Recognised values (case-insensitive):
 // "" / "off" / "false" / "0" → false (the default — the hard slicer,
 // byte-for-byte the historical behaviour); "on" / "true" / "1" → true
-// (feed the demodulator's soft differentials into the per-bit soft
-// Viterbi on the MAC trellis, recovering the ~1.5-2 dB of coding gain
-// the hard slicer discards; issue #915). Unknown strings return false
+// (emit the demodulator's soft differentials alongside the hard dibits,
+// so the MAC decode can erase a failed burst's least reliable symbols
+// and retry; issue #915). Unknown strings return false
 // with `ok = false` so callers can warn and fall back.
 func ParseSoftDecision(s string) (on bool, ok bool) {
 	switch strings.ToLower(strings.TrimSpace(s)) {
@@ -749,11 +751,11 @@ func (r *Receiver) Process(iq []complex64) {
 	// the P25 standard (TIA-102.BBAC; SDRtrunk Dibit.java) uses 2 and 3 —
 	// i.e. its quadrant slicer emits 2 and 3 swapped for a real, standard
 	// π/4-DQPSK-family transmitter. Left uncorrected, every downstream stage
-	// (20-dibit outbound sync correlation, ISCH Golay, and the MAC
-	// trellis/RS FEC) sees a 2↔3-transposed stream and never decodes real
+	// (the S-ISCH search, the I-ISCH decode, and the MAC Reed-Solomon
+	// FEC) sees a 2↔3-transposed stream and never decodes real
 	// air, so `algorithm_id`/`key_id` never populate. The swap is an
 	// involution, so remapping [0,1,3,2] converts DQPSK.Decode's output to
-	// the canonical TIA-102 dibits the whole superframe/MAC chain and the
+	// the canonical TIA-102 dibits the whole air-format/MAC chain and the
 	// authoritative OutboundSyncHex (0x575D57F7FF) are written against. This
 	// mirrors the verified P25 Phase 1 CQPSK path, which applies the
 	// identical lsmDibitRemap (issue #492); Phase 2 was missing it.

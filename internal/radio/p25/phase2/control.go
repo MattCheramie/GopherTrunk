@@ -40,21 +40,14 @@ type ControlChannel struct {
 	freqHz     uint32
 	now        func() time.Time
 
-	// proc is the cross-call dibit / sync state the Process
-	// adapter uses (see process.go). Lazily constructed on the
-	// first Process call.
-	proc *processState
-	air  *airState
+	// air is ProcessAir's cross-call framer / descramble-mask state
+	// (see control_air.go). Lazily constructed on the first call.
+	air *airState
 
 	mu               sync.Mutex
 	locked           bool
 	strictValidation bool
-	trellisMode      TrellisMode
-	rsMode           RSMode
-	interleaveMode   InterleaveMode
-	scramblerMode    ScramblerMode
 	scramblerSeed    uint64
-	scramblerOffset  int
 	// softDecision, when set, is stamped onto every published Phase 2
 	// voice grant (P25Phase2Decode.SoftDecision) so the voice composer /
 	// sigfollow build their traffic-channel receiver with the
@@ -95,7 +88,7 @@ type ControlChannel struct {
 	lastSitePublish sitePublishState
 
 	// macDecoded counts MAC PDUs that reached Ingest, i.e. those that
-	// cleared trellis + RS + CRC in DecodeSuperframeMACPDUs. It is the
+	// cleared RS(63,35) + CRC in DecodeAirMAC (ProcessAir). It is the
 	// Phase 2 decode-activity signal the wideband engine's diagnostics
 	// gate reads via DecodedFrames; bumped from the IQ-pump goroutine but
 	// exported as an atomic so other goroutines can sample it lock-free.
@@ -105,7 +98,7 @@ type ControlChannel struct {
 	protectedMACSeen atomic.Bool
 
 	// lastActivityNano is the Unix-nanos timestamp of the most recent MAC
-	// PDU that reached Ingest (i.e. cleared the superframe sync + trellis
+	// PDU that reached Ingest (i.e. cleared the air framer + RS + CRC
 	// chain) — the decode heartbeat the ccdecoder pipeline's signal-time
 	// drought watchdog (resyncGuard) compares across calls, the same
 	// contract as the TETRA ControlChannel's LastActivityNano.
@@ -210,273 +203,31 @@ func (c *ControlChannel) censusSummary() string {
 // census-summary log lines. Coarse enough to stay quiet on a busy CC.
 const censusSummaryEvery = 2048
 
-// TrellisMode selects how the Process adapter interprets the MAC
-// PDU dibit window inside the Phase 2 traffic channel.
-//
-//   - TrellisOff: the adapter reads 72 dibits = 144 raw information
-//     bits straight off the wire, parses 18 bytes as a MAC PDU.
-//     Useful only on synthesized streams whose MAC bits aren't
-//     trellis-coded; explicit opt-out for operators feeding
-//     pre-stripped capture files.
-//
-//   - TrellisOn (default): the adapter collects 146 channel dibits (72 info
-//
-//   - 1 finisher transition × 2 channel dibits per transition),
-//     runs them through the TIA-102 Annex A 4-state ½-rate
-//     trellis Viterbi decoder in
-//     internal/radio/framing/p25_trellis.go, and parses the
-//     recovered 72 info dibits = 18 bytes as a MAC PDU. The
-//     trellis tables are identical to the ones P25 Phase 1 uses
-//     for TSBKs (TIA-102.BAAA-A Annex A); TIA-102.BBAB inherits
-//     them for Phase 2.
-//
-// The Reed-Solomon outer layer + the per-burst block interleaver
-// that the Phase 2 spec wraps around the trellis-coded MAC PDU
-// are documented follow-ups; TrellisOn handles bare-bones
-// trellis coding only.
-type TrellisMode uint8
-
-const (
-	TrellisOff TrellisMode = iota
-	TrellisOn
-)
-
-// SetTrellisMode toggles the 4-state ½-rate trellis FEC layer on
-// the MAC PDU dibit window. See TrellisMode for the trade-offs.
-// The mode applies to every subsequent Process call; the Ingest
-// entry point is unaffected (callers that pre-parse MAC PDUs
-// don't go through this adapter).
-func (c *ControlChannel) SetTrellisMode(mode TrellisMode) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.trellisMode = mode
-}
-
-// TrellisMode returns the current TrellisMode. Mirrors the Set*
-// family so callers (and tests) can introspect the configured
-// mode without poking at unexported state.
-func (c *ControlChannel) TrellisMode() TrellisMode {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.trellisMode
-}
-
-// ParseTrellisMode maps a config / user-facing string into a
-// TrellisMode. Recognised values (case-insensitive): "" → TrellisOn
-// (the new default — 146 channel dibits run through the 4-state
-// ½-rate trellis decoder); "off" / "false" / "0" → TrellisOff (legacy
-// 72-dibit raw-MAC-PDU path, explicit opt-out for pre-stripped
-// fixtures); "on" / "true" / "1" → TrellisOn. Unknown strings return
-// TrellisOn with `ok = false` so callers can surface the
-// misconfiguration.
-func ParseTrellisMode(s string) (TrellisMode, bool) {
-	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "":
-		return TrellisOn, true
-	case "off", "false", "0":
-		return TrellisOff, true
-	case "on", "true", "1":
-		return TrellisOn, true
-	default:
-		return TrellisOn, false
-	}
-}
-
-// RSMode selects whether the Process adapter applies the outer
-// Reed-Solomon verification layer per TIA-102.BAAA-A §5.9 on top
-// of the trellis-decoded MAC PDU.
-//
-//   - RSOff (default): the trellis-decoded 144-bit MAC PDU is parsed
-//     straight into the state machine. Matches every shipped capture
-//     fixture in the test suite and the historical decoder output.
-//
-//   - RSOn: the trellis-decoded 144-bit MAC PDU is treated as 24
-//     hex symbols and verified with the RS(24, 16, 9) outer code
-//     (8-symbol parity). MAC PDUs whose syndromes are non-zero are
-//     dropped at the framing layer before reaching the state machine.
-//     This is detection-only: a PDU with any residual symbol error is
-//     rejected, not repaired.
-//
-//   - RSCorrect: the same RS(24, 16, 9) outer code, but run as a
-//     bounded-distance *error corrector* (Berlekamp-Massey + Chien +
-//     Forney, framing.DecodeRS24_16) that repairs up to t = 4 symbol
-//     errors before the PDU is parsed, instead of dropping it. This
-//     recovers the weak-frame case that leaves issue #915's
-//     ground-truth replay at 0 recovered source RIDs: a MAC PDU that
-//     framed and descrambled at the right phase but carries a handful
-//     of symbol errors from marginal-SNR demod. Because t = 4
-//     correction admits ~6e-4 of random windows (versus 2^-48 for the
-//     verify-only gate), an accepted-after-correction PDU is
-//     additionally required to carry a recognised opcode
-//     (Opcode.IsKnown) so the ScramblerProbe offset sweep and the
-//     weak-frame path cannot inject a bogus source RID (issue
-//     #915 / #924). RSCorrect strictly supersets RSOn's accepts (a
-//     clean codeword corrects with zero errors).
-//
-// The framing primitives (EncodeRS24_*, VerifyRS24_*, DecodeRS24_*)
-// are spec-correct per TIA-102.BAAA-A §5.9 and round-trip through unit
-// tests.
-type RSMode uint8
-
-const (
-	RSOff RSMode = iota
-	RSOn
-	RSCorrect
-)
-
-// Enabled reports whether the outer RS(24, 16, 9) layer is exercised at
-// all (verify or correct) — i.e. anything but RSOff. The ScramblerProbe
-// offset sweep is only safe when RS is enabled, because it relies on the
-// RS gate to reject a wrong descramble phase.
-func (m RSMode) Enabled() bool { return m == RSOn || m == RSCorrect }
-
-// SetRSMode toggles the outer Reed-Solomon verification layer on
-// the trellis-decoded MAC PDU window. See RSMode for the trade-offs.
-// The mode applies to every subsequent Process call; the Ingest
-// entry point is unaffected (callers that pre-parse MAC PDUs
-// don't go through this adapter).
-func (c *ControlChannel) SetRSMode(mode RSMode) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.rsMode = mode
-}
-
-// RSMode returns the current RSMode.
-func (c *ControlChannel) RSMode() RSMode {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.rsMode
-}
-
-// ParseRSMode maps a config / user-facing string into an RSMode.
-// Recognised values (case-insensitive): "" / "off" / "false" / "0"
-// → RSOff (the default — outer RS verification is off; matches the
-// historical decoder behaviour); "on" / "true" / "1" → RSOn (outer
-// RS(24, 16, 9) verification on top of trellis-decoded MAC PDU);
-// "correct" / "fix" / "ecc" → RSCorrect (bounded-distance error
-// correction of up to t = 4 symbol errors, the weak-frame recovery
-// path for issue #915). Unknown strings return RSOff with `ok = false`
-// so callers can surface the misconfiguration.
-func ParseRSMode(s string) (RSMode, bool) {
-	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "", "off", "false", "0":
-		return RSOff, true
-	case "on", "true", "1":
-		return RSOn, true
-	case "correct", "fix", "ecc":
-		return RSCorrect, true
-	default:
-		return RSOff, false
-	}
-}
-
-// InterleaveMode selects whether the Process adapter applies the
-// TIA-102.BBAC per-burst block deinterleaver to the collected MAC-burst
-// dibits before trellis decoding.
-//
-//   - InterleaveOff (default): the MAC-burst dibits go straight to the
-//     trellis decoder. Matches every shipped capture fixture (which
-//     synthesize the burst without interleaving) and the historical
-//     decoder output.
-//
-//   - InterleaveOn: the MAC-burst dibits are run through
-//     framing.DeinterleaveMACBurst first, undoing the block interleaver
-//     a real Phase 2 transmitter applies between trellis coding and the
-//     channel.
-type InterleaveMode uint8
-
-const (
-	InterleaveOff InterleaveMode = iota
-	InterleaveOn
-)
-
-// SetInterleaveMode toggles the per-burst block deinterleaver. The mode
-// applies to every subsequent Process call.
-func (c *ControlChannel) SetInterleaveMode(mode InterleaveMode) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.interleaveMode = mode
-}
-
-// InterleaveMode returns the current InterleaveMode.
-func (c *ControlChannel) InterleaveMode() InterleaveMode {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.interleaveMode
-}
-
-// ParseInterleaveMode maps a config / user-facing string into an
-// InterleaveMode. Recognised values (case-insensitive): "" / "off" /
-// "false" / "0" → InterleaveOff (the default); "on" / "true" / "1" →
-// InterleaveOn. Unknown strings return InterleaveOff with ok = false.
-func ParseInterleaveMode(s string) (InterleaveMode, bool) {
-	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "", "off", "false", "0":
-		return InterleaveOff, true
-	case "on", "true", "1":
-		return InterleaveOn, true
-	default:
-		return InterleaveOff, false
-	}
-}
-
-// ScramblerMode selects whether the Process adapter applies the
-// PN44 descrambler per TIA-102.BBAC-1 §7.2.5 to the trellis-decoded
-// MAC PDU.
-//
-//   - ScramblerOff: the trellis-decoded 144-bit MAC PDU is parsed
-//     straight into the state machine. Matches every shipped capture
-//     fixture in the test suite (the fixtures synthesize MAC PDUs
-//     without applying scrambling) and the historical decoder output.
-//     Available as an explicit opt-out; live on-air traffic is always
-//     scrambled, so the config default (ParseScramblerMode) is
-//     ScramblerOn.
-//
-//   - ScramblerOn (config default): the CODED MAC channel bits are XORed
-//     with the PN44 scrambling sequence — derived from the configured
-//     (WACN_ID, System_ID, NAC) seed — BEFORE deinterleave/trellis, per
-//     TIA-102.BBAC-1 §7.2.5 (the scrambler wraps the burst "between
-//     demodulation and FEC"). SetScramblerSeed must be called first so
-//     the LFSR has a real seed to clock from; a zero seed maps to
-//     (2^44 - 1) per spec, which is unlikely to produce useful decoding
-//     against on-air traffic. Descrambling in the channel domain is the
-//     issue-#915 fix: the pre-fix code XORed the post-trellis info bits,
-//     a domain the trellis code cannot commute with, so RS(24,16,9)
-//     could never converge on a scrambled burst (mac_rs_valid=0).
-//
-//     ScramblerOn descrambles from the channel-bit offset installed via
-//     SetScramblerOffset (default 0); the superframe-structured path
-//     supplies each sub-frame's slotChannelPN44Offset automatically.
-//     Operators without superframe tracking should use ScramblerProbe.
-//
-//   - ScramblerProbe: descrambles the channel bits at each candidate
-//     offset in the continuous 4320-bit superframe sequence and accepts
-//     the first whose outer RS(24, 16, 9) syndromes are zero. This is the
-//     self-aligning form for a receiver whose slot-to-sequence phase is
-//     not yet pinned; the RS gate makes the sweep safe (a wrong offset
-//     satisfies the syndromes with probability ≈2^-48, so garbage is
-//     never accepted).
-//
-//     ScramblerProbe requires RSMode to be enabled (RSOn or RSCorrect)
-//     — without the RS gate there is no way to tell which descrambled
-//     candidate is the true PDU. Under RSCorrect the sweep additionally
-//     repairs up to t = 4 symbol errors per candidate and gates the
-//     accept on a recognised opcode. When RSMode is RSOff, ScramblerProbe
-//     degrades silently to ScramblerOn behaviour at the configured offset.
-type ScramblerMode uint8
-
-const (
-	ScramblerOff ScramblerMode = iota
-	ScramblerOn
-	ScramblerProbe
-)
-
-// SetScramblerMode toggles the PN44 descrambler. See ScramblerMode
-// for the trade-offs.
-func (c *ControlChannel) SetScramblerMode(mode ScramblerMode) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.scramblerMode = mode
+// MACDecodeConfig carries the per-channel parameters a Phase 2 traffic
+// channel's receiver and signalling decode need from the grant that
+// started it. The voice composer and sigfollow build one from
+// trunking.Grant.P25Phase2Decode; the control channel stamps that grant
+// field from its own state (publishGrant).
+type MACDecodeConfig struct {
+	// Seed is the 44-bit PN44 descramble seed (WACN, System ID, Color
+	// Code), 0 while the site's identity is not yet known (issue #1364).
+	Seed uint64
+	// SoftDecision requests the receiver-level soft-decision demod path
+	// (issue #915). It only travels with the grant to the composer /
+	// sigfollow receiver setup.
+	SoftDecision bool
+	// Equalizer requests the blind CMA adaptive equalizer on the Phase 2
+	// traffic-channel receiver (receiver.Options.Equalizer, issue #915): it
+	// removes residual inter-symbol interference on the symbol stream ahead
+	// of the differential decode. Default false leaves the symbol stream
+	// untouched.
+	Equalizer bool
+	// DCBlock requests the DC-removal high-pass on the Phase 2
+	// traffic-channel receiver (receiver.Options.EnableDCBlock): it strips a
+	// zero-IF front end's LO-leakage spur from an on-channel voice DDC, the
+	// same stage the P1 / TETRA voice receivers run. Default false leaves
+	// the IQ untouched.
+	DCBlock bool
 }
 
 // SetSoftDecision toggles whether published Phase 2 voice grants request
@@ -510,18 +261,11 @@ func (c *ControlChannel) SetDCBlock(on bool) {
 	c.dcBlock = on
 }
 
-// ScramblerMode returns the current ScramblerMode.
-func (c *ControlChannel) ScramblerMode() ScramblerMode {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.scramblerMode
-}
-
-// SetScramblerSeed installs the 44-bit PN44 seed the descrambler
-// uses when ScramblerMode is ScramblerOn. Typical callers derive
-// the seed via framing.PN44SeedFromIdentity(WACN, SysID, CC) from
-// the values published in the system's Network Status Broadcast
-// MAC message.
+// SetScramblerSeed installs the 44-bit PN44 seed ProcessAir descrambles
+// the scrambled signalling bursts with, and that published grants carry
+// to the traffic channel. Typical callers derive the seed via
+// framing.PN44SeedFromIdentity(WACN, SysID, CC); the control channel
+// installs it itself from a Network Status Broadcast.
 func (c *ControlChannel) SetScramblerSeed(seed uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -535,71 +279,12 @@ func (c *ControlChannel) ScramblerSeed() uint64 {
 	return c.scramblerSeed
 }
 
-// SetScramblerOffset positions the PN44 sequence at the supplied
-// offset (in bits) before XORing with the MAC PDU under
-// ScramblerOn. Operators with superframe tracking update the
-// offset before each burst arrives (see Figure 7-5 of the spec
-// for the slot offsets); operators without superframe tracking
-// should use ScramblerProbe so the Process adapter walks the
-// offsets automatically.
-//
-// Negative or out-of-range offsets are folded into the 4320-bit
-// superframe period at apply time.
-func (c *ControlChannel) SetScramblerOffset(offset int) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.scramblerOffset = offset
-}
-
-// ScramblerOffset returns the currently-configured PN44 offset.
-func (c *ControlChannel) ScramblerOffset() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.scramblerOffset
-}
-
-// ParseScramblerMode maps a config / user-facing string into a
-// ScramblerMode. Recognised values (case-insensitive): "" →
-// ScramblerOn (the default — every on-air P25 Phase 2 MAC PDU is
-// PN44 scrambled per TIA-102.BBAC-1 §7.2.5, and the production MAC
-// paths supply the correct per-slot offset from superframe sync, so
-// descrambling decodes live traffic out of the box); "off" /
-// "false" / "0" → ScramblerOff (opt-out for the synthesized,
-// unscrambled test fixtures); "on" / "true" / "1" → ScramblerOn
-// (XOR the trellis-decoded MAC PDU bits with the PN44 sequence
-// starting at the configured per-burst offset); "probe" / "auto" →
-// ScramblerProbe (try each of the 12 spec-defined slot offsets and
-// accept the first that passes RS verification).
-//
-// ScramblerProbe is only meaningful when RSMode is enabled (RSOn or
-// RSCorrect) — without the RS gate there's no way to tell which offset
-// produced the real PDU; the connector emits a warning if probe is
-// selected without an RS mode and degrades to ScramblerOn behaviour.
-//
-// Unknown strings return ScramblerOn with `ok = false` so callers
-// can surface the misconfiguration while still defaulting to the
-// live-decode behaviour.
-func ParseScramblerMode(s string) (ScramblerMode, bool) {
-	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "":
-		return ScramblerOn, true
-	case "off", "false", "0":
-		return ScramblerOff, true
-	case "on", "true", "1":
-		return ScramblerOn, true
-	case "probe", "auto":
-		return ScramblerProbe, true
-	default:
-		return ScramblerOn, false
-	}
-}
-
 // SetStrictValidation toggles the strict frame-validity filter on the
 // Ingest path. When enabled, MAC PDUs whose 8-bit Opcode is not in
 // the documented TIA-102.AABF / BBAB set are silently dropped at
-// Ingest time. The Process adapter already filters at the framing
-// layer; strict-mode tightens it further so PDUs from a
-// misaligned-but-passing window still drop out.
+// Ingest time. The air-format decode already checks each burst's
+// RS(63,35) and CRC; strict-mode tightens it further so a PDU that
+// passed them by chance still drops out.
 func (c *ControlChannel) SetStrictValidation(strict bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -635,8 +320,8 @@ func New(opts Options) *ControlChannel {
 }
 
 // Ingest hands one decoded MAC PDU to the state machine. Real
-// captures arrive from an upstream H-DQPSK demod + TDMA superframe
-// sync + Trellis FEC; tests publish PDUs directly.
+// captures arrive from an upstream H-DQPSK demod through ProcessAir
+// (air framer + RS(63,35) + CRC); tests publish PDUs directly.
 //
 // Network Status Broadcast - Update PDUs (opcode 0xFB) auto-update
 // the descrambler seed from their (WACN, SystemID, ColorCode)
@@ -914,17 +599,13 @@ func (c *ControlChannel) publishGrant(g GroupVoiceChannelGrant, op Opcode, group
 	// a protected call uses: those ride the traffic channel (MAC_PTT and
 	// the voice bursts' ESS), where the voice chain reads them.
 	so := ServiceOptions(g.ServiceOptions)
-	// Snapshot the per-channel FEC config so the voice composer can run
-	// the same MAC dispatch on MAC subframes that interleave with voice
-	// on the traffic channel — that path is how talker-alias fragments
-	// reach the receiver on Phase 2 systems that do not emit them on
-	// the CC (see internal/voice/composer/p25p2_voice.go).
+	// Snapshot the descramble seed and the receiver options so the voice
+	// composer / sigfollow can decode the MAC signalling that interleaves
+	// with voice on the traffic channel — that path is how talker-alias
+	// fragments reach the receiver on Phase 2 systems that do not emit
+	// them on the CC (see internal/voice/composer/p25p2_voice.go).
 	c.mu.Lock()
 	dec := trunking.P25Phase2Decode{
-		Trellis:      uint8(c.trellisMode),
-		RS:           uint8(c.rsMode),
-		Interleave:   uint8(c.interleaveMode),
-		Scrambler:    uint8(c.scramblerMode),
 		Seed:         c.scramblerSeed,
 		SoftDecision: c.softDecision,
 		Equalizer:    c.equalizer,

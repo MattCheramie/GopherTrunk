@@ -215,10 +215,11 @@ confirmation before any close-as-completed.
   `crc_ok=1` by OP25's own decode compiled verbatim. Production consumers: composer (own logical channel
   only, clear LCCH always), `sigfollow.DispatchAir` (all slots), `ControlChannel.ProcessAir` (seed
   bootstraps from a clear-LCCH NSB — whose parser read the Color Code from the channel bytes and
-  installed a wrong seed until this pass; 0xFB/0x7B now follow SDRTrunk). The old working-model MAC code
-  (SuperframeDecoder MAC, trellis/RS(24,16)/`ScramblerPin`, flat `Process`) survives only for its own
-  tests and `groundtruth_replay_test.go`; delete it in a separate PR. `p25_phase2_{trellis,rs,
-  interleave,scrambler}_mode` are accepted but unread. **The shared `sync.Gardner` applied its error
+  installed a wrong seed until this pass; 0xFB/0x7B now follow SDRTrunk). The old working-model code
+  (SuperframeDecoder, Golay ISCH, contiguous voice, trellis/RS(24,16)/MAC interleaver/`ScramblerPin`,
+  flat `Process`, `groundtruth_replay_test.go`) is deleted; the receiver tests that used it run on the air
+  format. `p25_phase2_{trellis,rs,interleave,scrambler}_mode` still load but nothing reads them, and the
+  daemon WARNs per system that sets one (`config.IgnoredSettingWarnings`). **The shared `sync.Gardner` applied its error
   with the wrong sign** — the eye centre was unstable and it settled half a symbol off from any start
   (`TestGardnerConvergesOnEyeCentre`); Phase 2 runs Gardner by default, so every call's dibits decayed
   to ~50 % after ~16k symbols (~3 s at 8 sps). Its old tests used a triangle pulse + quadrant check that
