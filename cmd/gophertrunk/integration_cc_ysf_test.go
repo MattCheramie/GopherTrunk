@@ -135,23 +135,28 @@ WaitLoop:
 //
 //   - 400-dibit warmup cycling 0..3 so the Mueller-Müller clock
 //     recovery sees every symbol level
-//   - `repeats` × 480-dibit YSF frame skeleton (FSWPattern at
-//     offset 0 + zero-filled FICH + payload regions — same shape
-//     as the in-package streamWithFSWAt helper)
+//   - `repeats` × 480-dibit YSF frames: FSWPattern at offset 0, the
+//     FICH and payload regions random dibits, as on air (both are
+//     coded; a frame of zeros is 90 ms of one inner symbol, which the
+//     receiver's symbol AGC and carrier correction misread, #1261)
 //   - 100-dibit trailer for clean flush
 //
 // YSF's CC state machine emits cc.locked on the first valid
 // FSWPattern hit; the FICH FEC chain isn't required for the
 // basic lock event the integration test asserts.
 func buildYSFFSWStream(repeats int) []uint8 {
-	frame := make([]uint8, ysf.FrameDibits)
-	copy(frame[ysf.FSWOffset:], ysf.FSWPattern)
-
-	out := make([]uint8, 0, 400+repeats*len(frame)+100)
+	rng := uint32(3)
+	out := make([]uint8, 0, 400+repeats*ysf.FrameDibits+100)
 	for i := 0; i < 400; i++ {
 		out = append(out, uint8(i&3))
 	}
 	for r := 0; r < repeats; r++ {
+		frame := make([]uint8, ysf.FrameDibits)
+		for i := range frame {
+			rng = rng*1664525 + 1013904223
+			frame[i] = uint8(rng >> 30)
+		}
+		copy(frame[ysf.FSWOffset:], ysf.FSWPattern)
 		out = append(out, frame...)
 	}
 	for i := 0; i < 100; i++ {

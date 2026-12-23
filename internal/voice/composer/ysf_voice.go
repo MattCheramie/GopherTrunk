@@ -12,8 +12,9 @@ import (
 )
 
 // ysfVoiceIntermediateHz / ysfChannelSelectHz / ysfVoiceDeviationHz mirror
-// the NXDN chain: YSF is 4800-baud C4FM on a 12.5 kHz channel, with the
-// same 1800 Hz peak deviation the YSF control-channel pipeline uses.
+// the NXDN chain: YSF is 4800-baud C4FM on a 12.5 kHz channel. The deviation
+// only sets the slicer's scale, which the receiver's symbol AGC normalises
+// to (the first real System Fusion radio, issue #1261, deviated ±2.8 kHz).
 const (
 	ysfVoiceIntermediateHz = 48_000
 	ysfChannelSelectHz     = 6250.0

@@ -3389,6 +3389,29 @@ confirmation before any close-as-completed.
   gate lacking it into a plain tone detector (the test stand-in `slowGate` stopped gating, compiled
   fine, and only `TestCallGateWindowCountsSignalTimeNotWallTime` noticed). Extra gate behaviour goes
   in a separate optional interface (`gateDescriber`), with compile-time assertions for the real gates.
+- **The third YSF capture (#1261, 23 Dec, 20 s at 448.9 MHz, a Yaesu handheld in DN mode) IS System
+  Fusion, and main framed NONE of it: the YSF receiver was the one C4FM receiver with no symbol AGC.**
+  It sliced at a fixed 2π·1800/Fs, never normalised; this radio deviates ±2.8 kHz outer / ±0.9 kHz inner
+  (`TestYSFReplay` now prints the levels in Hz), so every inner symbol read as outer. Synthetic fixtures
+  passed because `demod.ModulateC4FM` uses the same unit-energy RRC as the receiver: the self-consistent
+  trap again. Now `demod.C4FMSymbolAGC` like P25 / DMR / NXDN. The AGC alone left half the start points
+  losing the HEADER: each keyup opens with ~0.3 s of alternating outer symbols (2400 Hz on the
+  discriminator), where the Mueller-Müller error is zero at every phase AND the kurtosis eye estimator
+  declines (a two-point distribution at every phase), so the loop entered the header on noise's phase (FSW
+  3-5 errors, tolerance 2). `dsync.EstimateDottingPhase` (peak central power, sign alternation, contrast
+  gate; rejects data and noise) seeds the timing from that preamble, and the receiver sets the AGC level to
+  2/3 of the preamble's outer level (`C4FMSymbolAGC.SetLevel`): a running mean reads an all-outer run at
+  1.5x balanced data and scaled the header to 2/3, which lost 3-6 of 12 headers with noise at 4-9 dB SNR
+  (12/12 with the reset). A percentile ("outer level") AGC was tried and DROPPED: it fails hard below ~25 %
+  outer symbols, the mean degrades gently. Its failure exposed fixture runs no radio sends: all-zero
+  header/terminator payloads and zero DCH bits in `EncodeVD2Voice` (now whitening filler,
+  `ysfAirPayload`). The control-channel pipeline also lacked the AFC the voice chain and gate run: at this
+  radio's −0.3..−0.5 kHz it lost a third of the frames and BOTH terminators, so a grant never cleared and the
+  next keyup on the same DG-ID was not granted. Whole capture now: 143/143 FICH (3 headers, 138 V/D mode 2,
+  2 terminators), 690 AMBE frames, ~98 % with no triplet corrections, b0 pitch continuity 0.83. Pinned on a 1.2 s keyup slice
+  (`ysf/receiver/testdata/ysf_issue1261_dn_keyup_448900k_48k.cs16`) through the receiver (10 offsets, plus
+  noise), the scan-list gate (opens at 420 ms at 2.4 MS/s), the composer and the CC pipeline (±600 Hz).
+  M17's receiver has no symbol AGC either (not touched). Not yet run live (#764/#771).
 - **NXDN scan-list channels are call-gated too (#1261, 15 Nov), pinned on REAL air.**
   `conventional.NXDNCallDetector` (`nxdn_gate.go`) runs the voice chain's NXDN receiver config and is
   present only within 500 ms of a CONFIRMED traffic frame: a frame sync (cold tolerance 1) followed by

@@ -91,9 +91,11 @@ AMBE 3600x2400 "ambe2" decoder. TETRA DMO (direct mode,
 `protocol: tetra-dmo`) records audio through the same ACELP vocoder
 but is experimental: call source / destination identity is not
 decoded (recordings file under group 0) and the chain still awaits
-its on-air A/B (issue #1003). YSF voice and EDACS ProVoice are still
-bypassed — their calls are followed and logged but not yet turned
-into PCM.
+its on-air A/B (issue #1003). YSF voice (DN mode, V/D mode 2) renders
+through the "ambe2-dmr" decoder; it decodes a recorded transmission
+from a Yaesu handheld (issue #1261) but has not yet been confirmed on
+a live call. EDACS ProVoice is still bypassed: its calls are followed
+and logged but not yet turned into PCM.
 
 ### Per-protocol on-air FEC inner layers
 

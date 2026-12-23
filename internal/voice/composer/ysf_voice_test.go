@@ -39,6 +39,18 @@ func ysfFrameDibits(t *testing.T, fichHex string, payload []uint8) []uint8 {
 	return append(out, payload...)
 }
 
+// ysfAirPayload is a header or terminator payload as a radio sends one: coded,
+// whitened callsign data, which looks random on the air. (These fixtures sent
+// 360 zero dibits, a run of one symbol no radio sends; the receiver's symbol
+// AGC, issue #1261, takes such a run for the signal's level.)
+func ysfAirPayload(r *rand.Rand) []uint8 {
+	p := make([]uint8, ysf.PayloadDibits)
+	for i := range p {
+		p[i] = uint8(r.Intn(4))
+	}
+	return p
+}
+
 // TestComposerYSFConventionalCallRecordsVD2Voice drives issue #1261's YSF
 // scan-list path end to end: a modulated System Fusion transmission (header,
 // V/D mode 2 voice frames, terminator) granted as a conventional "ysf" call
@@ -59,7 +71,7 @@ func TestComposerYSFConventionalCallRecordsVD2Voice(t *testing.T) {
 		lead[i] = uint8(r.Intn(4))
 	}
 	dibits := append([]uint8(nil), lead...)
-	dibits = append(dibits, ysfFrameDibits(t, ysfFICHHeader, make([]uint8, ysf.PayloadDibits))...)
+	dibits = append(dibits, ysfFrameDibits(t, ysfFICHHeader, ysfAirPayload(r))...)
 	var want [][]byte
 	for f := 0; f < vd2Frames; f++ {
 		var infos [5][]byte
@@ -72,7 +84,7 @@ func TestComposerYSFConventionalCallRecordsVD2Voice(t *testing.T) {
 		}
 		dibits = append(dibits, ysfFrameDibits(t, ysfFICHVD2, ysf.EncodeVD2Voice(infos))...)
 	}
-	dibits = append(dibits, ysfFrameDibits(t, ysfFICHTerm, make([]uint8, ysf.PayloadDibits))...)
+	dibits = append(dibits, ysfFrameDibits(t, ysfFICHTerm, ysfAirPayload(r))...)
 	dibits = append(dibits, lead...)
 	iq := demod.ModulateC4FM(dibits, 10, 8, 0.20, sampleRate, deviation)
 
@@ -146,7 +158,7 @@ func TestComposerYSFSkipsVDMode1(t *testing.T) {
 	for i := range dibits {
 		dibits[i] = uint8(r.Intn(4))
 	}
-	dibits = append(dibits, ysfFrameDibits(t, ysfFICHHeader, make([]uint8, ysf.PayloadDibits))...)
+	dibits = append(dibits, ysfFrameDibits(t, ysfFICHHeader, ysfAirPayload(r))...)
 	for f := 0; f < 6; f++ {
 		payload := make([]uint8, ysf.PayloadDibits)
 		for i := range payload {
