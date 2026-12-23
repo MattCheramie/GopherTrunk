@@ -80,6 +80,9 @@ func (c *Composer) runTETRAVoiceChain(ctx context.Context, serial string, iqCh <
 		EnableChannelFilter: true,
 		EnableEqualizer:     true, // invert linear channel/ISI that garbles TCH/S (#764/#771 follow-up)
 		EnableDCBlock:       true, // strip the front-end DC spur that leaks into same-carrier voice under heavy multislot
+		// A chain starts at an arbitrary sub-symbol phase: seed the timing
+		// loop instead of waiting for it to pull in (timing_acq.go).
+		TimingAcquisition: true,
 	}
 	if trafficLMS {
 		// tetra_traffic_lms (opt-in): train the midamble SnapshotLMS per
@@ -508,6 +511,7 @@ func (d *tetraSlotDemux) run(ctx context.Context, iqCh <-chan []complex64, iqHz 
 		EnableChannelFilter: true,
 		EnableEqualizer:     true, // invert linear channel/ISI that garbles TCH/S (#764/#771 follow-up)
 		EnableDCBlock:       true, // strip the front-end DC spur that leaks into same-carrier voice under heavy multislot
+		TimingAcquisition:   true, // as the solo chain
 	}
 	if d.trafficLMS {
 		// tetra_traffic_lms (opt-in): same wiring as the solo chain — see

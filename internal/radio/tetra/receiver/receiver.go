@@ -200,6 +200,12 @@ type Options struct {
 	EqualizerTaps int
 	// EqualizerMu overrides the CMA step size (<=0 ⇒ default).
 	EqualizerMu float64
+	// TimingAcquisition arms the feed-forward symbol-timing acquisition
+	// (timing_acq.go) at New and again after every Reset, so a receiver
+	// started at an unlucky sub-symbol phase does not wait for the timing
+	// loop to crawl out of it. ClockGardner only. Off by default: an unarmed
+	// receiver is byte-identical to one without it.
+	TimingAcquisition bool
 	// EqualizerSnapshot overrides the symbols between frozen-tap snapshots
 	// (<=0 ⇒ default). Trades convergence speed against phase continuity: the
 	// applied filter is frozen between snapshots so each burst decodes with a
@@ -288,6 +294,12 @@ type Receiver struct {
 	// Process call (or an earlier one that delivered no dibits); the next
 	// delivery fences the stepper behind it (syncStepper.reprimed).
 	afcReprimed bool
+
+	// acq is the feed-forward timing acquisition (timing_acq.go); armOnReset
+	// re-arms it after every Reset (Options.TimingAcquisition).
+	acq        timingAcq
+	armOnReset bool
+	symbols2   []complex64
 }
 
 // New constructs a Receiver. Panics if SampleRateHz or DibitSink are
@@ -380,6 +392,10 @@ func New(opts Options) *Receiver {
 		}
 		r.eq = equalizer.NewSnapshotCMA(taps, float32(mu), snap)
 	}
+	if opts.TimingAcquisition {
+		r.armOnReset = true
+		r.ArmTimingAcquisition()
+	}
 	return r
 }
 
@@ -444,7 +460,19 @@ func (r *Receiver) Process(iq []complex64) {
 	}
 
 	if r.clockMode == ClockGardner {
-		r.symbols = r.gardner.Process(r.symbols, matched)
+		// An armed acquisition seeds the loop between the two halves of
+		// the chunk, so every symbol after the window is timed from the
+		// estimate (timing_acq.go).
+		k, mu, seed := r.observeTimingAcq(matched)
+		r.acq.sampleBase += len(matched)
+		if seed {
+			r.symbols = r.gardner.Process(r.symbols, matched[:k])
+			r.gardner.SetPhase(mu)
+			r.symbols2 = r.gardner.Process(r.symbols2[:0], matched[k:])
+			r.symbols = append(r.symbols, r.symbols2...)
+		} else {
+			r.symbols = r.gardner.Process(r.symbols, matched)
+		}
 	} else {
 		r.pending = append(r.pending, matched...)
 		for r.rxOffset < len(r.pending) {
@@ -550,5 +578,10 @@ func (r *Receiver) Reset() {
 	}
 	if r.eq != nil {
 		r.eq.Reset()
+	}
+	r.acq.sampleBase = 0
+	r.acq.pending = false
+	if r.armOnReset {
+		r.ArmTimingAcquisition()
 	}
 }

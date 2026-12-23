@@ -150,6 +150,7 @@ func replayUnstepped(t *testing.T, iq []complex64, rate float64) afcStepRun {
 		EnableAFC:           true,
 		EnableChannelFilter: true,
 		EnableEqualizer:     true,
+		TimingAcquisition:   true,
 	})
 	tw := &tetraPipeline{rx: rx, cc: cc, rateHz: rate, statusInterval: tetraStatusInterval}
 	var sampleIdx int64

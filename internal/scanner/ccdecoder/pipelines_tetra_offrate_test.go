@@ -48,6 +48,7 @@ func bschYieldAtRate(t *testing.T, iq144k []complex64, rateHz float64) (ok, fail
 		EnableChannelFilter: true,
 		EnableEqualizer:     true,
 		EnableDCBlock:       true,
+		TimingAcquisition:   true,
 	})
 	chunk := int(rateHz * 65536 / 144_000)
 	for pos := 0; pos < len(iq); pos += chunk {

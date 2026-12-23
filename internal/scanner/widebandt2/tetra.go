@@ -244,6 +244,9 @@ func buildTETRAChannel(sys trunking.System, ch ChannelConfig, outRateHz float64,
 		EnableChannelFilter: true,
 		EnableEqualizer:     true,
 		EnableDCBlock:       true,
+		// Seed the timing loop at start and after every resync (Reset)
+		// instead of waiting for it to pull in (timing_acq.go).
+		TimingAcquisition: true,
 	})
 	rcv := &tetraChannelReceiver{
 		rx: rx, cc: cc, log: clog, system: sys.Name, rateHz: outRateHz, now: now,

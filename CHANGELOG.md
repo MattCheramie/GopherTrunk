@@ -259,6 +259,19 @@ for tagged releases.
   events, alert details (`unit status N, user status M`), the API and the
   CC Activity panel, so an alert rule written against one of the values
   needs to be checked.
+- **TETRA: the receiver seeds its symbol timing instead of waiting for the
+  timing loop to pull in.** The TETRA receiver had no feed-forward timing
+  acquisition (the DMR, YSF and P25 Phase 2 receivers do), so its Gardner
+  loop started at whatever sub-symbol phase the stream began on. From near
+  half a symbol it could stay there for most of a capture: the real 2 s
+  control-channel capture in the repository, started at 400 sample offsets,
+  decoded 0-29 CRC-clean BSCH at five of them (one none) and 31-36 at the
+  rest. The receiver now measures the symbol instant from the
+  constant-modulus eye on the first windows of signal and seeds the loop
+  (the Phase 2 receiver's method): 31-36 at all 400, median 36 either way.
+  On for the control channel (single-tuner and wideband) and both TMO voice
+  chains, at start and after every resync. Real-air capture and synthetic
+  tests only; not run live.
 - **A P25 CQPSK call measured on an empty channel no longer reads the best
   SNR there is (#1496).** The SNR estimator for CQPSK symbols (second and
   fourth moments) has no answer on noise, and it returned its maximum there:
