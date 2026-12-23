@@ -28,7 +28,7 @@ import (
 // run the production YSF receiver (carrier correction + channel filter +
 // feed-forward timing acquisition), cut frames at each FSW and decode the
 // FICH. Then it says what the capture IS when nothing framed: the share of
-// samples at the ADC rail, the carrier offset, the 4-level eye, and whether
+// samples at the ADC rail, the carrier offset, the symbol levels, and whether
 // the discriminator output is a single tone — the reporter's first "YSF"
 // capture was an analog FM carrier with a 1 kHz test tone, every sample at
 // the rail, and no frame sync anywhere in it.
@@ -161,17 +161,63 @@ func TestYSFReplay(t *testing.T) {
 		}
 	}
 
+	// The transmitter's symbol levels, in hertz of deviation, over the
+	// stretches where something transmitted (10 ms blocks within 10 dB of the
+	// strongest): |x| split into two clusters, inner and outer. The receiver's
+	// AGC makes the slicer independent of the deviation (the #1261 radio sent
+	// ±2.8 kHz where the receiver used to assume 1800 Hz and had no AGC), but
+	// C4FM's outer symbols sit at three times its inner ones, so a ratio far
+	// from 3 is not C4FM. The matched filter is unit-energy, so its output is
+	// divided by its DC gain to read in hertz.
 	afc := demod.NewCoarseAFC(sps)
 	afc.Process(disc)
-	syms := dspsync.NewMuellerMuller(sps, 0.05).Process(nil, demod.NewC4FM(int(sps+0.5), 8, 0.2, 1).MatchedFilter(nil, disc))
-	scale := 2 * math.Pi * 1800 / outRate
-	norm := make([]float64, len(syms))
-	for i, s := range syms {
-		norm[i] = float64(s) / scale
+	taps := filter.RootRaisedCosine(int(sps+0.5), 8, 0.2)
+	var dcGain float64
+	for _, h := range taps {
+		dcGain += float64(h)
 	}
-	sort.Float64s(norm)
-	pct := func(p float64) float64 { return norm[int(p*float64(len(norm)-1))] }
-	t.Logf("4-level eye (±1 inner / ±3 outer): 5%%=%.2f 25%%=%.2f 50%%=%.2f 75%%=%.2f 95%%=%.2f", pct(0.05), pct(0.25), pct(0.5), pct(0.75), pct(0.95))
+	syms := dspsync.NewMuellerMuller(sps, 0.05).Process(nil, demod.NewC4FMWithTaps(taps, 1).MatchedFilter(nil, disc))
+	blk := int(outRate / 100)
+	var blkPow []float64
+	maxPow := 0.0
+	for i := 0; i+blk <= len(nb); i += blk {
+		var p float64
+		for _, v := range nb[i : i+blk] {
+			p += float64(real(v)*real(v) + imag(v)*imag(v))
+		}
+		blkPow = append(blkPow, p)
+		maxPow = math.Max(maxPow, p)
+	}
+	var mags []float64
+	for i, v := range syms {
+		b := int(float64(i) * sps / float64(blk))
+		if b < len(blkPow) && blkPow[b] > maxPow/10 {
+			mags = append(mags, math.Abs(float64(v))/dcGain*outRate/(2*math.Pi))
+		}
+	}
+	if len(mags) > 100 {
+		sort.Float64s(mags)
+		inner, outer := mags[len(mags)/4], mags[3*len(mags)/4]
+		for it := 0; it < 10; it++ {
+			thr := (inner + outer) / 2
+			var si, so float64
+			var ni, no int
+			for _, m := range mags {
+				if m < thr {
+					si += m
+					ni++
+				} else {
+					so += m
+					no++
+				}
+			}
+			if ni == 0 || no == 0 {
+				break
+			}
+			inner, outer = si/float64(ni), so/float64(no)
+		}
+		t.Logf("symbol levels while transmitting: inner ±%.0f Hz, outer ±%.0f Hz (ratio %.2f; C4FM is 3)", inner, outer, outer/inner)
+	}
 
 	// Is there a carrier in this file at all? The #1261 capture of 19 Dec
 	// rose 19 dB while the radio transmitted, flat across the whole 48 kHz

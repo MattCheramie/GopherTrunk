@@ -355,10 +355,23 @@ func (f *AirFramer) Process(dibits []uint8, baseIdx int) []AirFrame {
 
 // EncodeVD2Voice is the inverse of DecodeVD2Voice, for synthetic fixtures:
 // it lays five 49-bit AMBE+2 payloads (one bit per byte) into the 360
-// payload dibits of a V/D mode 2 frame, DCH bits zero. The decoder is
-// pinned against reference vectors independently of this encoder.
+// payload dibits of a V/D mode 2 frame. The decoder is pinned against
+// reference vectors independently of this encoder.
+//
+// The DCH bits, which the decoder does not read, carry a fixed filler (the
+// whitening bytes). They used to be zero: twenty identical symbols in every
+// seventy-two, which no radio sends (its DCH is coded, whitened callsign
+// data), and which a receiver that tracks its symbol level, as the YSF
+// receiver has done since issue #1261, takes for the signal's level.
 func EncodeVD2Voice(infos [vd2VCHs][]byte) []uint8 {
 	payload := make([]uint8, PayloadDibits)
+	for j := 0; j < vd2VCHs; j++ {
+		for i := 0; i < vd2FirstVCH; i++ {
+			n := j*vd2Section + i
+			b := vd2Whitening[(n/8)%len(vd2Whitening)] >> uint(7-n%8) & 1
+			payload[n/2] |= b << uint(1-n%2)
+		}
+	}
 	for j, info := range infos {
 		var vch [vd2VCHBits]uint8
 		for k := 0; k < vd2Triplets; k++ {

@@ -93,7 +93,7 @@ func TestYSFVoiceReceiverToleratesOffsetAndNeighbour(t *testing.T) {
 		lead[i] = uint8(r.Intn(4))
 	}
 	dibits := append([]uint8(nil), lead...)
-	dibits = append(dibits, ysfFrameDibits(t, ysfFICHHeader, make([]uint8, ysf.PayloadDibits))...)
+	dibits = append(dibits, ysfFrameDibits(t, ysfFICHHeader, ysfAirPayload(r))...)
 	var want []string
 	for f := 0; f < frames; f++ {
 		var infos [5][]byte
@@ -106,7 +106,7 @@ func TestYSFVoiceReceiverToleratesOffsetAndNeighbour(t *testing.T) {
 		}
 		dibits = append(dibits, ysfFrameDibits(t, ysfFICHVD2, ysf.EncodeVD2Voice(infos))...)
 	}
-	dibits = append(dibits, ysfFrameDibits(t, ysfFICHTerm, make([]uint8, ysf.PayloadDibits))...)
+	dibits = append(dibits, ysfFrameDibits(t, ysfFICHTerm, ysfAirPayload(r))...)
 	dibits = append(dibits, lead...)
 	adj := make([]uint8, len(dibits))
 	for i := range adj {

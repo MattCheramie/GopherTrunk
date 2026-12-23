@@ -86,18 +86,18 @@ real-air confirmation**. A single labeled capture closes each one.
   several clean synchronisation bursts. See `samples/tetra/README.md`.
 
 ### YSF (Yaesu System Fusion, DN mode)
+- **Status:** one capture in (issue #1261, 23 Dec): a Yaesu handheld in DN
+  mode, three keyups, every frame decoded (header, V/D mode 2, terminator)
+  once the receiver had a symbol AGC; a 1.2 s slice of it is a regression
+  fixture. A second radio, a repeater, or a Wires-X relay would still add
+  something.
 - **What to capture:** A YSF carrier (Pi-Star/reflector or a keyed HT).
 - **Format:** complex float32 `.cfile` / int16 `.bin` (or stereo IQ WAV).
 - **Sample rate:** ≥ 48 kHz nominal.
 - **Modulation:** C4FSK @ 4800 sym/s, ±2700 Hz peak deviation, 12.5 kHz.
 - **Duration / size:** ≥ 10 s (~4 MB at 48 kHz f32) — enough FICH cycles.
-- **Specifics:** confirms the FICH interleave/puncture schedule
-  (`{0,1,102,103}` + column-major 10×10, per MMDVMHost). If CRC fails
-  there's a documented two-line swap to the DSDcc alternate schedule —
-  if so, publish the K=5 generator pair you landed on.
-- **Cross-check:** DSDcc 1.9.5 in YSF mode / Pi-Star FICH log.
-- **Pass bar:** 100% FICH CRC at clean SNR, ≤ 4 trellis bit-errors per
-  100-bit block at ≥ 12 dB.
+- **Pass bar:** 100% FICH CRC at clean SNR (met by the #1261 capture: 143
+  of 143 frames).
 
 ### DMR 2-slot interleaved voice (opt-in `dmr_interleaved_voice`)
 - **What to capture:** A live DMR carrier with **both timeslots active**

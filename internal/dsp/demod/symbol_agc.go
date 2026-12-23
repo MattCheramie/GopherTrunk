@@ -107,3 +107,16 @@ func C4FMAGCTarget(slicerScale, deviationHz float64) float64 {
 	}
 	return slicerScale * 2.0 / 3.0
 }
+
+// SetLevel replaces the mean|x| estimate and marks the loop seeded. A receiver
+// that knows the level from somewhere better than the running mean sets it:
+// the YSF receiver does so from its preamble (issue #1261), a run of outer
+// symbols the mean reads at 1.5 times the level of balanced data, which
+// otherwise leaves the frame after the preamble scaled by two thirds.
+func (a *C4FMSymbolAGC) SetLevel(level float32) {
+	if level <= 1e-12 {
+		return
+	}
+	a.level = level
+	a.seeded = true
+}

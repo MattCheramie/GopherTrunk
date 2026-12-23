@@ -316,3 +316,112 @@ func TestGardnerSetPhaseSeedsNextInstant(t *testing.T) {
 		t.Fatalf("zero mu=%v want 8", got)
 	}
 }
+
+// matchedDotting is matchedPAM's chain on a dotting run (+3 −3 +3 …), with
+// optional AWGN before the receive filter.
+func matchedDotting(rng *rand.Rand, symbols, sps int, noise float64) (mf []float32, instant int) {
+	taps := filter.RootRaisedCosine(sps, 8, 0.20)
+	up := make([]float32, symbols*sps)
+	for k := 0; k < symbols; k++ {
+		up[k*sps] = 3
+		if k%2 == 1 {
+			up[k*sps] = -3
+		}
+	}
+	conv := func(x []float32) []float32 {
+		y := make([]float32, len(x))
+		for n := range y {
+			var acc float32
+			for t, h := range taps {
+				if i := n - t; i >= 0 {
+					acc += h * x[i]
+				}
+			}
+			y[n] = acc
+		}
+		return y
+	}
+	sig := conv(up)
+	if noise > 0 {
+		var e float64
+		for _, v := range sig {
+			e += float64(v * v)
+		}
+		rms := math.Sqrt(e / float64(len(sig)))
+		for i := range sig {
+			sig[i] += float32(rng.NormFloat64() * noise * rms)
+		}
+	}
+	return conv(sig), len(taps) - 1
+}
+
+// TestEstimateDottingPhaseRecoversKnownInstants: a clean dotting run gives
+// the kurtosis estimator nothing (it declines the window), and the dotting
+// estimator must find the instants to within half a sample, clean and with
+// noise, at every sub-symbol offset of a 48-symbol window. (With noise the
+// kurtosis does vary with phase, and EstimateSymbolPhase may answer.)
+func TestEstimateDottingPhaseRecoversKnownInstants(t *testing.T) {
+	const sps = 10
+	for _, noise := range []float64{0, 0.3} {
+		rng := rand.New(rand.NewSource(1261))
+		mf, instant := matchedDotting(rng, 2000, sps, noise)
+		const L = 48 * sps
+		var total, kurtOK int
+		for start := 300; start+L < len(mf); start += 13 {
+			if _, ok := EstimateSymbolPhase(mf[start:start+L], sps); ok {
+				kurtOK++
+			}
+			tau, ok := EstimateDottingPhase(mf[start:start+L], sps)
+			total++
+			if !ok {
+				t.Errorf("noise=%.1f start=%d: dotting window declined", noise, start)
+				continue
+			}
+			want := math.Mod(float64(instant-start)+10*sps, sps)
+			d := math.Abs(tau - want)
+			if d > sps/2 {
+				d = sps - d
+			}
+			if d > 0.5 {
+				t.Errorf("noise=%.1f start=%d: tau=%.2f want %.2f", noise, start, tau, want)
+			}
+		}
+		if noise == 0 && kurtOK*10 > total {
+			t.Errorf("noise=%.1f: the kurtosis estimator accepted %d of %d dotting windows; the case this estimator exists for has gone", noise, kurtOK, total)
+		}
+	}
+}
+
+// TestEstimateDottingPhaseRejectsDataAndNoise: random 4-level data and noise
+// are not dotting, at any window position.
+func TestEstimateDottingPhaseRejectsDataAndNoise(t *testing.T) {
+	const sps, L = 10, 48 * 10
+	rng := rand.New(rand.NewSource(3))
+	mf, _ := matchedPAM(rng, 20000, sps, 0)
+	for start := 300; start+L < len(mf); start += 7 {
+		if _, ok := EstimateDottingPhase(mf[start:start+L], sps); ok {
+			t.Fatalf("random data at %d read as dotting", start)
+		}
+	}
+	taps := filter.RootRaisedCosine(sps, 8, 0.20)
+	for trial := 0; trial < 2000; trial++ {
+		raw := make([]float32, L+len(taps))
+		for i := range raw {
+			raw[i] = float32(rng.NormFloat64())
+		}
+		nb := make([]float32, L)
+		for n := range nb {
+			var acc float32
+			for t, h := range taps {
+				acc += h * raw[n+len(taps)-1-t]
+			}
+			nb[n] = acc
+		}
+		if _, ok := EstimateDottingPhase(nb, sps); ok {
+			t.Fatalf("noise trial %d read as dotting", trial)
+		}
+	}
+	if _, ok := EstimateDottingPhase(make([]float32, 300), sps); ok {
+		t.Fatal("short window accepted")
+	}
+}

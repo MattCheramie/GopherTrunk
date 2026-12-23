@@ -1167,8 +1167,7 @@ func (p *tetraPipeline) TopologySnapshot() *trunking.TopologySnapshot {
 // newYSFPipeline wires the existing internal/radio/ysf/receiver
 // into ysf.ControlChannel.Process. YSF is the System Fusion
 // (Yaesu) C4FM amateur trunked variant — same 4800-baud
-// modulation as P25 P1 / NXDN / DMR / dPMR, with α = 0.20 RRC and
-// the standard 1800 Hz peak deviation.
+// modulation as P25 P1 / NXDN / DMR / dPMR, with α = 0.20 RRC.
 func newYSFPipeline(opts PipelineOptions) (ProtocolPipeline, error) {
 	cc := ysf.New(ysf.Options{
 		Bus:         opts.Bus,
@@ -1178,10 +1177,15 @@ func newYSFPipeline(opts PipelineOptions) (ProtocolPipeline, error) {
 	})
 	rx := ysfrx.New(ysfrx.Options{
 		SampleRateHz: opts.SampleRateHz,
-		// YSF spec peak deviation, same calibration knob the
-		// P25 P1 / NXDN / DMR / dPMR receivers picked up so live
-		// captures slice correctly out of the box.
+		// Sets the slicer scale and turns on the receiver's symbol
+		// AGC, which normalises to it: a radio's own deviation (±2.8 kHz
+		// on the first real one, issue #1261) does not matter.
 		DeviationHz: 1800.0,
+		// The voice chain and the scan-list gate run the carrier
+		// correction; this path did not, and the first real radio
+		// (issue #1261) sat 0.3-0.5 kHz low, where it lost a third of
+		// its frames and every terminator (so a grant never cleared).
+		EnableAFC: true,
 		DibitSink: func(dibits []uint8, baseIdx int) {
 			opts.tapDibits(dibits, baseIdx)
 			cc.Process(dibits, baseIdx)

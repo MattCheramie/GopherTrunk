@@ -64,3 +64,25 @@ func TestC4FMSymbolAGCDisabled(t *testing.T) {
 		}
 	}
 }
+
+// TestC4FMSymbolAGCSetLevel: a level set from outside replaces the running
+// estimate at once (the YSF receiver sets it from its preamble), and the loop
+// tracks on from there; a non-positive level is ignored.
+func TestC4FMSymbolAGCSetLevel(t *testing.T) {
+	a := C4FMSymbolAGC{Target: 1, Rate: 1.0 / 256}
+	a.SetLevel(0)
+	if a.Seeded() {
+		t.Fatal("SetLevel(0) seeded the loop")
+	}
+	// Unset, the loop would seed from the first |x| (2) and output ±1; set
+	// to 4, the first symbols come out at about half the target.
+	a.SetLevel(4)
+	buf := []float32{2, -2}
+	a.Process(buf)
+	if math.Abs(float64(buf[0])-0.5) > 0.01 || math.Abs(float64(buf[1])+0.5) > 0.01 {
+		t.Fatalf("after SetLevel(4) the symbols scaled to %v, want about ±0.5", buf)
+	}
+	if !a.Seeded() || a.Level() > 4 || a.Level() < 3.9 {
+		t.Fatalf("level %v seeded %v, want just under 4 and true", a.Level(), a.Seeded())
+	}
+}
