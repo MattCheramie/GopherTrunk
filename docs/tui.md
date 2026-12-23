@@ -283,6 +283,7 @@ route (older build), the TUI assumes mutations are off and
 | `PATCH` | `/api/v1/talkgroups/{id}?system=<name>` | `{"priority":3,"lockout":true,"scan":false}` | All fields optional; supply at least one. Returns the updated TalkgroupDTO. The TUI sends the row's system (empty for a row every system shares), so a number two systems use changes only that system's talkgroup. |
 | `POST` | `/api/v1/retention/sweep` | — | Synchronous; 503 if no call-log persistence configured. |
 | `POST` | `/api/v1/devices/{serial}/tone-reset` | — | 503 if the tone-out detector isn't wired. |
+| `POST` | `/api/v1/devices/{serial}/gpio` | `{"pin":4,"state":"1"}` | Drives one of the device's spare outputs (an ESP-SDR board's GPIO: `Z`, `0` or `1`) and answers `{"serial","gpio":[{"pin","state"}]}`. 501 for a device without GPIO outputs, 404 for an unknown serial, 400 with the driver's reason otherwise. The setting lasts until the device is next opened, when its configured `gpio` is sent again. Not tested on hardware yet. |
 
 Under the default `auth.mode: disabled`, mutations are not gated.
 With `auth.mode: auto` or `required`, a request without a valid

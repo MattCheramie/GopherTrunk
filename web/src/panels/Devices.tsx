@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { api } from "../api/client";
 import { Column, DataTable } from "../components/DataTable";
+import { BoardStatus } from "../components/BoardStatus";
 import { DetailField, DetailModal } from "../components/DetailModal";
 import { PageHeader } from "../components/ui/PageHeader";
 import { StaleIndicator } from "../components/ui/StaleIndicator";
@@ -58,8 +59,8 @@ export function Devices() {
       {
         key: "tuner",
         header: "Tuner",
-        render: (r) => <span className="text-xs">{r.tuner ?? "—"}</span>,
-        sort: (a, b) => (a.tuner ?? "").localeCompare(b.tuner ?? ""),
+        render: (r) => <span className="text-xs">{r.tuner_name || "—"}</span>,
+        sort: (a, b) => (a.tuner_name ?? "").localeCompare(b.tuner_name ?? ""),
         className: "hidden md:table-cell",
         headerClassName: "hidden md:table-cell",
       },
@@ -99,7 +100,7 @@ export function Devices() {
         tableId="devices"
         searchable
         searchAccessor={(r) =>
-          [r.serial, r.driver, r.tuner, r.role].filter(Boolean).join(" ")
+          [r.serial, r.driver, r.tuner_name, r.role].filter(Boolean).join(" ")
         }
         searchPlaceholder="Search by serial, driver, role…"
         onRowClick={(r) => setSelected(r)}
@@ -109,7 +110,7 @@ export function Devices() {
       {selected && (
         <DetailModal
           title={selected.serial}
-          subtitle={`${selected.driver}${selected.tuner ? " · " + selected.tuner : ""}`}
+          subtitle={`${selected.driver}${selected.tuner_name ? " · " + selected.tuner_name : ""}`}
           onClose={() => setSelected(null)}
         >
           <div className="grid grid-cols-2 gap-3">
@@ -118,7 +119,7 @@ export function Devices() {
               value={selected.attached ? "attached" : "detached"}
             />
             <DetailField label="Role" value={selected.role} />
-            <DetailField label="Gain" mono value={selected.gain} />
+            <DetailField label="Gain" mono value={formatDeviceGain(selected)} />
             <DetailField
               label="PPM"
               mono
@@ -135,8 +136,19 @@ export function Devices() {
               }
             />
           </div>
+          {selected.driver === "espsdr" && <BoardStatus serial={selected.serial} />}
         </DetailModal>
       )}
     </div>
   );
+}
+
+// formatDeviceGain renders the configured gain the daemon reports: the
+// AGC, tenths of a dB, or (on an ESP-SDR board, whose gain is an entry in
+// the chip's gain table) the index.
+export function formatDeviceGain(d: DeviceDTO): string | null {
+  if (d.gain_auto) return "auto";
+  if (d.gain_tenth_db == null) return null;
+  if (d.driver === "espsdr") return `index ${Math.round(d.gain_tenth_db / 10)}`;
+  return `${(d.gain_tenth_db / 10).toFixed(1)} dB`;
 }

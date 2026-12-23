@@ -7,9 +7,9 @@ nav_group: Reference
 
 # Design: ESP32 boards running the ESP-SDR firmware
 
-**Status:** phases 1 to 5 of 7 are implemented: `internal/serialport`,
+**Status:** phases 1 to 6 of 7 are implemented: `internal/serialport`,
 `internal/sdr/espsdr`, `gophertrunk espsdr list` / `probe` / `survey` /
-`ppm`, and `-espsdr` on `power`, `capture` and `listen`, with tuning across
+`ppm` / `status` / `gpio`, and `-espsdr` on `power`, `capture` and `listen`, with tuning across
 the firmware's whole accepted range (the ESP32-C5's 5 GHz band included); in
 the daemon, an `sdr.esp_sdr` config section, the Spectrum view (from the
 board's on-chip FFT where it offers one) and Signal Lab capture; the
@@ -17,7 +17,9 @@ ESP32-S3's continuous IQ stream (15.625 to 250 kS/s over its native USB
 port) as an ordinary streaming SDR, which `listen` and the single-channel
 decoders can use; and the ESP32-S31's stream over Ethernet (up to 20 MS/s
 delivered), an `sdr.esp_sdr` entry with a `host`, `-espsdr <address>` on the
-tools and `espsdr probe -host`. Every behaviour below that
+tools and `espsdr probe -host`; and the board controls: GPIO outputs, the
+S31's DC correction, and a status view (the web console's Devices page,
+`GET /api/v1/devices/{serial}/status`, `espsdr status`). Every behaviour below that
 involves a board is **not tested on hardware yet**: no board was available
 when it was written. The protocol is pinned by literal vectors and fake
 boards; nothing has been run against a real chip.
@@ -111,12 +113,12 @@ Seven phases, one pull request each (revision 3 of the plan, approved
    with gap accounting, 1 kHz tuning, spur warnings, `listen` and the
    single-channel decoders on the stream, and `espsdr ppm` to measure a
    board's crystal against a known carrier.
-5. **ESP32-S31 streaming over Ethernet** (this): HTTP control, `ESR2` over
+5. **ESP32-S31 streaming over Ethernet** (done, PR #1586): HTTP control, `ESR2` over
    UDP, epoch and position loss accounting, socket buffer sizing, a filter on
    the host below 16 MS/s and from 40 to 20 MS/s, and a check on the stream
    for the firmware builds before 8 November 2026.
-6. **Board controls:** GPIO outputs (antenna switches), DC correction mode, a
-   status view.
+6. **Board controls** (this): GPIO outputs (antenna switches), DC correction
+   mode, a status view.
 7. **(Optional) 2.4 GHz LoRa bandwidths** (203 / 406 / 812 / 1625 kHz) in the
    LoRa decoder.
 
@@ -574,6 +576,62 @@ What the driver does with them (`s31.go`, `s31_stream.go`, `s31_check.go`,
   board; a single-channel decoder that names its serial may use it, as the
   Spectrum view, Signal Lab and Listen may.
 
+### Board controls
+
+The facts the driver relies on, from upstream `docs/rx-controls.md`,
+`docs/protocol.md` and the firmware's `main/common/burst_gpio.c` and
+`streaming/control.c`:
+
+- **GPIO outputs** are a burst-firmware feature on every chip, advertised by
+  `GPIO` in `CAPS?`. `GPIO?` answers one line with each spare pin and its
+  state, in pin order (`GPIO 0:Z 1:Z 2:Z 3:0 4:Z 14:1`; a chip with no spare
+  pin answers `GPIO` alone). `GPIO <pin> <Z|0|1>` sets one and answers
+  `OK GPIO <pin> <state>`; a malformed command is `ERR gpio_args` and a
+  failed drive `ERR gpio_io`. The firmware compares the command with its
+  canonical form, so the driver sends exactly that: a decimal pin with no
+  leading zero, an upper-case `Z`, single spaces. Every pin is `Z` after the
+  chip starts; a setting outlives a retune and the host closing the port,
+  and is lost when the chip restarts.
+- **Applied at every open.** Opening the port of a board behind a USB-UART
+  bridge (or an ESP32-S2) restarts it, so the driver sends the configured
+  states each time it opens a board, after `GPIO?`: `gpio` in an
+  `sdr.esp_sdr` entry (`["4=1", "14=0"]`; states `Z`/`off`, `0`/`low`,
+  `1`/`high`), or `-gpio` on `power`, `capture` and `listen`. A pin the
+  board does not offer is an error that names the ones it does, and so is a
+  setting for firmware with no GPIO. While a stream or a spectrum run holds
+  the line, a change from the API pauses it the way a retune does
+  (`SetGPIO`), because the firmware reads commands only between them.
+- **The S31 streaming firmware has no GPIO** (no such operation in its
+  control code), so `gpio` on an entry with a `host` is refused by the
+  config check, and `-gpio` with an address by the tools.
+- **DC correction** is the S31's `dc_correction` setting (default on): an
+  analog calibration the firmware runs whenever reception starts under a
+  manual gain. `dc_correction` in an entry with a `host` sends it with every
+  start and puts it back if another client changed it, like the other
+  settings. Its status reply carries the offsets the last run measured
+  (`dc_before_i/q`, `dc_after_i/q`, in 8-bit sample units) and its steps,
+  shown in the status view. The burst firmware has no such setting (bursts
+  remove their own mean) and the S3 stream keeps DC out of its band with
+  an fs/4 shift, so `dc_correction` on a serial board is refused.
+- **The gain each frame was taken at.** Bits 20 to 27 of each captured
+  sample word hold the gain index in force; the firmware copies it into
+  every `IQS1` frame (byte 22) and `SPC1` spectrum frame (byte 23). The
+  driver keeps the last one, so the status shows what the AGC chose. Bursts
+  do not carry it.
+- **The status view** (`espsdr.Status`, from `Device.Report` and
+  `NetDevice.Report`) is what the board reported, the settings in force,
+  the GPIO pins, and its bursts' or stream's counters; for an S31 it asks
+  the board for its status reply as well (link, owner and epoch, drop
+  counters, DC calibration), and says why when the board does not answer.
+  The driver implements two optional interfaces from `internal/sdr`,
+  `sdr.StatusReporter` and `sdr.GPIOController`, which the API finds through
+  any wrapper with `sdr.Extension`. `GET /api/v1/devices/{serial}/status`
+  serves the status; `POST /api/v1/devices/{serial}/gpio` drives one pin
+  (`{"pin": 4, "state": "1"}`, a mutation behind `api.auth` like the
+  others); the web console's Devices page shows the status in an ESP-SDR
+  board's detail, with Z / 0 / 1 buttons for an operator who may write. A
+  pin driven there lasts until the board is next opened.
+
 ## The tools
 
 - `gophertrunk espsdr list` names the USB serial ports and what is behind them,
@@ -593,6 +651,16 @@ What the driver does with them (`s31.go`, `s31_stream.go`, `s31_check.go`,
   firmware, whose verdict `old-firmware` exits 1.
 - `gophertrunk espsdr ppm -port <port> -carrier 2412.5M` measures the
   crystal (above) and prints the `ppm:` line for the board's entry.
+- `gophertrunk espsdr status -port <port>` (or `-host <address>`) opens a
+  board, prints its status (`-json`: the API's shape) and closes it; asking
+  an S31 changes nothing on it. A board the daemon holds is busy here: its
+  status is on the Devices page.
+- `gophertrunk espsdr gpio -port <port> [4=1 14=0 …]` lists the board's
+  GPIO pins, or drives the ones named and lists them again. On a board that
+  restarts when its port opens, the setting does not outlast the next
+  program to open it, which is why `gpio` and `-gpio` exist.
+- `-gpio 4=1,14=0` on `power`, `capture` and `listen` drives the pins when
+  the board opens; without `-espsdr <port>` it is refused, not ignored.
 - `gophertrunk espsdr survey -port <port>` maps where the board receives
   (above). Defaults: the whole accepted range in 10 MHz steps, the board's
   default rate, the chip's AGC, 2 bursts a look. Over USB Serial/JTAG a step
@@ -729,6 +797,24 @@ on the network, at up to 20 MS/s.
   `listen` and `espsdr probe -host` run against the fake board, and the
   daemon opens it dedicated under the serial its config derives, tunes it
   to `center_freq_hz` and feeds a single-channel decoder from it.
+- **Board controls:** `GPIO?` replies parsed from upstream's own example
+  and refused when malformed; the command's canonical form pinned literally,
+  and the fake board answers a non-canonical one with `ERR gpio_args`, as
+  the firmware does. Against the fake board: configured pins are driven at
+  open and again after the board restarts; a pin the board lacks, firmware
+  without GPIO and `ERR gpio_io` are refused with their reasons; a pin set
+  during a stream pauses it and the stream goes on; the S31 is sent
+  `dc_correction` at start, has it put back after another client changes
+  it, refuses GPIO, and reports its DC offsets and drop counters, or why the
+  board did not answer. The status' JSON keys are pinned. The config check
+  and the driver's parser accept and refuse the same settings
+  (`TestGPIOSettingsAgreeWithConfig`); `-gpio`, `espsdr status` and the
+  daemon (pins driven at open; status and GPIO found through the pool entry;
+  `dc_correction` reaching the S31) run against the fakes. The API answers
+  404 / 501 / 503 with reasons and gates the GPIO write; the web component
+  shows both kinds of board and drives a pin only for an operator who may
+  write. Without the apply at open, without `dc_correction` in the start, or
+  without it in the check that puts settings back, a test fails (checked).
 - **The serial layer** runs on pseudo-terminals on Linux (raw mode with all
   256 byte values, deadlines, close, hang-up, baud). macOS and Windows build
   and vet; their serial code is not tested on hardware yet.
@@ -763,9 +849,15 @@ All of the following are not tested on hardware yet:
   20 MS/s with each operating system's socket buffers, whether 40 to 20
   MS/s keeps up on smaller computers, and whether the old-firmware check
   ever fires on a current build (or misses an old one).
+- the board controls: which pins each board's firmware offers and whether
+  driving them disturbs reception (a pin shared with the board's own
+  hardware, or switching noise in the band), whether a setting survives
+  closing the port on each kind of USB link as the documents say, whether
+  the per-frame gain index tracks the AGC as described, and how well the
+  S31's DC calibration removes the offset at each gain.
 
 `gophertrunk espsdr probe` (with `-stream` on an S3, or `-host` for an S31)
-is the first instrument for each.
+is the first instrument for each, and `espsdr status` for the controls.
 
 ## Licence
 

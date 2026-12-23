@@ -59,6 +59,7 @@ type S31Board struct {
 	epoch               uint32
 	freq, rate, gain    uint32
 	agc, dcCorr         uint32
+	unreachable         bool
 	bandwidth           uint32
 	dest                *net.UDPAddr
 	streamStart         time.Time
@@ -220,10 +221,23 @@ func (b *S31Board) ChangeByOther(fields map[string]uint32) {
 				b.gain = v
 			case "agc":
 				b.agc = v
+			case "dc_correction":
+				b.dcCorr = v
 			}
 		}
 		b.restartLocked(100)
 	})
+}
+
+// Unreachable makes the board drop every control request from now on,
+// with no reply, as a board that lost power or its link would.
+func (b *S31Board) Unreachable() { b.Set(func(b *S31Board) { b.unreachable = true }) }
+
+// DCCorrection reports whether the board's analog DC calibration is on.
+func (b *S31Board) DCCorrection() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.dcCorr != 0
 }
 
 // StopStreaming stops the stream as if the board rebooted: idle, epoch 0.
@@ -257,6 +271,12 @@ func (b *S31Board) unexpectedf(format string, a ...any) {
 }
 
 func (b *S31Board) api(w http.ResponseWriter, r *http.Request) {
+	b.mu.Lock()
+	gone := b.unreachable
+	b.mu.Unlock()
+	if gone {
+		panic(http.ErrAbortHandler) // the connection drops with no reply
+	}
 	if r.Method != http.MethodPost {
 		b.mu.Lock()
 		b.unexpectedf("%s %s", r.Method, r.URL.Path)

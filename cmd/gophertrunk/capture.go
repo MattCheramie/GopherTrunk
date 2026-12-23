@@ -39,6 +39,7 @@ func runCapture(args []string) {
 	rtlTCP := fs.String("rtltcp", "", "host:port of an rtl_tcp server to capture from instead of a local SDR (e.g. an rtl_tcp driver app on a phone)")
 	iioAddr := fs.String("iio", "", "address of a Pluto / PlutoSky board's iiod (e.g. 192.168.2.1) to capture from instead of a local SDR")
 	espsdrPort := fs.String("espsdr", "", espsdrFlagHelp)
+	espsdrGPIO := fs.String("gpio", "", espsdrGPIOFlagHelp)
 	freq := fs.Uint64("freq", 0, "centre frequency in Hz (required); above 4294967295 only on an SDR that tunes there (a HackRF, an ESP32-C5)")
 	sampleRate := fs.Uint("sample-rate", 2_400_000, "sample rate in Hz")
 	gain := fs.Int("gain", -1, "tuner gain in tenths of a dB (-1 selects automatic gain control)")
@@ -139,13 +140,13 @@ FLAGS:`)
 		dev  sdr.Device
 		info sdr.Info
 	)
-	if *rtlTCP != "" || *iioAddr != "" || *espsdrPort != "" {
+	if *rtlTCP != "" || *iioAddr != "" || *espsdrPort != "" || *espsdrGPIO != "" {
 		// Same opener as `power` / `wmbus`: on a phone the dongle is only
 		// reachable through an rtl_tcp driver app (#1256), a Pluto /
 		// PlutoSky only through its own iiod (#1329), an ESP-SDR board
 		// through its serial port.
 		log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
-		dev, _, err = openSourceDevice(sdrSource{rtlTCP: *rtlTCP, iio: *iioAddr, espsdr: *espsdrPort, serial: *serial}, log)
+		dev, _, err = openSourceDevice(sdrSource{rtlTCP: *rtlTCP, iio: *iioAddr, espsdr: *espsdrPort, serial: *serial, gpio: *espsdrGPIO}, log)
 		if err == nil {
 			info = dev.Info()
 		}

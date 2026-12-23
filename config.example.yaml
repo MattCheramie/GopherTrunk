@@ -1037,6 +1037,9 @@ sdr:
   # alias in: on a Gigabit link a sample_rate below 16 MS/s is filtered
   # down on the host from the board streaming 16 or 20 MS/s instead. A
   # 100 Mbit/s link carries the board's unfiltered 4 MS/s only.
+  # The Devices page shows each board's status (firmware, gain, drop
+  # counters, GPIO outputs) and can drive its GPIO outputs;
+  # `gophertrunk espsdr status` prints the same.
   # Not tested on hardware yet.
   #
   # esp_sdr:
@@ -1056,6 +1059,10 @@ sdr:
   #     bandwidth_mhz: 0            # 0 = narrowest at or above the rate
   #     spectrum: auto              # auto = on-chip FFT when the board offers
   #                                 #  the view's size; bursts = from IQ
+  #     gpio: []                    # spare outputs driven at every open:
+  #                                 #  ["4=1", "14=0"] (pin=Z|0|1, Z =
+  #                                 #  off); `gophertrunk espsdr gpio`
+  #                                 #  lists a board's pins
   #   - host: "192.168.1.50"        # an ESP32-S31 on the network (or
   #                                 #  "http://esp-sdr.local"); no port,
   #                                 #  baud, reset or spectrum
@@ -1074,6 +1081,9 @@ sdr:
   #     ppm: 0
   #     bandwidth_mhz: 0            # 0 = follow the rate (13 MHz at least),
   #                                 #  else 13-54
+  #     dc_correction: true         # the board's analog DC calibration
+  #                                 #  (runs under a manual gain); omit
+  #                                 #  to leave the board's setting (on)
 
 # Paging decoders. The pocsag / flex lists each dedicate one SDR to a
 # single paging frequency: the SDR is tuned directly to FrequencyHz

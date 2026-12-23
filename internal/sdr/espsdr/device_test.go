@@ -79,9 +79,10 @@ func toneAt(iq []complex64, freq float64) float64 {
 	return real(acc*cmplx.Conj(acc)) / float64(len(iq)) / total
 }
 
-// The board answers INFO, CAPS, TRANSPORT?, RANGE?, LIMITS?, GAIN? and
-// VERSION?, and Open sets the default rate (16 MS/s on an S3) with the
-// narrowest analog bandwidth above it.
+// The board answers INFO, CAPS, TRANSPORT?, RANGE?, LIMITS?, GAIN?,
+// VERSION? and (since it offers GPIO outputs) GPIO?, and Open sets the
+// default rate (16 MS/s on an S3) with the narrowest analog bandwidth
+// above it.
 func TestOpenNegotiates(t *testing.T) {
 	b := espsdrtest.NewBoard(t)
 	d := openFake(t, b, Spec{})
@@ -95,7 +96,7 @@ func TestOpenNegotiates(t *testing.T) {
 	if d.BurstSamples() != 8192 || d.Bits() != 10 {
 		t.Fatalf("burst %d samples at %d bits; want 8192 at 10", d.BurstSamples(), d.Bits())
 	}
-	want := []string{"INFO", "CAPS", "TRANSPORT?", "RANGE?", "LIMITS?", "GAIN?", "VERSION?", "BANDWIDTH 16"}
+	want := []string{"INFO", "CAPS", "TRANSPORT?", "RANGE?", "LIMITS?", "GAIN?", "VERSION?", "GPIO?", "BANDWIDTH 16"}
 	got := slices.DeleteFunc(b.Commands(), func(s string) bool { return strings.HasPrefix(s, "SYNC ") })
 	if !slices.Equal(got, want) {
 		t.Fatalf("commands = %q, want %q", got, want)

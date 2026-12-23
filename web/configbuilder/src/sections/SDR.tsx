@@ -10,6 +10,7 @@ import {
 import { ListEditor } from "../components/ListEditor";
 import { AdvancedJSON } from "../components/AdvancedJSON";
 import { NOISE_SQUELCH_OPTIONS, isAnalogFM, noiseSquelchValue, parseNoiseSquelch } from "../lib/noiseSquelch";
+import { DC_CORRECTION_OPTIONS, dcCorrectionValue, parseDCCorrection } from "../lib/espsdr";
 import { useStore } from "../store/shared";
 import { formatCommaList, parseCommaList } from "../lib/csvList";
 import type {
@@ -250,6 +251,18 @@ export function SDRSection() {
                   { value: "", label: "(auto: on-chip when offered)" },
                   { value: "bursts", label: "bursts (always from IQ)" },
                 ]}
+              />
+              <TextField
+                label="GPIO outputs (Port only)"
+                value={formatCommaList(b.GPIO)}
+                onChange={(v) => set({ ...b, GPIO: parseCommaList(v) })}
+                placeholder="pin=Z|0|1, e.g. 4=1, 14=0 (set at every open)"
+              />
+              <SelectField
+                label="DC correction (Host only)"
+                value={dcCorrectionValue(b.DCCorrection)}
+                onChange={(v) => set({ ...b, DCCorrection: parseDCCorrection(v) })}
+                options={DC_CORRECTION_OPTIONS}
               />
             </div>
           )}

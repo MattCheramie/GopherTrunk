@@ -4,6 +4,7 @@ import { type ClientConfig, joinURL, HTTPError, request } from "./client";
 import type {
   AudioStatusDTO,
   ConfigActivateResponse,
+  GPIOPinDTO,
   HuntStartRequest,
   HuntCaptureRequest,
   HuntCaptureResult,
@@ -92,6 +93,16 @@ export const writes = {
 
   sweepRetention: (c: ClientConfig) =>
     request<void>(c, "POST", "/api/v1/retention/sweep"),
+
+  // Drive one of a device's spare outputs (an ESP-SDR board's GPIO): state
+  // "Z", "0" or "1". Answers every pin as the driver now has it.
+  setDeviceGPIO: (c: ClientConfig, serial: string, pin: number, state: string) =>
+    request<{ serial: string; gpio: GPIOPinDTO[] }>(
+      c,
+      "POST",
+      `/api/v1/devices/${encodeURIComponent(serial)}/gpio`,
+      { pin, state },
+    ),
 
   toneReset: (c: ClientConfig, serial: string) =>
     request<void>(

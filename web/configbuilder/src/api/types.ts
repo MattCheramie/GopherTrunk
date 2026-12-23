@@ -219,6 +219,12 @@ export interface ESPSDRConfig {
   BandwidthMHz: number;
   // "" / "auto" | "bursts".
   Spectrum: string;
+  // Burst firmware only: spare outputs driven at every open, "<pin>=<state>"
+  // (state Z, 0 or 1): ["4=1", "14=0"].
+  GPIO?: string[] | null;
+  // Host only: the ESP32-S31's analog DC calibration; unset leaves the
+  // board's own setting (on).
+  DCCorrection?: boolean | null;
 }
 
 // A group of role: wideband SDRs tiling one span (sdr.groups).

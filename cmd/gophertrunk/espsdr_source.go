@@ -21,7 +21,14 @@ import (
 // local SDR by serial. At most one is set.
 type sdrSource struct {
 	rtlTCP, iio, espsdr, serial string
+	// gpio is the -gpio flag: pin=state settings for an ESP-SDR board's
+	// spare outputs, driven when it opens.
+	gpio string
 }
+
+// espsdrGPIOFlagHelp is the -gpio flag's text on `power`, `capture` and
+// `listen`.
+const espsdrGPIOFlagHelp = "with -espsdr on a serial port, GPIO outputs to drive when the board opens, as pin=state pairs separated by commas (state Z, 0 or 1, e.g. 4=1,14=0), for an antenna switch; the pins a board offers are listed by `gophertrunk espsdr gpio -port <port>` (not tested on hardware yet)"
 
 // espsdrFlagHelp is the -espsdr flag's text on `power`, `capture` and
 // `listen`.
@@ -42,6 +49,16 @@ func openSourceDevice(src sdrSource, log *slog.Logger) (sdr.Device, string, erro
 	}
 	if n > 1 {
 		return nil, "", errors.New("-rtltcp, -iio, -espsdr and -serial are mutually exclusive")
+	}
+	var gpio []sdr.GPIOPin
+	if src.gpio != "" {
+		if src.espsdr == "" || espsdrOnNetwork(src.espsdr) {
+			return nil, "", errors.New("-gpio drives the outputs of an ESP-SDR board on a serial port (-espsdr <port>); the ESP32-S31 streaming firmware has none")
+		}
+		var err error
+		if gpio, err = espsdr.ParseGPIOSettings(src.gpio); err != nil {
+			return nil, "", fmt.Errorf("-gpio: %w", err)
+		}
 	}
 	switch {
 	case src.rtlTCP != "":
@@ -64,7 +81,7 @@ func openSourceDevice(src sdrSource, log *slog.Logger) (sdr.Device, string, erro
 			}
 			return dev, "ESP32-S31 at " + dev.Address(), nil
 		}
-		dev, err := openESPSDR(espsdr.Spec{Port: src.espsdr}, log)
+		dev, err := openESPSDR(espsdr.Spec{Port: src.espsdr, GPIO: gpio}, log)
 		if err != nil {
 			return nil, "", err
 		}

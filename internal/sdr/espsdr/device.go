@@ -63,6 +63,14 @@ type Spec struct {
 	// PPM is the board crystal's error, applied at open; unlike SetPPM it
 	// takes a fraction (a board measured at -1.07 ppm).
 	PPM float64
+	// GPIO drives the burst firmware's spare outputs at open (an antenna
+	// switch), in order. A board that resets when its port opens comes
+	// up with every pin at Z, so these are sent on every open.
+	GPIO []sdr.GPIOPin
+	// DCCorrection, when set, switches an ESP32-S31's analog DC
+	// calibration on or off (the board's default is on; it runs only under
+	// a manual gain). nil leaves the board's setting.
+	DCCorrection *bool
 }
 
 // Driver implements sdr.Driver over configured boards.
@@ -190,6 +198,14 @@ type Device struct {
 	bursts, damagedBursts atomic.Uint64
 	lastClip              atomic.Uint64 // math.Float64bits
 
+	// gpio is the firmware's spare outputs as last read or set (GPIO?);
+	// nil when it has none. Under mu.
+	gpio []sdr.GPIOPin
+	// frameGain is the gain index the last stream or on-chip spectrum
+	// frame carried (bits 20-27 of its first sample word: what the AGC
+	// chose), plus one; 0 until a frame has arrived.
+	frameGain atomic.Uint32
+
 	// On-chip spectra (spectrum_stream.go), under mu.
 	specInfo *SpectrumInfo // SPECINFO? reply; nil until asked
 	specSess *specSession  // the spectrum stream; nil none
@@ -272,6 +288,17 @@ func openOn(port Port, c *client, board Board, spec Spec, log *slog.Logger) (*De
 		return nil, fmt.Errorf("espsdr: burst of %d samples: %s takes %d to %d", n, board.Identity.Chip(), MinBurstSamples, board.Identity.MaxSamples)
 	default:
 		d.samples = n
+	}
+	if board.Caps.Has("GPIO") {
+		if err := d.readGPIOLocked(); err != nil {
+			if len(spec.GPIO) > 0 {
+				return nil, err
+			}
+			log.Warn("espsdr: cannot read the board's GPIO pins; carrying on", "port", board.Port, "err", err)
+		}
+	}
+	if err := d.applyGPIOLocked(spec.GPIO); err != nil {
+		return nil, err
 	}
 	d.info = sdr.Info{
 		Driver:    DriverName,

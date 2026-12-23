@@ -56,6 +56,12 @@ type S31Status struct {
 	// DCCorrection is whether the analog DC calibration runs when
 	// reception starts in manual gain.
 	DCCorrection bool
+	// DCBefore and DCAfter are the residual DC offsets (I, Q) the last
+	// calibration measured before and after correcting, as means of the
+	// 8-bit samples; DCSteps is how many correction steps it took (0: no
+	// calibration ran: the AGC was on, or the correction is off).
+	DCBefore, DCAfter [2]float64
+	DCSteps           int
 	// Gain is the manual gain index; AGC whether the PHY's AGC runs
 	// instead. HasAGC is false for firmware that reports no agc field.
 	Gain   int
@@ -93,6 +99,11 @@ type s31StatusWire struct {
 	Frequency          float64  `json:"frequency"`
 	Rate               float64  `json:"rate"`
 	DCCorrection       float64  `json:"dc_correction"`
+	DCBeforeI          float64  `json:"dc_before_i"`
+	DCBeforeQ          float64  `json:"dc_before_q"`
+	DCAfterI           float64  `json:"dc_after_i"`
+	DCAfterQ           float64  `json:"dc_after_q"`
+	DCSteps            float64  `json:"dc_steps"`
 	Gain               float64  `json:"gain"`
 	AGC                *float64 `json:"agc"`
 	GainMax            float64  `json:"gain_max"`
@@ -277,6 +288,9 @@ func (w *s31StatusWire) status(addr netip.AddrPort) (S31Status, error) {
 		FrequencyHz:          uint64(w.Frequency),
 		Rate:                 uint32(w.Rate),
 		DCCorrection:         w.DCCorrection != 0,
+		DCBefore:             [2]float64{w.DCBeforeI, w.DCBeforeQ},
+		DCAfter:              [2]float64{w.DCAfterI, w.DCAfterQ},
+		DCSteps:              int(max(0, w.DCSteps)),
 		Gain:                 int(w.Gain),
 		GainMax:              int(w.GainMax),
 		BandwidthHz:          uint32(w.Bandwidth),

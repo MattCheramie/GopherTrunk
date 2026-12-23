@@ -1569,6 +1569,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /api/v1/rids/{id}", s.handleGetRID)
 	mux.HandleFunc("GET /api/v1/rids/{id}/history", s.handleRIDHistory)
 	mux.HandleFunc("GET /api/v1/devices", s.handleListDevices)
+	mux.HandleFunc("GET /api/v1/devices/{serial}/status", s.handleDeviceStatus)
 	mux.HandleFunc("GET /api/v1/events", s.handleSSE)
 	mux.HandleFunc("GET /api/v1/events/ws", s.handleWS)
 
@@ -1606,6 +1607,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("PATCH /api/v1/rids/{id}", s.gate(s.handleUpdateRID))
 	mux.HandleFunc("POST /api/v1/retention/sweep", s.gate(s.handleRetentionSweep))
 	mux.HandleFunc("POST /api/v1/devices/{serial}/tone-reset", s.gate(s.handleToneReset))
+	mux.HandleFunc("POST /api/v1/devices/{serial}/gpio", s.gate(s.handleDeviceGPIO))
 
 	// Scanner cockpit — read endpoint is always open; mutations are
 	// gated behind allow_mutations like every other write route.

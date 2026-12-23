@@ -15,6 +15,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -169,6 +170,12 @@ type Board struct {
 	ErrReplies     []string
 	PPM            float64 // crystal error: LO and sample clock run (1+ppm·10⁻⁶) fast
 
+	// GPIOPins are the spare outputs GPIO? offers (every one starts at Z,
+	// as at the chip's boot); GPIOFailIO answers the next sets with
+	// ERR gpio_io.
+	GPIOPins   []int
+	GPIOFailIO int
+
 	// SpecInfo is the SPECINFO? reply; empty answers ERR command.
 	SpecInfo string
 	// Spectrum faults, each for the next runs or frames.
@@ -208,6 +215,7 @@ type Board struct {
 	loKHz      int // the PLL offset the LO was tuned with
 	loMHz      int // where the LO is
 	bwMHz      int // last BANDWIDTH; 0 the widest
+	gpio       map[int]string
 	rng        *rand.Rand
 	rateCode   int
 	silent     bool
@@ -238,6 +246,7 @@ func NewBoard(t testing.TB) *Board {
 		rng:          rand.New(rand.NewPCG(1, 2)),
 		BandwidthMin: 13,
 		BandwidthMax: 69,
+		GPIOPins:     []int{1, 2, 4, 5, 14, 21},
 		// The S3's continuous profiles on native USB: three rates, four sizes.
 		SpecInfo: `SPECINFO {"continuous":true,"transports":["USB"],"profiles":[` +
 			`[80000000,0,256,1,1,1],[80000000,0,512,1,1,1],[80000000,0,1024,1,1,1],[80000000,0,2048,1,1,1],` +
@@ -412,7 +421,80 @@ var (
 	bwRE   = regexp.MustCompile(`^BANDWIDTH ([0-9]+)$`)
 	gainRE = regexp.MustCompile(`^GAIN MANUAL ([0-9]+)$`)
 	fofsRE = regexp.MustCompile(`^FOFS (-?[0-9]+)$`)
+	gpioRE = regexp.MustCompile(`^GPIO `)
+	// gpioSetRE is the one form the firmware takes (burst_gpio.c compares
+	// the line with its canonical rendering): no leading zero, upper-case
+	// Z, single spaces.
+	gpioSetRE = regexp.MustCompile(`^GPIO (0|[1-9][0-9]*) ([Z01])$`)
 )
+
+// gpioList is the GPIO? reply, pins by number. b.mu is not held.
+func (b *Board) gpioList() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := "GPIO"
+	for _, p := range slices.Sorted(slices.Values(b.GPIOPins)) {
+		st := b.gpio[p]
+		if st == "" {
+			st = "Z"
+		}
+		out += fmt.Sprintf(" %d:%s", p, st)
+	}
+	return out
+}
+
+// setGPIO answers GPIO <pin> <state> as burst_gpio.c does: ERR gpio_args
+// for anything but an offered pin in the canonical form.
+func (b *Board) setGPIO(line string) {
+	m := gpioSetRE.FindStringSubmatch(line)
+	b.mu.Lock()
+	if m == nil {
+		b.unexpected = append(b.unexpected, line)
+		b.mu.Unlock()
+		b.send("ERR gpio_args\n")
+		return
+	}
+	pin, _ := strconv.Atoi(m[1])
+	if !slices.Contains(b.GPIOPins, pin) {
+		b.mu.Unlock()
+		b.send("ERR gpio_args\n")
+		return
+	}
+	if b.GPIOFailIO > 0 {
+		b.GPIOFailIO--
+		b.mu.Unlock()
+		b.send("ERR gpio_io\n")
+		return
+	}
+	if b.gpio == nil {
+		b.gpio = map[int]string{}
+	}
+	b.gpio[pin] = m[2]
+	b.mu.Unlock()
+	b.send(fmt.Sprintf("OK GPIO %d %s\n", pin, m[2]))
+}
+
+// GPIO reports how each offered pin is driven: "Z", "0" or "1".
+func (b *Board) GPIO() map[int]string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := map[int]string{}
+	for _, p := range b.GPIOPins {
+		out[p] = "Z"
+		if st := b.gpio[p]; st != "" {
+			out[p] = st
+		}
+	}
+	return out
+}
+
+// Reboot restarts the chip as a reset through the serial port's control
+// lines would: every GPIO goes back to Z.
+func (b *Board) Reboot() {
+	b.mu.Lock()
+	b.gpio = nil
+	b.mu.Unlock()
+}
 
 func (b *Board) handle(line string) {
 	b.mu.Lock()
@@ -445,6 +527,10 @@ func (b *Board) handle(line string) {
 			return
 		}
 		b.send(b.SpecInfo + "\n")
+	case line == "GPIO?" && strings.Contains(b.Caps+" ", " GPIO "):
+		b.send(b.gpioList() + "\n")
+	case gpioRE.MatchString(line) && strings.Contains(b.Caps+" ", " GPIO "):
+		b.setGPIO(line)
 	case line == "RELEASE", line == "GAIN HARDWARE":
 		b.send("OK\n")
 	case gainRE.MatchString(line):

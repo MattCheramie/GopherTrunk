@@ -525,7 +525,43 @@ func validateESPSDRFields(i int, b ESPSDRConfig) error {
 	default:
 		return fmt.Errorf("sdr.esp_sdr[%d]: spectrum must be auto or bursts", i)
 	}
+	if b.DCCorrection != nil {
+		return fmt.Errorf("sdr.esp_sdr[%d]: dc_correction applies to an ESP32-S31 on the network (host); the burst firmware has no DC setting", i)
+	}
+	seen := map[int]bool{}
+	for _, item := range b.GPIO {
+		for _, e := range strings.Split(item, ",") {
+			if strings.TrimSpace(e) == "" {
+				continue
+			}
+			pin, err := ESPSDRGPIOSetting(e)
+			if err != nil {
+				return fmt.Errorf("sdr.esp_sdr[%d]: gpio: %w", i, err)
+			}
+			if seen[pin] {
+				return fmt.Errorf("sdr.esp_sdr[%d]: gpio: pin %d is set twice", i, pin)
+			}
+			seen[pin] = true
+		}
+	}
 	return nil
+}
+
+// ESPSDRGPIOSetting checks one sdr.esp_sdr gpio entry as the driver reads
+// it (espsdr.ParseGPIOSettings, held to this by a test in cmd/gophertrunk):
+// "<pin>=<state>", a GPIO number 0 to 63 and Z / off, 0 / low or 1 / high.
+func ESPSDRGPIOSetting(e string) (pin int, err error) {
+	e = strings.TrimSpace(e)
+	p, st, ok := strings.Cut(e, "=")
+	n, perr := strconv.Atoi(strings.TrimSpace(p))
+	if !ok || perr != nil || n < 0 || n > 63 {
+		return 0, fmt.Errorf("%q: write it as <pin>=<state>, a GPIO number 0 to 63 and Z, 0 or 1 (4=1)", e)
+	}
+	switch strings.ToLower(strings.TrimSpace(st)) {
+	case "z", "off", "0", "low", "1", "high":
+		return n, nil
+	}
+	return 0, fmt.Errorf("%q: the state is Z (off, high impedance), 0 (low) or 1 (high)", e)
 }
 
 // validateESPSDRNet checks an ESP32-S31 on the network.
@@ -540,6 +576,9 @@ func validateESPSDRNet(i int, b ESPSDRConfig) error {
 	}
 	if b.Baud != 0 {
 		return fmt.Errorf("sdr.esp_sdr[%d]: baud applies to a board on a serial port, not one on the network", i)
+	}
+	if len(b.GPIO) > 0 {
+		return fmt.Errorf("sdr.esp_sdr[%d]: gpio applies to a board on a serial port: the ESP32-S31's streaming firmware has no GPIO outputs", i)
 	}
 	if s := strings.ToLower(strings.TrimSpace(b.Spectrum)); s != "" && s != "auto" {
 		return fmt.Errorf("sdr.esp_sdr[%d]: spectrum applies to a board on a serial port: the ESP32-S31's spectra are always computed from its stream", i)

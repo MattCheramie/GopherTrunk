@@ -14,6 +14,7 @@ import type {
   SiteDTO,
   ConfigListResponse,
   DeviceDTO,
+  DeviceStatusResponse,
   Health,
   HuntRRReport,
   HuntStatus,
@@ -291,6 +292,14 @@ export const api = {
   devices: (c: ClientConfig) =>
     request<{ devices: DeviceDTO[] }>(c, "GET", "/api/v1/devices").then(
       (r) => r.devices,
+    ),
+  // What a device's driver reports about it (an ESP-SDR board's firmware,
+  // gain, GPIO outputs, counters); 501 for a driver that reports nothing.
+  deviceStatus: (c: ClientConfig, serial: string) =>
+    request<DeviceStatusResponse>(
+      c,
+      "GET",
+      `/api/v1/devices/${encodeURIComponent(serial)}/status`,
     ),
   scanner: (c: ClientConfig) =>
     request<ScannerStatusDTO>(c, "GET", "/api/v1/scanner"),

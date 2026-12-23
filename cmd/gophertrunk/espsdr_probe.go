@@ -24,9 +24,13 @@ func runESPSDR(args []string) {
 			os.Exit(runESPSDRSurvey(args[1:]))
 		case "ppm":
 			os.Exit(runESPSDRPPM(args[1:]))
+		case "status":
+			os.Exit(runESPSDRStatus(args[1:]))
+		case "gpio":
+			os.Exit(runESPSDRGPIO(args[1:]))
 		}
 	}
-	fmt.Fprintln(os.Stderr, "usage: gophertrunk espsdr list | gophertrunk espsdr probe -port <serial port> | -host <address> [flags] | gophertrunk espsdr survey -port <serial port> [flags] | gophertrunk espsdr ppm -port <serial port> -carrier <frequency> [flags]")
+	fmt.Fprintln(os.Stderr, "usage: gophertrunk espsdr list | gophertrunk espsdr probe -port <serial port> | -host <address> [flags] | gophertrunk espsdr survey -port <serial port> [flags] | gophertrunk espsdr ppm -port <serial port> -carrier <frequency> [flags] | gophertrunk espsdr status -port <serial port> | -host <address> | gophertrunk espsdr gpio -port <serial port> [pin=state ...]")
 	os.Exit(2)
 }
 

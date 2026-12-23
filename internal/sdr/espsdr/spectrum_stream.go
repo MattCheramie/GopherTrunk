@@ -349,6 +349,7 @@ func (d *Device) readSpectrumWire(s *specSession, w *specWire) {
 				case ev.frame != nil:
 					f := *ev.frame
 					f.CenterHz, f.SampleRateHz, f.Time = w.centerHz, w.rate, last
+					d.frameGain.Store(uint32(f.Gain) + 1)
 					select {
 					case s.out <- f:
 					default:
