@@ -251,6 +251,14 @@ for tagged releases.
   read `sacch_fail=17` on a clean call because of them; it now counts
   them in a new `sacch_empty` and leaves `sacch_fail` for the blocks the
   channel broke. Decoding is unchanged.
+- **A P25 Phase 1 call's recording no longer opens with noise that matched
+  the frame sync.** A voice chain starts at the grant, before the
+  transmitter keys up, and noise there can match the frame sync. A unit
+  whose NID did not decode was then handed to the vocoder as an LDU, 180 ms
+  of noise at the head of the recording (one call in a replay of 360,
+  #1528). At the start of a call such a unit is now voice only when the
+  next frame sync is one LDU later, the rule that already applied after a
+  terminator.
 - **P25 Status Update: user status and unit status were swapped (#1455,
   by @atmatthewat).** TIA-102.AABC-D section 2.3.29 puts User Status in the
   upper 8 bits of the Status field and Unit Status in the lower 8, and

@@ -70,10 +70,12 @@ type LDUAssembler struct {
 	// tail is how many dibits at the start of buf are the end of the LDU
 	// just consumed, kept so a sync straddling that LDU's end is still found.
 	tail int
-	// afterTerminator is set once a TDU or TDULC has gone by, and cleared by
-	// the next HDU or LDU. A unit whose NID does not decode there is taken
-	// for an LDU only when the next frame sync confirms it (see
-	// confirmedAfterTerminator).
+	// afterTerminator is set at the start of the stream and once a TDU or
+	// TDULC has gone by, and cleared by the next HDU or LDU. A unit whose NID
+	// does not decode there is taken for an LDU only when the next frame sync
+	// confirms it (see confirmedAfterTerminator). The start of the stream
+	// counts: a voice chain starts at the grant, before the transmitter keys
+	// up, and noise ahead of the call can match the frame sync (#1528).
 	afterTerminator bool
 }
 
@@ -159,6 +161,9 @@ func NewLDUAssembler(sink LDUSink, tolerance int) *LDUAssembler {
 		tolerance: tolerance,
 		buf:       make([]uint8, 0, 2*LDUDibitCount),
 		pending:   -1,
+		// The start of the stream is treated like the time after a
+		// terminator (see afterTerminator).
+		afterTerminator: true,
 	}
 }
 
@@ -312,8 +317,11 @@ func (a *LDUAssembler) earlyNonLDUSync(start int) int {
 }
 
 // confirmedAfterTerminator reports whether a unit whose NID did not decode,
-// arriving after a terminator, is followed by a frame sync exactly one LDU
-// later, as an LDU is on the air. The caller has buffered those dibits. On
+// arriving after a terminator or as the stream's first unit, is followed by a
+// frame sync exactly one LDU later, as an LDU is on the air. At the start of a
+// stream the same replay had one such unit: noise ahead of the call matched
+// the frame sync one dibit off the call's LDU grid, and 180 ms of noise opened
+// the recording (#1528). The caller has buffered those dibits. On
 // the reporter's replay of 360 calls from four VHF P25 sites (#1522), 3 such
 // units were noise after the TDULC train at the end of a call, as the carrier
 // dropped, with no frame sync an LDU's length on. They went to the voice
@@ -383,7 +391,7 @@ func (a *LDUAssembler) Reset() {
 	a.pending = -1
 	a.frameLen = 0
 	a.tail = 0
-	a.afterTerminator = false
+	a.afterTerminator = true // a fresh stream, as at construction
 }
 
 // Buffered returns the number of dibits currently held in the
