@@ -159,6 +159,20 @@ for tagged releases.
   carrier-seed multipath defect listed under Fixed.
 
 ### Fixed
+- **System Fusion (YSF) decodes a real radio (#1261).** The first recording
+  of a Yaesu handheld in DN mode framed nothing: the YSF receiver sliced its
+  symbols on a fixed scale with no symbol AGC, unlike the P25, DMR and NXDN
+  receivers, and that radio deviates about ±2.8 kHz, so every inner symbol
+  read as an outer one. The receiver now runs the shared symbol AGC, and
+  takes its symbol timing and level from the preamble each keyup sends
+  (alternating outer symbols, which the timing loop and the AGC's running
+  mean both misread), so the header frame is not lost. On that recording
+  every frame now decodes: 3 headers, 138 voice frames, 2 terminators. The
+  YSF control-channel path also gains the carrier correction the voice chain
+  and the scan-list gate already ran; without it, at that radio's 0.3–0.5 kHz
+  offset it lost a third of the frames and the terminators, so a call's
+  grant never cleared. The `TestYSFReplay` harness now reports a
+  transmitter's symbol levels in hertz.
 - **The web console's Devices page shows each SDR's tuner and gain.** It
   read `tuner` and `gain` from `GET /api/v1/devices`, which sends
   `tuner_name`, `gain_tenth_db` and `gain_auto`, so the Tuner column and the

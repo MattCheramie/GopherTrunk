@@ -1366,8 +1366,9 @@ scanner:
   wrong width never opens, because its frames don't decode at the other
   rate: if an NXDN channel never opens while its carrier is up, try the
   other width. Both decode to speech on recordings from Kenwood radios.
-- **System Fusion is experimental.** Its voice decode has not yet been
-  confirmed on air.
+- **System Fusion has been checked on one recording.** A Yaesu
+  handheld's DN-mode transmission, recorded off air, decodes to voice
+  (issue #1261); a live run has not confirmed it yet.
 - **D-STAR channels open only on a D-STAR transmission.** A `dstar`
   channel opens when it hears a D-STAR header or the slow-data sync that
   every D-STAR voice stream repeats, not on any carrier: an analog FM

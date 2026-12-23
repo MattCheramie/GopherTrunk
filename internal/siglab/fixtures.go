@@ -395,16 +395,28 @@ func buildDPMRBeaconDibits(framesets int, sys uint16) []uint8 {
 }
 
 // buildYSFFSWStream builds a YSF stream of FSW-bearing frames. Lifted from
-// integration_cc_ysf_test.go.
+// integration_cc_ysf_test.go. The rest of each frame (FICH and payload) is
+// random dibits, as on air, where both are coded: a frame of zeros after its
+// FSW is 90 ms of one inner symbol, which the receiver's symbol AGC scales as
+// if it were balanced data and its carrier correction reads as an offset
+// (issue #1261).
 func buildYSFFSWStream(repeats int) []uint8 {
-	frame := make([]uint8, ysf.FrameDibits)
-	copy(frame[ysf.FSWOffset:], ysf.FSWPattern)
-
-	out := make([]uint8, 0, 400+repeats*len(frame)+100)
+	rng := uint32(3)
+	noise := func(n int) []uint8 {
+		out := make([]uint8, n)
+		for i := range out {
+			rng = rng*1664525 + 1013904223
+			out[i] = uint8(rng >> 30)
+		}
+		return out
+	}
+	out := make([]uint8, 0, 400+repeats*ysf.FrameDibits+100)
 	for i := 0; i < 400; i++ {
 		out = append(out, uint8(i&3))
 	}
 	for r := 0; r < repeats; r++ {
+		frame := noise(ysf.FrameDibits)
+		copy(frame[ysf.FSWOffset:], ysf.FSWPattern)
 		out = append(out, frame...)
 	}
 	for i := 0; i < 100; i++ {

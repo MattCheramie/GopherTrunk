@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/MattCheramie/GopherTrunk/internal/dsp/demod"
 	"github.com/MattCheramie/GopherTrunk/internal/radio/ysf"
@@ -185,6 +186,36 @@ func TestYSFCallDetectorAcquiresAtAnySymbolPhase(t *testing.T) {
 		tr := ysfGateTrace(d, iq[:window])
 		if !anyOpen(tr) {
 			t.Errorf("symbol phase %d/10: a YSF call did not open the gate within %v (%d sync hits)", phase, ysfGateMinDwell, d.SyncHits())
+		}
+	}
+}
+
+// ysfDNKeyupFixture is a 1.2 s slice of the first real System Fusion capture
+// (issue #1261, a handheld in DN mode, 448.900 MHz): 0.1 s of noise, the
+// radio's 0.3 s preamble, the header frame at 0.42 s, then voice frames.
+const ysfDNKeyupFixture = "../../radio/ysf/receiver/testdata/ysf_issue1261_dn_keyup_448900k_48k.cs16"
+
+// A real System Fusion keyup opens the gate at the scanner's own SDR rate, on
+// the header frame that follows the preamble. Before the receiver had a symbol
+// AGC the gate never opened on this radio at all (the reporter's live run had
+// no "call gate opened" line): its fixed slicer read every inner symbol as an
+// outer one. Started at five points in the noise ahead of the keyup.
+func TestYSFCallDetectorOpensOnRealAirDNKeyup(t *testing.T) {
+	base := readCS16Fixture(t, ysfDNKeyupFixture)
+	for off := 0; off < 5; off++ {
+		d := NewYSFCallDetector(2_400_000)
+		iq := dmrAt2400k(base[off*480:])
+		var first time.Duration = -1
+		step := 24000 // 10 ms
+		for i := 0; i < len(iq); i += step {
+			if d.Process(iq[i:min(i+step, len(iq))]) && first < 0 {
+				first = time.Duration(float64(i+off*480*50) / 2_400_000 * float64(time.Second))
+			}
+		}
+		// The header's sync ends 0.42 s into the slice; the gate reports on
+		// the 10 ms chunk boundary after it.
+		if first < 0 || first > 450*time.Millisecond {
+			t.Errorf("offset %d ms: gate first opened at %v, want on the header (by 450 ms) (%d sync hits)", off*10, first, d.SyncHits())
 		}
 	}
 }

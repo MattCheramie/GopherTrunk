@@ -25,8 +25,9 @@ const ysfGateMinDwell = 500 * time.Millisecond
 // one in 10^9 dibit positions.
 const ysfGateSyncTolerance = 2
 
-// ysfGateDeviationHz is the C4FM outer-symbol deviation the receiver's
-// slicer is calibrated to, the voice chain's value.
+// ysfGateDeviationHz sets the receiver's slicer scale, the voice chain's
+// value; the receiver's symbol AGC normalises to it, so a radio's own
+// deviation (±2.8 kHz on the first real one, issue #1261) does not matter.
 const ysfGateDeviationHz = 1800.0
 
 // YSFCallDetector is the System Fusion analogue of the DMR call gate (issue

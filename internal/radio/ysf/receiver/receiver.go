@@ -6,6 +6,7 @@
 //	  → FM discriminator (internal/dsp/demod.FM)
 //	  → RRC matched filter + 4-level slicer (internal/dsp/demod.C4FM)
 //	  → Mueller-Müller symbol clock recovery (internal/dsp/sync.MuellerMuller)
+//	  → symbol AGC (internal/dsp/demod.C4FMSymbolAGC), levelled on the preamble
 //	  → 4-level symbol → 0..3 dibit (SymbolToDibit, local)
 //	  → DibitSink → ysf.ControlChannel.Process
 //
@@ -70,13 +71,15 @@ type Options struct {
 	// which is appropriate for clean signals; raise for noisy /
 	// drifting transmitters.
 	ClockGain float64
-	// DeviationHz is the peak frequency deviation of the C4FM
-	// signal at symbol ±3 (1800 Hz on YSF, same as P25 P1 / NXDN).
-	// Used to calibrate the slicer thresholds against the
-	// FM-discriminator output level (slicer scale = 2π ·
-	// DeviationHz / SampleRateHz). <= 0 falls back to the legacy
-	// slicerScale = 1.0 — back-compat with fixtures that pre-scale
-	// their FM levels.
+	// DeviationHz sets the slicer's scale (2π · DeviationHz /
+	// SampleRateHz) and turns on the symbol AGC, which
+	// normalises the symbols to that scale; so with the AGC its value
+	// no longer decides anything, as long as it is > 0. (The first real
+	// System Fusion transmission, issue #1261, deviated ±2.8 kHz at the
+	// outer symbols, where this used to assume 1800 Hz and had no AGC.)
+	// <= 0 falls back to the legacy slicerScale = 1.0 with no AGC and no
+	// preamble timing — back-compat with fixtures that pre-scale their
+	// FM levels.
 	DeviationHz float64
 
 	// EnableAFC subtracts the carrier offset's DC bias from the FM
@@ -112,6 +115,7 @@ type Receiver struct {
 	fm        *demod.FM
 	mf        *demod.C4FM
 	clock     *sync.MuellerMuller
+	agc       demod.C4FMSymbolAGC
 	dibitSink ysf.DibitSink
 	dibitBase int
 
@@ -134,6 +138,13 @@ type Receiver struct {
 	acqCandInst float64
 	acqWindows  int
 	timingSeeds int
+
+	// Preamble timing (observePreamble): windows of matched-filter output
+	// checked for dotting; on when DeviationHz > 0.
+	dotOn        bool
+	dotBuf       []float32
+	dotStart     int
+	preambleSeed int
 }
 
 // New constructs a Receiver from opts. Panics if SampleRateHz or
@@ -187,14 +198,116 @@ func New(opts Options) *Receiver {
 	}
 
 	return &Receiver{
-		chanFilt:  chanFilt,
-		afc:       afc,
-		fm:        demod.NewFM(),
-		mf:        demod.NewC4FM(int(sps+0.5), span, alpha, slicerScale),
-		clock:     sync.NewMuellerMuller(sps, gain),
+		chanFilt: chanFilt,
+		afc:      afc,
+		fm:       demod.NewFM(),
+		mf:       demod.NewC4FM(int(sps+0.5), span, alpha, slicerScale),
+		clock:    sync.NewMuellerMuller(sps, gain),
+		// The matched filter is unit-energy (DC gain ~3.1), and a real
+		// transmitter's deviation is its own: with fixed thresholds and no
+		// AGC the slicer read every inner symbol of the first real System
+		// Fusion capture as an outer one and found no frame sync at all
+		// (issue #1261). The same AGC the P25 Phase 1, DMR and NXDN
+		// receivers run; observePreamble sets its level at each keyup.
+		// Target 0 (no AGC) on the legacy path.
+		agc: demod.C4FMSymbolAGC{
+			Target: float32(demod.C4FMAGCTarget(slicerScale, opts.DeviationHz)),
+			Rate:   1.0 / 256.0,
+		},
 		dibitSink: opts.DibitSink,
 		sps:       sps,
+		dotOn:     opts.DeviationHz > 0,
 	}
+}
+
+// Preamble timing and level. A YSF transmission opens with 0.3 s of dotting
+// (alternating outer symbols), and the Mueller-Müller loop gets no timing
+// information from dotting (its error is zero at every phase), nor does the
+// feed-forward acquisition's kurtosis on a clean signal: a loop that enters the
+// preamble on the wrong phase, as it does when it has run on noise before the
+// keyup, is still there when the header frame begins, and on the first real
+// capture (issue #1261) the header's frame sync came out with three to five
+// wrong dibits from half or more of the start points. The tone's peaks are the
+// symbol instants (sync.EstimateDottingPhase), so every dottingWindowSymbols
+// of matched-filter output is checked, and a dotting window seeds the loop.
+//
+// The same window gives the outer level: the tone's amplitude at its peaks.
+// The symbol AGC's running mean|x| reads an all-outer preamble at 1.5 times
+// the level of balanced data, so it would enter the header scaling it by two
+// thirds, with the outer symbols on the slicer's inner/outer threshold (with
+// noise added to this capture, 3 of 12 headers were lost that way at 9 dB
+// SNR, 6 of 12 at 4 dB);
+// each dotting window sets the AGC to the balanced-data level instead, two
+// thirds of the outer level. Seeding repeatedly through a preamble costs
+// nothing: its content is not decoded.
+const dottingWindowSymbols = 48
+
+// PreambleSeeds counts the chunks in which a dotting preamble was found. Each
+// set the AGC level and seeded the timing, unless the feed-forward acquisition
+// seeded it later in the same chunk.
+func (r *Receiver) PreambleSeeds() int { return r.preambleSeed }
+
+// observePreamble fills the dotting window from this chunk's matched-filter
+// output and returns the chunk index at which to seed the clock, and the seed,
+// for the last dotting window that completed in this chunk, whose outer level
+// it gives the AGC.
+func (r *Receiver) observePreamble() (k int, mu float64, seed bool) {
+	if !r.dotOn {
+		return 0, 0, false
+	}
+	window := int(dottingWindowSymbols * r.sps)
+	for i := range r.matched {
+		if len(r.dotBuf) == 0 {
+			r.dotStart = r.sampleBase + i
+		}
+		r.dotBuf = append(r.dotBuf, r.matched[i])
+		if len(r.dotBuf) < window {
+			continue
+		}
+		tau, ok := sync.EstimateDottingPhase(r.dotBuf, r.sps)
+		if ok {
+			k, mu, seed = i+1, r.nextInstant(float64(r.dotStart)+tau, i), true
+			r.agc.SetLevel(2 * outerLevel(r.dotBuf, tau, r.sps) / 3)
+		}
+		r.dotBuf = r.dotBuf[:0]
+	}
+	if seed {
+		r.preambleSeed++
+	}
+	return k, mu, seed
+}
+
+// outerLevel is the mean |x| about the mean of a dotting window's samples at
+// its symbol instants tau + n·sps (the nearest sample to each).
+func outerLevel(buf []float32, tau, sps float64) float32 {
+	var sum, mean float64
+	cnt := 0
+	for t := tau; int(t+0.5) < len(buf); t += sps {
+		mean += float64(buf[int(t+0.5)])
+		cnt++
+	}
+	if cnt == 0 {
+		return 0
+	}
+	mean /= float64(cnt)
+	for t := tau; int(t+0.5) < len(buf); t += sps {
+		sum += math.Abs(float64(buf[int(t+0.5)]) - mean)
+	}
+	return float32(sum / float64(cnt))
+}
+
+// nextInstant is the clock seed for symbol instants on the grid through inst
+// (an absolute sample index), seeded after chunk sample i: the first instant
+// past the last processed sample, in samples past it.
+func (r *Receiver) nextInstant(inst float64, i int) float64 {
+	last := float64(r.sampleBase + i)
+	if inst <= last {
+		inst += math.Ceil((last-inst)/r.sps) * r.sps
+		if inst <= last {
+			inst += r.sps
+		}
+	}
+	return inst - last
 }
 
 // Feed-forward symbol-timing acquisition, the DMR receiver's (issue #836)
@@ -298,15 +411,8 @@ func (r *Receiver) observeTimingAcq() (k int, mu float64, seed bool) {
 		r.acqHaveCand = false
 		// The loop's next instant must be the first of those past the last
 		// sample it will have processed before the seed, chunk sample i.
-		last := float64(r.sampleBase + i)
-		if inst <= last {
-			inst += math.Ceil((last-inst)/r.sps) * r.sps
-			if inst <= last {
-				inst += r.sps
-			}
-		}
 		r.timingSeeds++
-		return i + 1, inst - last, true
+		return i + 1, r.nextInstant(inst, i), true
 	}
 	return 0, 0, false
 }
@@ -328,7 +434,12 @@ func (r *Receiver) Process(iq []complex64) {
 		r.afc.Process(r.disc)
 	}
 	r.matched = r.mf.MatchedFilter(r.matched, r.disc)
-	if k, mu, seed := r.observeTimingAcq(); seed {
+	k, mu, seed := r.observeTimingAcq()
+	if dk, dmu, dseed := r.observePreamble(); dseed && (!seed || dk >= k) {
+		// One seed per chunk: the later one is the more current.
+		k, mu, seed = dk, dmu, true
+	}
+	if seed {
 		// Seed the clock between the two halves of this chunk so every
 		// symbol after the acquisition window is timed from the estimate.
 		r.symbols = r.clock.Process(r.symbols, r.matched[:k])
@@ -342,6 +453,7 @@ func (r *Receiver) Process(iq []complex64) {
 	if len(r.symbols) == 0 {
 		return
 	}
+	r.agc.Process(r.symbols)
 	r.sliced = r.mf.SliceMany(r.sliced, r.symbols)
 	if cap(r.dibits) < len(r.sliced) {
 		r.dibits = make([]uint8, len(r.sliced))
@@ -365,6 +477,8 @@ func (r *Receiver) Reset() {
 	r.acqPending = false
 	r.acqBuf = r.acqBuf[:0]
 	r.acqHaveCand = false
+	r.dotBuf = r.dotBuf[:0]
+	r.agc.Reset()
 	if r.afc != nil {
 		r.afc.Reset()
 	}

@@ -201,3 +201,93 @@ func (m *MuellerMuller) SetPhase(mu float64) {
 	m.prevSym = 0
 	m.have = false
 }
+
+// EstimateDottingPhase finds the symbol instants of a dotting run, symbols
+// alternating between the two outer levels (+3 −3 +3 …), after the matched
+// filter. A dotting run is a tone at half the symbol rate, and the other
+// timing statistics here are blind to it: the samples take the same two values
+// ±A·cos(phase error) at every phase, so the kurtosis is the two-point minimum
+// everywhere, and a Mueller-Müller error, y[n]·d[n−1] − y[n−1]·d[n], is zero at
+// every phase. A loop that enters a dotting preamble on the wrong phase
+// therefore leaves it on the wrong phase too (YSF opens each transmission with
+// 0.3 s of dotting, and the frame sync that follows it was lost to exactly that
+// on the first real System Fusion capture, issue #1261). The instants are the
+// tone's peaks, the phase whose samples carry the most power, refined below
+// one sample like EstimateSymbolPhase.
+//
+// ok is false unless the window is dotting: at the best phase all but
+// dottingMaxSignBreaks consecutive samples alternate in sign, and its power is
+// at least dottingMinContrast times the weakest phase's. Random 4-level data
+// and noise alternate in sign half the time; ninety-odd alternations in a row
+// do not happen by chance. The same tau describes the window whatever its
+// length; dottingMinSymbols is the shortest window accepted.
+func EstimateDottingPhase(samples []float32, sps float64) (tau float64, ok bool) {
+	n := int(sps + 0.5)
+	if n < 2 || n > 64 || len(samples) < dottingMinSymbols*n {
+		return 0, false
+	}
+	var power [64]float64
+	best, bestP, worstP := -1, -1.0, math.Inf(1)
+	for p := 0; p < n; p++ {
+		var mean float64
+		cnt := 0
+		for i := p; i < len(samples); i += n {
+			mean += float64(samples[i])
+			cnt++
+		}
+		mean /= float64(cnt)
+		var m2 float64
+		for i := p; i < len(samples); i += n {
+			d := float64(samples[i]) - mean
+			m2 += d * d
+		}
+		power[p] = m2 / float64(cnt)
+		if power[p] > bestP {
+			bestP, best = power[p], p
+		}
+		if power[p] < worstP {
+			worstP = power[p]
+		}
+	}
+	if bestP <= 0 || worstP*dottingMinContrast > bestP {
+		return 0, false
+	}
+	var mean float64
+	cnt := 0
+	for i := best; i < len(samples); i += n {
+		mean += float64(samples[i])
+		cnt++
+	}
+	mean /= float64(cnt)
+	breaks := 0
+	prev := float64(samples[best]) - mean
+	for i := best + n; i < len(samples); i += n {
+		cur := float64(samples[i]) - mean
+		if (cur >= 0) == (prev >= 0) {
+			breaks++
+			if breaks > dottingMaxSignBreaks {
+				return 0, false
+			}
+		}
+		prev = cur
+	}
+	// refinePhase finds a minimum; the instants are the power maximum.
+	var neg [64]float64
+	for p := 0; p < n; p++ {
+		neg[p] = -power[p]
+	}
+	return refinePhase(neg[:n], best, sps), true
+}
+
+const (
+	// dottingMinSymbols is the shortest window EstimateDottingPhase accepts.
+	dottingMinSymbols = 32
+	// dottingMaxSignBreaks is how many consecutive same-sign pairs a dotting
+	// window may hold at its best phase (noise on a weak preamble).
+	dottingMaxSignBreaks = 2
+	// dottingMinContrast is the least strongest/weakest phase power ratio of a
+	// dotting window. A clean tone at half the symbol rate spans cos² from 1 to
+	// about 0; RRC-shaped random data varies by tens of percent, noise by
+	// estimation error.
+	dottingMinContrast = 4
+)
