@@ -3051,7 +3051,9 @@ func (d *Daemon) buildPeripheralReceivers(cfg config.Config, log *slog.Logger) {
 	// and a nil slot keeps indexing stable.
 	for _, lc := range cfg.LoRa.Channels {
 		spec := loraSpec{serial: lc.Serial, freq: lc.CenterHz}
-		rcv, err := buildLoRaReceiver(cfg.SDR.SampleRate, lc, d.bus, log)
+		// The SDR's own rate, not sdr.sample_rate: a dongle a decoder pins
+		// may run its own sample_rate (#1316), as may an ESP-SDR board.
+		rcv, err := buildLoRaReceiver(d.decoderSDRRate(cfg, lc.Serial), lc, d.bus, log)
 		if err != nil {
 			d.addWarning(fmt.Sprintf("lora.channels[%s]: %v — skipped", lc.Serial, err))
 			d.loraReceivers = append(d.loraReceivers, nil)

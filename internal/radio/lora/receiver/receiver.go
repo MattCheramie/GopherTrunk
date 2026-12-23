@@ -65,11 +65,12 @@ type Options struct {
 // Receiver runs the wide-band LoRa decode pipeline against a stream of IQ
 // chunks.
 type Receiver struct {
-	bank tuner.Bank
-	bus  *events.Bus
-	log  *slog.Logger
-	keys *lorawan.KeyStore
-	chs  []*subChannel
+	inRate uint32
+	bank   tuner.Bank
+	bus    *events.Bus
+	log    *slog.Logger
+	keys   *lorawan.KeyStore
+	chs    []*subChannel
 
 	framesEmitted atomic.Uint64
 }
@@ -106,7 +107,7 @@ func New(opts Options) (*Receiver, error) {
 		return nil, fmt.Errorf("lora/receiver: output rate %.0f >= input rate %.0f", outRate, inRate)
 	}
 
-	r := &Receiver{bus: opts.Bus, log: log, keys: opts.Keys}
+	r := &Receiver{inRate: opts.InputRateHz, bus: opts.Bus, log: log, keys: opts.Keys}
 	r.bank = newBank(inRate, outRate, len(opts.Channels))
 
 	for _, cc := range opts.Channels {
@@ -202,6 +203,10 @@ func (r *Receiver) fillLoRaWAN(out *storage.LoRaFrame, payload []byte) {
 		}
 	}
 }
+
+// InputRateHz is the wide-band sample rate the receiver was built for: the
+// rate its SDR must stream at.
+func (r *Receiver) InputRateHz() uint32 { return r.inRate }
 
 // Stats reports cumulative counters for /metrics + debugging.
 type Stats struct {

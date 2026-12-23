@@ -159,6 +159,11 @@ for tagged releases.
   carrier-seed multipath defect listed under Fixed.
 
 ### Fixed
+- **A LoRa receiver on an SDR with its own `sample_rate` decoded nothing.**
+  `lora.channels` built its tuner bank for the shared `sdr.sample_rate`
+  rather than the rate the pinned SDR streams at (the #1316 defect, fixed
+  for paging but left in LoRa), so every sub-channel sat at the wrong
+  offset and chip rate, with no warning.
 - **The web console's Devices page shows each SDR's tuner and gain.** It
   read `tuner` and `gain` from `GET /api/v1/devices`, which sends
   `tuner_name`, `gain_tenth_db` and `gain_auto`, so the Tuner column and the
