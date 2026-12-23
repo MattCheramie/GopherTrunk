@@ -227,6 +227,13 @@ for tagged releases.
   it, another key ends it as before. A call whose key is never named (no
   encryption sync decoded) is followed to its end. `metadata` mode is
   unchanged.
+- **`hunt` lists every neighbour of a DMR Tier III or Motorola site.** It
+  merged neighbour sites by RFSS and site number, which these protocols
+  do not have, so every neighbour after the first counted as the same site
+  and was dropped. A neighbour with no RFSS or site is now told apart by
+  its Tier III System Identity, or by its control channel, and the export
+  names it that way instead of "RFSS 0/Site 0". P25 and EDACS neighbours
+  are merged as before.
 - **DMR: a Motorola Capacity Max site with RAS on decodes (#1567).** The
   site authenticates its signalling: each CSBK's CRC, the RS(12,9) parity
   of each Voice LC Header and Terminator, and each embedded link control's

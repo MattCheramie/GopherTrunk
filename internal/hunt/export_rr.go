@@ -140,11 +140,7 @@ func writeRR(w io.Writer, sys *DiscoveredSystem, hints []DuplicateHint, diff *RR
 			p.printf("\nAdjacent sites: ")
 			refs := make([]string, 0, len(st.Neighbors))
 			for _, n := range st.Neighbors {
-				ref := fmt.Sprintf("RFSS %d/Site %d", n.RFSS, n.Site)
-				if n.FrequencyHz != 0 {
-					ref += " @ " + formatMHz(n.FrequencyHz)
-				}
-				refs = append(refs, ref)
+				refs = append(refs, neighbourLabel(n))
 			}
 			p.printf("%s\n", strings.Join(refs, ", "))
 		}
@@ -209,4 +205,27 @@ func (e *errWriter) printf(format string, args ...any) {
 		return
 	}
 	_, e.err = fmt.Fprintf(e.w, format, args...)
+}
+
+// neighbourLabel names an adjacent site the way its protocol does: P25 and
+// EDACS by RFSS and site, a DMR Tier III neighbour by its System Identity
+// (it has no RFSS or site number), and a Motorola one by its control
+// channel. "RFSS 0/Site 0" for a neighbour that has neither read as a real
+// site number.
+func neighbourLabel(n NeighborRef) string {
+	var ref string
+	switch {
+	case n.RFSS != 0 || n.Site != 0:
+		ref = fmt.Sprintf("RFSS %d/Site %d", n.RFSS, n.Site)
+	case n.SystemID != 0:
+		ref = fmt.Sprintf("System ID 0x%04X", n.SystemID)
+	case n.ChannelNumber != 0:
+		ref = fmt.Sprintf("Channel %d", n.ChannelNumber)
+	default:
+		ref = "RFSS 0/Site 0"
+	}
+	if n.FrequencyHz != 0 {
+		ref += " @ " + formatMHz(n.FrequencyHz)
+	}
+	return ref
 }

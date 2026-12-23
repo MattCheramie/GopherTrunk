@@ -100,8 +100,12 @@ type DiscoveredTalkgroup struct {
 
 // NeighborRef is an adjacent site advertised by the control channel.
 type NeighborRef struct {
-	RFSS          uint8  `json:"rfss"`
-	Site          uint8  `json:"site"`
+	RFSS uint8 `json:"rfss"`
+	Site uint8 `json:"site"`
+	// SystemID names a neighbour that has no RFSS or site number: a DMR
+	// Tier III adjacent site is known only by the top 14 bits of its System
+	// Identity Code. Zero for P25, EDACS and Motorola neighbours.
+	SystemID      uint32 `json:"system_id,omitempty"`
 	ChannelID     uint8  `json:"channel_id,omitempty"`
 	ChannelNumber uint16 `json:"channel_number,omitempty"`
 	// FrequencyHz is the neighbour's control-channel frequency, resolved from
@@ -206,15 +210,14 @@ func (s *DiscoveredSystem) addVoiceChannel(rfss, siteID uint8, hz uint32) {
 	site.VoiceChannels = appendUniqueFreq(site.VoiceChannels, hz)
 }
 
-// addNeighbor records an adjacent site on (rfss, siteID), de-duplicating by
-// the neighbor's (RFSS, Site).
+// addNeighbor records an adjacent site on (rfss, siteID), de-duplicating with
+// sameNeighbour. The first sighting's identity and channel win, but a frequency
+// a later sighting resolves is filled in (the decoder may not have had a
+// band-plan resolver the first time).
 func (s *DiscoveredSystem) addNeighbor(rfss, siteID uint8, n NeighborRef) {
 	site := s.site(rfss, siteID)
 	for i := range site.Neighbors {
-		if site.Neighbors[i].RFSS == n.RFSS && site.Neighbors[i].Site == n.Site {
-			// First identity wins, but backfill a frequency once a later
-			// observation resolves one (the decoder may not have had a band-plan
-			// resolver on the first sighting).
+		if sameNeighbour(site.Neighbors[i], n) {
 			if site.Neighbors[i].FrequencyHz == 0 && n.FrequencyHz != 0 {
 				site.Neighbors[i].FrequencyHz = n.FrequencyHz
 			}
@@ -222,6 +225,26 @@ func (s *DiscoveredSystem) addNeighbor(rfss, siteID uint8, n NeighborRef) {
 		}
 	}
 	site.Neighbors = append(site.Neighbors, n)
+}
+
+// sameNeighbour says whether two sightings name the same adjacent site. A
+// neighbour with an identity (RFSS, site or Tier III System Identity) is
+// that identity, whatever channel it was advertised with. One with none
+// (Motorola, which names a neighbour only by its control channel) is its
+// channel, or its frequency when no channel number came with it. Keying
+// every neighbour on (RFSS, site) made all the neighbours of a Tier III or
+// Motorola site one neighbour, (0, 0), and dropped all but the first.
+func sameNeighbour(a, b NeighborRef) bool {
+	if a.RFSS != b.RFSS || a.Site != b.Site || a.SystemID != b.SystemID {
+		return false
+	}
+	if a.RFSS != 0 || a.Site != 0 || a.SystemID != 0 {
+		return true
+	}
+	if a.ChannelID != 0 || a.ChannelNumber != 0 || b.ChannelID != 0 || b.ChannelNumber != 0 {
+		return a.ChannelID == b.ChannelID && a.ChannelNumber == b.ChannelNumber
+	}
+	return a.FrequencyHz == b.FrequencyHz
 }
 
 // addBandPlanEntry records a band-plan slot, de-duplicating by channel ID
@@ -252,7 +275,16 @@ func (s *DiscoveredSystem) sortAll() {
 			if nb[a].RFSS != nb[b].RFSS {
 				return nb[a].RFSS < nb[b].RFSS
 			}
-			return nb[a].Site < nb[b].Site
+			if nb[a].Site != nb[b].Site {
+				return nb[a].Site < nb[b].Site
+			}
+			if nb[a].SystemID != nb[b].SystemID {
+				return nb[a].SystemID < nb[b].SystemID
+			}
+			if nb[a].ChannelNumber != nb[b].ChannelNumber {
+				return nb[a].ChannelNumber < nb[b].ChannelNumber
+			}
+			return nb[a].FrequencyHz < nb[b].FrequencyHz
 		})
 		vc := s.Sites[i].VoiceChannels
 		sort.Slice(vc, func(a, b int) bool { return vc[a] < vc[b] })
