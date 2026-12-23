@@ -268,6 +268,18 @@ for tagged releases.
   Lab console) and a `min_snr_db` bound fails, as the web's symbol meter
   already said "no signal" for the same points. Readings on a signal are
   unchanged.
+- **The daemon and `capture` tune an iio board back when another program
+  retunes it (#1230).** iiod takes a retune from every program connected to
+  a Pluto / PlutoSky and tells none of the others. Only `power` read the
+  tuning back, so a daemon or a capture sharing the board went on decoding
+  or recording the other program's frequency with nothing in the log. While
+  it streams, the iio driver now reads the RX LO back every 2 s. When it is
+  more than 1 kHz from where GopherTrunk put it, the driver logs a WARN
+  (first at once, then at most once a minute), writes its own frequency
+  again and counts it. `capture` prints the count and writes it to the
+  sidecar (`capture_check.foreign_retunes`). `power` turns this off and
+  keeps its own check, which measures a moved hop again. Tested against a
+  fake iiod; not run on a board.
 - **P25 Phase 2: a simulcast echo no longer sets the carrier seed 1 kHz
   off.** The coarse carrier seed checked each window against the multipath
   bias of #492 by the symbols' modulus alone. That threshold was set on a

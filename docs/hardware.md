@@ -1369,6 +1369,15 @@ What the driver does, all pinned to libiio v0.25 and SoapyPlutoSDR's source:
   carrier offset is the correction to read.
 - Samples stream on a second TCP connection, so a retune never waits behind
   sample data.
+- **Another program's retune is undone.** iiod takes a retune from every
+  program connected to the board and tells none of the others. While it
+  streams, the driver reads the RX LO back every 2 s. If it is more than
+  1 kHz from where GopherTrunk put it, the driver logs a WARN naming both
+  frequencies, tunes the board back, and counts it. Up to 2 s of IQ before
+  that came from the other program's frequency, so give each program its own
+  board. `capture` prints the count and writes it to the sidecar
+  (`capture_check.foreign_retunes`). `power` keeps the board where it is and
+  measures the hop again instead (see `docs/power-sweep.md`).
 - **Stopping a stream hands the buffer back.** The consumer's stream ends at
   once. Behind it the driver reads the transfer in flight to its end, sends
   the board `CLOSE` and waits for the answer, then closes the connection.

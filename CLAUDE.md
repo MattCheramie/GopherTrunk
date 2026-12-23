@@ -3830,8 +3830,13 @@ confirmation before any close-as-completed.
   once per run) and the hop is measured again; three in a row end the sweep with `ErrRetuned`.
   `sdr.TuneReader` is implemented by the iio driver only (`altvoltage0 frequency`, an OUTPUT
   channel); a TuneReader that returns `ErrNoTuneReadback` is not asked again. The daemon and
-  `capture` do not check, and the AD9361's LO read-back tolerance (100 Hz) is reasoned, not measured
-  on a board. Fake second client: `fakeIIODBoard.other*` (`power_iio_test.go`). Same comment: the
+  `capture` are covered by the driver itself (`device.watchTuning`, `sdr.RetuneWatcher`): while
+  streaming it reads the LO back every 2 s and, more than 1 kHz off, WARNs, writes its own
+  frequency again and counts it (`capture_check.foreign_retunes`); a reading taken across a retune
+  of OUR OWN is skipped (`tuneGen`). `power` turns the watcher off (`WatchRetunes(false)`): a board
+  tuned back under it would read correct after the hop and the contaminated measurement would be
+  kept. The AD9361's LO read-back tolerances (100 Hz in `power`, 1 kHz in the watcher) are
+  reasoned, not measured on a board. Fake second client: `fakeIIODBoard.other*` (`power_iio_test.go`). Same comment: the
   PlutoSky decodes ADS-B with `gain: auto` (#1329), and its log had no line at all saying the
   ADS-B receiver started: `runSingleChannelDecoder` now logs `<name>: receiving` for every decoder
   when its stream opens (ADS-B and LoRa have no front-end line).
