@@ -218,6 +218,14 @@ for tagged releases.
   hop, the sweep stops with an error rather than write the other program's
   frequencies. Local SDRs and `-rtltcp` cannot be read back and are not
   checked; neither are the daemon and `capture`. Not run on a board.
+- **A call that moves to another channel keeps its talker.** When the
+  control channel moved a call to a new channel, the engine replaced the
+  call's grant with the new one. A grant that names no radio (the P25 update
+  forms carry none) set the talker back to 0, so the radio disappeared from
+  the active-call view and from the call's History row, which takes the
+  radio from the grant at the call's end. The call now keeps its talker
+  unless the new grant names one, and keeps an emergency flag or priority
+  the voice channel reported.
 - **`encrypted_calls: ignore` on a system with `encryption_keys` no longer
   ends an encrypted call the instant it starts.** A grant flagged encrypted
   is let through on such a system so that the voice channel can name the
