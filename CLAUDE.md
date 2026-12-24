@@ -375,7 +375,8 @@ confirmation before any close-as-completed.
   (next sync at 864, or 1728 when the next unit was lost too) and 3 were noise right after the
   TDULC train as the carrier dropped, written to the recording (up to 180 ms; one call's whole
   0.18 s recording). After a TDU / TDULC such a unit now needs a frame sync exactly 864 dibits
-  on (`confirmedAfterTerminator`); mid-over the old rule stands. Not replayed through the code:
+  on (`confirmedAfterTerminator`), and so does the FIRST unit of a stream (noise ahead of a call matched
+  the sync one dibit off its grid, #1528's replay); mid-over the old rule stands. Not replayed through the code:
   his count did not say whether any of the five LDUs with the next sync at 1728 came right after
   a terminator (those would now be dropped). Trap that cost a round: the
   hunt only matches the NEWEST 24 dibits as each arrives, so any check that buffers past the
