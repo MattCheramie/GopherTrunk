@@ -349,7 +349,36 @@ type device struct {
 	// stopGrace and stopMax replace streamStopGrace / streamStopMax when
 	// set; tests do, so that a result does not depend on the machine's speed.
 	stopGrace, stopMax time.Duration
+
+	// wantHz is the last frequency SetCenterFreq wrote (0 = never tuned),
+	// and tuneGen counts those writes, so the retune watcher can tell its
+	// own reading from one taken across a retune of ours. Guarded by mu.
+	wantHz  uint32
+	tuneGen uint64
+	// watchOff turns the retune watcher off (sdr.RetuneWatcher);
+	// foreignRetunes counts the retunes it found and undid. retuneCheck
+	// replaces retuneCheckEvery when set (tests).
+	watchOff       atomic.Bool
+	foreignRetunes atomic.Uint64
+	retuneCheck    time.Duration
 }
+
+// retuneCheckEvery is how often a streaming device reads its tuning back.
+// One read is a short command on the control connection.
+const retuneCheckEvery = 2 * time.Second
+
+// retuneToleranceHz is how far the board's RX LO may read from the frequency
+// this program wrote before the difference counts as another program's
+// retune. The AD9361 reports where its synthesiser landed, a few hertz from
+// the request; `power` uses 100 Hz (or half a bin) for the same comparison.
+// A retune by another program moves the LO by kilohertz or megahertz, and a
+// decoder is not hurt by a few hundred hertz, so this side keeps well clear
+// of the synthesiser's rounding.
+const retuneToleranceHz = 1000
+
+// retuneWarnEvery limits the retune warning: the first is logged at once,
+// later ones at most this often, with the count since the last.
+const retuneWarnEvery = time.Minute
 
 func (d *device) Info() sdr.Info { return d.info }
 
@@ -378,8 +407,100 @@ func (d *device) SetCenterFreq(hz uint32) error {
 		return fmt.Errorf("iio: %d Hz is outside this board's RX LO range %d-%d Hz", hz, d.minHz, d.maxHz)
 	}
 	return d.control(func(c *client) error {
-		return c.WriteChnAttr(d.phy.ID, true, rxLOChan, attrFreq, strconv.FormatUint(uint64(hz), 10))
+		if err := c.WriteChnAttr(d.phy.ID, true, rxLOChan, attrFreq, strconv.FormatUint(uint64(hz), 10)); err != nil {
+			return err
+		}
+		d.wantHz = hz // d.mu is held by control
+		d.tuneGen++
+		return nil
 	})
+}
+
+// WatchRetunes implements sdr.RetuneWatcher: on (the default) a streaming
+// device reads its tuning back and undoes another program's retune.
+func (d *device) WatchRetunes(on bool) { d.watchOff.Store(!on) }
+
+// ForeignRetunes implements sdr.RetuneWatcher.
+func (d *device) ForeignRetunes() uint64 { return d.foreignRetunes.Load() }
+
+var _ sdr.RetuneWatcher = (*device)(nil)
+
+// watchTuning runs beside a stream until it ends: every retuneCheckEvery it
+// reads the RX LO back, and when it is not where this program put it, logs a
+// warning, writes this program's frequency again and counts it. iiod takes a
+// retune from any client and tells no other (#1230), so without this a
+// daemon or a capture sharing the board with another program goes on
+// decoding or recording whatever frequency that program chose, with nothing
+// in the log. The IQ between the other program's retune and this one's is
+// from the other frequency; the warning says so.
+func (d *device) watchTuning(ctx context.Context, closing, ended <-chan struct{}) {
+	every := d.retuneCheck
+	if every <= 0 {
+		every = retuneCheckEvery
+	}
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+	var lastWarn time.Time
+	var unwarned uint64
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-closing:
+			return
+		case <-ended:
+			return
+		case <-tick.C:
+		}
+		if d.watchOff.Load() {
+			continue
+		}
+		d.mu.Lock()
+		want, gen := d.wantHz, d.tuneGen
+		d.mu.Unlock()
+		if want == 0 {
+			continue
+		}
+		got, err := d.TunedFrequency()
+		if err != nil {
+			d.log.Debug("iio: could not read the tuning back", "addr", d.addr, "err", err)
+			continue
+		}
+		if math.Abs(got-float64(want)) <= retuneToleranceHz {
+			continue
+		}
+		restored := false
+		err = d.control(func(c *client) error {
+			if d.tuneGen != gen {
+				// This program retuned since the reading: the reading may
+				// be of the old frequency, and the new one stands.
+				return nil
+			}
+			restored = true
+			return c.WriteChnAttr(d.phy.ID, true, rxLOChan, attrFreq, strconv.FormatUint(uint64(want), 10))
+		})
+		if !restored {
+			continue
+		}
+		n := d.foreignRetunes.Add(1)
+		unwarned++
+		now := time.Now()
+		if lastWarn.IsZero() || now.Sub(lastWarn) >= retuneWarnEvery {
+			attrs := []any{"addr", d.addr, "tuned_hz", want, "board_hz", int64(math.Round(got)),
+				"since_last_warning", unwarned, "total", n}
+			what := "tuning it back"
+			if err != nil {
+				what = "and tuning it back failed"
+				attrs = append(attrs, "err", err)
+			}
+			d.log.Warn("iio: another program retuned this board; "+what+". iiod takes a retune "+
+				"from any program connected to the board and tells no other, so until now this SDR was "+
+				"receiving the other program's frequency. Two programs cannot share one tuner: stop the "+
+				"other one, or give it a board of its own. issue #1230", attrs...)
+			lastWarn = now
+			unwarned = 0
+		}
+	}
 }
 
 // TunedFrequency reads the RX LO back from the board. iiod takes a retune
@@ -732,6 +853,7 @@ func (d *device) StreamIQ(ctx context.Context) (<-chan []complex64, error) {
 		}
 		ended := make(chan struct{})
 		defer close(ended)
+		go d.watchTuning(ctx, closing, ended)
 		go func() {
 			select {
 			case <-ctx.Done():

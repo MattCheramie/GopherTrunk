@@ -79,14 +79,20 @@ needing two. Each channel frequency must sit inside the dongle's IQ
 window (`center ± sample_rate/2`, minus a 5% guard); a channel outside
 the window is reported as a startup warning and skipped without
 disturbing its siblings. When `center_freq_hz` is omitted (or 0) the
-daemon centers on the midpoint of the channel frequencies.
+daemon centres near the midpoint of the channel frequencies, moved just
+far enough that every channel is at least 30 kHz from the centre: the
+tuner's DC spike sits there (strong on an RTL-SDR or a HackRF), and three
+evenly spaced channels would otherwise put the middle one on it. If the
+window is too narrow for that, it keeps the midpoint and warns at
+start-up. A `center_freq_hz` you set is used as given, with a warning when
+a channel is within 30 kHz of it.
 
 The group runs its SDR from start-up, whether or not anything else uses
 that dongle, so a paging-only setup (one SDR, no trunking system) decodes
 on its own. The log shows it:
 
 ```
-paging.wideband: group starting serial=pager-sdr center_hz=929637500 sample_rate_hz=2400000 channels_hz="[929612500 929662500]"
+paging.wideband: group starting serial=pager-sdr center_hz=929692500 sample_rate_hz=2400000 channels_hz="[929612500 929662500]"
 flex: frame sync source=pager-sdr bps=1600 symbol_rate=1600 levels=2
 ```
 
@@ -160,7 +166,7 @@ paging:
       frequency_hz: 929_612_500  # local FLEX paging channel
   wideband:                      # two pagers on one dongle via DDC
     - serial: "pager-sdr"
-      center_freq_hz: 153_187_500 # optional; auto = midpoint when 0
+      center_freq_hz: 153_187_500 # optional; 0 = near the midpoint, clear of every channel
       channels:
         - protocol: flex
           frequency_hz: 153_025_000

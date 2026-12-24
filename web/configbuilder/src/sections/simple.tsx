@@ -360,6 +360,17 @@ export function RecordingsSection() {
         ]}
         help="Reference-decoder audio balance preset. op25 sets the unvoiced band to the equal-power level OP25 synthesises and (with enhance on) drops the dsd-neo-matched radio tilt; explicit unvoiced_gain / tilt_hz / hpf_hz values still win."
       />
+      <SelectField
+        label="File format"
+        value={cfg.Format ?? ""}
+        onChange={(x) => set({ ...cfg, Format: x })}
+        options={[
+          { value: "", label: "wav (default)" },
+          { value: "wav", label: "wav" },
+          { value: "flac", label: "flac (lossless, smaller)" },
+        ]}
+        help="Container for per-call recordings. Everything that reads recordings (playback, loudness normalize, broadcast uploads, retention) handles both."
+      />
       <Fieldset legend="Equalizer (CMA blind equalizer)">
         <BoolField
           label="Enabled"

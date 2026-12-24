@@ -3051,7 +3051,14 @@ func (d *Daemon) buildPeripheralReceivers(cfg config.Config, log *slog.Logger) {
 	// and a nil slot keeps indexing stable.
 	for _, lc := range cfg.LoRa.Channels {
 		spec := loraSpec{serial: lc.Serial, freq: lc.CenterHz}
-		rcv, err := buildLoRaReceiver(cfg.SDR.SampleRate, lc, d.bus, log)
+		if exact, rounded := lorapkg.Snap2G4(lorapkg.Bandwidth(lc.Bandwidth)); rounded {
+			d.addWarning(fmt.Sprintf("lora.channels[%s]: bandwidth %d is the SX1280's %d Hz written rounded; decoding at %d (set it exactly to silence this)",
+				lc.Serial, lc.Bandwidth, int(exact), int(exact)))
+			lc.Bandwidth = uint32(exact)
+		}
+		// The SDR's own rate, not sdr.sample_rate: a dongle a decoder pins
+		// may run its own sample_rate (#1316), as may an ESP-SDR board.
+		rcv, err := buildLoRaReceiver(d.decoderSDRRate(cfg, lc.Serial), lc, d.bus, log)
 		if err != nil {
 			d.addWarning(fmt.Sprintf("lora.channels[%s]: %v — skipped", lc.Serial, err))
 			d.loraReceivers = append(d.loraReceivers, nil)
@@ -6858,39 +6865,47 @@ func (d *Daemon) buildWidebandPagingGroup(wg config.PagingWidebandConfig, sample
 		return nil
 	}
 
-	// Resolve the center frequency. When unset, center on the midpoint
-	// of the channel frequencies so the taps sit symmetrically in the
-	// IQ window.
-	center := wg.CenterFreqHz
-	if center == 0 {
-		var min, max uint32
-		for i, ch := range wg.Channels {
-			if ch.FrequencyHz == 0 {
-				continue
-			}
-			if i == 0 || ch.FrequencyHz < min {
-				min = ch.FrequencyHz
-			}
-			if ch.FrequencyHz > max {
-				max = ch.FrequencyHz
-			}
-		}
-		if max == 0 {
-			d.addWarning(fmt.Sprintf(
-				"paging.wideband[%s]: no channel has frequency_hz — skipped", wg.Serial))
-			return nil
-		}
-		center = min + (max-min)/2
-	}
-
 	if sampleRateHz == 0 {
 		sampleRateHz = sdr.DefaultSampleRateHz
 	}
-	group := &widebandPagingGroup{serial: wg.Serial, centerFreq: center, sampleRateHz: sampleRateHz}
 	// The bank the run loop builds per stream session; used here only to
 	// tell which channels the IQ window reaches, so a group never starts
 	// (and restarts) with nothing it can decode.
 	bank := newWidebandPagingBank(sampleRateHz)
+
+	var freqs []uint32
+	for _, ch := range wg.Channels {
+		if ch.FrequencyHz != 0 {
+			freqs = append(freqs, ch.FrequencyHz)
+		}
+	}
+	if len(freqs) == 0 {
+		d.addWarning(fmt.Sprintf(
+			"paging.wideband[%s]: no channel has frequency_hz — skipped", wg.Serial))
+		return nil
+	}
+	// Resolve the center frequency. When unset, pick one near the
+	// channels' midpoint that keeps every channel clear of the tuner's
+	// DC spike (pagingAutoCenter).
+	center := wg.CenterFreqHz
+	if center == 0 {
+		var clear bool
+		center, clear = pagingAutoCenter(freqs, bank.OffsetInBand)
+		if !clear {
+			d.addWarning(fmt.Sprintf(
+				"paging.wideband[%s]: no centre frequency within the SDR's IQ window at %d S/s keeps every channel %d kHz "+
+					"from the tuner's DC spike; centred on %d Hz, and a channel near it may decode poorly. "+
+					"A higher sample rate, or splitting the group across two SDRs, avoids it",
+				wg.Serial, sampleRateHz, pagingDCGuardHz/1000, center))
+		}
+	} else if f, distHz, ok := pagingChannelOnDC(freqs, center); ok {
+		d.addWarning(fmt.Sprintf(
+			"paging.wideband[%s]: channel %d Hz is %.1f kHz from center_freq_hz %d Hz, inside the band the tuner's DC "+
+				"spike reaches (%d kHz): it may decode poorly. Leave center_freq_hz at 0 to have a centre picked clear of every channel",
+			wg.Serial, f, distHz/1e3, center, pagingDCGuardHz/1000))
+	}
+
+	group := &widebandPagingGroup{serial: wg.Serial, centerFreq: center, sampleRateHz: sampleRateHz}
 	for _, ch := range wg.Channels {
 		if ch.FrequencyHz == 0 {
 			d.addWarning(fmt.Sprintf(

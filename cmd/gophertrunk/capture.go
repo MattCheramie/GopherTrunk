@@ -375,6 +375,21 @@ FLAGS:`)
 		}
 	}
 
+	// Another program on a shared board (an iio board: iiod takes a retune
+	// from any client) moved the tuner while the capture ran; the device
+	// tuned it back, but the IQ in between is from the other frequency.
+	var foreignRetunes uint64
+	if w, ok := dev.(sdr.RetuneWatcher); ok {
+		foreignRetunes = w.ForeignRetunes()
+	}
+	if foreignRetunes > 0 {
+		fmt.Fprintf(os.Stderr,
+			"capture: WARNING — another program retuned the SDR %d time(s) during this capture. "+
+				"GopherTrunk tuned it back each time, but up to a few seconds of IQ before each was "+
+				"received on the other program's frequency. Stop the other program and capture again. issue #1230\n",
+			foreignRetunes)
+	}
+
 	var meta *siglab.Metadata
 	var metaPath string
 	group := ""
@@ -399,6 +414,12 @@ FLAGS:`)
 			// The slice cannot show these, so the sidecar carries them
 			// to whoever the file is sent to (#1261).
 			m.Check = captureCheckFor(probe, span, *freq)
+		}
+		if foreignRetunes > 0 {
+			if m.Check == nil {
+				m.Check = captureCheckFor(probe, spanResult{}, *freq)
+			}
+			m.Check.ForeignRetunes = foreignRetunes
 		}
 		if group != "" {
 			m.CaptureGroup = group

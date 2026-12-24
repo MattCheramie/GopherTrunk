@@ -2,19 +2,23 @@ package lora
 
 // Frame is one decoded LoRa PHY frame.
 type Frame struct {
-	SF         int // spreading factor 7..12
-	CR         int // payload coding rate 1..4 (4/5..4/8)
-	BW         Bandwidth
-	Payload    []byte  // de-whitened plaintext payload (excludes CRC)
-	HasCRC     bool    // a payload CRC was present
-	CRCOK      bool    // payload CRC verified (true when HasCRC is false)
-	HeaderOK   bool    // explicit header checksum passed
-	LDRO       bool    // payload decoded in reduced-rate (Low Data Rate Optimize) mode
-	CFOHz      float64 // estimated carrier-frequency offset
-	SNRdB      float64 // dechirp peak/runner-up ratio of the header, in dB
-	FECFixed   int     // Hamming codewords with a corrected single-bit error
-	FECErrors  int     // Hamming codewords with a detected, uncorrected error
-	RawSymbols []uint16
+	SF       int // spreading factor 7..12
+	CR       int // payload coding rate 1..4 (4/5..4/8); 5..7 on a long-interleaving header
+	BW       Bandwidth
+	Payload  []byte // de-whitened plaintext payload (excludes CRC)
+	HasCRC   bool   // a payload CRC was present
+	CRCOK    bool   // payload CRC verified (true when HasCRC is false)
+	HeaderOK bool   // explicit header checksum passed
+	LDRO     bool   // payload decoded in reduced-rate (Low Data Rate Optimize) mode
+	// LongInterleaving: the header passed its checksum and names one of
+	// the SX1280's long-interleaving coding rates (CR holds 5, 6 or 7).
+	// The payload is not decoded; see Header.LongInterleaving.
+	LongInterleaving bool
+	CFOHz            float64 // estimated carrier-frequency offset
+	SNRdB            float64 // dechirp peak/runner-up ratio of the header, in dB
+	FECFixed         int     // Hamming codewords with a corrected single-bit error
+	FECErrors        int     // Hamming codewords with a detected, uncorrected error
+	RawSymbols       []uint16
 }
 
 // encodeBlock turns up to rows nibbles into cwLen = 4+cr chip values:

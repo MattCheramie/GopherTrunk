@@ -20,7 +20,6 @@ import (
 	"github.com/MattCheramie/GopherTrunk/internal/radio/mpt1327"
 	"github.com/MattCheramie/GopherTrunk/internal/radio/nxdn"
 	p25phase1 "github.com/MattCheramie/GopherTrunk/internal/radio/p25/phase1"
-	p25phase2 "github.com/MattCheramie/GopherTrunk/internal/radio/p25/phase2"
 	"github.com/MattCheramie/GopherTrunk/internal/radio/tetra"
 	"github.com/MattCheramie/GopherTrunk/internal/trunking"
 )
@@ -839,10 +838,12 @@ func TestYSFFactoryConstructs(t *testing.T) {
 	}
 }
 
-// TestP25Phase2FactoryAppliesTrellisFromSystem: a populated
-// trunking.System with P25Phase2TrellisMode = "on" must call
-// SetTrellisMode(TrellisOn) on the underlying ControlChannel.
-func TestP25Phase2FactoryAppliesTrellisFromSystem(t *testing.T) {
+// TestP25Phase2FactoryIgnoresChannelCodingKeys: the four
+// p25_phase2_{trellis,rs,interleave,scrambler}_mode keys belonged to the
+// old working-model framing. The air format fixes the channel coding, so
+// the factory no longer reads them: a system that still sets them, even to
+// a value no mode ever had, builds a working pipeline.
+func TestP25Phase2FactoryIgnoresChannelCodingKeys(t *testing.T) {
 	bus := events.NewBus(8)
 	defer bus.Close()
 	p, err := newP25Phase2Pipeline(PipelineOptions{
@@ -850,63 +851,19 @@ func TestP25Phase2FactoryAppliesTrellisFromSystem(t *testing.T) {
 		SampleRateHz: 48_000,
 		System: trunking.System{
 			Name: "Test", Protocol: trunking.ProtocolP25Phase2,
-			ControlChannels:      []uint32{851_062_500},
-			P25Phase2TrellisMode: "on",
+			ControlChannels:         []uint32{851_062_500},
+			P25Phase2TrellisMode:    "off",
+			P25Phase2RSMode:         "correct",
+			P25Phase2InterleaveMode: "bogus",
+			P25Phase2ScramblerMode:  "on",
 		},
 	})
 	if err != nil {
 		t.Fatalf("newP25Phase2Pipeline: %v", err)
 	}
-	pp := p.(*p25Phase2Pipeline)
-	if got := pp.cc.TrellisMode(); got != p25phase2.TrellisOn {
-		t.Errorf("TrellisMode = %v, want TrellisOn", got)
-	}
-}
-
-// TestP25Phase2FactoryDefaultsKeepTrellisOn: empty config string
-// flips the connector to TrellisOn (the new default — full
-// TIA-102.AABF trellis decode).
-func TestP25Phase2FactoryDefaultsKeepTrellisOn(t *testing.T) {
-	bus := events.NewBus(8)
-	defer bus.Close()
-	p, err := newP25Phase2Pipeline(PipelineOptions{
-		Bus: bus, SystemName: "Test", FrequencyHz: 851_062_500,
-		SampleRateHz: 48_000,
-		System: trunking.System{
-			Name: "Test", Protocol: trunking.ProtocolP25Phase2,
-			ControlChannels: []uint32{851_062_500},
-		},
-	})
-	if err != nil {
-		t.Fatalf("newP25Phase2Pipeline: %v", err)
-	}
-	pp := p.(*p25Phase2Pipeline)
-	if got := pp.cc.TrellisMode(); got != p25phase2.TrellisOn {
-		t.Errorf("TrellisMode = %v, want TrellisOn", got)
-	}
-}
-
-// TestP25Phase2FactoryExplicitOffOptsOut: p25_phase2_trellis_mode=off
-// opts out of the new TrellisOn default for pre-stripped MAC-PDU
-// fixtures.
-func TestP25Phase2FactoryExplicitOffOptsOut(t *testing.T) {
-	bus := events.NewBus(8)
-	defer bus.Close()
-	p, err := newP25Phase2Pipeline(PipelineOptions{
-		Bus: bus, SystemName: "Test", FrequencyHz: 851_062_500,
-		SampleRateHz: 48_000,
-		System: trunking.System{
-			Name: "Test", Protocol: trunking.ProtocolP25Phase2,
-			ControlChannels:      []uint32{851_062_500},
-			P25Phase2TrellisMode: "off",
-		},
-	})
-	if err != nil {
-		t.Fatalf("newP25Phase2Pipeline: %v", err)
-	}
-	pp := p.(*p25Phase2Pipeline)
-	if got := pp.cc.TrellisMode(); got != p25phase2.TrellisOff {
-		t.Errorf("TrellisMode = %v, want TrellisOff", got)
+	p.Process(make([]complex64, 4800))
+	if err := p.Close(); err != nil {
+		t.Errorf("Close: %v", err)
 	}
 }
 

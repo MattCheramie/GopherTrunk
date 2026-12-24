@@ -1,13 +1,13 @@
 ---
 layout: page
 title: "Design: ESP32 boards running the ESP-SDR firmware"
-description: A pure-Go driver for ESP32-family chips running ESPARGOS's ESP-SDR firmware over a serial port (bursts on every chip, the ESP32-S3's continuous IQ stream) and the ESP32-S31's stream over Ethernet, what those radios can and cannot receive, and the plan for the rest of the firmware's features
+description: A pure-Go driver for ESP32-family chips running ESPARGOS's ESP-SDR firmware over a serial port (bursts on every chip, the ESP32-S3's continuous IQ stream) and the ESP32-S31's stream over Ethernet, what those radios can and cannot receive, LoRa at 2.4 GHz from them, and the plan the work followed
 nav_group: Reference
 ---
 
 # Design: ESP32 boards running the ESP-SDR firmware
 
-**Status:** phases 1 to 6 of 7 are implemented: `internal/serialport`,
+**Status:** all seven phases are implemented: `internal/serialport`,
 `internal/sdr/espsdr`, `gophertrunk espsdr list` / `probe` / `survey` /
 `ppm` / `status` / `gpio`, and `-espsdr` on `power`, `capture` and `listen`, with tuning across
 the firmware's whole accepted range (the ESP32-C5's 5 GHz band included); in
@@ -19,7 +19,9 @@ decoders can use; and the ESP32-S31's stream over Ethernet (up to 20 MS/s
 delivered), an `sdr.esp_sdr` entry with a `host`, `-espsdr <address>` on the
 tools and `espsdr probe -host`; and the board controls: GPIO outputs, the
 S31's DC correction, and a status view (the web console's Devices page,
-`GET /api/v1/devices/{serial}/status`, `espsdr status`). Every behaviour below that
+`GET /api/v1/devices/{serial}/status`, `espsdr status`); and the LoRa
+decoder's 2.4 GHz bandwidths, for an S31 (or, marginally, an S3) under
+`lora.channels`. Every behaviour below that
 involves a board is **not tested on hardware yet**: no board was available
 when it was written. The protocol is pinned by literal vectors and fake
 boards; nothing has been run against a real chip.
@@ -117,10 +119,11 @@ Seven phases, one pull request each (revision 3 of the plan, approved
    UDP, epoch and position loss accounting, socket buffer sizing, a filter on
    the host below 16 MS/s and from 40 to 20 MS/s, and a check on the stream
    for the firmware builds before 8 November 2026.
-6. **Board controls** (this): GPIO outputs (antenna switches), DC correction
-   mode, a status view.
-7. **(Optional) 2.4 GHz LoRa bandwidths** (203 / 406 / 812 / 1625 kHz) in the
-   LoRa decoder.
+6. **Board controls** (done, PR #1587): GPIO outputs (antenna switches), DC
+   correction mode, a status view.
+7. **(Optional) 2.4 GHz LoRa bandwidths** (this): 203.125 / 406.25 / 812.5 /
+   1625 kHz in the LoRa decoder, with the SX1280's reduced-rate rule and its
+   long-interleaving header recognised.
 
 Out of scope: any change to GopherTrunk's shared USB layer (so no S31 USB
 streaming and no ESP-SDR boards under Android / Termux), external converters
@@ -632,6 +635,67 @@ The facts the driver relies on, from upstream `docs/rx-controls.md`,
   board's detail, with Z / 0 / 1 buttons for an operator who may write. A
   pin driven there lasts until the board is next opened.
 
+### LoRa at 2.4 GHz
+
+A board on a continuous stream feeds `lora.channels` like any SDR; this
+phase gives the decoder the 2.4 GHz air format, from Semtech's SX1280 /
+SX1281 datasheet (Rev 3.2, March 2020):
+
+- **Bandwidths** (Table 14-48): 1625.0, 812.5, 406.25 and 203.125 kHz, the
+  chip's 52 MHz crystal over 32, 64, 128 and 256; the datasheet's own names
+  (`LORA_BW_1600` / `800` / `400` / `200`) and many other sources round
+  them. The modem runs at bandwidth × oversample, so a rounded value moves
+  the chirp rate: 812000 for 812500 decodes nothing (measured on the fake
+  S31, 835 frames and no CRC passed). `lora.Snap2G4` takes a value within
+  2 % of one of the four for that one, and the daemon says so in a start-up
+  warning.
+- **Reduced rate** (low data rate optimisation). The SX1280 has no setting
+  for it. Its time-on-air formula (section 7.4.4.1) counts payload symbols
+  at 4·SF bits for SF5 to SF10 and 4·(SF−2) "if SF > SF10", at every
+  bandwidth, and section 6.2.7.2 relaxes the frequency drift it tolerates
+  16-fold "in SF11 & SF12". So the SX1280 sends SF11 and SF12 at the reduced
+  rate whatever the symbol time, where the sub-GHz rule (a symbol of 16 ms
+  or more) leaves it off for SF11 at all four bandwidths and SF12 at all
+  but 203.125 kHz. `AutoLDRO` applies the rule of the family the bandwidth
+  names (no sub-GHz chip offers these bandwidths). RadioLib's SX128x
+  time-on-air code forces the same for SF > 10, citing the same section, so
+  it is not an independent source; no capture confirms it.
+- **Long interleaving** (Table 14-49): coding-rate codes 5, 6 and 7 are
+  4/5, 4/6 and 4/8 with "a new interleaving scheme ... The FEC has been
+  kept the same", and the code is "signaled in header. Previously, only
+  values 0x0 to 0x4 were valid." Semtech does not document that
+  interleaver, so `ParseHeader` marks a header whose checksum passes with
+  one of those codes (`Header.LongInterleaving`) and the frame is counted,
+  logged once per sub-channel as a warning, and not decoded. Whether a real
+  long-interleaving frame's header block is laid out as the legacy one is
+  not known.
+- **Carrier offset.** The SX1280 tolerates ±25 % of the bandwidth (section
+  6.2.7.1); the decoder's sync reads ±BW/4 as well (half the SFD's bin,
+  centred). A board's ±10 ppm crystal is ±24 kHz at 2.4 GHz, inside even
+  203.125 kHz's ±50 kHz.
+- **Sync word**: the SX1280's default registers (0x944 = 0x14, 0x945 =
+  0x24) are the sub-GHz private 0x12 in the same nibble layout, so
+  `sync_word: 0x12` applies.
+- **Not covered**: SF5 and SF6 (a different preamble and header layout,
+  and GopherTrunk's decoder starts at SF7; `lora.channels` refuses them),
+  the implicit header, and the chip's FLRC, GFSK and Bluetooth modes.
+
+Which boards can carry it: an S31, at any whole fraction of 16 or 20 MS/s
+from 1.25 MS/s above bandwidth × oversample (2 MS/s for 812.5 kHz, 4 MS/s
+for 1625 kHz); an S3's 250 kS/s stream only 203.125 kHz at oversample 1,
+with the signal across the stream's whole usable band (about ±100 kHz),
+so marginal; a burst board not at all (`runSingleChannelDecoder` refuses
+one for every decoder).
+
+Measuring this phase's receiver turned up three defects that were not
+specific to 2.4 GHz, fixed in their own commits: the receiver was built for
+`sdr.sample_rate` instead of its SDR's own rate (the #1316 defect); frames
+that started between two chips often failed to sync (35 of 144 on a
+125 kHz grid at 14 to 34 dB SNR); and the preamble search computed one FFT
+per chip, which made the receiver 14 times slower than real time at
+125 kHz with the spreading factor detected and 107 times at 812.5 kHz
+(now 0.06 and 0.2 times).
+
 ## The tools
 
 - `gophertrunk espsdr list` names the USB serial ports and what is behind them,
@@ -815,6 +879,18 @@ on the network, at up to 20 MS/s.
   shows both kinds of board and drives a pin only for an operator who may
   write. Without the apply at open, without `dc_correction` in the start, or
   without it in the check that puts settings back, a test fails (checked).
+- **LoRa at 2.4 GHz:** the four bandwidths pinned to the datasheet's
+  values and to 52 MHz / 32 to 256; the reduced-rate rule over SF7 to SF12
+  at each (without the SX1280 branch, the rule test and a round trip fail,
+  checked); round trips at each bandwidth; the receiver decoding a frame
+  at each bandwidth from rates an S31 or S3 streams at, with a carrier
+  offset, resampled by the test's own interpolator; a long-interleaving
+  header recognised, counted, warned about once and skipped past, with
+  the next frame decoded; `lora.channels` refusing a bandwidth written in
+  kHz and SF outside 7 to 12. End to end, the daemon decodes a 2.44 GHz
+  812.5 kHz frame from the fake S31 (which now plays a looped signal,
+  `Air`), configured as 812000 and corrected with a warning; without the
+  correction no frame passes its CRC (checked).
 - **The serial layer** runs on pseudo-terminals on Linux (raw mode with all
   256 byte values, deadlines, close, hang-up, baud). macOS and Windows build
   and vet; their serial code is not tested on hardware yet.
@@ -856,6 +932,11 @@ All of the following are not tested on hardware yet:
   the per-frame gain index tracks the AGC as described, and how well the
   S31's DC calibration removes the offset at each gain.
 
+- LoRa at 2.4 GHz: whether an SX1280 sends SF11 and SF12 at the reduced
+  rate at every bandwidth as its datasheet's formula says, whether its
+  long-interleaving header block is laid out as the legacy one, and how
+  much of a 203.125 kHz signal an S3's 250 kS/s stream passes.
+
 `gophertrunk espsdr probe` (with `-stream` on an S3, or `-host` for an S31)
 is the first instrument for each, and `espsdr status` for the controls.
 
@@ -895,3 +976,9 @@ Read 20 December 2026, upstream firmware at commit 3ab3b65.
   [widscan58](https://github.com/CapnBry/widscan58).
 - Tuning limits measured elsewhere: [esp-sdr-zephyr](https://github.com/cyber-murmel/esp-sdr-zephyr/blob/main/doc/radio/_tuning/01-chip-limits.md).
 - The corrected range claim: [Hackaday, 13 October 2026](https://hackaday.com/2026/10/13/esp-sdr-can-now-transmit/).
+- 2.4 GHz LoRa: Semtech's [SX1280 / SX1281 datasheet](https://www.semtech.com/products/wireless-rf/lora-connect/sx1280),
+  Rev 3.2, March 2020 (bandwidths Table 14-48, coding rates Table 14-49,
+  time on air section 7.4.4.1, offset and drift tolerance sections 6.2.7.1
+  and 6.2.7.2, sync word registers 0x944 / 0x945); RadioLib's
+  [SX128x driver](https://github.com/jgromes/RadioLib/blob/master/src/modules/SX128x/SX128x.cpp)
+  for the time-on-air rule as a driver applies it.

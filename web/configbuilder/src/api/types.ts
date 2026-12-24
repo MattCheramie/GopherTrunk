@@ -308,6 +308,9 @@ export interface RecordingsConfig {
   SpecAmplitudeEnhance?: boolean;
   UnvoicedGain: number;
   VoiceProfile?: string;
+  // Per-call recording container: "wav" (default) or "flac"
+  // (recordings.format).
+  Format?: string;
   WriteCallJSON?: boolean;
   VoiceTapBufferChunks?: number;
 }
@@ -663,6 +666,8 @@ export interface BasebandRecordConfig {
   Serial: string;
   Dir: string;
   Tap: string;
+  // Container: "wav" (default) or "flac" (baseband.record[].format).
+  Format?: string;
 }
 export interface BasebandReplayConfig {
   File: string;

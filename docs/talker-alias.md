@@ -101,9 +101,9 @@ sensitivity on a marginal site is the equalizer:
       p25_phase2_equalizer: "on"       # blind CMA equalizer for multipath / ISI
 ```
 
-`p25_phase2_rs_mode` is still accepted but no longer read (the air format's
-RS code is always decoded), and `p25_phase2_soft_decision` now affects only
-the demodulator. Descrambling needs the site identity: set `wacn` /
+`p25_phase2_rs_mode` is ignored (the air format's RS code is always
+decoded; the daemon warns at start-up that the key can be removed), and
+`p25_phase2_soft_decision` now affects only the demodulator. Descrambling needs the site identity: set `wacn` /
 `system_id` / `site`, or let a Phase 2 control channel's Network Status
 Broadcast supply them.
 

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"math"
 	"sync"
 
 	"github.com/MattCheramie/GopherTrunk/internal/dsp/tuner"
@@ -11,6 +12,78 @@ import (
 // pagingWidebandGuardFrac is the share of the SDR's IQ band a wideband
 // paging group leaves unused at each edge (the DDC bank's alias guard).
 const pagingWidebandGuardFrac = 0.05
+
+// pagingDCGuardHz is the least distance between the group centre (the
+// tuner's DC spike, on an RTL-SDR or a HackRF a strong line) and any of the
+// group's channels when the centre is picked automatically. A tap hands its
+// pager receiver ±pagingWidebandRateHz/2 around the channel with no
+// narrower filter ahead of the FM discriminator, so a DC line closer than
+// that is inside the channel's stream; 30 kHz clears the 24 kHz edge and the
+// tap filter's skirt. pagingDCStepHz is the step the search moves the centre
+// by.
+const (
+	pagingDCGuardHz = 30_000
+	pagingDCStepHz  = 5_000
+)
+
+// pagingAutoCenter picks a paging.wideband group's centre: the midpoint of
+// the channel frequencies when every channel is at least pagingDCGuardHz
+// from it, else the centre nearest the midpoint (in pagingDCStepHz steps,
+// above before below) that keeps every channel that far from it and inside
+// the IQ window (inBand, on offsets from the centre). An odd number of
+// evenly spaced channels used to put the middle one exactly on the DC
+// spike. Only the channels the window reaches from the midpoint are
+// weighed, so the search never changes which channels the group keeps.
+// clear is false when no such centre exists; the midpoint is returned then.
+func pagingAutoCenter(freqs []uint32, inBand func(offsetHz float64) bool) (center uint32, clear bool) {
+	lo, hi := freqs[0], freqs[0]
+	for _, f := range freqs[1:] {
+		lo, hi = min(lo, f), max(hi, f)
+	}
+	mid := lo + (hi-lo)/2
+	var reached []uint32
+	for _, f := range freqs {
+		if inBand(float64(f) - float64(mid)) {
+			reached = append(reached, f)
+		}
+	}
+	fits := func(c int64) bool {
+		if c <= 0 || c > math.MaxUint32 {
+			return false
+		}
+		for _, f := range reached {
+			off := float64(int64(f) - c)
+			if math.Abs(off) < pagingDCGuardHz || !inBand(off) {
+				return false
+			}
+		}
+		return true
+	}
+	if fits(int64(mid)) {
+		return mid, true
+	}
+	// Past the window's width from the midpoint, no channel can be in band.
+	reach := int64(hi-lo) + 4*pagingDCGuardHz
+	for k := int64(1); k*pagingDCStepHz <= reach; k++ {
+		for _, c := range []int64{int64(mid) + k*pagingDCStepHz, int64(mid) - k*pagingDCStepHz} {
+			if fits(c) {
+				return uint32(c), true
+			}
+		}
+	}
+	return mid, false
+}
+
+// pagingChannelOnDC reports the first channel closer than pagingDCGuardHz to
+// center, and its distance in Hz, for a centre the operator set.
+func pagingChannelOnDC(freqs []uint32, center uint32) (freq uint32, distHz float64, ok bool) {
+	for _, f := range freqs {
+		if d := math.Abs(float64(f) - float64(center)); d < pagingDCGuardHz {
+			return f, d, true
+		}
+	}
+	return 0, 0, false
+}
 
 // newWidebandPagingBank builds the DDC bank of a paging.wideband group on an
 // SDR streaming at sampleRateHz. Construction (buildWidebandPagingGroup) and

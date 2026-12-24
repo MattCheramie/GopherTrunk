@@ -155,20 +155,13 @@ type ControlChannel struct {
 	// string preserves the C4FM default in the voice chain.
 	p25Phase1DemodMode string
 
-	// p25Phase2Trellis / p25Phase2RS / p25Phase2Interleave /
-	// p25Phase2Scrambler carry the operator-configured Phase 2 FEC
-	// modes the CC stamps onto any grant whose channel ID was
-	// advertised as TDMA via opcode 0x33. Without this, a Phase 1 CC
-	// could not give the voice composer enough information to run
-	// the Phase 2 MAC dispatch path on the traffic channel, so
-	// MMR-class hybrid sites silently lost in-call source ID +
-	// alias + encryption-sync metadata (issue #376).
-	p25Phase2Trellis    uint8
-	p25Phase2RS         uint8
-	p25Phase2Interleave uint8
-	p25Phase2Scrambler  uint8
-	p25Phase2Equalizer  bool
-	p25Phase2DCBlock    bool
+	// p25Phase2Equalizer / p25Phase2DCBlock carry the operator-configured
+	// Phase 2 traffic-channel receiver options the CC stamps onto any
+	// grant whose channel ID was advertised as TDMA via opcode 0x33, so
+	// the voice composer builds the receiver a Phase 2 CC would have asked
+	// for on an MMR-class hybrid site (issue #376).
+	p25Phase2Equalizer bool
+	p25Phase2DCBlock   bool
 	// p25Phase2SoftDecision is stamped onto Phase 2 TDMA voice grants so
 	// the voice composer builds a soft-decision traffic-channel receiver
 	// (issue #915). Default false keeps the hard slicer.
@@ -313,15 +306,14 @@ func (c *ControlChannel) LastNAC() uint16 { return c.lastNAC }
 // SystemName returns the operator-assigned system name, if any.
 func (c *ControlChannel) SystemName() string { return c.systemName }
 
-// P25Phase2FEC reports the per-system Phase 2 FEC mode codes this
-// Phase 1 CC stamps onto the TDMA voice grants it publishes for hybrid
-// (Phase 1 CC + Phase 2 TC) systems — trellis / RS / interleave /
-// scrambler, in that order (issue #376). Exposed read-only so callers
-// and tests can confirm the decode config was wired in; the wideband
-// path relied on this to catch issue #882, where the modes defaulted to
-// zero and every Phase 2 grant decoded with the FEC chain disabled.
-func (c *ControlChannel) P25Phase2FEC() (trellis, rs, interleave, scrambler uint8) {
-	return c.p25Phase2Trellis, c.p25Phase2RS, c.p25Phase2Interleave, c.p25Phase2Scrambler
+// P25Phase2ReceiverOptions reports the per-system Phase 2 receiver options
+// this Phase 1 CC stamps onto the TDMA voice grants it publishes for hybrid
+// (Phase 1 CC + Phase 2 TC) systems: soft decision, the CMA equalizer and
+// the DC block. Exposed read-only so tests can confirm the configuration
+// was wired in; the wideband path once dropped the per-system Phase 2
+// settings on the way here (issue #882).
+func (c *ControlChannel) P25Phase2ReceiverOptions() (softDecision, equalizer, dcBlock bool) {
+	return c.p25Phase2SoftDecision, c.p25Phase2Equalizer, c.p25Phase2DCBlock
 }
 
 // P25Phase1DemodMode reports the raw demod-mode string this CC stamps
@@ -593,25 +585,6 @@ type Options struct {
 	// manufacturing a false lock. Surfaced by `replay -soft-sync` (issue #771).
 	FSWFallbackTolerance int
 
-	// P25Phase2Trellis / P25Phase2RS / P25Phase2Interleave /
-	// P25Phase2Scrambler hold the per-system FEC mode the voice
-	// composer's Phase 2 chain needs to decode MAC PDUs that
-	// interleave with H-DQPSK voice on a Phase 2 TDMA traffic
-	// channel. Encoded as the uint8 values
-	// trunking.P25Phase2Decode round-trips (numerically aligned to
-	// the phase2 enum constants of the same name). The ccdecoder
-	// pipeline parses the matching YAML keys via phase2.Parse*Mode
-	// and passes the result through; left zero means
-	// Trellis=off/RS=off/Interleave=off/Scrambler=off, which matches
-	// the phase2 ccdecoder's empty-YAML default for symmetry. Issue
-	// #376: needed so a Phase 1 CC can publish grants that target
-	// Phase 2 TDMA carriers (MMR-class systems) with FEC config the
-	// voice composer can use to decode in-call source ID + alias +
-	// encryption-sync PDUs.
-	P25Phase2Trellis    uint8
-	P25Phase2RS         uint8
-	P25Phase2Interleave uint8
-	P25Phase2Scrambler  uint8
 	// P25Phase2SoftDecision mirrors phase2's soft-decision toggle onto
 	// hybrid Phase 2 TDMA voice grants (issue #915).
 	P25Phase2SoftDecision bool
@@ -678,10 +651,6 @@ func New(opts Options) *ControlChannel {
 		pduSink:               opts.PDUSink,
 		nidSearchSpan:         span,
 		p25Phase1DemodMode:    opts.P25Phase1DemodMode,
-		p25Phase2Trellis:      opts.P25Phase2Trellis,
-		p25Phase2RS:           opts.P25Phase2RS,
-		p25Phase2Interleave:   opts.P25Phase2Interleave,
-		p25Phase2Scrambler:    opts.P25Phase2Scrambler,
 		p25Phase2SoftDecision: opts.P25Phase2SoftDecision,
 		p25Phase2Equalizer:    opts.P25Phase2Equalizer,
 		p25Phase2DCBlock:      opts.P25Phase2DCBlock,
@@ -2253,10 +2222,6 @@ func (c *ControlChannel) publishVoiceGrant(g voiceGrant, nac uint16) {
 			seed = framing.PN44SeedFromIdentity(net.WACN, net.SystemID, nac&0x0FFF)
 		}
 		p2dec = trunking.P25Phase2Decode{
-			Trellis:      c.p25Phase2Trellis,
-			RS:           c.p25Phase2RS,
-			Interleave:   c.p25Phase2Interleave,
-			Scrambler:    c.p25Phase2Scrambler,
 			Seed:         seed,
 			SoftDecision: c.p25Phase2SoftDecision,
 			Equalizer:    c.p25Phase2Equalizer,

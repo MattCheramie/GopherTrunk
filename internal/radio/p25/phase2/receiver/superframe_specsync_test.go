@@ -3,15 +3,14 @@ package receiver_test
 // Regression test for issue #813: P25 Phase 2 superframe sync never locked on
 // real off-air traffic because OutboundSyncHex was a garbled 48-bit constant.
 //
-// The stimulus here is deliberately INDEPENDENT of GopherTrunk's own Phase 2
-// modulator (demod.ModulatePiOver4DQPSK / EncodeSuperframe), which bakes in the
-// same constants the decoder uses and so can never expose a wrong sync word.
-// Instead we synthesize a spec-conformant P25 Phase 2 outbound sync directly
-// from the authoritative value (0x575D57F7FF) and the standard π/4-DQPSK-family
-// differential phase map (SDRtrunk Dibit.java: 00→+π/4, 01→+3π/4, 10→−π/4,
-// 11→−3π/4), shape it with the standard's transmit filter, and push it through the production receiver +
-// SuperframeDecoder. It fails (0 locks) with the old constant and passes with
-// the corrected one.
+// The sync word in the stimulus is deliberately INDEPENDENT of the constant
+// the decoder uses (OutboundSyncHex, which EncodeAirSuperframe also writes),
+// so it can expose a wrong sync word: every S-ISCH is overwritten with the
+// authoritative value (0x575D57F7FF), the stream is modulated with the
+// standard π/4-DQPSK-family differential phase map (SDRtrunk Dibit.java:
+// 00→+π/4, 01→+3π/4, 10→−π/4, 11→−3π/4) and the standard's transmit filter,
+// and pushed through the production receiver + AirFramer. It fails (nothing
+// framed) with the old constant and passes with the corrected one.
 
 import (
 	"math"
@@ -62,25 +61,60 @@ func specModulate(dibits []uint8, sps, span int) []complex64 {
 	return filter.NewFIR(demod.P25Phase2TransmitPulse(sps, span)).Process(nil, up)
 }
 
+// stampSpecSync overwrites the S-ISCH of every air-format superframe in
+// dibits (timeslots 2, 3, 6, 7, 10, 11 of each 2160-dibit superframe from
+// offset start) with the authoritative sync word, so the stimulus does not
+// depend on the decoder's own constant.
+func stampSpecSync(dibits []uint8, start int) {
+	sync := hexToDibitsMSB(specSyncHex, phase2.AirISCHDibits)
+	const sfLen = phase2.AirSlotsPerSuperframe * phase2.AirPacketDibits
+	for sf := start; sf+sfLen <= len(dibits); sf += sfLen {
+		for slot := 0; slot < phase2.AirSlotsPerSuperframe; slot++ {
+			if slot%4 >= 2 {
+				off := sf + slot*phase2.AirPacketDibits
+				copy(dibits[off:off+phase2.AirISCHDibits], sync)
+			}
+		}
+	}
+}
+
+// silentVoice is a voice burst's frames, all zero.
+func silentVoice(n int) [][]byte {
+	out := make([][]byte, n)
+	for i := range out {
+		out[i] = make([]byte, phase2.VoiceFrameBytes)
+	}
+	return out
+}
+
 func TestSuperframeLocksOnSpecSync(t *testing.T) {
 	const (
 		sps  = 8
 		span = 8
 	)
-	// Superframe grid: spec sync at the head of sub-frame 0, idle elsewhere.
-	grid := make([]uint8, phase2.DibitsPerSuperframe)
-	copy(grid[:phase2.SyncDibits], hexToDibitsMSB(specSyncHex, phase2.SyncDibits))
+	// Six air-format superframes of clear VOICE-4 bursts, every S-ISCH the
+	// authoritative sync word.
+	var slots [phase2.AirSlotsPerSuperframe]phase2.AirSlotContent
+	for i := range slots {
+		slots[i] = phase2.AirSlotContent{DUID: phase2.DUIDVoice4, Voice: silentVoice(4)}
+	}
 	var dibits []uint8
 	for i := 0; i < 6; i++ {
-		dibits = append(dibits, grid...)
+		sf, err := phase2.EncodeAirSuperframe(slots, nil, uint8(i&3))
+		if err != nil {
+			t.Fatal(err)
+		}
+		dibits = append(dibits, sf...)
 	}
+	stampSpecSync(dibits, 0)
 	iq := specModulate(dibits, sps, span)
 
-	var got []uint8
+	framed := 0
+	fr := phase2.NewAirFramer()
 	r := rx.New(rx.Options{
 		SampleRateHz: sps * rx.SymbolRate,
 		ClockMode:    rx.ClockGardner,
-		DibitSink:    func(d []uint8, _ int) { got = append(got, d...) },
+		DibitSink:    func(d []uint8, base int) { framed += len(fr.Process(d, base)) },
 	})
 	for off := 0; off < len(iq); off += 192 { // production-sized chunks
 		end := off + 192
@@ -90,10 +124,11 @@ func TestSuperframeLocksOnSpecSync(t *testing.T) {
 		r.Process(iq[off:end])
 	}
 
-	locks := phase2.NewSuperframeDecoder().Process(got, 0)
-	if len(locks) < 2 {
-		t.Fatalf("spec-conformant P25 Phase 2 sync did not lock: got %d superframes, want >= 2 "+
-			"(OutboundSyncHex=0x%X does not match real-air sync)", len(locks), phase2.OutboundSyncHex)
+	// Two superframes' worth of bursts: the framer has locked and held.
+	if framed < 2*phase2.AirSlotsPerSuperframe {
+		t.Fatalf("spec-conformant P25 Phase 2 sync did not lock: framed %d bursts, want >= %d "+
+			"(OutboundSyncHex=0x%X does not match real-air sync)",
+			framed, 2*phase2.AirSlotsPerSuperframe, phase2.OutboundSyncHex)
 	}
 }
 

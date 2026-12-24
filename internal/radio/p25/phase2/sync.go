@@ -5,20 +5,18 @@ package phase2
 // across the stream lifetime — monotonically non-decreasing across
 // calls, and reset to 0 by Receiver.Reset so a retune produces a
 // fresh baseline. Phase 2 is dibit-oriented (H-DQPSK, 6000 sym/s,
-// 1 dibit per symbol). Wire this into a future
-// ControlChannel.Process adapter (20-dibit sync detect → MAC PDU
-// slice → MAC opcode dispatch) so the connector can drive the
-// Phase 2 CC state machine on live IQ.
+// 1 dibit per symbol). The consumers feed it to an AirFramer
+// (airframe.go), directly or through ControlChannel.ProcessAir.
 type DibitSink func(dibits []uint8, baseIdx int)
 
 // SoftDibitSink is the soft-decision counterpart of DibitSink: alongside the
 // hard dibits it carries, per dibit, the complex differential, whose ideal
 // points sit on the diagonals so the two on-air bits are the signs of the
-// real and imaginary parts (b0 = Re<0, b1 = Im<0). This is the true per-bit soft
-// information the MAC trellis's soft Viterbi (framing.DecodeP25TrellisSoftC)
-// needs — a magnitude-weighted log-likelihood, which recovers ~1.5-2 dB the
-// hard slicer discards. soft has the same length as dibits. Used only when the
-// receiver's Options.SoftDecision is set (issue #915).
+// real and imaginary parts (b0 = Re<0, b1 = Im<0). SoftReliability turns it
+// into per-dibit reliabilities for AirFramer.ProcessSoft, so DecodeAirMAC can
+// retry a burst its hard Reed-Solomon decode cannot correct with the least
+// reliable symbols erased (issue #1364). soft has the same length as dibits.
+// Used only when the receiver's Options.SoftDecision is set (issue #915).
 type SoftDibitSink func(dibits []uint8, soft []complex64, baseIdx int)
 
 // Phase 2 sync words. Outbound (BS → MS) and inbound (MS → BS) carry distinct
@@ -39,8 +37,8 @@ type SoftDibitSink func(dibits []uint8, soft []complex64, baseIdx int)
 // (the standard 0x575D57F7FF would read as 0x565956A6AA). The Phase 2 receiver
 // therefore canonicalises with a [0,1,3,2] remap (canonicalDibitRemap, mirroring
 // the verified Phase 1 CQPSK lsmDibitRemap, issue #492) BEFORE emitting dibits,
-// so this detector, the ISCH decode and the MAC FEC all match against the
-// canonical value here. An earlier fix instead set OutboundSyncHex to the
+// so the air framer's S-ISCH search, the I-ISCH decode and the MAC FEC all
+// match against the canonical value here. An earlier fix instead set OutboundSyncHex to the
 // transposed 0x565956A6AA to match the un-remapped decoder; that locked sync but
 // left the MAC/voice payload 2↔3 transposed, so ALGID/KID never populated — the
 // remap fixes the whole chain and restores the authoritative constant here.
@@ -49,7 +47,7 @@ type SoftDibitSink func(dibits []uint8, soft []complex64, baseIdx int)
 // nor its transposed form — a garbled 48-bit constant that never matched real
 // air, so Phase 2 superframes never locked while every synthesized round-trip
 // test (which encodes with the same constant) passed. See
-// TestSuperframeLocksOnSpecSync.
+// TestSuperframeLocksOnSpecSync (receiver package).
 //
 // InboundSyncHex is the uplink (MS → BS) sync, used only by a diagnostic
 // detector (internal/siglab/detail.go); it is unverified against real air and
@@ -75,62 +73,4 @@ func hexToDibits(hex uint64, n int) []uint8 {
 		out[i] = uint8((hex >> shift) & 0x3)
 	}
 	return out
-}
-
-// SyncDetector slides a window over a dibit stream and reports
-// indices where the supplied sync pattern matches within
-// `tolerance` dibit mismatches. Same shape as the Phase 1 / DMR /
-// NXDN sync detectors so the higher-level state machine stays
-// consistent.
-type SyncDetector struct {
-	pattern   []uint8
-	tolerance int
-	hist      []uint8
-	primed    int
-	pos       int
-}
-
-// NewSyncDetector accepts a 20-dibit pattern (typically
-// OutboundSyncDibits or InboundSyncDibits) and a tolerance. A zero
-// tolerance demands an exact match.
-func NewSyncDetector(pattern []uint8, tolerance int) *SyncDetector {
-	if tolerance < 0 {
-		tolerance = 1
-	}
-	cp := make([]uint8, len(pattern))
-	copy(cp, pattern)
-	return &SyncDetector{
-		pattern:   cp,
-		tolerance: tolerance,
-		hist:      make([]uint8, len(cp)),
-	}
-}
-
-// Process scans src and appends to dst the absolute dibit indices
-// where the sync pattern ends within tolerance.
-func (s *SyncDetector) Process(dst []int, src []uint8, baseIndex int) ([]int, int) {
-	n := len(s.pattern)
-	for i, d := range src {
-		s.hist[s.pos] = d
-		s.pos = (s.pos + 1) % n
-		if s.primed < n {
-			s.primed++
-			continue
-		}
-		mismatch := 0
-		idx := s.pos
-		for k := 0; k < n; k++ {
-			if s.hist[idx] != s.pattern[k] {
-				mismatch++
-				if mismatch > s.tolerance {
-					break
-				}
-			}
-			idx = (idx + 1) % n
-		}
-		if mismatch <= s.tolerance {
-			dst = append(dst, baseIndex+i)
-		}
-	}
-	return dst, baseIndex + len(src)
 }

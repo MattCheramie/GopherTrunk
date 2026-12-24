@@ -99,8 +99,8 @@ func TestPhase2TDMAIdentifierUpdateResolvesGrantToCarrier(t *testing.T) {
 	}
 }
 
-// TestPhase2TDMAIdentifierUpdateSurvivesStrictValidation: strict mode (and
-// the RSCorrect accept gate) drops a PDU whose opcode is not IsKnown, so the
+// TestPhase2TDMAIdentifierUpdateSurvivesStrictValidation: strict mode drops a
+// PDU whose opcode is not IsKnown, so the
 // TDMA forms must be on that list or a strict control channel never learns
 // its band plan.
 func TestPhase2TDMAIdentifierUpdateSurvivesStrictValidation(t *testing.T) {

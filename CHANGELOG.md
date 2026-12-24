@@ -7,6 +7,22 @@ for tagged releases.
 
 ## [Unreleased]
 ### Added
+- **2.4 GHz LoRa in the LoRa decoder (ESP-SDR phase 7 of 7; not tested on
+  hardware yet).** `lora.channels` takes the SX1280's four bandwidths,
+  `203125`, `406250`, `812500` and `1625000` Hz, for an ESP32-S31 streaming
+  from 1.25 MS/s up (or, marginally, an ESP32-S3's 250 kS/s stream at
+  203.125 kHz with `oversample: 1`). A value written rounded, as many
+  sources print them (812000, 1600000), is decoded at the exact bandwidth
+  with a start-up warning; rounded, nothing decodes.
+  `low_data_rate_optimize: auto` follows the SX1280 at these bandwidths:
+  SF11 and SF12 always at the reduced rate (its datasheet's time-on-air
+  formula), where the sub-GHz 16 ms rule leaves most of them off. A frame
+  whose header names one of the SX1280's long-interleaving coding rates is
+  recognised, counted and logged once per sub-channel, not decoded
+  (Semtech does not document that interleaver). `lora.channels` now refuses
+  a bandwidth written in kHz and a spreading factor outside 7 to 12, which
+  used to start a receiver that decoded nothing. See the hardware guide's
+  "LoRa at 2.4 GHz from a board" and the design document.
 - **ESP-SDR board controls: GPIO outputs, the S31's DC correction, and a
   status view (ESP-SDR phase 6 of 7; not tested on hardware yet).** The
   burst firmware's spare GPIO pins (Z, 0 or 1, for an antenna switch or a
@@ -120,6 +136,12 @@ for tagged releases.
   and the slice holds nothing within 10 dB of it. The #1261 YSF capture was
   such a file: the slice rose 19 dB, evenly, with no carrier in it. The
   sidecar records the same checks as `capture_check`.
+- **The web Config Builder sets the recording format.** `recordings.format`
+  and `baseband.record[].format` (`wav` or `flac`) now have a selector in the
+  Recordings and Baseband sections. The test that holds the builder to the
+  configuration checked a field name anywhere in the builder's types, so
+  these passed on the SDR settings' `Format`; it now checks each field in its
+  own section's type.
 - **A digital scan-list channel says when a signal never opens it (#1261).**
   A `dmr`, `ysf`, `nxdn`, `dstar` or `dpmr` channel held above its squelch
   for two seconds with its call gate shut logs `conv: a signal held this
@@ -136,6 +158,14 @@ for tagged releases.
 - **The D-STAR voice chain's start line no longer calls it unverified on
   air (#1261).** A live D-STAR call has been decoded (278 voice frames,
   "muffled but intelligible"); the docs say so too.
+- **Web panels that show the same channel's symbols share one receiver.**
+  Each symbol stream (`/api/v1/diag/symbols`) used to build its own
+  down-converter from the SDR's full rate and its own receiver, and one
+  browser tab opens three or four of them for the same channel (the
+  Dashboard, Scanner and Plots pages each measure signal quality, and the
+  Histogram opens another). Streams that ask for the same SDR, protocol
+  and offset now read one engine, which stops when the last of them
+  closes. A slow browser still drops only its own frames.
 - **A `p25` scan-list channel without `nac` opens only on P25 frames.** It
   used to squelch on its level alone, so any signal above `squelch_dbfs` (an
   analog FM carrier, a DMR or NXDN transmission, a neighbour, an
@@ -150,6 +180,17 @@ for tagged releases.
   every channel's visit on a list that has one. A p25 channel held open by a
   signal with no P25 frames logs the call-gate note the other digital modes
   log.
+- **The four P25 Phase 2 channel-coding settings now say they are ignored.**
+  `p25_phase2_trellis_mode`, `p25_phase2_rs_mode`, `p25_phase2_interleave_mode`
+  and `p25_phase2_scrambler_mode` switched the stages of an old model of the
+  Phase 2 framing (a trellis code, an RS(24,16,9) outer code, a block
+  interleaver and a PN44 option) that never matched real air. Phase 2 has
+  decoded on the real TDMA air format, whose coding is fixed, since v1.3.1,
+  and no decoder has read these keys since. A config that sets one still
+  loads, but the daemon now logs one warning per system at start-up and on
+  reload naming the keys and saying they can be removed. The old model's
+  code, which only its own tests still used, is removed. Decoding is
+  unchanged.
 - **`gen` and the P25 Phase 2 test signals are shaped by the standard's
   transmit filter.** They used a 0.20 root-raised-cosine, which ends at
   3.6 kHz, where a real Phase 2 carrier (TIA-102.BBAB 4.2.1, and the one in
@@ -173,6 +214,29 @@ for tagged releases.
   offset it lost a third of the frames and the terminators, so a call's
   grant never cleared. The `TestYSFReplay` harness now reports a
   transmitter's symbol levels in hertz.
+- **The LoRa receiver ran many times slower than real time, and lost
+  frames behind a failed one.** Its preamble search computed one
+  full-symbol FFT per chip: measured on noise, 14x real time at 125 kHz
+  with the spreading factor detected (the default) and 7x at SF12, so an
+  SDR feeding it dropped most of its IQ. It now steps one symbol at a time,
+  which also stops a single payload chirp passing for a preamble; a search
+  that started inside a frame, as it does after a frame that failed,
+  locked on it and then skipped the rest of the buffer. The same IQ now
+  takes 0.06x real time at 125 kHz and 0.2x at 812.5 kHz, and frames
+  decode at least as well near the sensitivity floor.
+- **LoRa frames that started between two chips often failed to decode.**
+  The preamble search slid in from noise one chip at a time and locked on a
+  window holding only the preamble's first chips, whose bin read up to 3
+  off under noise, and the timing solve dropped the preamble's fractional
+  bin, so a frame starting about half a chip off the sample grid read every
+  symbol half a chip late. Real frames start at any instant: on a 125 kHz
+  test grid at 14 to 24 dB SNR, 35 of 144 frames at SF7 to SF10 failed
+  through the receiver; none fail now.
+- **A LoRa receiver on an SDR with its own `sample_rate` decoded nothing.**
+  `lora.channels` built its tuner bank for the shared `sdr.sample_rate`
+  rather than the rate the pinned SDR streams at (the #1316 defect, fixed
+  for paging but left in LoRa), so every sub-channel sat at the wrong
+  offset and chip rate, with no warning.
 - **The web console's Devices page shows each SDR's tuner and gain.** It
   read `tuner` and `gain` from `GET /api/v1/devices`, which sends
   `tuner_name`, `gain_tenth_db` and `gain_auto`, so the Tuner column and the
@@ -186,6 +250,16 @@ for tagged releases.
   control and wideband SDRs already did (#1487); every decoder on the SDR
   then receives IQ from the reopened handle. Only an SDR reserved for these
   decoders (`role: dedicated`) is reopened this way.
+- **A wideband paging group no longer puts a channel on the tuner's DC
+  spike.** With `center_freq_hz` left at 0 the group was centred on the
+  midpoint of its channels, so an odd number of evenly spaced channels put
+  the middle one exactly on the DC spike of an RTL-SDR or HackRF, which
+  can be stronger than a weak pager. The automatic centre is now the one
+  nearest the midpoint that keeps every channel at least 30 kHz from it,
+  inside the SDR's window (a start-up warning when the window is too
+  narrow). A `center_freq_hz` you set is kept, with a warning when a
+  channel is within 30 kHz of it. Tested with a fake SDR whose DC line is
+  stronger than the pager; not run on a dongle.
 - **`capture` warns about overload on a slice capture (#1261).** It counted
   ADC-rail samples on the slice it wrote, and a slice is filtered and
   decimated, so its samples never sit at the rail however hard the front end
@@ -259,6 +333,14 @@ for tagged releases.
   read `sacch_fail=17` on a clean call because of them; it now counts
   them in a new `sacch_empty` and leaves `sacch_fail` for the blocks the
   channel broke. Decoding is unchanged.
+- **A P25 Phase 1 call's recording no longer opens with noise that matched
+  the frame sync.** A voice chain starts at the grant, before the
+  transmitter keys up, and noise there can match the frame sync. A unit
+  whose NID did not decode was then handed to the vocoder as an LDU, 180 ms
+  of noise at the head of the recording (one call in a replay of 360,
+  #1528). At the start of a call such a unit is now voice only when the
+  next frame sync is one LDU later, the rule that already applied after a
+  terminator.
 - **P25 Status Update: user status and unit status were swapped (#1455,
   by @atmatthewat).** TIA-102.AABC-D section 2.3.29 puts User Status in the
   upper 8 bits of the Status field and Unit Status in the lower 8, and
@@ -276,6 +358,18 @@ for tagged releases.
   Lab console) and a `min_snr_db` bound fails, as the web's symbol meter
   already said "no signal" for the same points. Readings on a signal are
   unchanged.
+- **The daemon and `capture` tune an iio board back when another program
+  retunes it (#1230).** iiod takes a retune from every program connected to
+  a Pluto / PlutoSky and tells none of the others. Only `power` read the
+  tuning back, so a daemon or a capture sharing the board went on decoding
+  or recording the other program's frequency with nothing in the log. While
+  it streams, the iio driver now reads the RX LO back every 2 s. When it is
+  more than 1 kHz from where GopherTrunk put it, the driver logs a WARN
+  (first at once, then at most once a minute), writes its own frequency
+  again and counts it. `capture` prints the count and writes it to the
+  sidecar (`capture_check.foreign_retunes`). `power` turns this off and
+  keeps its own check, which measures a moved hop again. Tested against a
+  fake iiod; not run on a board.
 - **P25 Phase 2: a simulcast echo no longer sets the carrier seed 1 kHz
   off.** The coarse carrier seed checked each window against the multipath
   bias of #492 by the symbols' modulus alone. That threshold was set on a

@@ -8,7 +8,7 @@ import (
 
 // MACPDU is one P25 Phase 2 MAC PDU — the signalling unit that
 // rides MAC slots inside a Phase 2 traffic channel. After Reed-
-// Solomon / Trellis FEC removal, a MAC PDU resolves to:
+// Solomon FEC removal (DecodeAirMAC, macframe.go), a MAC PDU resolves to:
 //
 //	byte 0     : opcode (the MAC_PDU_OPCODE field)
 //	byte 1     : MFID — present only for a manufacturer-specific
