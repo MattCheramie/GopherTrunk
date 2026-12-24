@@ -1398,10 +1398,13 @@ confirmation before any close-as-completed.
   receivers on the same carrier.) Fix: `symbolProtoFor` + `SpectrumDevice.SymbolProto`
   (`symbol_proto`) resolve the actual `/diag/symbols` selector per protocol, and the web
   `autoProtoFor` prefers it. This also removes a whole wrong receiver per open panel.
-  **Watch the CPU angle:** every `/diag/symbols` subscriber builds its own `Downconverter` from
-  the FULL input rate plus a receiver (`internal/scanner/symbolscope/scope.go`), nothing is
-  pooled, and Dashboard + Scanner + Plots each mount `useSignalQuality` while Histogram opens a
-  fourth. Several open tabs = several full DSP chains. Pooling them is still open work.
+  **Watch the CPU angle:** a `/diag/symbols` engine is a `Downconverter` from the FULL input rate
+  plus a receiver (`internal/scanner/symbolscope/scope.go`), and Dashboard + Scanner + Plots each
+  mount `useSignalQuality` while Histogram opens a fourth. Since 23 Dec streams with the same
+  (serial, rate, centre, proto, offset) share ONE engine (`symbolProvider.scopes`,
+  `cmd/gophertrunk/symbol_provider.go`): frames fan out read-only, a slow client drops its own
+  frames, the engine stops with its last stream, a stream whose ctx ends leaves at once. The
+  Mixer panel (`mixer_provider.go`) still builds its own engine per open panel.
 - **The web symbol SNR for P25 CQPSK is M2M4 on the stream's `sym_i` / `sym_q` points, for
   `p25-cqpsk` ONLY, and "the symbols look like noise" is its own reading (#1496).** Measured through
   the production symbol scope before anything was built (Es/N0 → reading, dibit errors): 25 → 22.2;
