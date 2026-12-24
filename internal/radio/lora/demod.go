@@ -17,6 +17,10 @@ type dechirper struct {
 	down    []complex64
 	plan    fft.Plan
 
+	// windows counts the windows dechirped and transformed, which is what
+	// the search costs (its tests hold it to one per symbol).
+	windows int
+
 	// scratch buffers reused across calls.
 	y    []complex64
 	in   []complex128
@@ -56,6 +60,7 @@ type peak struct {
 // peakOf dechirps a window against ref and returns the folded-FFT peak.
 // window is read-only (copied into scratch). ref is up or down.
 func (d *dechirper) peakOf(window, ref []complex64) peak {
+	d.windows++
 	for i := 0; i < d.sps; i++ {
 		d.y[i] = window[i] * ref[i]
 	}
@@ -127,12 +132,35 @@ func (d *dechirper) sfdPeak(window []complex64) peak  { return d.peakOf(window, 
 // requiring 4 tolerates a late lock while rejecting noise.
 const preambleSyms = 4
 
+// lockConcThresh and sfdConcThresh gate "a chirp is present here": a
+// window's peak bin power over its mean bin power. A single tone, even one
+// straddling two bins under a fractional carrier offset, concentrates far
+// more energy in its peak bin than the mean, so this stays reliable where a
+// peak/runner-up ratio would collapse. On noise a window clears T with
+// probability about N*(1+2T)*exp(-2T) (each folded bin is the sum of two
+// exponentials), and a preamble lock needs preambleSyms windows in a row
+// within a bin of each other: about 1e-13 per window at SF7 and 5e-12 at
+// SF12 for T = 6. The SFD test runs only after a lock, over a few symbols,
+// and also needs the window to read stronger as a downchirp than as an
+// upchirp. Both were 16 when the lock was one window seen at N chip steps;
+// measured at 125 kHz, these values decode at least as many frames near
+// the sensitivity floor at SF7, SF9 and SF12 as the old search did.
+const (
+	lockConcThresh = 6.0
+	sfdConcThresh  = 8.0
+)
+
 // frameSync is the result of locating one frame inside a sample buffer.
 type frameSync struct {
 	dataStart int     // sample index of the first header symbol
 	cfoBins   float64 // carrier offset in bins (integer + fractional)
 	timing    int     // residual integer chip offset already compensated
 	ok        bool
+	// locked is set when a preamble was found, even if no SFD followed it
+	// (ok false): the search then resumes past lockPos, not at the end of
+	// the buffer, so whatever follows a false or truncated lock is still
+	// searched.
+	locked bool
 
 	// debug fields (not used in production decode paths).
 	lockPos, boundary, sfdPos, bu, bd int
@@ -152,35 +180,40 @@ type frameSync struct {
 // preamble. Returns ok=false if no preamble is found.
 func (d *dechirper) syncFrame(buf []complex64, start int) frameSync {
 	sps, n, osf := d.sps, d.n, d.osf
-	// concThresh gates "a chirp is present here". A single tone — even when
-	// it straddles two bins under fractional carrier offset — concentrates
-	// far more energy in its peak bin than the per-bin mean, so this stays
-	// reliable where a peak/runner-up ratio would collapse.
-	const concThresh = 16.0
 
-	// 1. Slide a window one chip at a time looking for preambleSyms
-	//    consecutive strong, stable upchirp peaks. The repeated preamble
-	//    dechirps (against the downchirp) to a stable bin bu = (timing +
-	//    cfo) mod N.
+	// 1. Step a window one symbol at a time looking for preambleSyms
+	//    consecutive strong peaks at one bin. The preamble repeats every
+	//    symbol, so wherever the windows fall they all dechirp (against the
+	//    downchirp) to the same bin bu = (timing + cfo) mod N, while
+	//    consecutive payload symbols read unrelated bins. Only the first
+	//    window can straddle the preamble's start, so the window that
+	//    completes the lock holds a whole symbol of preamble.
+	//
+	//    This used to step one chip at a time: N windows, so N FFTs, per
+	//    symbol, which put the receiver many times slower than real time
+	//    (14x at 125 kHz with the SF detected, 107x at 812.5 kHz), and any
+	//    single payload chirp passed as a preamble (the bin moves one per
+	//    chip step), so a search that began inside a frame locked on it and
+	//    then skipped the rest of the buffer.
 	var bu int
 	var buFrac float64
 	hits := 0
 	lockPos := -1
-	for pos := start; pos+sps <= len(buf); pos += osf {
+	for pos := start; pos+sps <= len(buf); pos += sps {
 		p := d.dataPeak(buf[pos : pos+sps])
-		if p.conc > concThresh {
-			if hits == 0 || abs(p.bin-bu) <= 1 {
-				bu, buFrac = p.bin, p.frac
-				hits++
-				if hits >= preambleSyms {
-					lockPos = pos
-					break
-				}
-			} else {
-				hits, bu, buFrac = 1, p.bin, p.frac
-			}
-		} else {
+		if p.conc <= lockConcThresh {
 			hits = 0
+			continue
+		}
+		if hits > 0 && abs(modCenter(p.bin-bu, n)) <= 1 {
+			hits++
+		} else {
+			hits = 1
+		}
+		bu, buFrac = p.bin, p.frac
+		if hits >= preambleSyms {
+			lockPos = pos
+			break
 		}
 	}
 	if lockPos < 0 {
@@ -206,27 +239,30 @@ func (d *dechirper) syncFrame(buf []complex64, start int) frameSync {
 	for p := boundary; p+sps <= len(buf) && p <= maxScan; p += sps {
 		sp := d.sfdPeak(buf[p : p+sps])
 		dp := d.dataPeak(buf[p : p+sps])
-		if sp.conc > concThresh && sp.mag > dp.mag {
+		if sp.conc > sfdConcThresh && sp.mag > dp.mag {
 			sfdPos, bd, bdFrac = p, sp.bin, sp.frac
 			break
 		}
 	}
 	if sfdPos < 0 {
-		return frameSync{}
+		return frameSync{locked: true, lockPos: lockPos}
 	}
 
-	// 4. Recover the carrier offset from the SFD. On the bu-realigned grid
-	//    the residual timing equals -cfo, so up-dechirping the downchirp
-	//    yields bd = (cfo - timing) = 2*cfo. Hence cfo = bd/2.
-	cfo := float64(modCenter(bd, n))/2 + bdFrac/2
-	_ = buFrac
+	// 4. Recover the carrier offset from the SFD. The realignment moved the
+	//    grid by a whole number of chips, so on it the preamble reads only
+	//    the fraction it was found at: cfo + timing = buFrac. The SFD reads
+	//    bd = cfo - timing. Hence cfo = (bd + buFrac)/2 and the residual
+	//    timing is buFrac - cfo. Dropping buFrac (taking timing = -cfo) is
+	//    exact only for a frame that starts on the chip grid; one that
+	//    starts near half a chip off it then read every symbol half a chip
+	//    late, straddling two bins.
+	cfo := (float64(modCenter(bd, n)) + bdFrac + buFrac) / 2
 
-	// 5. The header begins 2.25 symbols after the SFD start. The grid is
-	//    cfo chips early (timing = -cfo), so nudge the read pointer forward
-	//    by cfo chips — at sample resolution, so a half-chip fractional
-	//    offset is corrected too. The fractional carrier offset that
-	//    remains is removed later by mixing.
-	timingSamples := int(math.Round(cfo * float64(osf)))
+	// 5. The header begins 2.25 symbols after the SFD start. Nudge the read
+	//    pointer forward by the grid's residual lead, cfo - buFrac chips, at
+	//    sample resolution. The fractional carrier offset that remains is
+	//    removed later by mixing.
+	timingSamples := int(math.Round((cfo - buFrac) * float64(osf)))
 	dataStart := sfdPos + 2*sps + sps/4 + timingSamples
 	if dataStart < 0 || dataStart+sps > len(buf) {
 		return frameSync{}

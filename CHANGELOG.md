@@ -7,6 +7,22 @@ for tagged releases.
 
 ## [Unreleased]
 ### Added
+- **2.4 GHz LoRa in the LoRa decoder (ESP-SDR phase 7 of 7; not tested on
+  hardware yet).** `lora.channels` takes the SX1280's four bandwidths,
+  `203125`, `406250`, `812500` and `1625000` Hz, for an ESP32-S31 streaming
+  from 1.25 MS/s up (or, marginally, an ESP32-S3's 250 kS/s stream at
+  203.125 kHz with `oversample: 1`). A value written rounded, as many
+  sources print them (812000, 1600000), is decoded at the exact bandwidth
+  with a start-up warning; rounded, nothing decodes.
+  `low_data_rate_optimize: auto` follows the SX1280 at these bandwidths:
+  SF11 and SF12 always at the reduced rate (its datasheet's time-on-air
+  formula), where the sub-GHz 16 ms rule leaves most of them off. A frame
+  whose header names one of the SX1280's long-interleaving coding rates is
+  recognised, counted and logged once per sub-channel, not decoded
+  (Semtech does not document that interleaver). `lora.channels` now refuses
+  a bandwidth written in kHz and a spreading factor outside 7 to 12, which
+  used to start a receiver that decoded nothing. See the hardware guide's
+  "LoRa at 2.4 GHz from a board" and the design document.
 - **ESP-SDR board controls: GPIO outputs, the S31's DC correction, and a
   status view (ESP-SDR phase 6 of 7; not tested on hardware yet).** The
   burst firmware's spare GPIO pins (Z, 0 or 1, for an antenna switch or a
@@ -198,6 +214,29 @@ for tagged releases.
   offset it lost a third of the frames and the terminators, so a call's
   grant never cleared. The `TestYSFReplay` harness now reports a
   transmitter's symbol levels in hertz.
+- **The LoRa receiver ran many times slower than real time, and lost
+  frames behind a failed one.** Its preamble search computed one
+  full-symbol FFT per chip: measured on noise, 14x real time at 125 kHz
+  with the spreading factor detected (the default) and 7x at SF12, so an
+  SDR feeding it dropped most of its IQ. It now steps one symbol at a time,
+  which also stops a single payload chirp passing for a preamble; a search
+  that started inside a frame, as it does after a frame that failed,
+  locked on it and then skipped the rest of the buffer. The same IQ now
+  takes 0.06x real time at 125 kHz and 0.2x at 812.5 kHz, and frames
+  decode at least as well near the sensitivity floor.
+- **LoRa frames that started between two chips often failed to decode.**
+  The preamble search slid in from noise one chip at a time and locked on a
+  window holding only the preamble's first chips, whose bin read up to 3
+  off under noise, and the timing solve dropped the preamble's fractional
+  bin, so a frame starting about half a chip off the sample grid read every
+  symbol half a chip late. Real frames start at any instant: on a 125 kHz
+  test grid at 14 to 24 dB SNR, 35 of 144 frames at SF7 to SF10 failed
+  through the receiver; none fail now.
+- **A LoRa receiver on an SDR with its own `sample_rate` decoded nothing.**
+  `lora.channels` built its tuner bank for the shared `sdr.sample_rate`
+  rather than the rate the pinned SDR streams at (the #1316 defect, fixed
+  for paging but left in LoRa), so every sub-channel sat at the wrong
+  offset and chip rate, with no warning.
 - **The web console's Devices page shows each SDR's tuner and gain.** It
   read `tuner` and `gain` from `GET /api/v1/devices`, which sends
   `tuner_name`, `gain_tenth_db` and `gain_auto`, so the Tuner column and the

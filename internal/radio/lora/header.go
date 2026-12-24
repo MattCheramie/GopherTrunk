@@ -26,7 +26,18 @@ type Header struct {
 	CR         int  // payload coding rate, 1..4 (4/5..4/8)
 	HasCRC     bool // a 2-byte payload CRC follows
 	Valid      bool // header checksum passed and CR is in range
+	// LongInterleaving is set when the checksum passes and CR is 5, 6 or
+	// 7: the SX1280's long-interleaving coding rates (4/5, 4/6 and 4/8
+	// with "a new interleaving scheme"; datasheet Rev 3.2 Table
+	// 14-49, "Coding rate is signaled in header. Previously, only values
+	// 0x0 to 0x4 were valid"). Semtech does not document that scheme, so
+	// such a frame is recognised, not decoded: Valid stays false.
+	LongInterleaving bool
 }
+
+// MaxLongInterleavingCR is the highest coding-rate code a header can carry
+// (LORA_CR_LI_4_8).
+const MaxLongInterleavingCR = 7
 
 // headerChecksum computes the 5-bit header checksum (c4..c0) over the
 // first three header nibbles.
@@ -67,6 +78,7 @@ func ParseHeader(nibbles []uint8) Header {
 		Valid:      got == headerChecksum(h0, h1, h2),
 	}
 	if h.CR < 1 || h.CR > 4 {
+		h.LongInterleaving = h.Valid && h.CR > 4 && h.CR <= MaxLongInterleavingCR
 		h.Valid = false
 	}
 	return h

@@ -65,13 +65,15 @@ type Options struct {
 // Receiver runs the wide-band LoRa decode pipeline against a stream of IQ
 // chunks.
 type Receiver struct {
-	bank tuner.Bank
-	bus  *events.Bus
-	log  *slog.Logger
-	keys *lorawan.KeyStore
-	chs  []*subChannel
+	inRate uint32
+	bank   tuner.Bank
+	bus    *events.Bus
+	log    *slog.Logger
+	keys   *lorawan.KeyStore
+	chs    []*subChannel
 
-	framesEmitted atomic.Uint64
+	framesEmitted    atomic.Uint64
+	longInterleaving atomic.Uint64
 }
 
 // New constructs a Receiver. It builds the tuner bank and registers one tap
@@ -106,11 +108,12 @@ func New(opts Options) (*Receiver, error) {
 		return nil, fmt.Errorf("lora/receiver: output rate %.0f >= input rate %.0f", outRate, inRate)
 	}
 
-	r := &Receiver{bus: opts.Bus, log: log, keys: opts.Keys}
+	r := &Receiver{inRate: opts.InputRateHz, bus: opts.Bus, log: log, keys: opts.Keys}
 	r.bank = newBank(inRate, outRate, len(opts.Channels))
 
 	for _, cc := range opts.Channels {
 		sc := newSubChannel(cc, bw, osf, r.emit)
+		sc.onLongInterleaving = r.noteLongInterleaving
 		if err := r.bank.AddTap(cc.OffsetHz, sc.sink); err != nil {
 			return nil, fmt.Errorf("lora/receiver: tap at %.0f Hz: %w", cc.OffsetHz, err)
 		}
@@ -203,14 +206,39 @@ func (r *Receiver) fillLoRaWAN(out *storage.LoRaFrame, payload []byte) {
 	}
 }
 
+// InputRateHz is the wide-band sample rate the receiver was built for: the
+// rate its SDR must stream at.
+func (r *Receiver) InputRateHz() uint32 { return r.inRate }
+
+// noteLongInterleaving records a frame whose header names one of the
+// SX1280's long-interleaving coding rates, which GopherTrunk recognises but
+// cannot decode (Semtech does not document the interleaver). The first on
+// a sub-channel is a WARN so an operator learns why its frames never
+// appear; later ones are DEBUG. n is the sub-channel's count so far.
+func (r *Receiver) noteLongInterleaving(cc ChannelConfig, f lora.Frame, n int) {
+	r.longInterleaving.Add(1)
+	level := slog.LevelDebug
+	msg := "lora: long-interleaving frame not decoded"
+	if n == 1 {
+		level = slog.LevelWarn
+		msg = "lora: frames on this channel use the SX1280's long interleaving, which GopherTrunk recognises but does not decode"
+	}
+	r.log.Log(context.Background(), level, msg,
+		"frequency_hz", cc.FrequencyHz, "sf", f.SF, "bandwidth_hz", int(f.BW),
+		"header_cr", f.CR, "seen", n)
+}
+
 // Stats reports cumulative counters for /metrics + debugging.
 type Stats struct {
 	FramesEmitted uint64
+	// LongInterleaving counts frames whose header named one of the
+	// SX1280's long-interleaving coding rates; they are not decoded.
+	LongInterleaving uint64
 }
 
 // Stats returns a snapshot of the receiver counters.
 func (r *Receiver) Stats() Stats {
-	return Stats{FramesEmitted: r.framesEmitted.Load()}
+	return Stats{FramesEmitted: r.framesEmitted.Load(), LongInterleaving: r.longInterleaving.Load()}
 }
 
 // --- per sub-channel streaming demod ------------------------------------
@@ -224,6 +252,10 @@ type subChannel struct {
 	cfg    ChannelConfig
 	demods []*lora.Demodulator // one per candidate SF
 	emit   func(ChannelConfig, lora.Frame)
+	// onLongInterleaving is told of each long-interleaving header, with
+	// the sub-channel's count so far (liSeen).
+	onLongInterleaving func(ChannelConfig, lora.Frame, int)
+	liSeen             int
 
 	mu     sync.Mutex
 	buf    []complex64
@@ -296,6 +328,11 @@ func (sc *subChannel) decodeReady(force bool) {
 		f, end, ok := sc.bestDecode(sc.cursor)
 		if ok {
 			sc.emit(sc.cfg, f)
+		} else if f.LongInterleaving {
+			sc.liSeen++
+			if sc.onLongInterleaving != nil {
+				sc.onLongInterleaving(sc.cfg, f, sc.liSeen)
+			}
 		}
 		// Always advance the cursor so the loop terminates, even if a
 		// decode reported an end at or behind the cursor.
@@ -314,15 +351,22 @@ func (sc *subChannel) decodeReady(force bool) {
 // (preferring a CRC-valid frame). When no demod decodes a frame, the
 // returned end is the nearest safe skip a demod reported (past a failed
 // preamble lock, or the buffer end when nothing locked) so the caller makes
-// real forward progress instead of crawling one sample at a time.
+// real forward progress instead of crawling one sample at a time. A frame
+// whose header names long interleaving is returned with ok false and its
+// LongInterleaving set, and end past its header, so it is reported once.
 func (sc *subChannel) bestDecode(start int) (lora.Frame, int, bool) {
 	var best lora.Frame
 	bestEnd := start
 	found := false
 	failNext := -1
+	var li lora.Frame
+	liEnd := -1
 	for _, d := range sc.demods {
 		f, end, ok := d.DecodeFrom(sc.buf, start)
 		if !ok {
+			if f.LongInterleaving && liEnd < 0 {
+				li, liEnd = f, end
+			}
 			if failNext < 0 || end < failNext {
 				failNext = end
 			}
@@ -338,6 +382,9 @@ func (sc *subChannel) bestDecode(start int) (lora.Frame, int, bool) {
 	}
 	if found {
 		return best, bestEnd, true
+	}
+	if liEnd >= 0 {
+		return li, max(liEnd, failNext), false
 	}
 	if failNext < 0 {
 		failNext = len(sc.buf)
