@@ -87,6 +87,11 @@ type CaptureCheck struct {
 	SpanPeakDB      float64 `json:"span_peak_db,omitempty" yaml:"span_peak_db,omitempty"`
 	SlicePeakDB     float64 `json:"slice_peak_db,omitempty" yaml:"slice_peak_db,omitempty"`
 	SpanPeakInSlice bool    `json:"span_peak_in_slice,omitempty" yaml:"span_peak_in_slice,omitempty"`
+	// ForeignRetunes counts the times another program retuned the SDR while
+	// this capture ran and the capture tuned it back (an iio board shared
+	// with another program, #1230). The IQ between each retune and the
+	// retune back, up to a few seconds, is from the other frequency.
+	ForeignRetunes uint64 `json:"foreign_retunes,omitempty" yaml:"foreign_retunes,omitempty"`
 }
 
 // LoadMetadata reads a Metadata document from path (JSON or YAML, chosen by

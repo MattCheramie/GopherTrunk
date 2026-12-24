@@ -12,7 +12,7 @@ infobox:
   - { label: Rides on, value: TDMA MAC slots }
   - { label: After FEC, value: opcode + up to 17 payload bytes }
   - { label: Spec, value: TIA-102.AABF / BBAB }
-see_also: [tsbk, p25-mac-vendor, p25-phase-2, control-channel, channel-grant, network-access-code, p25-reed-solomon, p25-trellis-code, p25-isch]
+see_also: [tsbk, p25-mac-vendor, p25-phase-2, control-channel, channel-grant, network-access-code, p25-reed-solomon, p25-sacch-facch, p25-isch]
 related_reading:
   - { title: "SDR Internals, Part 9: Framing & forward error correction", url: /blog/deep-dives/sdr-internals-09-framing-fec/ }
 cite_urls:
@@ -23,8 +23,8 @@ cite_urls:
 The **P25 MAC PDU** (Medium Access Control Protocol Data Unit) is the Phase 2 signalling unit that
 does the job the [TSBK](/reference/tsbk/) does on [Phase 1](/reference/p25-phase-1/).[^wiki] Where
 Phase 1 puts trunking blocks on a dedicated control channel, Phase 2 folds signalling into the same
-two-slot TDMA traffic structure: MAC PDUs ride the **MAC slots** — the sub-frames the
-[ISCH](/reference/p25-isch/) types as MAC rather than voice — and carry the
+two-slot TDMA traffic structure: MAC PDUs ride the **signalling bursts** — the timeslots whose DUID marks
+them as SACCH, FACCH or LCCH rather than voice — and carry the
 [channel grants](/reference/channel-grant/), status broadcasts, and call-state transitions that keep a
 [trunked](/reference/control-channel/) system coordinated.[^pdu] After forward-error-correction removal
 each PDU is an **opcode** followed by an opcode-specific payload.
@@ -38,7 +38,7 @@ each PDU is an **opcode** followed by an opcode-specific payload.
   <text x="115" y="59" text-anchor="middle" font-size="6.5" fill="currentColor">vendor only</text>
   <rect x="150" y="34" width="290" height="28" fill="none" stroke="currentColor" stroke-width="1.1"/>
   <text x="295" y="51" text-anchor="middle" font-size="8.5" fill="currentColor">opcode-specific payload · up to 17 bytes</text>
-  <text x="20" y="88" font-size="8" fill="currentColor">18 information bytes after outer RS(24,16,9) + trellis FEC removal</text>
+  <text x="20" y="88" font-size="8" fill="currentColor">one message of a MAC PDU after RS(63,35) + CRC removal</text>
   <text x="20" y="108" font-size="8" fill="currentColor">standard opcode → payload at byte 1 · manufacturer-specific opcode (0x80–0xBF) → MFID at byte 1</text>
 </svg>
 <figcaption>A decoded MAC PDU is an opcode plus payload; only opcodes in the 0x80–0xBF manufacturer-specific range insert an MFID byte between the two.</figcaption>
@@ -80,21 +80,22 @@ grant in a compressed form with those fields zeroed.
 
 ## Parsing and FEC
 
-The MAC slot's coded burst is descrambled, de-interleaved, trellis-decoded and (optionally) checked
-against the outer [Reed-Solomon RS(24,16,9)](/reference/p25-reed-solomon/) code before the 18 information
-bytes reach `ParseMACPDU`. The parser reads byte 0 as the opcode; if the opcode is in the
+A signalling burst is descrambled (when scrambled), Reed-Solomon decoded (a shortened, punctured
+RS(63,35) over GF(64), errors and erasures) and checked by its CRC (CRC-12 for SACCH / FACCH, CRC-16
+for the LCCH) in `DecodeAirMAC`, which splits the PDU into its messages before each reaches the typed
+accessors; `ParseMACPDU` reads one message. The parser reads byte 0 as the opcode; if the opcode is in the
 manufacturer-specific range 0x80–0xBF it consumes byte 1 as the MFID and hands off to the
 [vendor accessors](/reference/p25-mac-vendor/), otherwise the payload begins at byte 1. Callers then
 dispatch on the opcode to a typed accessor — `AsGroupVoiceChannelGrant`, `AsNetworkStatusBroadcast`,
 `AsIdentifierUpdate`, and so on — each of which validates the payload length before unpacking. A strict
-mode drops any PDU whose opcode is outside the recognised set, which matters because the outer FEC's
-[trellis](/reference/p25-trellis-code/) corrector can occasionally hand up a plausible-looking but
-spurious burst.
+mode drops any PDU whose opcode is outside the recognised set, a further guard against a burst that
+passed the Reed-Solomon decode and CRC by chance.
 
 ## Relevance to SDR
 
 `internal/radio/p25/phase2/mac.go` defines the `MACPDU` type, the `Opcode` enum, `ParseMACPDU`, and the
-typed accessors for grants, network status, and in-call user broadcasts. It is the layer that turns a
+typed accessors for grants, network status, and in-call user broadcasts; `macframe.go` decodes the burst
+around them. It is the layer that turns a
 decoded Phase 2 MAC slot into a trunking event — a grant to follow, a band plan to store, a call to end.
 The spec is TIA-102.AABF (message content) and TIA-102.BBAB (Phase 2 framing).
 

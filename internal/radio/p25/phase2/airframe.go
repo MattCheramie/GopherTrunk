@@ -14,11 +14,11 @@ import (
 // Voice4Timeslot, ScramblingSequence). Every constant below is one the two
 // references agree on; the tests pin them with literal values from both.
 //
-// This replaces, for the voice path, the working model in superframe.go /
-// isch.go / voice.go (a sync word in sub-frame 0 only, a Golay(24,12) ISCH
-// carrying a SlotType, voice frames contiguous after it, no scrambling),
-// which no reference shares and which never matched real air: the #915
-// ground-truth capture failed that ISCH Golay on 46–62 % of sub-frames.
+// This replaced an older working model (a sync word in sub-frame 0 only, a
+// Golay(24,12) ISCH carrying a SlotType, voice frames contiguous after it,
+// no scrambling), which no reference shares and which never matched real
+// air: the #915 ground-truth capture failed that ISCH Golay on 46–62 % of
+// sub-frames. That model has since been removed.
 //
 // The real outbound channel is a stream of 30 ms timeslots, 12 per 360 ms
 // superframe. Each timeslot is one 180-dibit packet:
@@ -55,6 +55,13 @@ const (
 
 	// airVoiceFrameDibits is one 72-bit AMBE+2 voice codeword.
 	airVoiceFrameDibits = 36
+
+	// VoiceFrameBytes is the size of one extracted, FEC-decoded AMBE+2
+	// frame: 49 info bits packed MSB-first into 7 bytes, the frame size
+	// internal/voice/ambe2.Decoder.Decode expects.
+	VoiceFrameBytes = 7
+	// voiceInfoBits is the AMBE+2 vocoder-payload bit count per frame.
+	voiceInfoBits = 49
 )
 
 // airVoiceFrameBody holds the body-dibit offsets of the four voice frames
@@ -354,7 +361,7 @@ func packetDUID(packet []uint8) DUID {
 // sischMaxErrs bounds the bit errors accepted in an S-ISCH under the
 // canonical rotation; the other three rotations accept fewer, so that
 // searching four patterns does not quadruple false locks on noise (the
-// SuperframeDecoder's rule, issue #915).
+// rule the old superframe decoder used, issue #915).
 const (
 	sischMaxErrs        = 4
 	sischMaxErrsRotated = 2

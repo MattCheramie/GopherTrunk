@@ -381,6 +381,11 @@ func runDaemon(args []string) {
 		logger.Warn(w)
 		preflightWarnings = append(preflightWarnings, w)
 	}
+	// Keys that load but that no decoder reads any more.
+	for _, w := range ignoredSettingWarnings(cfg) {
+		logger.Warn(w)
+		preflightWarnings = append(preflightWarnings, w)
+	}
 
 	// Single-instance lock. Two daemons aimed at the same config
 	// would race the RTL-SDR USB claim and crash both libusb hands;

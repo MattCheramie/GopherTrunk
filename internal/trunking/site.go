@@ -398,45 +398,16 @@ type System struct {
 	// only; decode behaviour is unchanged.
 	P25QuietNonControlDUID bool
 
-	// P25Phase2TrellisMode enables the 4-state ½-rate trellis FEC
-	// decoder on the P25 Phase 2 MAC PDU window. Recognised values
-	// (case-insensitive): "" / "on" / "true" / "1" → TrellisOn (the
-	// new default — 146 channel dibits via the TIA-102.AABF trellis
-	// decoder); "off" / "false" / "0" → TrellisOff (legacy 72-dibit
-	// raw-MAC-PDU path, opt-out for pre-stripped fixtures). Forwarded
-	// into p25phase2.ControlChannel.SetTrellisMode by the ccdecoder
-	// connector after parsing via p25phase2.ParseTrellisMode.
-	P25Phase2TrellisMode string
-	// P25Phase2RSMode enables the outer Reed-Solomon RS(24, 16, 9)
-	// verification layer on top of the trellis-decoded MAC PDU.
-	// Recognised values (case-insensitive): "" / "off" / "false" /
-	// "0" → RSOff (the default — no outer RS verification; matches
-	// historical decoder behaviour); "on" / "true" / "1" → RSOn
-	// (verify RS syndromes per TIA-102.BAAA-A §5.9; drop MAC PDUs
-	// whose syndromes are non-zero before parsing). Forwarded into
-	// p25phase2.ControlChannel.SetRSMode by the ccdecoder connector
-	// after parsing via p25phase2.ParseRSMode.
-	P25Phase2RSMode string
-	// P25Phase2InterleaveMode enables the TIA-102.BBAC per-burst block
-	// deinterleaver applied to the MAC-burst dibits before trellis
-	// decoding. Recognised values (case-insensitive): "" / "off" /
-	// "false" / "0" → InterleaveOff (the default); "on" / "true" / "1"
-	// → InterleaveOn. Forwarded into p25phase2.ControlChannel.
-	// SetInterleaveMode by the ccdecoder connector after parsing via
-	// p25phase2.ParseInterleaveMode.
+	// P25Phase2TrellisMode, P25Phase2RSMode, P25Phase2InterleaveMode and
+	// P25Phase2ScramblerMode mirror the config.SystemConfig keys of the
+	// same names. They switched the stages of the old P25 Phase 2
+	// working-model framing, which has been removed; no decoder reads
+	// them (the air format's channel coding is fixed). They are carried
+	// only so the API and TUI can echo what the operator configured.
+	P25Phase2TrellisMode    string
+	P25Phase2RSMode         string
 	P25Phase2InterleaveMode string
-	// P25Phase2ScramblerMode enables the PN44 descrambler per
-	// TIA-102.BBAC-1 §7.2.5 on the trellis-decoded MAC PDU bits.
-	// Recognised values (case-insensitive): "" / "on" / "true" /
-	// "1" → ScramblerOn (the default — live Phase 2 traffic is
-	// always scrambled); "off" / "false" / "0" → ScramblerOff
-	// (opt-out for unscrambled fixtures). The seed is (WACN,
-	// SystemID, Color Code = NAC) per spec equation (5); the control
-	// channel learns it from its clear LCCH's Network Status Broadcast
-	// (issue #1364: it is not built from this struct's Site, which is
-	// not the Color Code). Forwarded into
-	// p25phase2.ControlChannel.SetScramblerMode by the ccdecoder connector.
-	P25Phase2ScramblerMode string
+	P25Phase2ScramblerMode  string
 	// P25Phase2SoftDecision enables the soft-decision demod path on the
 	// P25 Phase 2 traffic-channel receiver (issue #915). Recognised
 	// values (case-insensitive): "" / "off" / "false" / "0" → hard

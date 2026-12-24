@@ -1369,6 +1369,15 @@ What the driver does, all pinned to libiio v0.25 and SoapyPlutoSDR's source:
   carrier offset is the correction to read.
 - Samples stream on a second TCP connection, so a retune never waits behind
   sample data.
+- **Another program's retune is undone.** iiod takes a retune from every
+  program connected to the board and tells none of the others. While it
+  streams, the driver reads the RX LO back every 2 s. If it is more than
+  1 kHz from where GopherTrunk put it, the driver logs a WARN naming both
+  frequencies, tunes the board back, and counts it. Up to 2 s of IQ before
+  that came from the other program's frequency, so give each program its own
+  board. `capture` prints the count and writes it to the sidecar
+  (`capture_check.foreign_retunes`). `power` keeps the board where it is and
+  measures the hop again instead (see `docs/power-sweep.md`).
 - **Stopping a stream hands the buffer back.** The consumer's stream ends at
   once. Behind it the driver reads the transfer in flight to its end, sends
   the board `CLOSE` and waits for the answer, then closes the connection.
@@ -1659,6 +1668,57 @@ on Linux, `/dev/cu.usbmodem*` or `/dev/cu.usbserial*` on macOS, and `COMn` on
 Windows. On Linux the user needs access to the port (the `dialout` group on
 most distributions). Only one program can hold a board: the firmware answers
 another with `ERR busy`, and `probe` says so.
+
+### LoRa at 2.4 GHz from a board
+
+Not tested on hardware yet.
+
+`lora.channels` decodes 2.4 GHz LoRa as Semtech's SX1280 / SX1281 send it,
+at its four bandwidths: 203125, 406250, 812500 and 1625000 Hz (the
+datasheet's LORA_BW_200 / 400 / 800 / 1600; other sources round them). Give
+the exact value: a chirp rate 0.06 % off decodes nothing, so a value written
+rounded (812000, 1600000) is decoded at the exact one with a start-up
+warning. It needs a continuous stream faster than bandwidth × `oversample`
+(2 unless set):
+
+- **An ESP32-S31** filters to any whole fraction of 16 or 20 MS/s from
+  1.25 MS/s: 2 MS/s holds 812.5 kHz, 4 MS/s 1625 kHz, 1.25 MS/s 203.125 or
+  406.25 kHz.
+- **An ESP32-S3's 250 kS/s stream** holds only 203.125 kHz, with
+  `oversample: 1`, and that signal fills the stream's whole usable band
+  (about ±100 kHz), so expect it to be marginal.
+- **A board at a burst rate** cannot decode at all.
+
+What is decoded: SF7 to SF12, the explicit header, coding rates 4/5 to 4/8
+and the payload CRC. `low_data_rate_optimize: auto` follows the SX1280,
+which sends SF11 and SF12 at the reduced rate at every bandwidth (its
+datasheet, section 7.4.4.1); the sub-GHz rule (a symbol of 16 ms or more)
+would leave it off at most of these bandwidths. The decoder follows a
+carrier up to a quarter of the bandwidth off, as the chip does: at
+203.125 kHz that is ±50 kHz, against a board crystal's ±24 kHz at 2.4 GHz.
+
+Not decoded: SF5 and SF6, the implicit header, and the SX1280's
+long-interleaving coding rates (its header's codes 5 to 7, whose
+interleaver Semtech does not document). A long-interleaving frame is counted
+and logged once per sub-channel (`lora: frames on this channel use the
+SX1280's long interleaving`), then at debug level. The chip's FLRC, GFSK
+and Bluetooth modes are not LoRa and are not decoded.
+
+```yaml
+sdr:
+  esp_sdr:
+    - host: "192.168.1.50"
+      sample_rate: 2_000_000
+      center_freq_hz: 2_440_000_000
+lora:
+  channels:
+    - serial: "espsdr:192.168.1.50"
+      center_hz: 2_440_000_000
+      bandwidth: 812_500
+      sub_channels:
+        - offset_hz: 200_000       # off the board's DC
+          spreading_factor: 0      # detect SF7 to SF12
+```
 
 ### Board controls: GPIO, DC correction, status
 

@@ -215,10 +215,11 @@ confirmation before any close-as-completed.
   `crc_ok=1` by OP25's own decode compiled verbatim. Production consumers: composer (own logical channel
   only, clear LCCH always), `sigfollow.DispatchAir` (all slots), `ControlChannel.ProcessAir` (seed
   bootstraps from a clear-LCCH NSB — whose parser read the Color Code from the channel bytes and
-  installed a wrong seed until this pass; 0xFB/0x7B now follow SDRTrunk). The old working-model MAC code
-  (SuperframeDecoder MAC, trellis/RS(24,16)/`ScramblerPin`, flat `Process`) survives only for its own
-  tests and `groundtruth_replay_test.go`; delete it in a separate PR. `p25_phase2_{trellis,rs,
-  interleave,scrambler}_mode` are accepted but unread. **The shared `sync.Gardner` applied its error
+  installed a wrong seed until this pass; 0xFB/0x7B now follow SDRTrunk). The old working-model code
+  (SuperframeDecoder, Golay ISCH, contiguous voice, trellis/RS(24,16)/MAC interleaver/`ScramblerPin`,
+  flat `Process`, `groundtruth_replay_test.go`) is deleted; the receiver tests that used it run on the air
+  format. `p25_phase2_{trellis,rs,interleave,scrambler}_mode` still load but nothing reads them, and the
+  daemon WARNs per system that sets one (`config.IgnoredSettingWarnings`). **The shared `sync.Gardner` applied its error
   with the wrong sign** — the eye centre was unstable and it settled half a symbol off from any start
   (`TestGardnerConvergesOnEyeCentre`); Phase 2 runs Gardner by default, so every call's dibits decayed
   to ~50 % after ~16k symbols (~3 s at 8 sps). Its old tests used a triangle pulse + quadrant check that
@@ -375,7 +376,8 @@ confirmation before any close-as-completed.
   (next sync at 864, or 1728 when the next unit was lost too) and 3 were noise right after the
   TDULC train as the carrier dropped, written to the recording (up to 180 ms; one call's whole
   0.18 s recording). After a TDU / TDULC such a unit now needs a frame sync exactly 864 dibits
-  on (`confirmedAfterTerminator`); mid-over the old rule stands. Not replayed through the code:
+  on (`confirmedAfterTerminator`), and so does the FIRST unit of a stream (noise ahead of a call matched
+  the sync one dibit off its grid, #1528's replay); mid-over the old rule stands. Not replayed through the code:
   his count did not say whether any of the five LDUs with the next sync at 1728 came right after
   a terminator (those would now be dropped). Trap that cost a round: the
   hunt only matches the NEWEST 24 dibits as each arrives, so any check that buffers past the
@@ -935,6 +937,9 @@ confirmation before any close-as-completed.
   build-test job already applied (`-timeout 25m`, run 2394). Both Makefile targets now carry
   `-timeout 25m` (landed on main via PR #1182, which also merged main into #1175). When a PR
   shows only the `integration` job red with that panic, re-run before reading it as a defect.
+  `internal/scanner/conventional` was the next to reach it (PR #1590, 24 Dec): its 184 tests ran one at a
+  time, 15-25 minutes under `-race` on CI. Its detector and meter tests that touch no Scanner and no wall
+  clock now call `t.Parallel()` (`parallel_test.go` says which qualify); keep scanner tests sequential.
 - **12 Sep IPSC "missed a lot of calls" (442.3875 MHz, 20-min Signal Lab flac + live log):
   NOT two colour codes, NOT the tuner — the live wideband Tier II tap goes deaf in
   ~3-minute stretches, and the root cause is still open.** Facts pinned: every one of the
@@ -1397,10 +1402,13 @@ confirmation before any close-as-completed.
   receivers on the same carrier.) Fix: `symbolProtoFor` + `SpectrumDevice.SymbolProto`
   (`symbol_proto`) resolve the actual `/diag/symbols` selector per protocol, and the web
   `autoProtoFor` prefers it. This also removes a whole wrong receiver per open panel.
-  **Watch the CPU angle:** every `/diag/symbols` subscriber builds its own `Downconverter` from
-  the FULL input rate plus a receiver (`internal/scanner/symbolscope/scope.go`), nothing is
-  pooled, and Dashboard + Scanner + Plots each mount `useSignalQuality` while Histogram opens a
-  fourth. Several open tabs = several full DSP chains. Pooling them is still open work.
+  **Watch the CPU angle:** a `/diag/symbols` engine is a `Downconverter` from the FULL input rate
+  plus a receiver (`internal/scanner/symbolscope/scope.go`), and Dashboard + Scanner + Plots each
+  mount `useSignalQuality` while Histogram opens a fourth. Since 23 Dec streams with the same
+  (serial, rate, centre, proto, offset) share ONE engine (`symbolProvider.scopes`,
+  `cmd/gophertrunk/symbol_provider.go`): frames fan out read-only, a slow client drops its own
+  frames, the engine stops with its last stream, a stream whose ctx ends leaves at once. The
+  Mixer panel (`mixer_provider.go`) still builds its own engine per open panel.
 - **The web symbol SNR for P25 CQPSK is M2M4 on the stream's `sym_i` / `sym_q` points, for
   `p25-cqpsk` ONLY, and "the symbols look like noise" is its own reading (#1496).** Measured through
   the production symbol scope before anything was built (Es/N0 → reading, dibit errors): 25 → 22.2;
@@ -1504,9 +1512,13 @@ confirmation before any close-as-completed.
   After an unplug the decoder driving the stream now reopens its SDR (`reopenSingleChannelSDR`:
   on a stream that ended with ctx live, or 3 failed tunes in a row on an unstreamed serial;
   `role: dedicated` SDRs only, one reopen per drop via the broker's stale inner;
-  `single_channel_reopen_test.go`). Not built: a wideband paging group puts a channel on the tuner's
-  DC spike when it sits at the group centre (an odd count of evenly spaced channels
-  auto-centres on the middle one). Not run on a real dongle (#764/#771).
+  `single_channel_reopen_test.go`). A wideband paging group's AUTOMATIC centre keeps every channel
+  `pagingDCGuardHz` (30 kHz) from the tuner's DC spike (`pagingAutoCenter`, 23 Dec): a tap hands
+  its pager receiver ±24 kHz with no narrower filter before the discriminator, and an odd count
+  of evenly spaced channels used to auto-centre on the middle one (fake SDR with a DC line over
+  the pager: no page on main, decoded now). The search weighs only channels the window reaches
+  from the midpoint, so it never changes which channels are kept; an explicit `center_freq_hz` is
+  kept, with a startup warning. Not run on a real dongle (#764/#771).
 - **Listen (#1483) is one more reader of an SDR's IQ broker; it never retunes, and where its
   frequency sits in the stream is worked out again for every chunk.** `GET /api/v1/spectrum/listen`
   (`internal/api/spectrum_listen.go`, an open-ended WAV like `/audio/stream`, not behind the write
@@ -3830,8 +3842,13 @@ confirmation before any close-as-completed.
   once per run) and the hop is measured again; three in a row end the sweep with `ErrRetuned`.
   `sdr.TuneReader` is implemented by the iio driver only (`altvoltage0 frequency`, an OUTPUT
   channel); a TuneReader that returns `ErrNoTuneReadback` is not asked again. The daemon and
-  `capture` do not check, and the AD9361's LO read-back tolerance (100 Hz) is reasoned, not measured
-  on a board. Fake second client: `fakeIIODBoard.other*` (`power_iio_test.go`). Same comment: the
+  `capture` are covered by the driver itself (`device.watchTuning`, `sdr.RetuneWatcher`): while
+  streaming it reads the LO back every 2 s and, more than 1 kHz off, WARNs, writes its own
+  frequency again and counts it (`capture_check.foreign_retunes`); a reading taken across a retune
+  of OUR OWN is skipped (`tuneGen`). `power` turns the watcher off (`WatchRetunes(false)`): a board
+  tuned back under it would read correct after the hop and the contaminated measurement would be
+  kept. The AD9361's LO read-back tolerances (100 Hz in `power`, 1 kHz in the watcher) are
+  reasoned, not measured on a board. Fake second client: `fakeIIODBoard.other*` (`power_iio_test.go`). Same comment: the
   PlutoSky decodes ADS-B with `gain: auto` (#1329), and its log had no line at all saying the
   ADS-B receiver started: `runSingleChannelDecoder` now logs `<name>: receiving` for every decoder
   when its stream opens (ADS-B and LoRa have no front-end line).

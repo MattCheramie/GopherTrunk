@@ -17,10 +17,8 @@ type airState struct {
 // from every timeslot.
 //
 // baseIdx is the absolute dibit index of dibits[0]; a jump (a receiver
-// reset restarting its count) unlocks the framer, which re-hunts. The
-// trellis / RS / interleave / scrambler modes are not consulted: the air
-// format fixes the channel coding. Process (the flat sync-window adapter
-// on the older working model) remains for its own tests.
+// reset restarting its count) unlocks the framer, which re-hunts. The air
+// format fixes the channel coding, so there is nothing to configure.
 func (c *ControlChannel) ProcessAir(dibits []uint8, baseIdx int) int {
 	return c.processAir(dibits, nil, baseIdx)
 }

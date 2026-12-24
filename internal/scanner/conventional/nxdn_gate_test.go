@@ -54,6 +54,7 @@ func nxdnGateFirstOpen(d *NXDNCallDetector, iq []complex64, rate float64) (first
 // A real NXDN call opens the gate within the mode's scan window, at the
 // scanner's own SDR rate, from any starting point in the transmission.
 func TestNXDNCallDetectorOpensOnRealAirVoice(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, file string
 		symRate    float64
@@ -91,6 +92,7 @@ func TestNXDNCallDetectorIgnoresRealAirControlChannel(t *testing.T) {
 // Analog carriers are not NXDN: the reporter's own analog-tone capture and
 // synthetic FM carriers, for both NXDN modes.
 func TestNXDNCallDetectorIgnoresAnalogCarriers(t *testing.T) {
+	t.Parallel()
 	for _, sym := range []float64{nxdnrx.SymbolRate, nxdnrx.SymbolRateNXDN48} {
 		d := NewNXDNCallDetector(dmrGateTestRate, sym)
 		if first, _ := nxdnGateFirstOpen(d, readCS16Fixture(t, analogToneFixture), dmrGateTestRate); first >= 0 {
@@ -117,6 +119,7 @@ func TestNXDNCallDetectorIgnoresAnalogCarriers(t *testing.T) {
 // keeps chance matches out (a lone sync at the search tolerance turns up
 // in noise every few seconds).
 func TestNXDNCallDetectorIgnoresNoise(t *testing.T) {
+	t.Parallel()
 	for _, sym := range []float64{nxdnrx.SymbolRate, nxdnrx.SymbolRateNXDN48} {
 		rng := rand.New(rand.NewSource(42))
 		d := NewNXDNCallDetector(dmrGateTestRate, sym)

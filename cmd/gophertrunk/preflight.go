@@ -209,3 +209,16 @@ func unknownKeyWarnings(cfgPath string) []string {
 	}
 	return out
 }
+
+// ignoredSettingWarnings lists, one sentence per trunking system, the keys
+// the config still accepts but no decoder reads: today the four
+// p25_phase2_{trellis,rs,interleave,scrambler}_mode keys of the removed
+// P25 Phase 2 working-model framing. They load cleanly, so without this
+// an operator who changes one sees nothing happen and nothing say why.
+func ignoredSettingWarnings(cfg config.Config) []string {
+	var out []string
+	for _, w := range config.IgnoredSettingWarnings(cfg) {
+		out = append(out, "config: "+w)
+	}
+	return out
+}

@@ -866,10 +866,6 @@ func (c *Composer) handleStart(parent context.Context, cs trunking.CallStart) {
 		go c.runDMRVoiceChain(chainCtx, cs.DeviceSerial, cs.Grant.System, iqCh, rateHzF, cs.Grant.GroupID, cs.Grant.DMRInterleavedVoice, cs.Grant.Encrypted, cs.Grant.Conventional, ch.done)
 	case voiceKindP25P2:
 		macCfg := p25p2.MACDecodeConfig{
-			Trellis:      p25p2.TrellisMode(cs.Grant.P25Phase2Decode.Trellis),
-			RS:           p25p2.RSMode(cs.Grant.P25Phase2Decode.RS),
-			Interleave:   p25p2.InterleaveMode(cs.Grant.P25Phase2Decode.Interleave),
-			Scrambler:    p25p2.ScramblerMode(cs.Grant.P25Phase2Decode.Scrambler),
 			Seed:         cs.Grant.P25Phase2Decode.Seed,
 			SoftDecision: cs.Grant.P25Phase2Decode.SoftDecision,
 			Equalizer:    cs.Grant.P25Phase2Decode.Equalizer,

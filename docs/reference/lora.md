@@ -69,7 +69,7 @@ to the symbols.
 |----------|-------|
 | Modulation | Chirp spread spectrum (CSS), up/down-chirps |
 | Bands | 433 / 868 / 915 MHz sub-GHz ISM (also 2.4 GHz) |
-| Bandwidth | 125 / 250 / 500 kHz (sub-GHz) |
+| Bandwidth | 125 / 250 / 500 kHz (sub-GHz); 203.125 / 406.25 / 812.5 / 1625 kHz (2.4 GHz, SX1280) |
 | Spreading factor | SF7–SF12 (2^SF chips/symbol) |
 | Bit rate | ~0.25–50 kbps depending on SF and BW |
 | Coding | Configurable FEC (4/5–4/8), CRC, interleaving |
@@ -96,13 +96,17 @@ telemetry links. It competes with other LPWAN technologies such as NB-IoT and Si
 
 ## Decoding it with GopherTrunk
 
-GopherTrunk does **not** decode LoRa. It targets trunked land-mobile voice and
-control systems (P25, DMR, NXDN, TETRA and the like), and LoRa's chirp PHY and IoT MAC
-sit outside that scope; recovering it needs a de-chirp/FFT demodulator and, for LoRaWAN,
-the device session keys. LoRa is still a common and easily recognised sight on the
-[waterfall](/reference/spectrogram/) in the 433/868/915 MHz bands — the diagonal chirp
-ramps are unmistakable — so it is worth knowing even though GopherTrunk leaves it to
-dedicated tools.
+`lora.channels` (see `config.example.yaml`) pins an SDR to a centre frequency and
+decodes LoRa frames on one or more carriers in its band: spreading factors SF7 to SF12,
+detected or pinned, the explicit header, coding rates 4/5 to 4/8 and the payload CRC.
+A carrier with the LoRaWAN sync word (0x34) has its MAC layer parsed, and with the
+device's session keys its integrity code checked and its payload decrypted; GopherTrunk
+recovers no keys. Decoded frames appear in the web console's LoRa panel. Bandwidths are
+the sub-GHz 125, 250 and 500 kHz and, for 2.4 GHz LoRa from an
+[ESP-SDR board](/hardware.html#lora-at-24-ghz-from-a-board) (not tested on hardware yet), the
+SX1280's four. The Meshtastic mesh protocol above the PHY is not decoded. LoRa is in any
+case an easily recognised sight on the [waterfall](/reference/spectrogram/) in the
+433/868/915 MHz bands: the diagonal chirp ramps are unmistakable.
 
 ## Sources
 

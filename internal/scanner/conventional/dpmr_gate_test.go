@@ -109,6 +109,7 @@ func dpmrGateFirstOpen(d *DPMRCallDetector, iq []complex64, rate float64) (first
 // several points of the transmission. The window is measured from the start
 // of the IQ, so a late join still has to lock within it.
 func TestDPMRCallDetectorOpensOnACall(t *testing.T) {
+	t.Parallel()
 	for _, offHz := range []float64{0, 400, -900} {
 		for join := 0; join < 4; join++ {
 			call := dpmrCallIQ(61, 8, offHz)
@@ -154,6 +155,7 @@ func TestDPMRCallDetectorClosesOnTheEndFrame(t *testing.T) {
 // words and must not open the gate; nor may the NXDN96 voice and control
 // channel captures, the analog-tone capture, synthetic FM carriers or noise.
 func TestDPMRCallDetectorIgnoresOtherCarriers(t *testing.T) {
+	t.Parallel()
 	for _, file := range []string{nxdn48VoiceFixture, nxdn96VoiceFixture, nxdnCCFixture, analogToneFixture} {
 		d := NewDPMRCallDetector(dmrGateTestRate)
 		if first, _ := dpmrGateFirstOpen(d, readCS16Fixture(t, file), dmrGateTestRate); first >= 0 {
@@ -184,6 +186,7 @@ func TestDPMRCallDetectorIgnoresOtherCarriers(t *testing.T) {
 // structure at all, opens nothing either: a lone FS2 match must be
 // corroborated by the frames behind it.
 func TestDPMRCallDetectorIgnoresRandom4FSK(t *testing.T) {
+	t.Parallel()
 	r := rand.New(rand.NewSource(65))
 	dibits := make([]uint8, 2400*30)
 	for i := range dibits {
@@ -202,6 +205,7 @@ func TestDPMRCallDetectorIgnoresRandom4FSK(t *testing.T) {
 // call follows noise, as it does when a radio keys up while the scanner
 // dwells, so the acquisition has to be re-armed after giving up on the noise.
 func TestDPMRCallDetectorOpensAtEveryTimingPhase(t *testing.T) {
+	t.Parallel()
 	call := dpmrCallIQ(66, 6, 300)
 	for delay := 0; delay < 20; delay++ { // 20 samples = one symbol at 48 kHz
 		iq := append(make([]complex64, delay), call...)

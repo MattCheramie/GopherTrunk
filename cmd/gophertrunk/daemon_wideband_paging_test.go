@@ -133,10 +133,10 @@ func TestBuildWidebandPagingGroupSkipsOutOfBandChannel(t *testing.T) {
 	d := newPagingTestDaemon()
 	wg := config.PagingWidebandConfig{
 		Serial:       "pager-sdr",
-		CenterFreqHz: 929_612_500,
+		CenterFreqHz: 929_662_500, // 50 kHz from the in-band channel, clear of the DC spike
 		Channels: []config.PagingWidebandChannel{
 			{Protocol: "flex", FrequencyHz: 929_612_500},
-			{Protocol: "flex", FrequencyHz: 931_937_500}, // 2.325 MHz off: outside ±921.6 kHz at 2.048 MS/s
+			{Protocol: "flex", FrequencyHz: 931_937_500}, // 2.275 MHz off: outside ±921.6 kHz at 2.048 MS/s
 		},
 	}
 	group := d.buildWidebandPagingGroup(wg, 2_048_000, slog.Default())

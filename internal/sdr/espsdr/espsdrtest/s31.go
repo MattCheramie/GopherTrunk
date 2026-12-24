@@ -39,6 +39,12 @@ type S31Board struct {
 	ToneAmp float64
 	Noise   float64
 	DC      complex128
+	// Air, when set, is played on a loop on top of the rest: complex
+	// samples at the rate the board streams, in 8-bit steps, centred at
+	// AirHz (RF). Stream sample n carries Air[n mod len(Air)], so a test
+	// generates it for the rate it expects the driver to choose.
+	Air   []complex128
+	AirHz float64
 	// PPM is the crystal error: LO and sample clock run (1+ppm·10⁻⁶) fast.
 	PPM float64
 	// GainMax is the highest gain index; LinkMbps the Ethernet link speed.
@@ -491,12 +497,21 @@ func (b *S31Board) encodeLocked(epoch uint32, pos uint64) []byte {
 	ph := 2 * math.Pi * (turns - math.Floor(turns))
 	rot := complex(math.Cos(ph), math.Sin(ph))
 	step := complex(math.Cos(2*math.Pi*cyc), math.Sin(2*math.Pi*cyc))
+	airCyc := (b.AirHz - lo) / fs
+	airTurns := airCyc * float64(pos)
+	airPh := 2 * math.Pi * (airTurns - math.Floor(airTurns))
+	airRot := complex(math.Cos(airPh), math.Sin(airPh))
+	airStep := complex(math.Cos(2*math.Pi*airCyc), math.Sin(2*math.Pi*airCyc))
 	holdLen := uint64(math.Round(1.7e-6 * float64(b.rate)))
 	period := uint64(0.139 * float64(b.rate))
 	for k := uint64(0); k < 672; k++ {
 		n := pos + k
 		v := complex(b.ToneAmp, 0)*rot + complex(b.Noise, 0)*b.noise[n%uint64(len(b.noise))] + b.DC
 		rot *= step
+		if len(b.Air) > 0 {
+			v += b.Air[n%uint64(len(b.Air))] * airRot
+			airRot *= airStep
+		}
 		iq := [2]int8{clip8(real(v)), clip8(imag(v))}
 		if b.OldFirmwareHolds && period > 0 {
 			switch off := n % period; {

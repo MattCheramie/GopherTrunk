@@ -219,10 +219,6 @@ func (m *Manager) follow(ctx context.Context, vt *wbvoice.VirtualTuner, g trunki
 	}
 
 	macCfg := p25p2.MACDecodeConfig{
-		Trellis:      p25p2.TrellisMode(g.P25Phase2Decode.Trellis),
-		RS:           p25p2.RSMode(g.P25Phase2Decode.RS),
-		Interleave:   p25p2.InterleaveMode(g.P25Phase2Decode.Interleave),
-		Scrambler:    p25p2.ScramblerMode(g.P25Phase2Decode.Scrambler),
 		Seed:         g.P25Phase2Decode.Seed,
 		SoftDecision: g.P25Phase2Decode.SoftDecision,
 		Equalizer:    g.P25Phase2Decode.Equalizer,
