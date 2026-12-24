@@ -186,6 +186,16 @@ for tagged releases.
   control and wideband SDRs already did (#1487); every decoder on the SDR
   then receives IQ from the reopened handle. Only an SDR reserved for these
   decoders (`role: dedicated`) is reopened this way.
+- **A wideband paging group no longer puts a channel on the tuner's DC
+  spike.** With `center_freq_hz` left at 0 the group was centred on the
+  midpoint of its channels, so an odd number of evenly spaced channels put
+  the middle one exactly on the DC spike of an RTL-SDR or HackRF, which
+  can be stronger than a weak pager. The automatic centre is now the one
+  nearest the midpoint that keeps every channel at least 30 kHz from it,
+  inside the SDR's window (a start-up warning when the window is too
+  narrow). A `center_freq_hz` you set is kept, with a warning when a
+  channel is within 30 kHz of it. Tested with a fake SDR whose DC line is
+  stronger than the pager; not run on a dongle.
 - **`capture` warns about overload on a slice capture (#1261).** It counted
   ADC-rail samples on the slice it wrote, and a slice is filtered and
   decimated, so its samples never sit at the rail however hard the front end

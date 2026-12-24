@@ -1114,8 +1114,10 @@ sdr:
 #       frequency_hz: 929_612_500  # local FLEX paging channel
 #   wideband:                      # two pagers on one dongle via DDC
 #     - serial: "pager-sdr"        # single SDR for the whole group
-#       center_freq_hz: 153_187_500 # optional; auto = midpoint of the
-#                                  #  channel freqs when omitted / 0
+#       center_freq_hz: 153_187_500 # optional; when omitted / 0, near
+#                                  #  the channels' midpoint, keeping
+#                                  #  every channel 30 kHz from the
+#                                  #  tuner's DC spike
 #       channels:                  # each freq must sit within the
 #                                  #  dongle's IQ window (center ±
 #                                  #  sample_rate/2, minus a 5% guard)

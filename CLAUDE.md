@@ -1504,9 +1504,13 @@ confirmation before any close-as-completed.
   After an unplug the decoder driving the stream now reopens its SDR (`reopenSingleChannelSDR`:
   on a stream that ended with ctx live, or 3 failed tunes in a row on an unstreamed serial;
   `role: dedicated` SDRs only, one reopen per drop via the broker's stale inner;
-  `single_channel_reopen_test.go`). Not built: a wideband paging group puts a channel on the tuner's
-  DC spike when it sits at the group centre (an odd count of evenly spaced channels
-  auto-centres on the middle one). Not run on a real dongle (#764/#771).
+  `single_channel_reopen_test.go`). A wideband paging group's AUTOMATIC centre keeps every channel
+  `pagingDCGuardHz` (30 kHz) from the tuner's DC spike (`pagingAutoCenter`, 23 Dec): a tap hands
+  its pager receiver ±24 kHz with no narrower filter before the discriminator, and an odd count
+  of evenly spaced channels used to auto-centre on the middle one (fake SDR with a DC line over
+  the pager: no page on main, decoded now). The search weighs only channels the window reaches
+  from the midpoint, so it never changes which channels are kept; an explicit `center_freq_hz` is
+  kept, with a startup warning. Not run on a real dongle (#764/#771).
 - **Listen (#1483) is one more reader of an SDR's IQ broker; it never retunes, and where its
   frequency sits in the stream is worked out again for every chunk.** `GET /api/v1/spectrum/listen`
   (`internal/api/spectrum_listen.go`, an open-ended WAV like `/audio/stream`, not behind the write
