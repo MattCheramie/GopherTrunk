@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"regexp"
 	"runtime"
+	"sort"
 	"strings"
 	"testing"
 
@@ -31,9 +32,13 @@ var webRoundTripAllow = map[string][]string{
 	// The LoRa section round-trips through the web Config Builder's generic
 	// index-signature editor; a bespoke typed editor in types.ts is a
 	// follow-up. The fields remain fully editable in the TUI and via raw YAML.
+	// Every field under Config.LoRa round-trips with it, so the LoRa structs
+	// list all their fields (Serial, Channels and Label used to pass only on
+	// namesakes in other interfaces).
 	"Config":               {"LoRa"},
-	"LoRaChannelConfig":    {"CenterHz", "Bandwidth", "Oversample", "SubChannels", "LoRaWANKeys"},
-	"LoRaSubChannelConfig": {"OffsetHz", "SpreadingFactor", "SyncWord", "LowDataRateOptimize"},
+	"LoRaConfig":           {"Channels"},
+	"LoRaChannelConfig":    {"Serial", "CenterHz", "Bandwidth", "Oversample", "SubChannels", "LoRaWANKeys"},
+	"LoRaSubChannelConfig": {"Label", "OffsetHz", "SpreadingFactor", "SyncWord", "LowDataRateOptimize"},
 	"LoRaWANKeyConfig":     {"DevAddr", "NwkSKey", "AppSKey"},
 
 	// Per-system P25 site name catalogue (issue #698). Optional
@@ -72,7 +77,7 @@ var webRoundTripAllow = map[string][]string{
 	"BasebandAutoRecordConfig": {
 		"Enabled", "Dir", "Format", "Seconds", "Cooldown",
 		"OnConcurrentCalls", "OnNoVoiceDevice", "OnEncrypted", "OnEmergency",
-		"OnCCSyncLoss", "OnVoiceGrant", "Decimate",
+		"OnCCSyncLoss", "OnVoiceGrant", "Decimate", "Tap",
 	},
 	// Per-call voice-channel IQ debug captures (baseband.voice_iq_debug) —
 	// same debug/research posture as auto_record: round-trips through the
@@ -85,22 +90,34 @@ var webRoundTripAllow = map[string][]string{
 // the round-trip allow-list — i.e. a config change that the web Config Builder
 // would silently drop on save/load.
 func TestConfigSchemaCoveredByWebBuilder(t *testing.T) {
-	typesSrc := readWebTypes(t)
+	ifaces := webInterfaces(readWebTypes(t))
 
 	allow := mergedWebAllow()
 	fields := collectConfigStructFields()
 
 	var missing []string
 	for structName, fnames := range fields {
+		body, haveIface := ifaces[webInterfaceName(structName, ifaces)]
 		for fname := range fnames {
 			if allow[structName] != nil && allow[structName][fname] {
 				continue
 			}
-			if !typesDeclaresField(typesSrc, fname) {
+			// The field must be declared in ITS OWN struct's interface. A
+			// match anywhere in the file let a field pass on a namesake in
+			// another interface: SystemConfig.ScanMode passed on
+			// ScannerConfig.ScanMode before the web builder declared it
+			// (issue #1476), and RecordingsConfig.Format and
+			// BasebandRecordConfig.Format passed on the SDR interfaces' Format.
+			if !haveIface {
+				missing = append(missing, structName+"."+fname+" (no interface "+structName+" in types.ts)")
+				continue
+			}
+			if !typesDeclaresField(body, fname) {
 				missing = append(missing, structName+"."+fname)
 			}
 		}
 	}
+	sort.Strings(missing)
 	if len(missing) > 0 {
 		t.Errorf("config fields missing from web builder types.ts (add a typed field + editor, or allow-list as index-signature round-trip):\n  %s",
 			strings.Join(missing, "\n  "))
@@ -173,6 +190,50 @@ var fieldDeclCache = map[string]*regexp.Regexp{}
 // given Go field name (e.g. `Foo:` or `Foo?:` at the start of an indented
 // line). Config field names are unique enough that presence anywhere is a
 // sufficient coverage signal.
+// webInterfaceAlias names the types.ts interface of a Go config struct whose
+// interface is not called the same, with or without its "Config" suffix.
+var webInterfaceAlias = map[string]string{
+	"Config":                "GTConfig",
+	"ToneProfileToneConfig": "ToneOutToneConfig",
+}
+
+// webInterfaceName is the types.ts interface a Go config struct maps to: an
+// alias, the same name, or the name without its "Config" suffix
+// (EncryptionKeyConfig -> EncryptionKey). It returns the struct's own name
+// when none of those exists, which the caller then reports as missing.
+func webInterfaceName(structName string, ifaces map[string]string) string {
+	if a, ok := webInterfaceAlias[structName]; ok {
+		return a
+	}
+	if _, ok := ifaces[structName]; ok {
+		return structName
+	}
+	if trimmed := strings.TrimSuffix(structName, "Config"); trimmed != structName {
+		if _, ok := ifaces[trimmed]; ok {
+			return trimmed
+		}
+	}
+	return structName
+}
+
+var webInterfaceDecl = regexp.MustCompile(`(?m)^export interface (\w+) \{`)
+
+// webInterfaces splits types.ts into its exported interfaces: name -> body
+// (the text between the opening brace and the closing brace at the start of
+// a line).
+func webInterfaces(src string) map[string]string {
+	out := map[string]string{}
+	for _, m := range webInterfaceDecl.FindAllStringSubmatchIndex(src, -1) {
+		rest := src[m[1]:]
+		end := strings.Index(rest, "\n}")
+		if end < 0 {
+			end = len(rest)
+		}
+		out[src[m[2]:m[3]]] = rest[:end]
+	}
+	return out
+}
+
 func typesDeclaresField(src, field string) bool {
 	re := fieldDeclCache[field]
 	if re == nil {

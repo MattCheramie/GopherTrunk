@@ -46,12 +46,14 @@ const SYSTEM_SCAN_MODE_OPTIONS = [
 ];
 
 // Long-tail protocol decoder knobs surfaced via AdvancedJSON. None are
-// enforced by config.Validate, so a free JSON editor is lossless.
+// enforced by config.Validate, so a free JSON editor is lossless. The four
+// p25_phase2_{trellis,rs,interleave,scrambler}_mode keys are not offered:
+// no decoder reads them (the daemon warns when a config sets one), and
+// AdvancedJSON keeps a key it does not show, so an existing value survives.
 const PROTOCOL_KNOBS: (keyof SystemConfig)[] = [
   "TETRAColourCode", "TETRAChannel", "TETRAChannelCoding", "TETRAClockMode", "TETRAStatusIntervalSecs",
   "LTRFCSMode", "LTRManchesterMode", "P25Phase1DemodMode", "DMRInterleavedVoice", "DMRColorCode",
-  "P25Phase2TrellisMode", "P25Phase2RSMode", "P25Phase2InterleaveMode",
-  "P25Phase2ScramblerMode", "P25Phase2SoftDecision", "P25Phase2ClockMode", "NXDNViterbiMode",
+  "P25Phase2SoftDecision", "P25Phase2ClockMode", "NXDNViterbiMode",
   "NXDNDeviationHz", "EDACSBCHMode", "MPT1327BCHMode", "MPT1327CWSCTolerance",
   "MotorolaBCHMode", "MotorolaBandPlan", "DStarFECMode",
 ];

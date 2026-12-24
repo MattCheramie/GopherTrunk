@@ -32,6 +32,9 @@ type pagingAirFake struct {
 	// dieAfter, when > 0, ends the FIRST stream session after that many
 	// chunks of noise, as a stream that dies under a decoder does.
 	dieAfter int
+	// dc, when set, is added to every sample: the tuner's DC spike, which
+	// sits at the programmed centre whatever is on the air there.
+	dc complex64
 
 	center  atomic.Uint32
 	active  atomic.Bool
@@ -76,6 +79,11 @@ func (f *pagingAirFake) StreamIQ(ctx context.Context) (<-chan []complex64, error
 		tick := time.NewTicker(time.Duration(float64(pagingFakeChunk) / f.rateHz * float64(time.Second)))
 		defer tick.Stop()
 		send := func(c []complex64) bool {
+			if f.dc != 0 {
+				for i := range c {
+					c[i] += f.dc
+				}
+			}
 			select {
 			case <-ctx.Done():
 				return false

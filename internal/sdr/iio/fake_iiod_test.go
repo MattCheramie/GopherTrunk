@@ -34,7 +34,11 @@ type fakeIIOD struct {
 	// readbuf serves one READBUF: it must write the whole reply itself.
 	readbuf func(w io.Writer, dev string, n int, call int)
 	rbCalls int
-	conns   []net.Conn
+	// writesStick makes a WRITE change what READ of the same attribute
+	// answers, as on a board. Off by default: several tests serve a READ
+	// value that differs from what the driver wrote.
+	writesStick bool
+	conns       []net.Conn
 }
 
 func newFakeIIOD(t *testing.T) *fakeIIOD {
@@ -137,6 +141,14 @@ func (f *fakeIIOD) handle(c net.Conn) {
 				return
 			}
 			rec += string(payload)
+			// WRITE <dev> INPUT|OUTPUT <chn> <attr> <len>
+			if len(tok) == 6 {
+				f.mu.Lock()
+				if f.writesStick {
+					f.attrs[tok[1]+" "+tok[3]+" "+tok[4]] = strings.TrimRight(string(payload), "\x00")
+				}
+				f.mu.Unlock()
+			}
 		}
 		f.record(rec)
 		if f.hangs(line) {

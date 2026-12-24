@@ -8,8 +8,8 @@ import (
 )
 
 // TestDecodedFramesCountsMACPDUs verifies DecodedFrames bumps once per MAC
-// PDU handed to Ingest — every such PDU has already cleared trellis + RS +
-// CRC in DecodeSuperframeMACPDUs, so each is a decode success regardless of
+// PDU handed to Ingest — every such PDU has already cleared RS(63,35) + CRC
+// in DecodeAirMAC, so each is a decode success regardless of
 // whether its opcode is recognised. This is the decode-activity signal the
 // wideband engine gates power logging on.
 func TestDecodedFramesCountsMACPDUs(t *testing.T) {

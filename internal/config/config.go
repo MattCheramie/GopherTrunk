@@ -1967,46 +1967,21 @@ type SystemConfig struct {
 	// historical default — GT reports whatever it reads off air). Ignored for
 	// non-conventional-DMR protocols.
 	DMRColorCode *uint8 `yaml:"color_code,omitempty"`
-	// P25Phase2TrellisMode enables the 4-state ½-rate trellis FEC
-	// decoder on the P25 Phase 2 MAC PDU window. Recognised values:
-	// "" / "on" / "true" / "1" (the new default — 146 channel
-	// dibits via the TIA-102.AABF trellis decoder) or "off" /
-	// "false" / "0" (legacy 72-dibit raw-MAC-PDU path, opt-out for
-	// pre-stripped fixtures). Ignored for non-P25-Phase-2 protocols.
-	P25Phase2TrellisMode string `yaml:"p25_phase2_trellis_mode"`
-	// P25Phase2RSMode enables the outer Reed-Solomon RS(24, 16, 9)
-	// layer on top of the trellis-decoded MAC PDU. Recognised values:
-	// "" / "off" / "false" / "0" (the default — no outer RS; matches
-	// historical decoder behaviour); "on" / "true" / "1" (verify RS
-	// syndromes per TIA-102.BAAA-A §5.9 and drop MAC PDUs whose
-	// syndromes are non-zero — detection only); or "correct" / "fix" /
-	// "ecc" (bounded-distance error *correction* of up to t=4 symbol
-	// errors before parsing, instead of dropping the PDU — the
-	// weak-frame recovery path for issue #915 that lets marginal-SNR
-	// traffic-channel MAC PDUs still yield a source RID). "correct"
-	// strictly supersets "on"; a corrected PDU is additionally gated on
-	// a recognised opcode so a wrong-phase window cannot be miscorrected
-	// into a bogus PDU. Ignored for non-P25-Phase-2 protocols.
-	P25Phase2RSMode string `yaml:"p25_phase2_rs_mode"`
-	// P25Phase2InterleaveMode enables the TIA-102.BBAC per-burst block
-	// deinterleaver applied to the MAC-burst dibits before trellis
-	// decoding. Recognised values: "" / "off" / "false" / "0" (the
-	// default — no deinterleave; matches synthesized-fixture
-	// expectations) or "on" / "true" / "1". Ignored for
-	// non-P25-Phase-2 protocols.
+	// P25Phase2TrellisMode, P25Phase2RSMode, P25Phase2InterleaveMode and
+	// P25Phase2ScramblerMode switched the stages of the old P25 Phase 2
+	// working-model framing (a trellis code, an RS(24,16,9) outer code, a
+	// block interleaver and the PN44 descrambler). That framing has been
+	// removed: Phase 2 signalling decodes on the real TDMA air format, whose
+	// channel coding (RS(63,35) + CRC, PN44 from the site identity) is fixed,
+	// so no decoder reads these keys. They stay so existing configs still
+	// load (the strict unknown-key check would otherwise flag them); the
+	// daemon logs one WARN per system that sets any of them, at start-up and
+	// on reload (IgnoredP25Phase2Keys). The API and TUI still echo the
+	// configured value.
+	P25Phase2TrellisMode    string `yaml:"p25_phase2_trellis_mode"`
+	P25Phase2RSMode         string `yaml:"p25_phase2_rs_mode"`
 	P25Phase2InterleaveMode string `yaml:"p25_phase2_interleave_mode"`
-	// P25Phase2ScramblerMode enables the PN44 descrambling layer
-	// per TIA-102.BBAC-1 §7.2.5 on top of the trellis-decoded MAC
-	// PDU. Recognised values: "" / "on" / "true" / "1" (the
-	// default — every on-air P25 Phase 2 MAC PDU is PN44 scrambled,
-	// so descrambling is required for live decode; XOR the
-	// trellis-decoded 144-bit MAC PDU with the leading 144 bits of
-	// the PN44 sequence) or "off" / "false" / "0" (no PN44
-	// descrambling; the opt-out for synthesized, unscrambled
-	// fixtures). The scrambler seed is derived from (WACN, SystemID,
-	// Color Code = NAC) per spec equation (5); the zero-seed edge
-	// case maps to (2^44 - 1). Ignored for non-P25-Phase-2 protocols.
-	P25Phase2ScramblerMode string `yaml:"p25_phase2_scrambler_mode"`
+	P25Phase2ScramblerMode  string `yaml:"p25_phase2_scrambler_mode"`
 	// P25Phase2SoftDecision enables the soft-decision demod path on the
 	// P25 Phase 2 traffic-channel receiver (issue #915). Recognised
 	// values: "" / "off" / "false" / "0" (the default — the hard

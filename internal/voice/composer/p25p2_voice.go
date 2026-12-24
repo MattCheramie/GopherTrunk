@@ -75,9 +75,9 @@ const p25p2VoiceGardnerGain = 0.005
 
 // runP25Phase2VoiceChain consumes IQ for one P25 Phase 2 voice call. It
 // decimates the wideband IQ to an H-DQPSK-friendly rate, recovers the
-// dibit stream with the Phase 2 receiver, assembles 360 ms superframes,
-// and for every voice-bearing sub-frame FEC-decodes its AMBE+2 frames
-// and appends them to the recorder's .raw sidecar.
+// dibit stream with the Phase 2 receiver, frames its TDMA timeslots, and
+// for every voice burst on the granted channel FEC-decodes its AMBE+2
+// frames and appends them to the recorder's .raw sidecar.
 //
 // In parallel it dispatches the SACCH/FACCH bursts that ride the same
 // carrier (Phase 2 voice traffic channels interleave MAC PDUs — talker
@@ -118,18 +118,16 @@ func (c *Composer) runP25Phase2VoiceChain(ctx context.Context, serial string, sy
 	go bt.run(ctx)
 
 	// Issue #376 field-diagnostic: the existing "composer: p25p2 mac
-	// pdu" log fires only after a successful FEC decode, so every
-	// failure mode (zero macCfg, ScramblerOff against scrambled
-	// on-air traffic, ISCH FEC corruption) is silent. A single
-	// once-per-call line at chain entry confirms the chain actually
-	// ran and surfaces the exact FEC config the grant carried.
+	// pdu" log fires only after a successful decode, so every failure
+	// mode (no seed, a wrong seed, ISCH corruption) is silent. A single
+	// once-per-call line at chain entry confirms the chain actually ran
+	// and surfaces the seed the grant carried.
 	c.log.Info("composer: p25p2 voice chain started",
 		"serial", serial, "system", system,
 		"timeslot", timeslot, "seed", macCfg.Seed)
-	// The air format fixes the channel coding, so the trellis / rs /
-	// interleave / scrambler modes no longer change anything; the seed is
-	// the one input that matters (issue #451): without it neither the voice
-	// frames nor the scrambled SACCH/FACCH can be descrambled.
+	// The air format fixes the channel coding; the seed is the one input
+	// that matters (issue #451): without it neither the voice frames nor
+	// the scrambled SACCH/FACCH can be descrambled.
 	seedLate := false
 	if macCfg.Seed == 0 {
 		if s := c.p25IDs.Seed(system, grantNAC); s != 0 {
@@ -383,8 +381,8 @@ func (c *Composer) runP25Phase2VoiceChain(ctx context.Context, serial string, sy
 	// each dibit's reliability, which lets a signalling burst the hard
 	// Reed-Solomon decode cannot correct retry with its least reliable
 	// symbols erased (p25p2.DecodeAirMAC; issue #1364). The grant's
-	// soft-decision flag selected that path for the older working-model
-	// trellis and no longer changes anything here.
+	// soft-decision flag selected that path for the old working-model
+	// trellis (since removed) and no longer changes anything here.
 	var rel []float32
 	rxOpts := p25p2rx.Options{
 		SampleRateHz:  symbolHz,

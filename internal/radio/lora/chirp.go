@@ -21,15 +21,65 @@ package lora
 
 import "math"
 
-// Bandwidth is a LoRa channel bandwidth in Hz. Only the three standard
-// values are used in the field.
+// Bandwidth is a LoRa channel bandwidth in Hz. Sub-GHz LoRa (SX127x,
+// SX126x) uses 125, 250 and 500 kHz in the field; 2.4 GHz LoRa (SX1280,
+// SX1281) has four bandwidths of its own. The modem is bandwidth-agnostic
+// (it runs at osf*BW), so a bandwidth matters to the decoder only through
+// the Low Data Rate Optimization rule (ldro.go) and the frame metadata.
 type Bandwidth int
 
 const (
 	BW125 Bandwidth = 125_000
 	BW250 Bandwidth = 250_000
 	BW500 Bandwidth = 500_000
+
+	// The SX1280's LoRa bandwidths (Semtech SX1280/SX1281 datasheet
+	// Rev 3.2, Table 14-48: 1625.0, 812.5, 406.25 and 203.125 kHz; the
+	// datasheet names them LORA_BW_1600 / 800 / 400 / 200 and other
+	// sources round them to "1.6 MHz" or "812 kHz"). They are the chip's
+	// 52 MHz crystal divided by 32, 64, 128 and 256.
+	BW203  Bandwidth = 203_125
+	BW406  Bandwidth = 406_250
+	BW812  Bandwidth = 812_500
+	BW1625 Bandwidth = 1_625_000
 )
+
+// Bandwidths2G4 lists the 2.4 GHz (SX1280) bandwidths, narrowest first.
+var Bandwidths2G4 = []Bandwidth{BW203, BW406, BW812, BW1625}
+
+// near2G4 is how close (a fraction) a bandwidth may be to a 2.4 GHz value
+// before it is taken for that value written rounded ("812 kHz", "1.6 MHz",
+// the datasheet's own LORA_BW_800 / LORA_BW_1600). The modem runs at the
+// configured rate, so 812000 for 812500 moves an SF12 chirp 2.5 chips over
+// one symbol, and the LDRO rule would be the sub-GHz one.
+const near2G4 = 0.02
+
+// Snap2G4 returns the 2.4 GHz bandwidth b is a rounding of, and true when
+// b is within 2 % of one but not equal to it. Otherwise it returns b and
+// false.
+func Snap2G4(b Bandwidth) (Bandwidth, bool) {
+	for _, v := range Bandwidths2G4 {
+		if b == v {
+			return b, false
+		}
+		if math.Abs(float64(b)-float64(v))/float64(v) < near2G4 {
+			return v, true
+		}
+	}
+	return b, false
+}
+
+// Is2G4 reports whether b is one of the SX1280's 2.4 GHz bandwidths. No
+// sub-GHz LoRa chip offers any of them, so the bandwidth alone tells which
+// family's rules a frame follows.
+func (b Bandwidth) Is2G4() bool {
+	for _, v := range Bandwidths2G4 {
+		if b == v {
+			return true
+		}
+	}
+	return false
+}
 
 // SF bounds. LoRa defines spreading factors 7..12 (SF6 exists but is
 // rarely deployed and uses implicit-header only — out of scope here).

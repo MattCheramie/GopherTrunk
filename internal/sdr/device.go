@@ -161,6 +161,20 @@ type TuneReader interface {
 	TunedFrequency() (hz float64, err error)
 }
 
+// RetuneWatcher is an optional Device extension for a receiver another
+// program can retune behind this one's back (an iio board: iiod takes a
+// retune from any client and tells none of the others, #1230). While it
+// streams, the device reads its tuning back every few seconds; when another
+// program has moved it, it logs a warning, tunes it back and counts it, so
+// the daemon and `capture` do not go on decoding or recording another
+// frequency without a word. WatchRetunes(false) turns that off for a caller
+// with a check of its own (`gophertrunk power` measures a moved hop again,
+// which a board tuned back under it would hide). ForeignRetunes is the count.
+type RetuneWatcher interface {
+	WatchRetunes(on bool)
+	ForeignRetunes() uint64
+}
+
 // TunerDiagnoser is an optional Device extension that surfaces tuner
 // detection state for boot-time diagnostics. Callers type-assert for it
 // (like ActualSampleRate / SettleAfterRetune) so backends that don't

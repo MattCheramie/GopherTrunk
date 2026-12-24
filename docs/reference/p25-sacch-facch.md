@@ -3,8 +3,8 @@ slug: p25-sacch-facch
 title: P25 SACCH & FACCH
 entry_type: term
 category: trunked-radio
-description: SACCH and FACCH are the P25 Phase 2 associated control channels — the slow and fast paths that carry signalling alongside voice on a traffic channel — delivering MAC PDUs (grants, PTT, encryption sync, talker alias) protected by the P25 Reed-Solomon and trellis codes.
-keywords: P25 SACCH, P25 FACCH, associated control channel, Phase 2 signalling, FACCH-S talker alias, MAC_PTT encryption sync, Reed-Solomon trellis, TIA-102.BBAB
+description: SACCH and FACCH are the P25 Phase 2 associated control channels — the slow and fast paths that carry signalling alongside voice on a traffic channel — delivering MAC PDUs (grants, PTT, encryption sync, talker alias) protected by a shortened, punctured RS(63,35) code and a CRC.
+keywords: P25 SACCH, P25 FACCH, associated control channel, Phase 2 signalling, FACCH-S talker alias, MAC_PTT encryption sync, RS(63,35), TIA-102.BBAC
 aka: [SACCH, FACCH, "FACCH-S", "associated control channel"]
 autolink: true
 infobox:
@@ -12,7 +12,7 @@ infobox:
   - { label: FACCH, value: Fast Associated Control Channel }
   - { label: Carries, value: MAC PDUs (grants, PTT, alias) }
   - { label: Spec, value: TIA-102.BBAB }
-see_also: [p25-reed-solomon, p25-trellis-code, p25-mac-pdu, p25-phase-2, p25-isch, p25-mac-vendor, p25-phase-2-superframe, ambe-plus-2]
+see_also: [p25-reed-solomon, p25-mac-pdu, p25-phase-2, p25-isch, p25-mac-vendor, p25-phase-2-superframe, ambe-plus-2]
 related_reading:
   - { title: "SDR Internals, Part 9: Framing & forward error correction", url: /blog/deep-dives/sdr-internals-09-framing-fec/ }
 cite_urls:
@@ -26,7 +26,7 @@ the two associated control channels that carry signalling *alongside* voice on a
 during a call: once a system grants a traffic channel, the signalling that keeps the call coordinated —
 grant updates, PTT and end-of-transmission, encryption sync, talker alias — rides in the same two-slot
 stream as the [AMBE+2](/reference/ambe-plus-2/) voice, folded in as
-[MAC PDUs](/reference/p25-mac-pdu/) on sub-frames the [ISCH](/reference/p25-isch/) types as MAC.[^acch]
+[MAC PDUs](/reference/p25-mac-pdu/) in bursts whose DUID marks them as signalling.[^acch]
 The difference between the two channels is *urgency*: FACCH preempts capacity for time-critical
 messages, while SACCH trickles slower signalling across the superframe.
 
@@ -44,9 +44,9 @@ messages, while SACCH trickles slower signalling across the superframe.
   </g>
   <text x="20" y="82" font-size="8" fill="currentColor">FACCH: urgent — steals voice capacity (PTT, grant update, encryption sync)</text>
   <text x="20" y="100" font-size="8" fill="currentColor">SACCH: slow — dedicated signalling (talker alias on FACCH-S during hangtime)</text>
-  <text x="20" y="128" font-size="8" fill="currentColor">both are MAC PDUs · outer Reed-Solomon RS(24,16,9) + trellis FEC</text>
+  <text x="20" y="128" font-size="8" fill="currentColor">both are MAC PDUs · shortened, punctured RS(63,35) + CRC</text>
 </svg>
-<figcaption>During a call, signalling rides in-band with voice: FACCH steals a voice frame for urgent MAC PDUs, SACCH uses dedicated signalling sub-frames for slower ones, and both are protected by the same RS + trellis FEC as the control channel.</figcaption>
+<figcaption>During a call, signalling rides in-band with voice: FACCH steals a voice frame for urgent MAC PDUs, SACCH uses dedicated signalling sub-frames for slower ones, and both are protected by the same RS(63,35) + CRC coding as the control channel.</figcaption>
 </figure>
 
 ## Fast versus slow
@@ -62,30 +62,31 @@ just without following its state.
 
 A practical consequence in GopherTrunk: because the Phase 2 encryption sync is delivered in the
 `MAC_PTT` message rather than as a distinct opcode, a caller that needs to tell PTT signalling from
-ordinary FACCH/SACCH signalling must inspect the sub-frame's `SlotType`, not the MAC PDU alone. The
-[superframe](/reference/p25-phase-2-superframe/) decoder therefore pairs each decoded PDU with the slot
-type it rode in. The Motorola talker alias is a FACCH-S message: it rides the fast associated control
+ordinary FACCH/SACCH signalling reads the PDU type in the MAC PDU's header byte (bits 7-5): `MAC_PTT` and
+`MAC_END_PTT` are fixed layouts (encryption sync, source and group), the other types a sequence of MAC
+messages. The Motorola talker alias is a FACCH-S message: it rides the fast associated control
 channel during call *hangtime*, as the header/data
 [vendor MAC opcodes](/reference/p25-mac-vendor/) 0x91 and 0x95.
 
 ## Outer FEC
 
-Whatever the associated channel, the signalling payload is protected by the P25 Phase 2 FEC stack: the
-inner ½-rate [trellis code](/reference/p25-trellis-code/) that a Viterbi decoder inverts, and the outer
-[Reed-Solomon RS(24,16,9)](/reference/p25-reed-solomon/) code that detects — or, in the corrector mode,
-repairs up to four symbol errors in — the recovered MAC PDU. The RS check is also what makes the
-descrambler's blind slot-offset probe safe, since only the correct phase yields zero syndromes. This is
-the same coding pairing the Phase 2 control channel uses, so signalling that rides alongside voice is
-protected exactly as strongly as signalling on a dedicated control channel.
+Whatever the associated channel, the burst body carries hexbits (6-bit symbols) of a shortened,
+punctured [Reed-Solomon](/reference/p25-reed-solomon/) RS(63,35) code over GF(64), whose information part
+is the MAC PDU plus a CRC. A FACCH (DUID 9 scrambled, 15 clear) holds 144 PDU bits checked by a CRC-12; a
+SACCH (DUID 3 / 12) 168 bits checked by a CRC-12; the control channel's LCCH 180 bits checked by a
+CRC-16. Scrambled bursts are first XOR'd with the PN44 sequence of their timeslot. There is no trellis
+code and no RS(24,16,9) on Phase 2 MAC: GopherTrunk once decoded it with both, a model no reference
+shares, and that code has been removed. The decoder corrects errors and erasures, and on a weak signal
+retries a failed burst with its least reliable hexbits erased; the CRC is what rejects a wrong
+correction.
 
 ## Relevance to SDR
 
-GopherTrunk does not carve out separate SACCH and FACCH code paths; both surface as MAC PDUs on
-MAC-typed sub-frames, distinguished by `SlotType`, and are decoded by the shared Phase 2 MAC chain in
-`internal/radio/p25/phase2`. The talker-alias FACCH-S handling lives in `talker_alias.go` and
+GopherTrunk decodes SACCH, FACCH and LCCH bursts in one function, `DecodeAirMAC`
+(`internal/radio/p25/phase2/macframe.go`), which picks the layout from the burst's DUID. The talker-alias FACCH-S handling lives in `talker_alias.go` and
 `mac_vendor.go`. Following these associated channels is what turns a decoded Phase 2 call from bare audio
 into a fully attributed event — who is talking, on what talkgroup, encrypted or not. The spec is
-TIA-102.BBAB.
+TIA-102.BBAC.
 
 ## Sources
 

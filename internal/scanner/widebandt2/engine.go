@@ -457,17 +457,14 @@ func (e *Engine) foldInputClip(chunk []complex64) {
 	e.wbClipSamples += len(chunk)
 }
 
-// channelProcessor is the per-channel dibit consumer. DMR Tier II's
-// ConventionalChannel, DMR Tier III's ControlChannel, P25 Phase 1's
-// ControlChannel and P25 Phase 2's ControlChannel all expose
-// Process(dibits []uint8, baseIdx int) int with the same semantics, so
-// the engine treats them uniformly. (Phase 2's live adapter is
-// ProcessAir, the TDMA air-format framer; the build function wires the
-// receiver's DibitSink to it, and the engine still only sees a
-// dibit-shaped processor.)
-type channelProcessor interface {
-	Process(dibits []uint8, baseIdx int) int
-}
+// channelProcessor is the per-channel control-channel state machine (DMR
+// Tier II's ConventionalChannel, DMR Tier III's, P25 Phase 1's and Phase 2's,
+// NXDN's and TETRA's ControlChannel). The engine never feeds it dibits
+// itself: each build function wires the receiver's dibit sink to the
+// channel's own entry point (Process, or ProcessAir / ProcessAirSoft for
+// P25 Phase 2's TDMA air framer). The engine reaches it only through
+// optional interfaces (MarkLost), so any type will do.
+type channelProcessor any
 
 // narrowbandReceiver consumes the per-channel narrowband IQ stream.
 // Every protocol's receiver (DMR, P25 Phase 1, P25 Phase 2) implements
@@ -1101,12 +1098,10 @@ func buildChannel(sys trunking.System, ch ChannelConfig, outRateHz float64, bus 
 			}
 		}
 		// A Phase 1 CC can issue Phase 2 TDMA voice grants (hybrid
-		// systems such as Victorian MMR — issue #882). The voice
-		// composer's Phase 2 chain needs the per-system FEC config to
-		// decode those grants' MAC PDUs; without it every grant carries
-		// TrellisOff / ScramblerOff / zero seed and MAC decode fails.
-		// Parse and forward the same knobs the ccdecoder pipeline does.
-		p2Trellis, p2RS, p2Interleave, p2Scrambler, p2SoftDecision, p2Equalizer, p2DCBlock := parseP25Phase2FECModes(sys, log)
+		// systems such as Victorian MMR — issue #882). Forward the same
+		// Phase 2 traffic-channel receiver knobs the ccdecoder pipeline
+		// does so those grants build the receiver the system asks for.
+		p2SoftDecision, p2Equalizer, p2DCBlock := parseP25Phase2ReceiverModes(sys, log)
 		// rx is forward-declared so the control channel's CarrierOffsetHz
 		// provider can close over it, as the ccdecoder pipeline does; the
 		// control channel calls it from inside rx.Process (the lock line,
@@ -1132,10 +1127,6 @@ func buildChannel(sys trunking.System, ch ChannelConfig, outRateHz float64, bus 
 			// so grants always defaulted to c4fm regardless of the CC's mode.
 			P25Phase1DemodMode:    demodStr,
 			QuietNonControlDUID:   sys.P25QuietNonControlDUID,
-			P25Phase2Trellis:      p2Trellis,
-			P25Phase2RS:           p2RS,
-			P25Phase2Interleave:   p2Interleave,
-			P25Phase2Scrambler:    p2Scrambler,
 			P25Phase2SoftDecision: p2SoftDecision,
 			P25Phase2Equalizer:    p2Equalizer,
 			P25Phase2DCBlock:      p2DCBlock,
@@ -1326,35 +1317,13 @@ func requireControlChannel(sys trunking.System, freqHz uint32, label string) err
 		freqHz, sys.Name, label, sys.ControlChannels)
 }
 
-// parseP25Phase2FECModes parses the per-system Phase 2 FEC knobs
-// (trellis / RS / interleave / scrambler) into the uint8 codes the
-// p25phase1.Options block carries, mirroring ccdecoder's
-// newP25Phase1Pipeline. A Phase 1 CC on a hybrid system uses these to
-// stamp its Phase 2 TDMA voice grants so the voice composer can decode
-// their MAC PDUs (issue #882). Unrecognised values warn then fall back
-// to the same defaults the ccdecoder path uses; an empty per-system
-// value keeps the default (Trellis=on, everything else=off).
-func parseP25Phase2FECModes(sys trunking.System, log *slog.Logger) (trellis, rs, interleave, scrambler uint8, softDecision, equalizer, dcBlock bool) {
-	p2Trellis, ok := p25phase2.ParseTrellisMode(sys.P25Phase2TrellisMode)
-	if !ok {
-		log.Warn("widebandt2: unrecognised p25_phase2_trellis_mode; falling back to on",
-			"system", sys.Name, "value", sys.P25Phase2TrellisMode)
-	}
-	p2RS, ok := p25phase2.ParseRSMode(sys.P25Phase2RSMode)
-	if !ok {
-		log.Warn("widebandt2: unrecognised p25_phase2_rs_mode; falling back to off",
-			"system", sys.Name, "value", sys.P25Phase2RSMode)
-	}
-	p2Interleave, ok := p25phase2.ParseInterleaveMode(sys.P25Phase2InterleaveMode)
-	if !ok {
-		log.Warn("widebandt2: unrecognised p25_phase2_interleave_mode; falling back to off",
-			"system", sys.Name, "value", sys.P25Phase2InterleaveMode)
-	}
-	p2Scrambler, ok := p25phase2.ParseScramblerMode(sys.P25Phase2ScramblerMode)
-	if !ok {
-		log.Warn("widebandt2: unrecognised p25_phase2_scrambler_mode; falling back to on",
-			"system", sys.Name, "value", sys.P25Phase2ScramblerMode)
-	}
+// parseP25Phase2ReceiverModes parses the per-system Phase 2
+// traffic-channel receiver knobs the p25phase1.Options block carries,
+// mirroring ccdecoder's newP25Phase1Pipeline. A Phase 1 CC on a hybrid
+// system stamps them onto its Phase 2 TDMA voice grants (issue #882).
+// Unrecognised values warn then fall back to off, as the ccdecoder path
+// does.
+func parseP25Phase2ReceiverModes(sys trunking.System, log *slog.Logger) (softDecision, equalizer, dcBlock bool) {
 	p2SoftDecision, ok := p25phase2rx.ParseSoftDecision(sys.P25Phase2SoftDecision)
 	if !ok {
 		log.Warn("widebandt2: unrecognised p25_phase2_soft_decision; falling back to off",
@@ -1370,41 +1339,15 @@ func parseP25Phase2FECModes(sys trunking.System, log *slog.Logger) (trellis, rs,
 		log.Warn("widebandt2: unrecognised p25_phase2_dc_block; falling back to off",
 			"system", sys.Name, "value", sys.P25Phase2DCBlock)
 	}
-	return uint8(p2Trellis), uint8(p2RS), uint8(p2Interleave), uint8(p2Scrambler), p2SoftDecision, p2Equalizer, p2DCBlock
+	return p2SoftDecision, p2Equalizer, p2DCBlock
 }
 
-// applyP25Phase2Modes mirrors newP25Phase2Pipeline's per-system mode
-// wiring (trellis / RS / interleave / scrambler) so a wideband Phase 2
-// CC tap decodes traffic identically to the dedicated ccdecoder path.
+// applyP25Phase2Modes mirrors newP25Phase2Pipeline's per-system receiver
+// knob wiring so a wideband Phase 2 CC tap stamps its grants identically
+// to the dedicated ccdecoder path. The air format fixes the channel
+// coding, so the p25_phase2_{trellis,rs,interleave,scrambler}_mode keys
+// are not read (the daemon warns that they are ignored).
 func applyP25Phase2Modes(cc *p25phase2.ControlChannel, sys trunking.System, log *slog.Logger) {
-	trellisMode, ok := p25phase2.ParseTrellisMode(sys.P25Phase2TrellisMode)
-	if !ok {
-		log.Warn("widebandt2: unrecognised p25_phase2_trellis_mode; falling back to on",
-			"system", sys.Name, "value", sys.P25Phase2TrellisMode)
-	}
-	cc.SetTrellisMode(trellisMode)
-	rsMode, rsOK := p25phase2.ParseRSMode(sys.P25Phase2RSMode)
-	if !rsOK {
-		log.Warn("widebandt2: unrecognised p25_phase2_rs_mode; falling back to off",
-			"system", sys.Name, "value", sys.P25Phase2RSMode)
-	}
-	cc.SetRSMode(rsMode)
-	interleaveMode, ilOK := p25phase2.ParseInterleaveMode(sys.P25Phase2InterleaveMode)
-	if !ilOK {
-		log.Warn("widebandt2: unrecognised p25_phase2_interleave_mode; falling back to off",
-			"system", sys.Name, "value", sys.P25Phase2InterleaveMode)
-	}
-	cc.SetInterleaveMode(interleaveMode)
-	scramblerMode, scrOK := p25phase2.ParseScramblerMode(sys.P25Phase2ScramblerMode)
-	if !scrOK {
-		log.Warn("widebandt2: unrecognised p25_phase2_scrambler_mode; falling back to on",
-			"system", sys.Name, "value", sys.P25Phase2ScramblerMode)
-	}
-	if scramblerMode == p25phase2.ScramblerProbe && !rsMode.Enabled() {
-		log.Warn("widebandt2: p25_phase2_scrambler_mode=probe requires p25_phase2_rs_mode=on or =correct; descrambler will degrade to offset 0",
-			"system", sys.Name)
-	}
-	cc.SetScramblerMode(scramblerMode)
 	// No descramble seed is installed here: the seed is (WACN, System ID,
 	// Color Code = NAC), the configuration carries none of them, and a seed
 	// built from the system's Site (8 bits, not the 12-bit Color Code) only

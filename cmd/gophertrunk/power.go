@@ -481,6 +481,13 @@ func powerSweepSource(src *powerIQSource, dev sdr.Device, gainTenthDB int, settl
 // within its time budget, and runPowerSweeps says so once), so the stream's
 // per-second "hunt: decode falling behind" WARN is silenced (#1230).
 func newPowerIQSource(ctx context.Context, dev sdr.Device, rate uint32, settle time.Duration, log *slog.Logger) (*powerIQSource, error) {
+	// power reads the tuning back after each hop and measures a moved hop
+	// again (powersweep.TuneReader). A device that tuned itself back while
+	// streaming would hide the move, and the measurement of the other
+	// program's frequency would be kept: turn that off here.
+	if w, ok := dev.(sdr.RetuneWatcher); ok {
+		w.WatchRetunes(false)
+	}
 	src, err := newDeviceIQSource(ctx, dev, rate, log)
 	if err != nil {
 		return nil, err

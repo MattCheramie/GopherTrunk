@@ -424,12 +424,12 @@ func TestControlChannelRoutesTDMAChannelGrantAsPhase2(t *testing.T) {
 	stream2 := buildLockedStreamWithTSBK(0, 0x293, DUIDTrunkingSignaling, grantTSBK)
 
 	cc := New(Options{
-		Bus:                bus,
-		SystemName:         "MMR",
-		FrequencyHz:        851_000_000,
-		P25Phase2Trellis:   1, // TrellisOn
-		P25Phase2Scrambler: 1, // ScramblerOn
-		Now:                func() time.Time { return time.Unix(1_700_000_000, 0).UTC() },
+		Bus:                   bus,
+		SystemName:            "MMR",
+		FrequencyHz:           851_000_000,
+		P25Phase2SoftDecision: true,
+		P25Phase2Equalizer:    true,
+		Now:                   func() time.Time { return time.Unix(1_700_000_000, 0).UTC() },
 	})
 	cc.Process(stream1, 0)
 	cc.Process(stream2, len(stream1))
@@ -451,11 +451,11 @@ func TestControlChannelRoutesTDMAChannelGrantAsPhase2(t *testing.T) {
 	if got.Protocol != "p25-phase2" {
 		t.Errorf("Protocol = %q, want %q", got.Protocol, "p25-phase2")
 	}
-	if got.P25Phase2Decode.Trellis != 1 {
-		t.Errorf("P25Phase2Decode.Trellis = %d, want 1 (TrellisOn)", got.P25Phase2Decode.Trellis)
+	if !got.P25Phase2Decode.SoftDecision {
+		t.Error("P25Phase2Decode.SoftDecision = false, want true (from Options)")
 	}
-	if got.P25Phase2Decode.Scrambler != 1 {
-		t.Errorf("P25Phase2Decode.Scrambler = %d, want 1 (ScramblerOn)", got.P25Phase2Decode.Scrambler)
+	if !got.P25Phase2Decode.Equalizer {
+		t.Error("P25Phase2Decode.Equalizer = false, want true (from Options)")
 	}
 	// Channel number 16 on a 2-slot carrier = carrier 8, slot 1 (#1273).
 	if got.FrequencyHz != 851_100_000 {

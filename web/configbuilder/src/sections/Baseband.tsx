@@ -11,6 +11,12 @@ const ROLES = [
   { value: "auto", label: "auto" },
 ];
 
+const FORMATS = [
+  { value: "", label: "wav (default)" },
+  { value: "wav", label: "wav" },
+  { value: "flac", label: "flac (lossless, smaller)" },
+];
+
 const TAPS = [
   { value: "", label: "wideband (default)" },
   { value: "ddc", label: "ddc (narrowband channel)" },
@@ -47,6 +53,7 @@ export function BasebandSection() {
               <TextField label="Serial" value={r.Serial} onChange={(v) => setR({ ...r, Serial: v })} />
               <TextField label="Directory" value={r.Dir} onChange={(v) => setR({ ...r, Dir: v })} />
               <SelectField label="Tap" value={r.Tap ?? ""} onChange={(v) => setR({ ...r, Tap: v })} options={TAPS} />
+              <SelectField label="Format" value={r.Format ?? ""} onChange={(v) => setR({ ...r, Format: v })} options={FORMATS} />
             </div>
           )}
         />

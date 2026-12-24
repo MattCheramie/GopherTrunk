@@ -270,34 +270,12 @@ func newP25Phase1Pipeline(opts PipelineOptions) (ProtocolPipeline, error) {
 				"spacing_hz", e.SpacingHz, "tx_offset_hz", e.TxOffsetHz)
 		}
 	}
-	// Parse the same Phase 2 FEC YAML knobs newP25Phase2Pipeline reads
-	// (below), so a hybrid Phase 1 CC + Phase 2 TC system (issue #376,
-	// MMR) can stamp its TDMA grants with the FEC config the voice
-	// composer's Phase 2 chain needs. Unrecognised values produce the
-	// same warn-then-fallback behaviour as the Phase 2 pipeline; an
-	// empty per-system value retains the same default (Trellis=on,
-	// everything else=off). Operators with Protocol="p25" override per
-	// system via the existing p25_phase2_*_mode YAML keys.
-	p2Trellis, p2TrellisOK := p25phase2.ParseTrellisMode(opts.System.P25Phase2TrellisMode)
-	if !p2TrellisOK {
-		log.Warn("ccdecoder: unrecognised p25_phase2_trellis_mode; falling back to on",
-			"system", opts.SystemName, "value", opts.System.P25Phase2TrellisMode)
-	}
-	p2RS, p2RSOK := p25phase2.ParseRSMode(opts.System.P25Phase2RSMode)
-	if !p2RSOK {
-		log.Warn("ccdecoder: unrecognised p25_phase2_rs_mode; falling back to off",
-			"system", opts.SystemName, "value", opts.System.P25Phase2RSMode)
-	}
-	p2Interleave, p2IlOK := p25phase2.ParseInterleaveMode(opts.System.P25Phase2InterleaveMode)
-	if !p2IlOK {
-		log.Warn("ccdecoder: unrecognised p25_phase2_interleave_mode; falling back to off",
-			"system", opts.SystemName, "value", opts.System.P25Phase2InterleaveMode)
-	}
-	p2Scrambler, p2ScrOK := p25phase2.ParseScramblerMode(opts.System.P25Phase2ScramblerMode)
-	if !p2ScrOK {
-		log.Warn("ccdecoder: unrecognised p25_phase2_scrambler_mode; falling back to on",
-			"system", opts.SystemName, "value", opts.System.P25Phase2ScramblerMode)
-	}
+	// Parse the same Phase 2 traffic-channel receiver knobs
+	// newP25Phase2Pipeline reads (below), so a hybrid Phase 1 CC + Phase 2
+	// TC system (issue #376, MMR) can stamp its TDMA grants with the
+	// receiver options the voice composer's Phase 2 chain needs.
+	// Unrecognised values produce the same warn-then-fallback behaviour as
+	// the Phase 2 pipeline.
 	p2SoftDecision, p2SoftOK := p25phase2rx.ParseSoftDecision(opts.System.P25Phase2SoftDecision)
 	if !p2SoftOK {
 		log.Warn("ccdecoder: unrecognised p25_phase2_soft_decision; falling back to off",
@@ -326,10 +304,6 @@ func newP25Phase1Pipeline(opts PipelineOptions) (ProtocolPipeline, error) {
 		Rotations:             rotations,
 		P25Phase1DemodMode:    opts.System.P25Phase1DemodMode,
 		QuietNonControlDUID:   opts.System.P25QuietNonControlDUID,
-		P25Phase2Trellis:      uint8(p2Trellis),
-		P25Phase2RS:           uint8(p2RS),
-		P25Phase2Interleave:   uint8(p2Interleave),
-		P25Phase2Scrambler:    uint8(p2Scrambler),
 		P25Phase2SoftDecision: p2SoftDecision,
 		P25Phase2Equalizer:    p2Equalizer,
 		P25Phase2DCBlock:      p2DCBlock,
@@ -511,13 +485,13 @@ func (p *p25Phase1Pipeline) TopologySnapshot() *trunking.TopologySnapshot {
 }
 
 // newP25Phase2Pipeline wires internal/radio/p25/phase2/receiver into
-// p25phase2.ControlChannel.Process. The receiver's DibitSink forwards
+// p25phase2.ControlChannel.ProcessAir. The receiver's DibitSink forwards
 // H-DQPSK dibits into cc.ProcessAir (TDMA air framing → signalling
 // burst RS(63,35) + CRC decode → MAC messages → Ingest), which
 // publishes cc.locked on the first non-idle MAC message and grants on
-// GroupVoiceChannelGrant variants. The trellis / RS / interleave /
-// scrambler mode knobs are still stamped onto the CC (and the grants
-// it publishes) but the air path does not consult them.
+// GroupVoiceChannelGrant variants. The air format fixes the channel
+// coding, so the p25_phase2_{trellis,rs,interleave,scrambler}_mode keys
+// are not read here (the daemon warns that they are ignored).
 //
 // The connector wires the receiver with `ClockMode: ClockGardner`
 // — Gardner timing recovery on complex IQ replaces the receiver's
@@ -532,30 +506,6 @@ func newP25Phase2Pipeline(opts PipelineOptions) (ProtocolPipeline, error) {
 		SystemName:  opts.SystemName,
 		FrequencyHz: opts.FrequencyHz,
 	})
-	trellisMode, ok := p25phase2.ParseTrellisMode(opts.System.P25Phase2TrellisMode)
-	if !ok {
-		opts.Log.Warn("ccdecoder: unrecognised p25_phase2_trellis_mode; falling back to on",
-			"system", opts.SystemName, "value", opts.System.P25Phase2TrellisMode)
-	}
-	cc.SetTrellisMode(trellisMode)
-	rsMode, rsOK := p25phase2.ParseRSMode(opts.System.P25Phase2RSMode)
-	if !rsOK {
-		opts.Log.Warn("ccdecoder: unrecognised p25_phase2_rs_mode; falling back to off",
-			"system", opts.SystemName, "value", opts.System.P25Phase2RSMode)
-	}
-	cc.SetRSMode(rsMode)
-	interleaveMode, ilOK := p25phase2.ParseInterleaveMode(opts.System.P25Phase2InterleaveMode)
-	if !ilOK {
-		opts.Log.Warn("ccdecoder: unrecognised p25_phase2_interleave_mode; falling back to off",
-			"system", opts.SystemName, "value", opts.System.P25Phase2InterleaveMode)
-	}
-	cc.SetInterleaveMode(interleaveMode)
-	scramblerMode, scrOK := p25phase2.ParseScramblerMode(opts.System.P25Phase2ScramblerMode)
-	if !scrOK {
-		opts.Log.Warn("ccdecoder: unrecognised p25_phase2_scrambler_mode; falling back to on",
-			"system", opts.SystemName, "value", opts.System.P25Phase2ScramblerMode)
-	}
-	cc.SetScramblerMode(scramblerMode)
 	// No descramble seed is installed here: the seed is (WACN, System ID,
 	// Color Code = NAC) per TIA-102.BBAC-1 §7.2.5 equation (5), the
 	// configuration carries none of them, and the seed this used to build

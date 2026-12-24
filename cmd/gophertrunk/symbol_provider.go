@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 
 	"github.com/MattCheramie/GopherTrunk/internal/api"
 	"github.com/MattCheramie/GopherTrunk/internal/scanner/symbolscope"
@@ -14,17 +15,17 @@ import (
 )
 
 // symbolProvider implements api.SymbolProvider on top of the daemon's
-// iqtap broker map. Each OpenSymbolStream call attaches a fresh
-// subscriber to the requested device's broker and runs a per-request
-// symbolscope.Engine (DDC → protocol receiver → soft/dibit taps),
-// piping the recovered-symbol frames out for the API's WS handler to
-// drain. Cleanup tears the subscription and engine goroutine down.
+// iqtap broker map. A symbolscope.Engine (DDC → protocol receiver →
+// soft/dibit taps) runs on one broker subscription and its frames are
+// piped out for the API's WS handler to drain.
 //
-// One engine per WS subscriber — same trade-off diagProvider makes. The
-// engine runs a full down-converter + receiver, so it is heavier than
-// the diag decimator; for the single-operator GopherTrunk audience this
-// is acceptable, and the broker fan-out never back-pressures the
-// production control-channel decode.
+// Engines are SHARED: every stream that asks for the same SDR, input
+// rate, centre, protocol and offset reads one engine's frames. The
+// web console opens a symbol stream per panel (the Dashboard, Scanner
+// and Plots pages each measure signal quality, and the Histogram opens
+// another), and an engine runs a down-converter from the SDR's full
+// rate plus a whole receiver, so one tab used to run three or four
+// identical chains. The engine stops when its last stream leaves.
 type symbolProvider struct {
 	// viewerIQ keeps an otherwise-idle SDR streaming while this view is
 	// open (Daemon.acquireViewerIQ); nil = just Subscribe.
@@ -33,6 +34,39 @@ type symbolProvider struct {
 	brokers    map[string]*iqtap.Broker
 	sampleRate uint32
 	log        *slog.Logger
+
+	// mu guards scopes and every sharedSymbolScope's fields.
+	mu     sync.Mutex
+	scopes map[symbolScopeKey]*sharedSymbolScope
+}
+
+// symbolScopeKey is what makes two streams the same stream. The centre
+// and rate are part of it because the engine is built for them: after a
+// retune or a rate change a new stream gets a new engine, while streams
+// already open keep theirs, as they did when each had its own.
+type symbolScopeKey struct {
+	serial   string
+	rateHz   uint32
+	centerHz uint32
+	proto    string
+	offsetHz int32
+}
+
+// sharedSymbolScope is one engine and the streams reading it.
+type sharedSymbolScope struct {
+	key  symbolScopeKey
+	subs map[*symbolScopeSub]struct{}
+	// stop cancels the engine goroutine, closes the broker subscription
+	// and releases the viewer IQ hold. Called once, when the last stream
+	// leaves (or the engine ends on its own).
+	stop func()
+	dead bool
+}
+
+// symbolScopeSub is one stream's end of a shared engine.
+type symbolScopeSub struct {
+	out  chan api.SymbolFrame
+	once sync.Once
 }
 
 func newSymbolProvider(pool *sdr.Pool, brokers map[string]*iqtap.Broker, sampleRate uint32, log *slog.Logger) *symbolProvider {
@@ -105,15 +139,42 @@ func (p *symbolProvider) OpenSymbolStream(ctx context.Context, serial, proto str
 		offsetHz = -half
 	}
 
-	wireOut := make(chan api.SymbolFrame, 8)
-	streamCtx, cancel := context.WithCancel(ctx)
+	key := symbolScopeKey{serial: serial, rateHz: inputRate, centerHz: br.CenterHz(), proto: proto, offsetHz: offsetHz}
+	me := &symbolScopeSub{out: make(chan api.SymbolFrame, 8)}
 
+	p.mu.Lock()
+	sc := p.scopes[key]
+	if sc == nil || sc.dead {
+		sc, err = p.startScopeLocked(key, br, protocol, demod)
+		if err != nil {
+			p.mu.Unlock()
+			return nil, nil, err
+		}
+	}
+	sc.subs[me] = struct{}{}
+	p.mu.Unlock()
+
+	leave := func() { me.once.Do(func() { p.leave(sc, me) }) }
+	go func() {
+		// A stream whose ctx ends leaves at once, as its own engine
+		// used to stop; cleanup does the same and is idempotent.
+		<-ctx.Done()
+		leave()
+	}()
+	return me.out, leave, nil
+}
+
+// startScopeLocked builds a shared engine for key on its own broker
+// subscription and registers it. p.mu is held.
+func (p *symbolProvider) startScopeLocked(key symbolScopeKey, br *iqtap.Broker, protocol trunking.Protocol, demod string) (*sharedSymbolScope, error) {
+	sc := &sharedSymbolScope{key: key, subs: map[*symbolScopeSub]struct{}{}}
+	streamCtx, cancel := context.WithCancel(context.Background())
 	eng, err := symbolscope.New(symbolscope.Options{
 		Protocol:  protocol,
 		DemodMode: demod,
-		InRateHz:  float64(inputRate),
-		OffsetHz:  offsetHz,
-		CenterHz:  br.CenterHz(),
+		InRateHz:  float64(key.rateHz),
+		OffsetHz:  key.offsetHz,
+		CenterHz:  key.centerHz,
 		Emit: func(f symbolscope.Frame) {
 			wire := api.SymbolFrame{
 				TimestampNs:  f.TimestampNs,
@@ -136,26 +197,39 @@ func (p *symbolProvider) OpenSymbolStream(ctx context.Context, serial, proto str
 				ClockSPS:        f.ClockSPS,
 				CMAError:        f.CMAError,
 			}
-			// Non-blocking: drop on a wedged WS client rather than
-			// stalling the broker drain goroutine.
-			select {
-			case wireOut <- wire:
-			case <-streamCtx.Done():
-			default:
+			// Every stream gets the same frame: the handler only
+			// marshals it, so the slices are shared read-only.
+			// Non-blocking: a wedged WS client drops frames rather
+			// than stalling the engine or the other streams.
+			p.mu.Lock()
+			for s := range sc.subs {
+				select {
+				case s.out <- wire:
+				default:
+				}
 			}
+			p.mu.Unlock()
 		},
 	})
 	if err != nil {
 		cancel()
-		return nil, nil, fmt.Errorf("symbol: %w", err)
+		return nil, fmt.Errorf("symbol: %w", err)
 	}
 
-	release := p.viewerIQ.acquire(serial)
+	release := p.viewerIQ.acquire(key.serial)
 	sub := br.Subscribe()
+	var stopOnce sync.Once
+	sc.stop = func() {
+		stopOnce.Do(func() {
+			cancel()
+			sub.Close()
+			release()
+		})
+	}
 
 	go func() {
-		defer close(wireOut)
 		defer eng.Close()
+		defer p.engineEnded(sc)
 		for {
 			select {
 			case <-streamCtx.Done():
@@ -169,10 +243,50 @@ func (p *symbolProvider) OpenSymbolStream(ctx context.Context, serial, proto str
 		}
 	}()
 
-	cleanup := func() {
-		cancel()
-		sub.Close()
-		release()
+	if p.scopes == nil {
+		p.scopes = map[symbolScopeKey]*sharedSymbolScope{}
 	}
-	return wireOut, cleanup, nil
+	p.scopes[key] = sc
+	return sc, nil
+}
+
+// leave takes one stream off its engine, closes the stream's channel, and
+// stops the engine when it was the last.
+func (p *symbolProvider) leave(sc *sharedSymbolScope, me *symbolScopeSub) {
+	p.mu.Lock()
+	if _, ok := sc.subs[me]; !ok {
+		// The engine ended on its own and already closed this stream.
+		p.mu.Unlock()
+		return
+	}
+	delete(sc.subs, me)
+	close(me.out)
+	last := len(sc.subs) == 0
+	if last {
+		sc.dead = true
+		if p.scopes[sc.key] == sc {
+			delete(p.scopes, sc.key)
+		}
+	}
+	p.mu.Unlock()
+	if last {
+		sc.stop()
+	}
+}
+
+// engineEnded runs when an engine's goroutine returns, whether because it
+// was stopped or because its broker subscription closed. Streams still
+// reading it see their channel close, as before.
+func (p *symbolProvider) engineEnded(sc *sharedSymbolScope) {
+	p.mu.Lock()
+	sc.dead = true
+	if p.scopes[sc.key] == sc {
+		delete(p.scopes, sc.key)
+	}
+	for s := range sc.subs {
+		delete(sc.subs, s)
+		close(s.out)
+	}
+	p.mu.Unlock()
+	sc.stop()
 }

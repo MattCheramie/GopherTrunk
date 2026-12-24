@@ -86,15 +86,16 @@ P25 defines this **½-rate** trellis for control and short data blocks, and a se
 channel, which packs more information per transition at lower coding gain. GopherTrunk
 implements only the ½-rate code; the ¾-rate PDU variant is not present, so confirmed-data PDU
 payloads are not trellis-decoded. GopherTrunk also adds a true soft-decision decoder
-(`DecodeP25TrellisSoftC`) that takes complex differential samples and uses a magnitude-weighted
-correlation branch metric, so an ambiguous near-zero symbol contributes little and a strong one
-dominates — information a hard slicer throws away.
+(`DecodeP25TrellisSoft`, the TSBK path's) that takes two per-bit log-likelihood ratios per channel
+dibit, so an ambiguous near-zero symbol contributes little and a strong one dominates — information a
+hard slicer throws away.
 
 ## Relevance to SDR
 
-The same tables back two paths: `internal/radio/p25/phase1/trellis.go` for Phase 1 TSBKs, and
-the shared `internal/radio/framing/p25_trellis.go` primitives that [P25 Phase 2](/reference/p25-phase-2/)
-reuses for MAC PDU channel coding. On air the trellis code is applied *after* the
+The same tables back `internal/radio/p25/phase1/trellis.go` for Phase 1 TSBKs and the shared
+`internal/radio/framing/p25_trellis.go` primitives. [P25 Phase 2](/reference/p25-phase-2/) MAC PDUs
+are not trellis-coded on air (they ride a shortened RS(63,35) code with a CRC); GopherTrunk's old
+Phase 2 working model ran them through this code, and it has been removed. On air the trellis code is applied *after* the
 [block interleaver](/reference/p25-tsbk-interleaver/), so on receive GopherTrunk deinterleaves
 the 98 channel dibits first, then Viterbi-decodes them back to the 48 information dibits — the
 combination is what lets a scanner recover a control-channel grant through a burst of channel

@@ -66,6 +66,7 @@ func dstarGateFirstOpen(d *DStarCallDetector, iq []complex64, rate float64) (fir
 // gate within its scan window, at the scanner's 2.4 MS/s, in either
 // polarity, from any starting point.
 func TestDStarCallDetectorOpensMidTransmission(t *testing.T) {
+	t.Parallel()
 	r := rand.New(rand.NewSource(61))
 	bits := dstarTransmissionBits(r, 200, false) // 4 s
 	for _, inv := range []bool{false, true} {
@@ -112,6 +113,7 @@ func TestDStarCallDetectorOpensOnHeader(t *testing.T) {
 // Analog carriers, a 2-level data carrier that is not D-STAR, and receiver
 // noise never open the gate.
 func TestDStarCallDetectorIgnoresOtherSignals(t *testing.T) {
+	t.Parallel()
 	d := NewDStarCallDetector(dmrGateTestRate)
 	if first, _ := dstarGateFirstOpen(d, readCS16Fixture(t, analogToneFixture), dmrGateTestRate); first >= 0 {
 		t.Errorf("gate opened on the reporter's analog-tone capture after %v", first)

@@ -1,7 +1,7 @@
 package receiver_test
 
 // End-to-end equalizer test for issue #915: modulate real-shaped P25 Phase 2
-// superframes carrying a MAC_PTT (ALGID/KID) payload, pass them through a
+// air-format superframes carrying a MAC_PTT (ALGID/KID) payload, pass them through a
 // multipath ISI channel, and drive them through the production receiver with
 // the CMA equalizer off vs on. The blind constant-modulus equalizer must
 // recover MAC payloads the un-equalized path loses to inter-symbol
@@ -15,7 +15,6 @@ package receiver_test
 import (
 	"testing"
 
-	"github.com/MattCheramie/GopherTrunk/internal/radio/p25/phase2"
 	rx "github.com/MattCheramie/GopherTrunk/internal/radio/p25/phase2/receiver"
 )
 
@@ -36,39 +35,12 @@ func eqMultipath(iq []complex64, echo complex64, echoDelay int) []complex64 {
 }
 
 func eqDecode(iq []complex64, equalize bool) int {
-	sfDec := phase2.NewSuperframeDecoder()
-	var sfs []phase2.Superframe
-	opts := rx.Options{
+	return countPTT(runPTT(iq, rx.Options{
 		SampleRateHz: 8 * rx.SymbolRate,
 		ClockMode:    rx.ClockGardner,
 		GardnerGain:  0.005,
 		Equalizer:    equalize,
-	}
-	opts.DibitSink = func(d []uint8, base int) {
-		sfs = append(sfs, sfDec.Process(d, base)...)
-	}
-	r := rx.New(opts)
-	for off := 0; off < len(iq); off += 192 {
-		end := off + 192
-		if end > len(iq) {
-			end = len(iq)
-		}
-		r.Process(iq[off:end])
-	}
-	cfg := phase2.MACDecodeConfig{Trellis: phase2.TrellisOn}
-	got := 0
-	for _, sf := range sfs {
-		for _, tagged := range phase2.DecodeSuperframeMACPDUsWithSlot(sf, cfg) {
-			if tagged.SlotType != phase2.SlotTypeMACPTT {
-				continue
-			}
-			if es, ok := tagged.PDU.AsPushToTalk(); ok &&
-				int(es.AlgorithmID) == sdWantAlg && int(es.KeyID) == sdWantKey {
-				got++
-			}
-		}
-	}
-	return got
+	}))
 }
 
 // TestParseEqualizer covers the config-string → bool mapping.
@@ -123,7 +95,7 @@ func TestEqualizerBeatsPlainOnMultipath(t *testing.T) {
 		iq := eqMultipath(base, ch.echo, ch.delay)
 		p := eqDecode(iq, false)
 		e := eqDecode(iq, true)
-		t.Logf("echo=%v delay=%d  plain=%d  equalized=%d  (of 40 superframes)", ch.echo, ch.delay, p, e)
+		t.Logf("echo=%v delay=%d  plain=%d  equalized=%d  (of 41 MAC_PTT bursts)", ch.echo, ch.delay, p, e)
 		if e < p {
 			t.Errorf("echo=%v: equalized %d recovered FEWER than plain %d", ch.echo, e, p)
 		}
