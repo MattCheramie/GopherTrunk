@@ -115,6 +115,7 @@ func Accumulate(dst *DiscoveredSystem, obs Observation) {
 			dst.addNeighbor(rfss, site, NeighborRef{
 				RFSS:          n.RFSS,
 				Site:          n.Site,
+				SystemID:      n.SystemID,
 				ChannelID:     n.ChannelID,
 				ChannelNumber: n.ChannelNumber,
 				FrequencyHz:   n.FrequencyHz,
