@@ -145,6 +145,7 @@ func fmTone(n int, rate, offsetHz, amp float64) []complex64 {
 // few tens of hertz from the line (the tracker follows such a carrier a
 // little, and must forget it within the look-ahead once it drops).
 func TestCarrierSquelchWithStrongDCLine(t *testing.T) {
+	t.Parallel()
 	for _, rate := range []float64{48_000, 2_400_000} {
 		chunk := 164
 		if rate > 48_000 {
@@ -183,6 +184,7 @@ func TestCarrierSquelchWithStrongDCLine(t *testing.T) {
 // Noise alone never opens it, whatever its level, and the first reading
 // comes within 100 ms of the start of a stream.
 func TestCarrierSquelchNeverOpensOnNoise(t *testing.T) {
+	t.Parallel()
 	for _, sigma := range []float64{1e-4, 0.01, 0.2} {
 		rng := rand.New(rand.NewSource(7))
 		tr := squelchTrace(t, whiteNoise(rng, 20*48_000, sigma), 48_000, 164)

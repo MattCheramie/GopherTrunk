@@ -61,6 +61,7 @@ func eiaNeighbours(i int) []float64 {
 // CTCSS tone (15% of 2.5 kHz); the old 5e-4 magnitude threshold needed
 // ~540 Hz, so only wide-FM radios ever opened the gate.
 func TestCTCSSOpensOnEveryEIAToneAtNarrowbandDeviation(t *testing.T) {
+	t.Parallel()
 	const rate = 48_000
 	for i, hz := range EIACTCSSTones {
 		if hz == 150.0 || hz == 151.4 {
@@ -78,6 +79,7 @@ func TestCTCSSOpensOnEveryEIAToneAtNarrowbandDeviation(t *testing.T) {
 // down the EIA table must never open the gate, even at full wideband
 // deviation.
 func TestCTCSSRejectsAdjacentEIATones(t *testing.T) {
+	t.Parallel()
 	const rate = 48_000
 	for i, hz := range EIACTCSSTones {
 		for j, other := range eiaNeighbours(i) {
@@ -99,6 +101,7 @@ func TestCTCSSRejectsAdjacentEIATones(t *testing.T) {
 // (159.8 / 189.9 Hz). The Goertzel bin was rounded to the 5 Hz grid, so
 // the "162.2 Hz" bin was really 160.0 Hz.
 func TestCTCSSReportedToneOffsetAtSDRRate(t *testing.T) {
+	t.Parallel()
 	const rate = 2_400_000
 	cases := []struct {
 		target, sent float64

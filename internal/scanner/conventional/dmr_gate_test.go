@@ -155,6 +155,7 @@ func TestDMRCallDetectorIgnoresIdleBeacon(t *testing.T) {
 // polarity, and the gate closes again once the call is over and only the
 // beacon remains.
 func TestDMRCallDetectorOpensOnCallAndClosesAfter(t *testing.T) {
+	t.Parallel()
 	for _, inverted := range []bool{false, true} {
 		rng := rand.New(rand.NewSource(2))
 		b1, b2 := dmrBeaconBursts(rng, 20)

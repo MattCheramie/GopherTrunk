@@ -201,6 +201,7 @@ const ysfDNKeyupFixture = "../../radio/ysf/receiver/testdata/ysf_issue1261_dn_ke
 // no "call gate opened" line): its fixed slicer read every inner symbol as an
 // outer one. Started at five points in the noise ahead of the keyup.
 func TestYSFCallDetectorOpensOnRealAirDNKeyup(t *testing.T) {
+	t.Parallel()
 	base := readCS16Fixture(t, ysfDNKeyupFixture)
 	for off := 0; off < 5; off++ {
 		d := NewYSFCallDetector(2_400_000)
