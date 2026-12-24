@@ -191,37 +191,45 @@ func TestReceiverDecodesUnderCarrierOffset(t *testing.T) {
 }
 
 // TestReceiverLocksSuperframeUnderOffset is the symptom-level failing-first
-// regression: drive a real outbound-sync-bearing superframe stream through
-// the receiver into a SuperframeDecoder under a carrier offset and assert at
-// least one superframe locks. This reproduces the reporter's superframes=0
-// (67/67) directly. Sub-frame bodies are pseudo-random (not idle) so the
-// Gardner loop has transitions to track; only the sync lock is asserted, not
-// slot classification. The lead-in exceeds the coarse-seed sample budget so
-// the seed has fired before the first sync arrives.
+// regression: drive an outbound air-format stream (S-ISCH sync and I-ISCH
+// codewords on the TDMA timeslot grid) through the receiver into an
+// AirFramer under a carrier offset and assert the framer locks. This
+// reproduces the reporter's superframes=0 (67/67) directly. Burst bodies
+// are pseudo-random (not idle) so the Gardner loop has transitions to
+// track; only the framing is asserted, not the bodies. The lead-in exceeds
+// the coarse-seed sample budget so the seed has fired before the first
+// sync arrives.
 func TestReceiverLocksSuperframeUnderOffset(t *testing.T) {
 	const fs = 48_000.0
-	// Build 4 superframes of random sub-frame bodies; EncodeSuperframe
-	// injects the 20-dibit outbound sync at sub-frame 0.
-	var subs [phase2.SubframesPerSuperframe][]uint8
-	stream := make([]uint8, 0, 800+4*phase2.DibitsPerSuperframe)
+	// 4 superframes of air packets whose 160-dibit bodies are pseudo-random;
+	// EncodeAirPacket lays the ISCH that names each timeslot.
+	stream := make([]uint8, 0, 800+4*phase2.AirSlotsPerSuperframe*phase2.AirPacketDibits)
 	stream = append(stream, pseudoRandomDibits(800, 0xBEEF)...) // lead-in (> seed budget)
+	silence := make([][]byte, 4)
+	for i := range silence {
+		silence[i] = make([]byte, phase2.VoiceFrameBytes)
+	}
 	for sfi := 0; sfi < 4; sfi++ {
-		for i := range subs {
-			subs[i] = pseudoRandomDibits(phase2.DibitsPerSubframe, uint32(0x1000+sfi*16+i))
+		for slot := 0; slot < phase2.AirSlotsPerSuperframe; slot++ {
+			pkt, err := phase2.EncodeAirPacket(slot, phase2.DUIDVoice4, silence, nil, uint8(sfi&3))
+			if err != nil {
+				t.Fatal(err)
+			}
+			copy(pkt[phase2.AirISCHDibits:], pseudoRandomDibits(phase2.AirBodyDibits, uint32(0x1000+sfi*16+slot)))
+			stream = append(stream, pkt...)
 		}
-		stream = append(stream, phase2.EncodeSuperframe(subs)...)
 	}
 
 	for _, off := range []float64{0, 600, -600, 1500, -1500} {
 		t.Run(fmt.Sprintf("offset=%gHz", off), func(t *testing.T) {
-			locked := 0
-			sfDec := phase2.NewSuperframeDecoder()
+			framed := 0
+			fr := phase2.NewAirFramer()
 			r := New(Options{
 				SampleRateHz: fs,
 				ClockMode:    ClockGardner,
 				GardnerGain:  0.005, // the value the voice/CC paths use
 				DibitSink: func(d []uint8, baseIdx int) {
-					locked += len(sfDec.Process(d, baseIdx))
+					framed += len(fr.Process(d, baseIdx))
 				},
 			})
 			iq, _ := makeP2HDQPSKIQWithOffset(stream, off, fs)
@@ -232,8 +240,8 @@ func TestReceiverLocksSuperframeUnderOffset(t *testing.T) {
 				}
 				r.Process(iq[i:end])
 			}
-			if locked == 0 {
-				t.Errorf("offset %g Hz: superframes locked = 0, want >= 1 (issue #813)", off)
+			if framed == 0 {
+				t.Errorf("offset %g Hz: bursts framed = 0, want >= 1 (issue #813)", off)
 			}
 		})
 	}

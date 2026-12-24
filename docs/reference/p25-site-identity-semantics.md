@@ -91,10 +91,12 @@ traps, all hit in the field:
    flag; the band plan's `IsTDMA(channel_id)` decides whether a grant is Phase 2. Until that
    plumbing existed, every grant was tagged plain `p25` and the Phase 2 voice chain was dead
    code ([#376](https://github.com/MattCheramie/GopherTrunk/issues/376)).
-3. **Real on-air Phase 2 is always PN44-scrambled**, with the seed derived from
-   (WACN, system ID, NAC). GopherTrunk's `p25_phase2_scrambler_mode` defaults to `off` for
-   fixture compatibility — leaving it there on a live system decodes nothing
-   ([#376](https://github.com/MattCheramie/GopherTrunk/issues/376)).
+3. **Real on-air Phase 2 is PN44-scrambled** (the burst's DUID says which bursts are), with the
+   seed derived from (WACN, system ID, NAC). GopherTrunk once had a `p25_phase2_scrambler_mode`
+   that defaulted to `off` for fixture compatibility, and leaving it there on a live system
+   decoded nothing ([#376](https://github.com/MattCheramie/GopherTrunk/issues/376)). The air
+   format now descrambles whatever the DUID marks; the key is ignored and the daemon warns that
+   it can be removed.
 
 ## Symptom table
 

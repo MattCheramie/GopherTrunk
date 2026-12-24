@@ -52,6 +52,9 @@ func (d *Daemon) reloadFrom(path string) (applied, restartRequired []string, err
 	for _, w := range unknownKeyWarnings(path) {
 		d.log.Warn(w)
 	}
+	for _, w := range ignoredSettingWarnings(newCfg) {
+		d.log.Warn(w)
+	}
 
 	// Serialise the diff-apply phase against concurrent Cfg() reads
 	// (test harnesses + the runtime DTO builder may race with us).

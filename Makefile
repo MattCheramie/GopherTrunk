@@ -213,12 +213,11 @@ integration-cc-tetra:
 integration-cc-tetra-dmo:
 	$(GO) test -tags "integration $(TAGS)" -race -count=1 -run TestDaemonDecodesTETRADMO ./cmd/gophertrunk/...
 
-# integration-cc-p25p2 boots the daemon with synthesized H-DQPSK IQ
-# (6000 sym/s, α = 0.20, π/8 rotation) carrying a 20-dibit outbound sync
-# + 146-dibit trellis-coded MAC PDU and asserts the production
-# newP25Phase2Pipeline + p25_phase2_trellis_mode + supervisor + API +
-# metrics chain recovers the lock. Reuses the π/4-DQPSK modulator from
-# PR #154.
+# integration-cc-p25p2 boots the daemon with synthesized H-DQPSK IQ in
+# the real TDMA air format (S-/I-ISCH timeslot grid, clear LCCH
+# signalling bursts with RS(63,35) + CRC-16) and asserts the production
+# newP25Phase2Pipeline + supervisor + API + metrics chain recovers the
+# lock.
 integration-cc-p25p2:
 	$(GO) test -tags "integration $(TAGS)" -race -count=1 -run TestDaemonCCDecodesP25Phase2 ./cmd/gophertrunk/...
 

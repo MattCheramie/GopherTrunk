@@ -1660,11 +1660,12 @@ trunking:
   #     protocol: p25
   #     control_channels: [851_006_250]
   #     # p25_phase2_trellis_mode / _rs_mode / _interleave_mode /
-  #     # _scrambler_mode are still accepted but no longer read: Phase 2
-  #     # signalling decodes on the real TDMA air format (RS(63,35) + CRC,
-  #     # PN44 from the site identity), whose coding is fixed. Set
-  #     # wacn / system_id / site, or let the CC's Network Status Broadcast
-  #     # supply them.
+  #     # _scrambler_mode are ignored: Phase 2 signalling decodes on the
+  #     # real TDMA air format (RS(63,35) + CRC, PN44 from the site
+  #     # identity), whose coding is fixed. They still load, but the daemon
+  #     # warns at start-up for each system that sets one; remove them.
+  #     # Set wacn / system_id / site, or let the CC's Network Status
+  #     # Broadcast supply them.
   #     # p25_phase2_soft_decision: "on"      # soft-decision demod; the MAC
   #     #                              # decode itself is hard-decision
   #     # p25_phase2_equalizer: "on"          # blind CMA equalizer: removes

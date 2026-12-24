@@ -63,8 +63,8 @@ codes differ only in dimensions and role:
 
 | Code | K | N | D | t | Role in P25 |
 |------|---|---|---|---|-------------|
-| RS(24,12,13) | 12 | 24 | 13 | 6 | Link Control word (LCW); Phase 2 SACCH outer FEC |
-| RS(24,16,9)  | 16 | 24 |  9 | 4 | Encryption Sync (MI + ALGID + KID); Phase 2 FACCH |
+| RS(24,12,13) | 12 | 24 | 13 | 6 | Link Control word (LCW) |
+| RS(24,16,9)  | 16 | 24 |  9 | 4 | Encryption Sync (MI + ALGID + KID) |
 | RS(36,20,17) | 20 | 36 | 17 | 8 | Header Data Unit (HDU) |
 
 Encoding is systematic: the K information symbols pass through verbatim, and the R parity
@@ -99,8 +99,9 @@ rather than returned as a plausible-but-wrong codeword.
 decoded voice frame into a *trustworthy* one: after the inner [Hamming(10,6,3)](/reference/p25-hamming-10-6/)
 layer fixes single-bit errors, the RS layer corrects whole symbols the Hamming pass missed —
 without it, residual bit errors corrupt the [talkgroup](/reference/talkgroup/) and source in a
-Link Control word under low SNR, ending calls early. The same GF(2⁶) codes are reused by
-[P25 Phase 2](/reference/p25-phase-2/) as the outer FEC over its SACCH/FACCH channels.
+Link Control word under low SNR, ending calls early. [P25 Phase 2](/reference/p25-phase-2/) uses
+the same field for a different code: its SACCH / FACCH / LCCH bursts carry a shortened, punctured
+RS(63,35) (`framing.DecodeRS63_35`, errors and erasures).
 
 ## Sources
 

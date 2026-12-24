@@ -164,6 +164,17 @@ for tagged releases.
   every channel's visit on a list that has one. A p25 channel held open by a
   signal with no P25 frames logs the call-gate note the other digital modes
   log.
+- **The four P25 Phase 2 channel-coding settings now say they are ignored.**
+  `p25_phase2_trellis_mode`, `p25_phase2_rs_mode`, `p25_phase2_interleave_mode`
+  and `p25_phase2_scrambler_mode` switched the stages of an old model of the
+  Phase 2 framing (a trellis code, an RS(24,16,9) outer code, a block
+  interleaver and a PN44 option) that never matched real air. Phase 2 has
+  decoded on the real TDMA air format, whose coding is fixed, since v1.3.1,
+  and no decoder has read these keys since. A config that sets one still
+  loads, but the daemon now logs one warning per system at start-up and on
+  reload naming the keys and saying they can be removed. The old model's
+  code, which only its own tests still used, is removed. Decoding is
+  unchanged.
 - **`gen` and the P25 Phase 2 test signals are shaped by the standard's
   transmit filter.** They used a 0.20 root-raised-cosine, which ends at
   3.6 kHz, where a real Phase 2 carrier (TIA-102.BBAB 4.2.1, and the one in

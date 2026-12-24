@@ -7,25 +7,25 @@
 //
 // The live decode path is structured: the receiver
 // (internal/radio/p25/phase2/receiver) recovers the H-DQPSK dibit
-// stream, SuperframeDecoder (superframe_decoder.go) locks the 360 ms
-// TDMA superframe and slices its 12 sub-frames, isch.go decodes each
-// sub-frame's SlotType, and IngestSuperframe (superframe_ingest.go)
-// routes the MAC-bearing sub-frames into the control-channel state
-// machine while the composer voice chain extracts voice.
+// stream, AirFramer (airframe.go) frames the 30 ms TDMA timeslots of
+// the real outbound air format and names each burst's timeslot and
+// DUID, DecodeAirMAC (macframe.go) turns a signalling burst into MAC
+// PDU bytes and messages, and ControlChannel.ProcessAir (control_air.go)
+// routes them into the control-channel state machine while the
+// composer voice chain extracts voice (ExtractAirVoiceFrames).
 //
 // What this package gives you:
 //
 //	sync.go               Phase 2 outbound + inbound sync constants.
-//	superframe.go         Superframe + slot-type layout constants.
-//	superframe_decoder.go SuperframeDecoder: dibit stream → 360 ms
-//	                      superframes of 12 SlotType-tagged sub-frames.
-//	isch.go               ISCH (Inter-Slot Channel) SlotType decode.
-//	process.go            Flat sync-window MAC PDU adapter + the
-//	                      decodeMACPDUDibits FEC chain (trellis, RS,
-//	                      PN44 descramble, block deinterleave).
-//	superframe_ingest.go  IngestSuperframe: route MAC sub-frames into
-//	                      the state machine.
-//	voice.go              AMBE+2 voice-frame extraction (4V / 2V slots).
+//	airframe.go           AirFramer: dibit stream → timeslot bursts
+//	                      (S-ISCH / I-ISCH, DUID, PN44 descrambling
+//	                      masks), AMBE+2 voice-frame extraction.
+//	macframe.go           Signalling bursts → MAC PDU: RS(63,35) +
+//	                      CRC-12 / CRC-16, MAC_PTT / MAC_END_PTT, the
+//	                      split into MAC messages.
+//	ess.go                Encryption sync from the voice bursts' ESS.
+//	control_air.go        ProcessAir: AirFramer + DecodeAirMAC driving
+//	                      the control-channel state machine.
 //	mac.go / mac_standard.go / mac_vendor.go
 //	                      MAC PDU structure, opcode enum, and per-opcode
 //	                      accessors — standard plus Motorola/Harris
@@ -39,7 +39,8 @@
 //	                      KindPatch / KindAffiliation / KindTalkerAlias,
 //	                      with trunking.Grant.Protocol set to
 //	                      "p25-phase2".
-//	encode.go             Synthesized-fixture encoders (test scaffolding).
+//	airframe_encode.go    Synthesized air-format encoders (test
+//	                      scaffolding and siglab fixtures).
 //
 // Honest non-goals and working models:
 //
@@ -47,10 +48,9 @@
 //     (algorithm ID, key ID) but does not decrypt voice.
 //   - Inbound (MS → BS) uplink decoding. Only the outbound downlink is
 //     decoded — the inbound sync constant in sync.go is unused.
-//   - Several TIA-102.BBAB/BBAC wire details — the superframe sync
-//     cadence, the ISCH and voice-slot bit layouts, the encryption-sync
-//     and talker-alias MAC opcodes, the per-burst block interleaver —
-//     are not in the repo's spec PDFs. Each is implemented as a
-//     documented working model confined to one file with a symmetric
-//     encoder, so a real-capture calibration is a local change.
+//   - The repo has no TIA-102.BBAC PDF. The air format follows OP25 and
+//     SDRTrunk, which agree on every constant (airframe.go, macframe.go);
+//     the tests pin those constants with literal values from both
+//     references and with real-air captures, not with round trips
+//     through this package's own encoders.
 package phase2
