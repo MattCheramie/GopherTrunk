@@ -377,9 +377,9 @@ the old-firmware check included.
   says so, once. If the board is found moved at the end of three
   measurements of one hop, `power` stops with an error rather than write
   the other program's frequencies to the CSV. Give each program its own
-  board, or stop the other one. The daemon and `capture` do not check
-  this. Local SDRs and `-rtltcp` cannot be read back, and are not checked
-  either.
+  board, or stop the other one. The daemon and `capture` check it too, and
+  tune the board back. Local SDRs and `-rtltcp` cannot be read back, and are
+  not checked.
 - **Differences from rtl_power:** the default crop is 0.25 (rtl_power's is
   0), gain is in tenths of a dB, and there is no `-w` window choice (Hann is
   used) or `-F` downsampling filter.
