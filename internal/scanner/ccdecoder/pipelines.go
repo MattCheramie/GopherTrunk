@@ -761,6 +761,12 @@ func newTETRAPipeline(opts PipelineOptions) (ProtocolPipeline, error) {
 		// already-clean signals. EnableDCBlock stays OFF — reserved for the
 		// voice receivers; it must not disturb steady-state CC decode.
 		EnableEqualizer: true,
+		// Seed the Gardner loop from a feed-forward estimate at start and
+		// after every resync (rx.Reset), rather than wait for it to pull in
+		// from an arbitrary sub-symbol phase: on the marginal real capture
+		// one start in a hundred left it hung for most of 2 s
+		// (tetrarx timing_acq.go).
+		TimingAcquisition: true,
 	})
 	// Emission cadence of the decode-status line, operator-configurable via
 	// tetra_status_interval_secs; falls back to the 5 s default when unset or

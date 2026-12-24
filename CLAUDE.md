@@ -3971,8 +3971,12 @@ confirmation before any close-as-completed.
   measurement**: with no timing seed the Gardner loop hangs for most of it from about one start in a
   hundred AT ANY RATE (400 start offsets: 5 under 30 BSCH at 144 kHz, 5 at 150 kHz, one near zero in
   each), which first read as "the resampled path acquires worse". Compare medians over several start
-  offsets (`medianBSCHYield`); TETRA has no feed-forward timing acquisition, unlike DMR / YSF / Phase 2,
-  and production recovers through the decode-drought resync. A fixture that resamples a capture DOWN
+  offsets (`medianBSCHYield`). That hang is fixed since (23 Dec): the TETRA receiver has Phase 2's
+  feed-forward acquisition (`tetrarx` `timing_acq.go`, `Options.TimingAcquisition`, armed at New and
+  after every Reset, on the CC pipelines and the TMO voice chains; DMO and the symbol scope do not
+  arm it): 400 offsets on main gave 0-36 BSCH (5 under 30, offset 335 none), with the seed 31-36,
+  median 36 both ways (`TestTETRAControlChannelSeedsItsSymbolTiming`). The two "unstepped twins" in
+  ccdecoder's AFC-step tests copy the production receiver options and must carry it too. A fixture that resamples a capture DOWN
   must low-pass first (144 → 48 kHz with none folded the noise: 22-25 BSCH of 36 at one start in
   eight). **The Phase 2 timing loop was left alone, on measurement**: on frequency the voice chain
   holds a symbol clock 35 ppm off; what gives out is the carrier, clean to 3.4 kHz and gone by

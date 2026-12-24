@@ -172,6 +172,7 @@ func unstepTETRAPipeline(p *tetraPipeline, bus *events.Bus, log *slog.Logger, ra
 		EnableAFC:           true,
 		EnableChannelFilter: true,
 		EnableEqualizer:     true,
+		TimingAcquisition:   true,
 	})
 }
 
