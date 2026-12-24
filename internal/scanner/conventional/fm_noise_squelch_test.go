@@ -105,6 +105,7 @@ func ratioRange(r []float64) (lo, med, hi float64) {
 // follows the transmission in the #1219 capture. It never comes near the
 // hold threshold, let alone the open one.
 func TestFMNoiseSquelchReadsOneOnRealReceiverNoise(t *testing.T) {
+	t.Parallel()
 	check := func(name string, iq []complex64, rate float64, chunk int) {
 		r, lvl := noiseRatios(t, iq, rate, chunk)
 		lo, med, hi := ratioRange(r)
@@ -259,6 +260,7 @@ func addNoiseAtCN(sig []complex64, cnDb float64, seed int64) []complex64 {
 // one at 2 dB in most, and noise is never open. 4 dB is under the FM
 // threshold, so the gate takes nothing that could have been understood.
 func TestFMNoiseSquelchFollowsCarrierToNoise(t *testing.T) {
+	t.Parallel()
 	sources := []struct {
 		name string
 		iq   []complex64
@@ -305,6 +307,7 @@ func TestFMNoiseSquelchFollowsCarrierToNoise(t *testing.T) {
 // stream can arrive at, and at any chunk size; below fmNoiseMinRateHz there
 // is no room for the measured band and no meter.
 func TestFMNoiseSquelchAtEveryRate(t *testing.T) {
+	t.Parallel()
 	rng := rand.New(rand.NewSource(5))
 	for _, tc := range []struct {
 		rate  float64
@@ -334,6 +337,7 @@ func TestFMNoiseSquelchAtEveryRate(t *testing.T) {
 // A minute of noise, 6 000 windows: none reaches the hold threshold.
 // (Two hours, 720 000 windows, gave a minimum of 0.66.)
 func TestFMNoiseMeterNoiseNeverReadsQuiet(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("a minute of noise")
 	}

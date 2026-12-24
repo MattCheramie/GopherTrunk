@@ -83,6 +83,7 @@ func TestCTCSSRejectsRealAirToneFreeCarrierAtSDRRate(t *testing.T) {
 // may open, and on the tone-free one none may. This is the no-harm pin
 // for the lower NFM threshold (#1184).
 func TestCTCSSRealAirOnlyTheSentToneOpens(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("sweeps 51 tones over two captures")
 	}

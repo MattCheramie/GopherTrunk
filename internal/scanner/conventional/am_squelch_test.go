@@ -58,6 +58,7 @@ func meterRange(x []complex64) (lo, hi float64) {
 // Noise alone — at any level — never reaches even the default CLOSE level
 // (open − hysteresis), so an idle AM channel cannot hold a dwell open.
 func TestAMCNMeterNoiseStaysClosed(t *testing.T) {
+	t.Parallel()
 	r := rand.New(rand.NewSource(1))
 	for _, sd := range []float64{1e-4, 0.1} {
 		_, hi := meterRange(amIQ(r, 10*amTestRate, sd, -200, 0, 0))
@@ -70,6 +71,7 @@ func TestAMCNMeterNoiseStaysClosed(t *testing.T) {
 // The meter reads the carrier's C/N, not its level: the same C/N at noise
 // floors 60 dB apart reads the same, within the measurement spread.
 func TestAMCNMeterIsLevelIndependent(t *testing.T) {
+	t.Parallel()
 	r := rand.New(rand.NewSource(2))
 	for _, cn := range []float64{20, 35} {
 		loA, hiA := meterRange(amIQ(r, amTestRate, 1e-5, cn, 0.8, 1200))

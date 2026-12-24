@@ -137,6 +137,7 @@ func dcsPresentAfter(d *DCSDetector, x []complex64, sampleHz, warmup float64) (a
 // radio (~350 Hz of DCS deviation), 600 Hz off frequency, at the RTL-SDR
 // rate the scanner feeds the detector.
 func TestDCSDetectsOnAirWordAtSDRRate(t *testing.T) {
+	t.Parallel()
 	const rate = 2_400_000
 	for i, code := range []string{"023", "754", "411"} {
 		c, _ := strconv.ParseUint(code, 8, 32)

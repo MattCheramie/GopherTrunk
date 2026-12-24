@@ -350,6 +350,17 @@ func TestErrBusyEndsStream(t *testing.T) {
 	}
 }
 
+// captures counts the capture commands the board has been sent.
+func captures(b *espsdrtest.Board) int {
+	n := 0
+	for _, c := range b.Commands() {
+		if strings.HasPrefix(c, "CAP16 ") || strings.HasPrefix(c, "CAP20 ") {
+			n++
+		}
+	}
+	return n
+}
+
 // After SetCenterFreq returns, the only bursts from the old frequency are
 // the ones already in the channel: the burst that was waiting to be
 // delivered, with the queue full, is dropped.
@@ -366,10 +377,20 @@ func TestRetuneDropsStaleBursts(t *testing.T) {
 		t.Fatal(err)
 	}
 	nextBurst(t, ch)
-	time.Sleep(50 * time.Millisecond) // let the queue fill, and a burst wait behind it
+	// Let the queue fill and the next burst be captured behind it: one
+	// taken, burstDepth queued, one waiting. Waited for, not slept for: a
+	// loaded CI runner did not fill the queue in a fixed 50 ms (#1591).
+	deadline := time.Now().Add(10 * time.Second)
+	for (len(ch) < burstDepth || captures(b) < burstDepth+2) && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
 	if len(ch) != burstDepth {
 		t.Fatalf("queue holds %d bursts, want it full (%d)", len(ch), burstDepth)
 	}
+	if n := captures(b); n < burstDepth+2 {
+		t.Fatalf("%d captures sent, want %d: no burst waiting behind the queue", n, burstDepth+2)
+	}
+	time.Sleep(20 * time.Millisecond) // the waiting burst's transfer
 	if err := d.SetCenterFreq(2_441_300_000); err != nil {
 		t.Fatal(err)
 	}

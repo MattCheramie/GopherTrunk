@@ -937,6 +937,9 @@ confirmation before any close-as-completed.
   build-test job already applied (`-timeout 25m`, run 2394). Both Makefile targets now carry
   `-timeout 25m` (landed on main via PR #1182, which also merged main into #1175). When a PR
   shows only the `integration` job red with that panic, re-run before reading it as a defect.
+  `internal/scanner/conventional` was the next to reach it (PR #1590, 24 Dec): its 184 tests ran one at a
+  time, 15-25 minutes under `-race` on CI. Its detector and meter tests that touch no Scanner and no wall
+  clock now call `t.Parallel()` (`parallel_test.go` says which qualify); keep scanner tests sequential.
 - **12 Sep IPSC "missed a lot of calls" (442.3875 MHz, 20-min Signal Lab flac + live log):
   NOT two colour codes, NOT the tuner — the live wideband Tier II tap goes deaf in
   ~3-minute stretches, and the root cause is still open.** Facts pinned: every one of the

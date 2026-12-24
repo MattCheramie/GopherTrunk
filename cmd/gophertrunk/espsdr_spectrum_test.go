@@ -56,6 +56,21 @@ func capCommands(b *espsdrtest.Board) int {
 	return n
 }
 
+// specAfterLastCapture reports whether the board was sent a SPEC command
+// after its last capture.
+func specAfterLastCapture(b *espsdrtest.Board) bool {
+	lastCap, lastSpec := -1, -1
+	for i, c := range b.Commands() {
+		switch {
+		case strings.HasPrefix(c, "CAP16 ") || strings.HasPrefix(c, "CAP20 "):
+			lastCap = i
+		case strings.HasPrefix(c, "SPEC "):
+			lastSpec = i
+		}
+	}
+	return lastCap >= 0 && lastSpec > lastCap
+}
+
 // TestSpectrumViewUsesTheBoardsFFT: at a size the board offers, the view's
 // frames come from the board's own FFT (no IQ bursts cross the line), are
 // stamped with its LO, and are shared by every view at that size; another
@@ -203,13 +218,15 @@ func TestCaptureFromABurstBoard(t *testing.T) {
 		t.Error("no captures sent to the board")
 	}
 
-	// The spectra resume once the capture has let go of the board.
-	before := b.SpecRuns()
+	// The spectra resume once the capture has let go of the board: a SPEC
+	// command follows the last capture. The stream's own goroutine sends it
+	// a moment after CaptureStream returns, so counting SPEC runs from the
+	// return missed a resume that came first (#1594's 32-bit CI run).
 	deadline := time.Now().Add(5 * time.Second)
-	for b.SpecRuns() == before && time.Now().Before(deadline) {
+	for !specAfterLastCapture(b) && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if b.SpecRuns() == before {
+	if !specAfterLastCapture(b) {
 		t.Fatal("the on-chip spectra did not resume after the capture")
 	}
 	firstSpectrumFrame(t, frames)
