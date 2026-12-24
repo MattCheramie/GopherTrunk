@@ -6,6 +6,8 @@ The project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 for tagged releases.
 
 ## [Unreleased]
+
+## [v1.5.4] — 2026-12-24
 ### Added
 - **2.4 GHz LoRa in the LoRa decoder (ESP-SDR phase 7 of 7; not tested on
   hardware yet).** `lora.channels` takes the SX1280's four bandwidths,
