@@ -347,6 +347,23 @@ func (p *VoicePool) Retune(serial string, g Grant, now time.Time) error {
 		g.AlgorithmID = ac.Grant.AlgorithmID
 		g.KeyID = ac.Grant.KeyID
 	}
+	// The same holds for who is talking. A grant for the new channel that
+	// names no radio (the P25 update forms carry none) says nothing about
+	// the talker, so the call keeps the one it had, whether that came from
+	// the first grant or from the voice channel (UpdateSource). Replacing it
+	// with 0 cost the call its radio in the active-call view and in History,
+	// which takes the source from the grant at the call's end. A grant that
+	// names a radio is the newer word. Emergency is OR-merged like
+	// Encrypted, and a priority the new grant does not give is kept.
+	if g.SourceID == 0 {
+		g.SourceID = ac.Grant.SourceID
+	}
+	if ac.Grant.Emergency {
+		g.Emergency = true
+	}
+	if g.Priority == 0 {
+		g.Priority = ac.Grant.Priority
+	}
 	ac.Grant = g
 	ac.LastHeardAt = now
 	ac.LastGrantAt = now
