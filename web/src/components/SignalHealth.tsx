@@ -27,27 +27,69 @@ import type { SystemHuntStatusDTO } from "../api/types";
 //   - SignalSummary     — a combined banner showing all of the above together.
 //   - CallHealth        — a per-call badge row (SNR / EVM / level).
 
+// FrameErrorLabel names the frame-error metric for a protocol: P25 control
+// channels count TSBKs and TETRA counts BSCH bursts. Anything else uses the
+// generic label (the backend only reports a rate where it counts failures).
+function frameErrorLabel(protocol?: string | null): string {
+  switch (protocol) {
+    case "p25":
+      return "TSBK";
+    case "tetra":
+      return "BSCH";
+    default:
+      return "frame";
+  }
+}
+
 // SignalQualityChip is the DECODE-health indicator: a clean/marginal/poor pill
-// (green/amber/red), with the measured carrier offset in its tooltip. Backed by
-// the decoder's live TSBK (P25) / BSCH (TETRA) frame-error rate, so it works
-// across protocols — not just TETRA. This is decode SUCCESS, a different axis
-// from the raw symbol SNR (SymbolQualityChip) and the front-end level.
+// (green/amber/red), with the measured carrier offset in its tooltip, plus the
+// numeric frame-error percentage and attempt count behind that bucket when the
+// backend provides them (P25 TSBK / TETRA BSCH). Showing the number matters:
+// the bucket collapses every rate above 5 % into "poor", so 6 % and 44 % would
+// otherwise look identical. Decode SUCCESS is a different axis from the raw
+// symbol SNR (SymbolQualityChip) and the front-end level.
 export function SignalQualityChip({
   quality,
   offsetHz,
+  errorRatePct,
+  attempts,
+  protocol,
+  wideband,
 }: {
   quality: string;
   offsetHz?: number;
+  errorRatePct?: number | null;
+  attempts?: number | null;
+  protocol?: string | null;
+  wideband?: boolean;
 }) {
   const tone =
     quality === "clean" ? "ok" : quality === "marginal" ? "warn" : "err";
   const offset =
     offsetHz != null ? ` · offset ${offsetHz > 0 ? "+" : ""}${offsetHz} Hz` : "";
+  const hasRate = errorRatePct != null && Number.isFinite(errorRatePct);
+  const label = frameErrorLabel(protocol);
+  const attCount =
+    attempts != null && Number.isFinite(attempts) && attempts > 0
+      ? Math.round(attempts)
+      : null;
+  const rateDetail = hasRate
+    ? `; ${label} frame-error rate ${errorRatePct.toFixed(1)}%` +
+      (attCount != null ? ` over ${attCount.toLocaleString()} attempts` : "") +
+      ` (${wideband ? "rolling ~30 s" : "cumulative since this channel was tuned"}): ` +
+      "Viterbi/CRC-failed frames, not RF SNR or pre-FEC BER"
+    : "";
   return (
     <span
-      title={`control-channel decode health (frame-error rate): ${quality}${offset} — a different axis from raw symbol SNR`}
+      className="inline-flex items-center gap-1"
+      title={`control-channel decode health (frame-error rate): ${quality}${offset}${rateDetail} — a different axis from raw symbol SNR`}
     >
       <Badge tone={tone}>decode: {quality}</Badge>
+      {hasRate && (
+        <span className="font-mono text-xs text-muted">
+          {label} err {errorRatePct.toFixed(1)}%
+        </span>
+      )}
     </span>
   );
 }
@@ -196,6 +238,10 @@ export function SignalSummary({
   name,
   decodeQuality,
   offsetHz,
+  decodeErrorRatePct,
+  decodeErrorAttempts,
+  protocol,
+  wideband,
   signalDbfs,
   symbolQuality,
   status,
@@ -206,6 +252,10 @@ export function SignalSummary({
   name?: string;
   decodeQuality?: string | null;
   offsetHz?: number;
+  decodeErrorRatePct?: number | null;
+  decodeErrorAttempts?: number | null;
+  protocol?: string | null;
+  wideband?: boolean;
   signalDbfs?: number | null;
   symbolQuality: Quality | null;
   status?: "connecting" | "open" | "closed" | "idle";
@@ -220,7 +270,14 @@ export function SignalSummary({
       ) : null}
       <span className="text-muted text-xs uppercase tracking-wider">Signal</span>
       {decodeQuality ? (
-        <SignalQualityChip quality={decodeQuality} offsetHz={offsetHz} />
+        <SignalQualityChip
+          quality={decodeQuality}
+          offsetHz={offsetHz}
+          errorRatePct={decodeErrorRatePct}
+          attempts={decodeErrorAttempts}
+          protocol={protocol}
+          wideband={wideband}
+        />
       ) : (
         <span title="No locked control channel decoding yet">
           <Badge tone="neutral">decode: —</Badge>
@@ -273,6 +330,14 @@ export function SystemSignalMeter({
         system.has_decode_health ? system.decode_quality : null
       }
       offsetHz={system.carrier_offset_hz}
+      decodeErrorRatePct={
+        system.has_decode_health ? system.decode_error_rate_pct : null
+      }
+      decodeErrorAttempts={
+        system.has_decode_health ? system.decode_error_attempts : null
+      }
+      protocol={system.protocol}
+      wideband={!!system.wideband_serial}
       signalDbfs={system.has_signal ? system.signal_dbfs : null}
       symbolQuality={quality}
       status={target ? status : undefined}

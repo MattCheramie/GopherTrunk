@@ -95,7 +95,7 @@ func (c scannerCockpit) Status() api.ScannerStatus {
 	}
 	if c.cchunt != nil {
 		for _, ss := range c.cchunt.Snapshot() {
-			st.Systems = append(st.Systems, api.SystemHuntStatusDTO{
+			row := api.SystemHuntStatusDTO{
 				Name:            ss.Name,
 				Protocol:        ss.Protocol,
 				State:           string(ss.State),
@@ -113,7 +113,9 @@ func (c scannerCockpit) Status() api.ScannerStatus {
 				HasDecodeHealth: ss.HasDecodeHealth,
 				SignalDbFS:      ss.SignalDbFS,
 				HasSignal:       ss.HasSignal,
-			})
+			}
+			setDecodeErrorRate(&row, ss.HasDecodeHealth, ss.DecodeErrorRatePct, ss.DecodeErrorAttempts)
+			st.Systems = append(st.Systems, row)
 		}
 	}
 	st.Systems = mergeWidebandSystems(st.Systems, c.widebandChannelHealth())
@@ -605,6 +607,7 @@ func widebandSystemRow(ch widebandt2.ChannelHealth) api.SystemHuntStatusDTO {
 		row.LockedAt = ch.DecodingSince
 		row.DecodeQuality = ch.DecodeQuality
 		row.HasDecodeHealth = ch.HasDecodeHealth
+		setDecodeErrorRate(&row, ch.HasDecodeHealth, ch.DecodeErrorRatePct, ch.DecodeErrorAttempts)
 		if ch.HasCarrier {
 			// Only the channels whose receiver measures its carrier (P25)
 			// report one; the others leave the field out, as before.
@@ -618,4 +621,16 @@ func widebandSystemRow(ch widebandt2.ChannelHealth) api.SystemHuntStatusDTO {
 		row.AttemptedFreqHz = ch.FreqHz
 	}
 	return row
+}
+
+// setDecodeErrorRate copies a health-gated numeric frame-error rate onto a
+// scanner status row. The API field is a pointer so a genuine clean 0.0% is
+// emitted while "no reading yet" (HasDecodeHealth false) leaves it omitted.
+func setDecodeErrorRate(row *api.SystemHuntStatusDTO, has bool, rate float64, attempts int64) {
+	if !has {
+		return
+	}
+	r := rate
+	row.DecodeErrorRatePct = &r
+	row.DecodeErrorAttempts = attempts
 }

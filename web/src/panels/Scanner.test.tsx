@@ -254,6 +254,8 @@ describe("Scanner panel", () => {
           decode_quality: "marginal",
           carrier_offset_hz: -958,
           has_decode_health: true,
+          decode_error_rate_pct: 3.4,
+          decode_error_attempts: 100,
         },
       ],
       conventional: { enabled: false, channels: [] },
@@ -266,6 +268,55 @@ describe("Scanner panel", () => {
     const chip = await screen.findByText(/decode: marginal/i);
     expect(chip).toBeInTheDocument();
     expect(chip.closest("[title]")?.getAttribute("title")).toContain("offset -958 Hz");
+    expect(screen.getByText("BSCH err 3.4%")).toBeInTheDocument();
+  });
+
+  // Every P25 Phase 1 demod path reports the same TSBK frame-error number:
+  // C4FM and CQPSK/LSM both show "TSBK err X%", so the two demod modes can be
+  // compared directly instead of collapsing both into "decode: poor".
+  it("shows numeric TSBK error for both P25 C4FM and CQPSK systems", async () => {
+    vi.mocked(api.scanner).mockResolvedValue({
+      scan_mode: "all",
+      systems: [
+        {
+          name: "P25 C4FM",
+          protocol: "p25",
+          state: "locked",
+          locked_freq_hz: 851_012_500,
+          symbol_proto: "p25-c4fm",
+          decode_quality: "poor",
+          has_decode_health: true,
+          decode_error_rate_pct: 44.16,
+          decode_error_attempts: 1182,
+        },
+        {
+          name: "P25 CQPSK",
+          protocol: "p25",
+          state: "locked",
+          locked_freq_hz: 774_181_250,
+          symbol_proto: "p25-cqpsk",
+          wideband_serial: "AIRSPY SN:TEST",
+          decode_quality: "poor",
+          has_decode_health: true,
+          decode_error_rate_pct: 20.25,
+          decode_error_attempts: 2548,
+        },
+      ],
+      conventional: { enabled: false, channels: [] },
+      tg_scan_count: 0,
+      tg_total: 0,
+    } as unknown as ScannerStatusDTO);
+
+    render(<Scanner />);
+
+    expect(await screen.findByText("TSBK err 44.2%")).toBeInTheDocument();
+    expect(screen.getByText("TSBK err 20.3%")).toBeInTheDocument();
+    const c4fm = screen.getByText("TSBK err 44.2%").closest("[title]");
+    expect(c4fm?.getAttribute("title")).toContain("over 1,182 attempts");
+    expect(c4fm?.getAttribute("title")).toContain("cumulative since this channel was tuned");
+    const cqpsk = screen.getByText("TSBK err 20.3%").closest("[title]");
+    expect(cqpsk?.getAttribute("title")).toContain("over 2,548 attempts");
+    expect(cqpsk?.getAttribute("title")).toContain("rolling ~30 s");
   });
 
   // A system decoded on a wideband SDR has no hunter behind it: it shows its
@@ -295,6 +346,9 @@ describe("Scanner panel", () => {
 
     expect(await screen.findByText(/decode: clean/i)).toBeInTheDocument();
     expect(screen.getByText("wideband 00000001")).toBeInTheDocument();
+    // An older daemon / a row without the numeric fields still renders only
+    // the chip, with no invented 0.0% readout.
+    expect(screen.queryByText(/TSBK err/)).not.toBeInTheDocument();
     // One set of hunt buttons: County's.
     expect(screen.getAllByRole("button", { name: "Hold" })).toHaveLength(1);
     expect(screen.getAllByRole("button", { name: "Retune" })).toHaveLength(1);

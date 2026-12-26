@@ -78,11 +78,16 @@ type SystemStatus struct {
 	// DecodeQuality buckets the locked control channel's frame-error rate as
 	// clean / marginal / poor (from P25 TSBK or TETRA BSCH decode counts), for the
 	// live signal-quality indicator. Empty when not locked or too few frames yet.
-	// CarrierOffsetHz is the measured offset of the locked carrier from the tuned
-	// frequency; HasDecodeHealth distinguishes a real 0 offset from "no data".
-	DecodeQuality   string `json:"decode_quality,omitempty"`
-	CarrierOffsetHz int32  `json:"carrier_offset_hz,omitempty"`
-	HasDecodeHealth bool   `json:"has_decode_health,omitempty"`
+	// DecodeErrorRatePct is the numeric percentage behind that bucket and
+	// DecodeErrorAttempts the total attempts behind it; both are meaningful only
+	// when HasDecodeHealth is true. CarrierOffsetHz is the measured offset of the
+	// locked carrier from the tuned frequency; HasDecodeHealth distinguishes a
+	// real 0 offset from "no data".
+	DecodeQuality       string  `json:"decode_quality,omitempty"`
+	CarrierOffsetHz     int32   `json:"carrier_offset_hz,omitempty"`
+	HasDecodeHealth     bool    `json:"has_decode_health,omitempty"`
+	DecodeErrorRatePct  float64 `json:"decode_error_rate_pct,omitempty"`
+	DecodeErrorAttempts int64   `json:"decode_error_attempts,omitempty"`
 	// SignalDbFS is the last-window mean channel power (dBFS) of the locked
 	// carrier — the raw front-end level an operator aims an antenna / trims LNA
 	// gain against, a different axis from DecodeQuality. HasSignal distinguishes a

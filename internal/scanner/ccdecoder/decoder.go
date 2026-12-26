@@ -1273,17 +1273,20 @@ func bucketErrorRate(ratePct float64) string {
 }
 
 // DecodeHealth returns the active control channel's decode-quality bucket
-// (clean/marginal/poor) and total carrier offset (Hz) when `system` is the one
-// this decoder is currently locked to. Quality comes from the P25 TSBK or TETRA
-// BSCH frame-error rate; offset reuses the same autotuneApplied + residual-AFC sum
+// (clean/marginal/poor), total carrier offset (Hz), numeric frame-error
+// percentage and attempt count when `system` is the one this decoder is
+// currently locked to. Quality comes from the P25 TSBK or TETRA BSCH frame-error
+// rate, counted over the pipeline's life: since this decoder tuned the channel,
+// across resyncs and relocks on the same frequency (an idempotent retune keeps
+// the pipeline). Offset reuses the same autotuneApplied + residual-AFC sum
 // checkCarrierOffsetLocked warns on. ok is false when the system is not the active
 // one, the pipeline exposes no health capability, or too few frames have been
 // attempted for a meaningful rate. A lightweight pull, safe for the status path.
-func (d *Decoder) DecodeHealth(system string) (quality string, offsetHz int32, ok bool) {
+func (d *Decoder) DecodeHealth(system string) (quality string, offsetHz int32, errorRatePct float64, attempts int64, ok bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.active == nil || d.activeAt != system || !d.locked.Load() {
-		return "", 0, false
+		return "", 0, 0, 0, false
 	}
 	if rep, isAFC := d.active.(afcReporter); isAFC {
 		total := int(d.autotuneApplied.Load()) + int(math.Round(rep.AFCOffsetHz()))
@@ -1296,14 +1299,14 @@ func (d *Decoder) DecodeHealth(system string) (quality string, offsetHz int32, o
 	case bschHealthReporter:
 		decoded, failed = h.BSCHCounts()
 	default:
-		return "", offsetHz, false
+		return "", offsetHz, 0, 0, false
 	}
-	attempts := decoded + failed
+	attempts = decoded + failed
 	if attempts < ccQualityMinAttempts {
-		return "", offsetHz, false
+		return "", offsetHz, 0, attempts, false
 	}
-	rate := float64(failed) / float64(attempts) * 100
-	return bucketErrorRate(rate), offsetHz, true
+	errorRatePct = float64(failed) / float64(attempts) * 100
+	return bucketErrorRate(errorRatePct), offsetHz, errorRatePct, attempts, true
 }
 
 // SignalDbFS returns the last-window mean channel power in dBFS for `system`

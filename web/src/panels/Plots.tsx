@@ -84,6 +84,14 @@ function QualityVerdict() {
     <SignalSummary
       decodeQuality={locked?.has_decode_health ? locked.decode_quality : null}
       offsetHz={locked?.carrier_offset_hz}
+      decodeErrorRatePct={
+        locked?.has_decode_health ? locked.decode_error_rate_pct : null
+      }
+      decodeErrorAttempts={
+        locked?.has_decode_health ? locked.decode_error_attempts : null
+      }
+      protocol={locked?.protocol}
+      wideband={!!locked?.wideband_serial}
       signalDbfs={locked?.has_signal ? locked.signal_dbfs : null}
       symbolQuality={quality}
       status={status}
