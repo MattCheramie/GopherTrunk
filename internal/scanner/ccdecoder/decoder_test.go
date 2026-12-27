@@ -2651,16 +2651,27 @@ func TestDecoderWarnsImpairedControlChannelWithLOOffset(t *testing.T) {
 
 // TestDecodeHealthReportsNumericFrameError pins the live status fields behind
 // the dashboard's TSBK error percentage: DecodeHealth must return the frame
-// error rate and attempt count behind its clean/marginal/poor bucket, including
+// error rate and attempt count behind its clean/fair/marginal/poor bucket, including
 // a genuine clean 0.0 %, and expose neither until the attempt gate is met.
 func TestDecodeHealthReportsNumericFrameError(t *testing.T) {
-	t.Run("p25 poor", func(t *testing.T) {
+	t.Run("p25 marginal", func(t *testing.T) {
 		d := newOffsetTestDecoder(t, &bytes.Buffer{})
 		d.locked.Store(true)
 		d.active = &fakeCCHealthPipeline{decoded: 80, failed: 20}
 		q, _, rate, attempts, ok := d.DecodeHealth("Geelong")
-		if !ok || q != "poor" || rate != 20 || attempts != 100 {
-			t.Fatalf("DecodeHealth = (%q, rate=%.1f, attempts=%d, ok=%v), want (poor, 20, 100, true)",
+		if !ok || q != "marginal" || rate != 20 || attempts != 100 {
+			t.Fatalf("DecodeHealth = (%q, rate=%.1f, attempts=%d, ok=%v), want (marginal, 20, 100, true)",
+				q, rate, attempts, ok)
+		}
+	})
+
+	t.Run("p25 poor", func(t *testing.T) {
+		d := newOffsetTestDecoder(t, &bytes.Buffer{})
+		d.locked.Store(true)
+		d.active = &fakeCCHealthPipeline{decoded: 56, failed: 44}
+		q, _, rate, attempts, ok := d.DecodeHealth("Geelong")
+		if !ok || q != "poor" || rate != 44 || attempts != 100 {
+			t.Fatalf("DecodeHealth = (%q, rate=%.1f, attempts=%d, ok=%v), want (poor, 44, 100, true)",
 				q, rate, attempts, ok)
 		}
 	})

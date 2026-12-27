@@ -93,7 +93,7 @@ a poor proxy for signal quality. Use the decode-quality fields on
 |---|---|
 | `control_channel_tsbk_error_rate` | Percentage of TSBK blocks that failed [Viterbi](/reference/viterbi-algorithm/) + [CRC](/reference/cyclic-redundancy-check/) — a **frame-error rate**, not a pre-FEC [bit-error rate](/reference/bit-error-rate/) |
 | `control_channel_tsbk_count` | How many TSBKs the rate was measured over — a confidence weight; discard readings with `count < 100` |
-| `control_channel_decode_quality` | The rate bucketed: `clean` ≤ 1%, `marginal` ≤ 5%, `poor` above |
+| `control_channel_decode_quality` | The rate bucketed: `clean` ≤ 1%, `fair` ≤ 10%, `marginal` ≤ 25%, `poor` above |
 
 All three are only populated once TSBKs actually decode. Read the two families of
 fields together: a large `control_channel_carrier_offset_hz` says *you may be

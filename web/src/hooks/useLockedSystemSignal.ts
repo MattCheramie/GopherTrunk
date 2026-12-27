@@ -5,7 +5,7 @@ import type { SystemHuntStatusDTO } from "../api/types";
 
 // useScannerSystems polls GET /api/v1/scanner and returns EVERY trunked
 // system's hunt status — name, protocol, state, locked frequency, and the
-// backend's per-system decode health (clean/marginal/poor), carrier offset and
+// backend's per-system decode health (clean/fair/marginal/poor), carrier offset and
 // front-end level. This is the source for the per-system signal meters: one
 // system per row, not one collapsed reading. On an error the last good list is
 // kept. One lightweight JSON poll while mounted.
@@ -38,7 +38,7 @@ export function useScannerSystems(
 }
 
 // useLockedSystemSignal returns the primary trunked system's decode-health
-// status — the backend clean/marginal/poor verdict (frame-error rate), carrier
+// status — the backend clean/fair/marginal/poor verdict (frame-error rate), carrier
 // offset, and front-end level. It is the DECODE-side companion to
 // useSignalQuality's SYMBOL-side stream: together they let a single-summary view
 // (the Plots hub) show both axes so the same carrier reads consistently.

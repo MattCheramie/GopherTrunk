@@ -70,8 +70,9 @@ func TestListSitesUnionAndNameMerge(t *testing.T) {
 	if first.ControlChannelTSBKCount != 250 {
 		t.Errorf("control_channel_tsbk_count = %d, want 250", first.ControlChannelTSBKCount)
 	}
-	if first.ControlChannelDecodeQuality != "poor" {
-		t.Errorf("control_channel_decode_quality = %q, want %q", first.ControlChannelDecodeQuality, "poor")
+	// 8 % is fair since #1603 (poor above 25 %).
+	if first.ControlChannelDecodeQuality != "fair" {
+		t.Errorf("control_channel_decode_quality = %q, want %q", first.ControlChannelDecodeQuality, "fair")
 	}
 
 	second := body.Sites[1]

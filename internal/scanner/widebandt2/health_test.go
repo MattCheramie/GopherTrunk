@@ -112,7 +112,8 @@ func TestChannelHealthBucketsTheErrorRate(t *testing.T) {
 		want     string
 	}{
 		{99, 1, "clean"},
-		{97, 3, "marginal"},
+		{97, 3, "fair"},
+		{85, 15, "marginal"},
 		{41, 59, "poor"}, // the #1242 reporter's TSBK error rate
 	}
 	for _, c := range cases {
@@ -129,6 +130,34 @@ func TestChannelHealthBucketsTheErrorRate(t *testing.T) {
 				t.Errorf("%d ok / %d failed per window: numeric = %.2f%% over %d attempts, want %.2f%% over %d",
 					c.ok, c.fail, h.DecodeErrorRatePct, h.DecodeErrorAttempts, wantRate, 2*(c.ok+c.fail))
 			}
+		}
+	}
+}
+
+// TestBucketFrameErrorsBoundaries pins the wideband copy of the thresholds to
+// #1603's literal boundaries (clean ≤ 1 %, fair ≤ 10 %, marginal ≤ 25 %, poor
+// above), the same table ccdecoder and internal/api are held to, so a system
+// reads the same on a wideband tap as on a dedicated control SDR.
+func TestBucketFrameErrorsBoundaries(t *testing.T) {
+	cases := []struct {
+		rate float64
+		want string
+	}{
+		{0, "clean"},
+		{1.0, "clean"},
+		{1.01, "fair"},
+		{6, "fair"},
+		{10.0, "fair"},
+		{10.01, "marginal"},
+		{20, "marginal"},
+		{25.0, "marginal"},
+		{25.01, "poor"},
+		{44, "poor"},
+		{100, "poor"},
+	}
+	for _, c := range cases {
+		if got := bucketFrameErrors(c.rate); got != c.want {
+			t.Errorf("bucketFrameErrors(%.2f) = %q, want %q", c.rate, got, c.want)
 		}
 	}
 }

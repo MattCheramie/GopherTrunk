@@ -31,12 +31,13 @@ const healthSpanWindows = 30
 const healthSignalFresh = 5 * time.Second
 
 // Decode-quality buckets and the minimum frame attempts behind one. These are
-// ccdecoder's (ccQualityCleanMaxPct / ccQualityMarginalMaxPct /
-// ccQualityMinAttempts), so a system reads the same whether a dedicated
-// control SDR or a wideband tap decodes it.
+// ccdecoder's (ccQualityCleanMaxPct / ccQualityFairMaxPct /
+// ccQualityMarginalMaxPct / ccQualityMinAttempts), so a system reads the same
+// whether a dedicated control SDR or a wideband tap decodes it (#1603).
 const (
 	healthCleanMaxPct    = 1.0
-	healthMarginalMaxPct = 5.0
+	healthFairMaxPct     = 10.0
+	healthMarginalMaxPct = 25.0
 	healthMinAttempts    = 20
 )
 
@@ -66,7 +67,7 @@ type ChannelHealth struct {
 	// daemon uses it to pick a system's busiest channel when it has several.
 	RecentDecodes int64
 	// DecodeQuality buckets the frame-error rate over the last health span
-	// (clean / marginal / poor). Only P25 Phase 1 (TSBKs) and TETRA (BSCH)
+	// (clean / fair / marginal / poor). Only P25 Phase 1 (TSBKs) and TETRA (BSCH)
 	// count their failures, as on the single-tuner decoder; HasDecodeHealth
 	// is false for other protocols, before enough frames have been attempted,
 	// and while the channel is not decoding.
@@ -244,12 +245,14 @@ func (ec *engineChannel) pushTally(t frameTally) (dOK, dFail int64) {
 	return t.ok - oldest.ok, t.fail - oldest.fail
 }
 
-// bucketFrameErrors maps a frame-error rate (percent) to clean / marginal /
-// poor, with ccdecoder's thresholds.
+// bucketFrameErrors maps a frame-error rate (percent) to clean / fair /
+// marginal / poor, with ccdecoder's thresholds.
 func bucketFrameErrors(ratePct float64) string {
 	switch {
 	case ratePct <= healthCleanMaxPct:
 		return "clean"
+	case ratePct <= healthFairMaxPct:
+		return "fair"
 	case ratePct <= healthMarginalMaxPct:
 		return "marginal"
 	default:

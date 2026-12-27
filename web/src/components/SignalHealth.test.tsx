@@ -1,6 +1,10 @@
 import { describe, it, expect } from "vitest";
 import { render, screen } from "@testing-library/react";
-import { SignalQualityChip, SignalSummary } from "./SignalHealth";
+import {
+  SignalQualityChip,
+  SignalSummary,
+  decodeQualityTone,
+} from "./SignalHealth";
 
 describe("SignalQualityChip numeric frame error", () => {
   it("shows P25 TSBK error percentage and attempts in the tooltip", () => {
@@ -56,5 +60,34 @@ describe("SignalQualityChip numeric frame error", () => {
     );
     expect(screen.getByText("decode: —")).toBeInTheDocument();
     expect(screen.queryByText(/TSBK err/)).not.toBeInTheDocument();
+  });
+});
+
+describe("decode bucket tones (#1603)", () => {
+  it("colours clean and fair healthy, marginal amber and poor red", () => {
+    expect(decodeQualityTone("clean")).toBe("ok");
+    expect(decodeQualityTone("fair")).toBe("ok");
+    expect(decodeQualityTone("marginal")).toBe("warn");
+    expect(decodeQualityTone("poor")).toBe("err");
+  });
+
+  it("leaves a bucket it does not know neutral rather than red", () => {
+    expect(decodeQualityTone("excellent")).toBe("neutral");
+  });
+
+  it("renders a fair channel with the healthy pill, not the error pill", () => {
+    render(
+      <SignalQualityChip
+        quality="fair"
+        errorRatePct={6.2}
+        attempts={900}
+        protocol="p25"
+        wideband
+      />,
+    );
+    const pill = screen.getByText("decode: fair");
+    expect(pill.className).toContain("pill-ok");
+    expect(pill.className).not.toContain("pill-err");
+    expect(screen.getByText("TSBK err 6.2%")).toBeInTheDocument();
   });
 });
