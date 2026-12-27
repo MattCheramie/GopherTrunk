@@ -11,7 +11,9 @@ import (
 
 	"github.com/MattCheramie/GopherTrunk/internal/api"
 	"github.com/MattCheramie/GopherTrunk/internal/config"
+	"github.com/MattCheramie/GopherTrunk/internal/scanner/cchunt"
 	"github.com/MattCheramie/GopherTrunk/internal/scanner/widebandt2"
+	"github.com/MattCheramie/GopherTrunk/internal/trunking"
 )
 
 // getScannerSystems serves the cockpit through the real API server and
@@ -95,6 +97,7 @@ func TestScannerEndpointCarriesWidebandDecodeHealth(t *testing.T) {
 		System: "metro", Protocol: "p25", FreqHz: 467_912_500, Serial: "mock-00",
 		Decoding: true, DecodingSince: since, RecentDecodes: 1200,
 		DecodeQuality: "clean", HasDecodeHealth: true,
+		DecodeErrorRatePct: 0, DecodeErrorAttempts: 1200,
 		SignalDbFS: -38.5, HasSignal: true,
 	}}}}
 	systems := getScannerSystems(t, d, ck)
@@ -103,14 +106,16 @@ func TestScannerEndpointCarriesWidebandDecodeHealth(t *testing.T) {
 	}
 	s := systems[0]
 	want := map[string]any{
-		"state":             "locked",
-		"locked_freq_hz":    float64(467_912_500),
-		"locked_at":         "2026-11-19T10:00:00Z",
-		"decode_quality":    "clean",
-		"has_decode_health": true,
-		"signal_dbfs":       -38.5,
-		"has_signal":        true,
-		"wideband_serial":   "mock-00",
+		"state":                 "locked",
+		"locked_freq_hz":        float64(467_912_500),
+		"locked_at":             "2026-11-19T10:00:00Z",
+		"decode_quality":        "clean",
+		"has_decode_health":     true,
+		"decode_error_rate_pct": float64(0),
+		"decode_error_attempts": float64(1200),
+		"signal_dbfs":           -38.5,
+		"has_signal":            true,
+		"wideband_serial":       "mock-00",
 	}
 	for k, v := range want {
 		if s[k] != v {
@@ -118,6 +123,56 @@ func TestScannerEndpointCarriesWidebandDecodeHealth(t *testing.T) {
 		}
 	}
 }
+
+func TestScannerEndpointCarriesHunterDecodeErrorRate(t *testing.T) {
+	d := buildWidebandDaemon(t,
+		[]config.SystemConfig{{Name: "county", Protocol: "p25", ControlChannels: []uint32{467_912_500}}},
+		[]config.DeviceChannelConfig{{FrequencyHz: 467_912_500, System: "county"}})
+	sup, err := cchunt.New(cchunt.Options{
+		Bus: d.bus, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Tuner: nopTuner{},
+		Systems: []trunking.System{{Name: "county", Protocol: trunking.ProtocolP25,
+			ControlChannels: []uint32{467_912_500}}},
+		Dwell: 50 * time.Millisecond, InitialBackoff: time.Hour, MaxBackoff: time.Hour,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sup.SetIQHealthProvider(fakeDecodeHealthProvider{
+		quality: "poor", offset: 125, rate: 20.3, attempts: 2548, ok: true,
+	})
+	systems := getScannerSystems(t, d, scannerCockpit{cchunt: sup})
+	if len(systems) != 1 {
+		t.Fatalf("systems = %v", systems)
+	}
+	s := systems[0]
+	want := map[string]any{
+		"decode_quality":        "poor",
+		"has_decode_health":     true,
+		"decode_error_rate_pct": 20.3,
+		"decode_error_attempts": float64(2548),
+	}
+	for k, v := range want {
+		if s[k] != v {
+			t.Errorf("%s = %v, want %v", k, s[k], v)
+		}
+	}
+}
+
+type fakeDecodeHealthProvider struct {
+	quality  string
+	offset   int32
+	rate     float64
+	attempts int64
+	ok       bool
+}
+
+func (fakeDecodeHealthProvider) IQHealth(string) (trunking.HuntDiagnostics, bool) {
+	return trunking.HuntDiagnostics{}, false
+}
+func (f fakeDecodeHealthProvider) DecodeHealth(string) (string, int32, float64, int64, bool) {
+	return f.quality, f.offset, f.rate, f.attempts, f.ok
+}
+func (fakeDecodeHealthProvider) SignalDbFS(string) (float64, bool) { return 0, false }
 
 func TestMergeWidebandSystems(t *testing.T) {
 	decoding := func(sys string, hz uint32, recent int64) widebandt2.ChannelHealth {

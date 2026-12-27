@@ -571,12 +571,20 @@ export interface SystemHuntStatusDTO {
   last_failed_at?: string;
   backoff_ms?: number;
   last_grant_at?: string;
-  // Live control-channel signal quality (clean/marginal/poor) and carrier offset
-  // (Hz) for the locked CC. has_decode_health distinguishes a real 0 offset from
-  // "no data yet"; decode_quality is empty until enough frames have decoded.
+  // Live control-channel signal quality (clean/marginal/poor), carrier offset
+  // (Hz), and the numeric frame-error rate behind that bucket for the locked
+  // CC. has_decode_health distinguishes a real 0 offset / 0.0% from "no data
+  // yet"; decode_quality, decode_error_rate_pct and decode_error_attempts are
+  // absent until enough frames have been attempted. The rate is P25 TSBK
+  // (Viterbi+CRC) or TETRA BSCH frame errors, not RF SNR or pre-FEC BER.
+  // A single-tuner reading is cumulative since the decoder tuned this control
+  // channel (it carries across resyncs and relocks on the same frequency); a
+  // wideband reading covers the engine's rolling ~30 s health span.
   decode_quality?: string;
   carrier_offset_hz?: number;
   has_decode_health?: boolean;
+  decode_error_rate_pct?: number;
+  decode_error_attempts?: number;
   // Locked carrier's mean channel power in dBFS — the raw front-end level for
   // antenna/LNA aiming, a different axis from decode_quality. has_signal
   // distinguishes a real reading from "no data" (0 is ambiguous since a genuine

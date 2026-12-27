@@ -72,6 +72,12 @@ type ChannelHealth struct {
 	// and while the channel is not decoding.
 	DecodeQuality   string
 	HasDecodeHealth bool
+	// DecodeErrorRatePct is the numeric frame-error percentage (0..100)
+	// behind DecodeQuality, and DecodeErrorAttempts the number of frames it
+	// was measured over. Meaningful only when HasDecodeHealth is true; the
+	// rate covers the rolling health span (~30 s), not the channel lifetime.
+	DecodeErrorRatePct  float64
+	DecodeErrorAttempts int64
 	// Hunting is set on a control-hunt tap (#1412) while it is walking its
 	// candidates rather than parked on a decoding one; HuntIndex (1-based)
 	// and HuntTotal place FreqHz in the candidate list. HuntIndex is set on
@@ -188,6 +194,8 @@ type channelHealthState struct {
 	recent       int64
 	quality      string
 	hasQuality   bool
+	errorRatePct float64
+	attempts     int64
 	dbfs         float64
 	measuredAt   time.Time
 	carrierHz    float64
@@ -271,9 +279,13 @@ func (e *Engine) updateHealth(i int, ec *engineChannel, now time.Time, dbfs floa
 	}
 	dOK, dFail := ec.pushTally(tally)
 	quality, hasQuality := "", false
+	var errorRatePct float64
+	var attempts int64
 	if ec.frameCounts != nil {
-		if attempts := dOK + dFail; attempts >= healthMinAttempts {
-			quality = bucketFrameErrors(float64(dFail) / float64(attempts) * 100)
+		attempts = dOK + dFail
+		if attempts >= healthMinAttempts {
+			errorRatePct = float64(dFail) / float64(attempts) * 100
+			quality = bucketFrameErrors(errorRatePct)
 			hasQuality = true
 		}
 	}
@@ -289,6 +301,7 @@ func (e *Engine) updateHealth(i int, ec *engineChannel, now time.Time, dbfs floa
 	st.since = ec.decodingSince
 	st.recent = dOK
 	st.quality, st.hasQuality = quality, hasQuality
+	st.errorRatePct, st.attempts = errorRatePct, attempts
 	st.dbfs, st.measuredAt = dbfs, now
 	// The carrier readings, while the channel is decoding: a receiver's
 	// loops wander on an empty channel.
@@ -350,6 +363,10 @@ func (e *Engine) ChannelHealth() []ChannelHealth {
 			h.DecodingSince = st.since
 			h.RecentDecodes = st.recent
 			h.DecodeQuality, h.HasDecodeHealth = st.quality, st.hasQuality
+			if st.hasQuality {
+				h.DecodeErrorRatePct = st.errorRatePct
+				h.DecodeErrorAttempts = st.attempts
+			}
 			h.CarrierOffsetHz, h.HasCarrier = st.carrierHz, st.hasCarrier
 			h.SymbolTimingPPM, h.SymbolTimingSpanS, h.SymbolTimingErrPPM = st.sym.PPM, st.sym.SpanSeconds, st.sym.ErrPPM
 			h.HasSymbolTiming = st.hasSym

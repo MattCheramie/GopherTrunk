@@ -677,6 +677,8 @@ func TestMarkFailedNoProvider(t *testing.T) {
 type fakeHealth struct {
 	quality  string
 	offset   int32
+	rate     float64
+	attempts int64
 	ok       bool
 	dbfs     float64
 	signalOK bool
@@ -685,8 +687,8 @@ type fakeHealth struct {
 func (f fakeHealth) IQHealth(string) (trunking.HuntDiagnostics, bool) {
 	return trunking.HuntDiagnostics{}, false
 }
-func (f fakeHealth) DecodeHealth(string) (string, int32, bool) {
-	return f.quality, f.offset, f.ok
+func (f fakeHealth) DecodeHealth(string) (string, int32, float64, int64, bool) {
+	return f.quality, f.offset, f.rate, f.attempts, f.ok
 }
 func (f fakeHealth) SignalDbFS(string) (float64, bool) {
 	return f.dbfs, f.signalOK
@@ -716,13 +718,16 @@ func TestSupervisorSnapshotCarriesDecodeHealth(t *testing.T) {
 	}
 
 	// A provider reporting quality + signal must surface both on the snapshot.
-	sup.SetIQHealthProvider(fakeHealth{quality: "marginal", offset: -958, ok: true, dbfs: -42.3, signalOK: true})
+	sup.SetIQHealthProvider(fakeHealth{quality: "marginal", offset: -958, rate: 3.4, attempts: 1200, ok: true, dbfs: -42.3, signalOK: true})
 	snap := sup.Snapshot()
 	if len(snap) != 1 {
 		t.Fatalf("systems = %d, want 1", len(snap))
 	}
 	if !snap[0].HasDecodeHealth || snap[0].DecodeQuality != "marginal" || snap[0].CarrierOffsetHz != -958 {
 		t.Fatalf("decode health not surfaced: %+v", snap[0])
+	}
+	if snap[0].DecodeErrorRatePct != 3.4 || snap[0].DecodeErrorAttempts != 1200 {
+		t.Fatalf("numeric decode health not surfaced: %+v", snap[0])
 	}
 	if !snap[0].HasSignal || snap[0].SignalDbFS != -42.3 {
 		t.Fatalf("signal level not surfaced: %+v", snap[0])
@@ -735,6 +740,9 @@ func TestSupervisorSnapshotCarriesDecodeHealth(t *testing.T) {
 	snap = sup.Snapshot()
 	if snap[0].HasDecodeHealth {
 		t.Fatalf("ok=false must leave decode health clear, got %+v", snap[0])
+	}
+	if snap[0].DecodeErrorRatePct != 0 || snap[0].DecodeErrorAttempts != 0 {
+		t.Fatalf("ok=false must leave numeric decode health clear, got %+v", snap[0])
 	}
 	if !snap[0].HasSignal || snap[0].SignalDbFS != -55.0 {
 		t.Fatalf("signal level must surface even without decode quality: %+v", snap[0])

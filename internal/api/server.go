@@ -292,9 +292,19 @@ type SystemHuntStatusDTO struct {
 	// DecodeQuality / CarrierOffsetHz surface the locked control channel's live
 	// signal quality (clean/marginal/poor) and carrier offset for the Web UI's
 	// signal indicator. HasDecodeHealth distinguishes a real 0 offset from no data.
-	DecodeQuality   string `json:"decode_quality,omitempty"`
-	CarrierOffsetHz int32  `json:"carrier_offset_hz,omitempty"`
-	HasDecodeHealth bool   `json:"has_decode_health,omitempty"`
+	// DecodeErrorRatePct is the numeric frame-error percentage behind that bucket
+	// (P25 TSBK Viterbi+CRC failures / attempts, TETRA BSCH equivalent); it is a
+	// pointer so a genuine 0.0% is distinct from "no reading". It is nil until
+	// HasDecodeHealth is true. DecodeErrorAttempts is the denominator behind the
+	// rate (a confidence weight). A single-tuner reading is cumulative since the
+	// decoder tuned this control channel: it carries across resyncs and relocks
+	// on the same frequency, and starts again on a retune or a restart. A
+	// wideband reading covers the engine's rolling ~30 s health span.
+	DecodeQuality       string   `json:"decode_quality,omitempty"`
+	CarrierOffsetHz     int32    `json:"carrier_offset_hz,omitempty"`
+	HasDecodeHealth     bool     `json:"has_decode_health,omitempty"`
+	DecodeErrorRatePct  *float64 `json:"decode_error_rate_pct,omitempty"`
+	DecodeErrorAttempts int64    `json:"decode_error_attempts,omitempty"`
 	// SignalDbFS is the locked carrier's mean channel power in dBFS — the raw
 	// front-end level for antenna/LNA aiming, shown as a numeric value + bar in the
 	// cockpit. HasSignal distinguishes a real reading from no data (0 is ambiguous

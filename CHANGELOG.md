@@ -7,6 +7,22 @@ for tagged releases.
 
 ## [Unreleased]
 ### Added
+- **The control channel's frame-error rate as a number, beside the decode chip
+  (#1600, from mmiller7's patch).** The Dashboard, Scanner and Plots pages
+  showed only `decode: clean / marginal / poor`, and everything above 5 % read
+  `poor`: a CQPSK control channel at 20 % and the same site's C4FM at 44 % looked
+  the same. The chip now carries `TSBK err 20.3%` (P25; `BSCH err` on TETRA),
+  with the attempt count and the measurement span in its tooltip. `GET
+  /api/v1/scanner` adds `decode_error_rate_pct` and `decode_error_attempts` to
+  each system row once 20 frames have been attempted, so a real `0.0%` is
+  sent and "no reading yet" leaves both out. A wideband SDR's channel is
+  measured over its rolling 30 s span; a hunted system's count runs from when
+  the decoder tuned that control channel, across resyncs and relocks on the
+  same frequency, so after hours on one channel it moves slowly. The chip and
+  its thresholds are unchanged.
+
+## [v1.5.4] — 2026-12-24
+### Added
 - **2.4 GHz LoRa in the LoRa decoder (ESP-SDR phase 7 of 7; not tested on
   hardware yet).** `lora.channels` takes the SX1280's four bandwidths,
   `203125`, `406250`, `812500` and `1625000` Hz, for an ESP32-S31 streaming

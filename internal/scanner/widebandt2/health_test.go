@@ -95,6 +95,9 @@ func TestChannelHealthReportsADecodingChannel(t *testing.T) {
 	if !h.HasDecodeHealth || h.DecodeQuality != "clean" {
 		t.Errorf("decode quality = %q (has %v), want clean", h.DecodeQuality, h.HasDecodeHealth)
 	}
+	if h.DecodeErrorRatePct != 0 || h.DecodeErrorAttempts != 160 {
+		t.Errorf("decode error = %.2f%% over %d attempts, want 0%% over 160", h.DecodeErrorRatePct, h.DecodeErrorAttempts)
+	}
 	if !h.HasSignal || h.SignalDbFS > -1 || h.SignalDbFS < -10 {
 		t.Errorf("signal = %.1f dBFS (has %v), want the window's level", h.SignalDbFS, h.HasSignal)
 	}
@@ -120,6 +123,12 @@ func TestChannelHealthBucketsTheErrorRate(t *testing.T) {
 		if h := r.health(); h.DecodeQuality != c.want || !h.HasDecodeHealth {
 			t.Errorf("%d ok / %d failed per window: quality %q (has %v), want %q",
 				c.ok, c.fail, h.DecodeQuality, h.HasDecodeHealth, c.want)
+		} else {
+			wantRate := float64(c.fail) / float64(c.ok+c.fail) * 100
+			if h.DecodeErrorRatePct != wantRate || h.DecodeErrorAttempts != 2*(c.ok+c.fail) {
+				t.Errorf("%d ok / %d failed per window: numeric = %.2f%% over %d attempts, want %.2f%% over %d",
+					c.ok, c.fail, h.DecodeErrorRatePct, h.DecodeErrorAttempts, wantRate, 2*(c.ok+c.fail))
+			}
 		}
 	}
 }
@@ -153,6 +162,10 @@ func TestChannelHealthNeedsEnoughAttempts(t *testing.T) {
 	}
 	if h.HasDecodeHealth {
 		t.Fatalf("bucketed %q from %d attempts, want none below %d", h.DecodeQuality, 9, healthMinAttempts)
+	}
+	if h.DecodeErrorRatePct != 0 || h.DecodeErrorAttempts != 0 {
+		t.Fatalf("numeric rate %.2f%% over %d attempts leaked below the %d-attempt gate",
+			h.DecodeErrorRatePct, h.DecodeErrorAttempts, healthMinAttempts)
 	}
 }
 

@@ -30,12 +30,13 @@ type IQHealthProvider interface {
 }
 
 // CCHealthProvider is the optional capability that reports a locked control
-// channel's decode-quality bucket and carrier offset for the live signal-quality
-// indicator. The ccdecoder Decoder satisfies it, so it is type-asserted from the
-// same handle set via SetIQHealthProvider — no separate wiring needed. Decoupled
-// via an interface so the supervisor doesn't import the decoder.
+// channel's decode-quality bucket, numeric frame-error rate and carrier offset
+// for the live signal-quality indicator. The ccdecoder Decoder satisfies it, so
+// it is type-asserted from the same handle set via SetIQHealthProvider — no
+// separate wiring needed. Decoupled via an interface so the supervisor doesn't
+// import the decoder.
 type CCHealthProvider interface {
-	DecodeHealth(system string) (quality string, offsetHz int32, ok bool)
+	DecodeHealth(system string) (quality string, offsetHz int32, errorRatePct float64, attempts int64, ok bool)
 	// SignalDbFS reports the last-window mean channel power (dBFS) for a locked,
 	// active system — the raw front-end level for antenna/LNA aiming, distinct
 	// from the DecodeHealth error-rate bucket. ok is false when the system is not
@@ -857,10 +858,12 @@ func (s *Supervisor) Snapshot() []SystemStatus {
 	// simply reports nothing.
 	if h, ok := provider.(CCHealthProvider); ok {
 		for i := range out {
-			if q, off, ok := h.DecodeHealth(out[i].Name); ok {
+			if q, off, rate, attempts, ok := h.DecodeHealth(out[i].Name); ok {
 				out[i].DecodeQuality = q
 				out[i].CarrierOffsetHz = off
 				out[i].HasDecodeHealth = true
+				out[i].DecodeErrorRatePct = rate
+				out[i].DecodeErrorAttempts = attempts
 			}
 			// Signal level is reported independently of the decode-quality gate:
 			// a freshly-locked system has a dBFS reading before enough frames

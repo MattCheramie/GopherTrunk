@@ -2648,3 +2648,69 @@ func TestDecoderWarnsImpairedControlChannelWithLOOffset(t *testing.T) {
 		})
 	}
 }
+
+// TestDecodeHealthReportsNumericFrameError pins the live status fields behind
+// the dashboard's TSBK error percentage: DecodeHealth must return the frame
+// error rate and attempt count behind its clean/marginal/poor bucket, including
+// a genuine clean 0.0 %, and expose neither until the attempt gate is met.
+func TestDecodeHealthReportsNumericFrameError(t *testing.T) {
+	t.Run("p25 poor", func(t *testing.T) {
+		d := newOffsetTestDecoder(t, &bytes.Buffer{})
+		d.locked.Store(true)
+		d.active = &fakeCCHealthPipeline{decoded: 80, failed: 20}
+		q, _, rate, attempts, ok := d.DecodeHealth("Geelong")
+		if !ok || q != "poor" || rate != 20 || attempts != 100 {
+			t.Fatalf("DecodeHealth = (%q, rate=%.1f, attempts=%d, ok=%v), want (poor, 20, 100, true)",
+				q, rate, attempts, ok)
+		}
+	})
+
+	t.Run("p25 clean zero is a real reading", func(t *testing.T) {
+		d := newOffsetTestDecoder(t, &bytes.Buffer{})
+		d.locked.Store(true)
+		d.active = &fakeCCHealthPipeline{decoded: 250, failed: 0}
+		q, _, rate, attempts, ok := d.DecodeHealth("Geelong")
+		if !ok || q != "clean" || rate != 0 || attempts != 250 {
+			t.Fatalf("DecodeHealth = (%q, rate=%.1f, attempts=%d, ok=%v), want (clean, 0, 250, true)",
+				q, rate, attempts, ok)
+		}
+	})
+
+	t.Run("below the attempt gate reports no rate", func(t *testing.T) {
+		d := newOffsetTestDecoder(t, &bytes.Buffer{})
+		d.locked.Store(true)
+		d.active = &fakeCCHealthPipeline{decoded: 10, failed: 9}
+		q, _, rate, _, ok := d.DecodeHealth("Geelong")
+		if ok || q != "" || rate != 0 {
+			t.Fatalf("DecodeHealth below gate = (%q, rate=%.1f, ok=%v), want no reading", q, rate, ok)
+		}
+	})
+
+	t.Run("tetra bsch uses the same numeric path", func(t *testing.T) {
+		d := newOffsetTestDecoder(t, &bytes.Buffer{})
+		d.locked.Store(true)
+		d.active = &fakeBSCHPipeline{okCount: 99, fail: 1}
+		q, _, rate, attempts, ok := d.DecodeHealth("Geelong")
+		if !ok || q != "clean" || rate != 1 || attempts != 100 {
+			t.Fatalf("DecodeHealth = (%q, rate=%.1f, attempts=%d, ok=%v), want (clean, 1, 100, true)",
+				q, rate, attempts, ok)
+		}
+	})
+
+	t.Run("not locked reports nothing", func(t *testing.T) {
+		d := newOffsetTestDecoder(t, &bytes.Buffer{})
+		d.active = &fakeCCHealthPipeline{decoded: 100, failed: 100}
+		if _, _, _, _, ok := d.DecodeHealth("Geelong"); ok {
+			t.Fatal("DecodeHealth ok=true while unlocked")
+		}
+	})
+}
+
+type fakeBSCHPipeline struct{ okCount, fail int64 }
+
+func (f *fakeBSCHPipeline) Process([]complex64) {}
+func (f *fakeBSCHPipeline) Reset()              {}
+func (f *fakeBSCHPipeline) Close() error        { return nil }
+func (f *fakeBSCHPipeline) BSCHCounts() (ok, fail int64) {
+	return f.okCount, f.fail
+}

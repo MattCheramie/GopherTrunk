@@ -310,6 +310,10 @@ function Hunt({
                   <SignalQualityChip
                     quality={sys.decode_quality}
                     offsetHz={sys.carrier_offset_hz}
+                    errorRatePct={sys.decode_error_rate_pct}
+                    attempts={sys.decode_error_attempts}
+                    protocol={sys.protocol}
+                    wideband={!!sys.wideband_serial}
                   />
                 )}
                 {sys.state === "locked" && (

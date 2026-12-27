@@ -145,6 +145,8 @@ describe("Dashboard landing", () => {
           locked_freq_hz: 851_012_500,
           has_decode_health: true,
           decode_quality: "clean",
+          decode_error_rate_pct: 0,
+          decode_error_attempts: 420,
         },
         {
           name: "CityTETRA",
@@ -153,6 +155,8 @@ describe("Dashboard landing", () => {
           locked_freq_hz: 467_912_500,
           has_decode_health: true,
           decode_quality: "marginal",
+          decode_error_rate_pct: 3.4,
+          decode_error_attempts: 100,
         },
       ],
     });
@@ -165,6 +169,13 @@ describe("Dashboard landing", () => {
     // labelled SIGNAL rows are present — not one shared verdict.
     expect(screen.getByText("decode: clean")).toBeInTheDocument();
     expect(screen.getByText("decode: marginal")).toBeInTheDocument();
+    // The numeric frame-error rate sits beside the bucket, including a real
+    // clean 0.0%, named per protocol (P25 TSBK / TETRA BSCH).
+    expect(screen.getByText("TSBK err 0.0%")).toBeInTheDocument();
+    expect(screen.getByText("BSCH err 3.4%")).toBeInTheDocument();
+    const tsbk = screen.getByText("TSBK err 0.0%").closest("[title]");
+    expect(tsbk?.getAttribute("title")).toContain("over 420 attempts");
+    expect(tsbk?.getAttribute("title")).toContain("cumulative since this channel was tuned");
     // Two SIGNAL banners, one per system.
     expect(screen.getAllByText("Signal")).toHaveLength(2);
   });
