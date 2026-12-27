@@ -27,8 +27,8 @@ for tagged releases.
   sent and "no reading yet" leaves both out. A wideband SDR's channel is
   measured over its rolling 30 s span; a hunted system's count runs from when
   the decoder tuned that control channel, across resyncs and relocks on the
-  same frequency, so after hours on one channel it moves slowly. The chip and
-  its thresholds are unchanged.
+  same frequency, so after hours on one channel it moves slowly. The chip's
+  buckets are the ones in the entry above.
 
 ### Changed
 - **A trunked call records from the wideband SDR that decodes its system's

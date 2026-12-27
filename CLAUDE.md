@@ -2626,6 +2626,13 @@ confirmation before any close-as-completed.
   and the whole suite passed as `GOARCH=386` (`make test-32bit`). The library needs Go 1.27.1,
   which is why the module requires it and why macOS 12 is no longer supported. Plans are cached
   per length and safe to share between goroutines.
+- **An SDR serial as `sdr.devices` writes it is not the serial the open SDR reports (#1602).** The pool
+  matches loosely (`sdr.serialKey`: case ignored, an Airspy's `AIRSPY SN:` prefix optional), while
+  everything built from the open device carries
+  `entry.Info.Serial` (`wb:AIRSPY SN:…:tap-0`, `VoiceDevice.ParentSerial`). Compare the two only after
+  resolving the configured one through `pool.FindBySerial(cfg).Info.Serial` (`Daemon.openSDRSerial`):
+  mmiller7's voice-affinity patch keyed its map on the configured form and silently did nothing for a
+  short serial, and its own tests could not see it because they wrote both sides the same way.
 - **Every SDR source list has to be named in the pool-construction gate at `daemon.go`.** The
   gate read `SDR.Devices || Baseband.Replay || SDR.RTLTCP` and the network drivers are registered
   INSIDE that block — so a config with only `sdr.soapy_remote` (or only `ka9q_radio`) registered
