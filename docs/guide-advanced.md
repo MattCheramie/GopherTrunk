@@ -98,14 +98,17 @@ depends on the path:
   (`camped` for conventional DMR and other channels that are silent between
   transmissions). The decode chip on the Dashboard, Scanner and Plots reads
   `decode_quality` from it: the share of P25 TSBKs or TETRA BSCH bursts that
-  failed over the last 30 seconds, as clean (≤ 1 %), marginal (≤ 5 %) or poor.
+  failed over the last 30 seconds, as clean (≤ 1 %), fair (≤ 10 %), marginal
+  (≤ 25 %) or poor (#1603: a working CQPSK control channel often loses 5 to
+  20 % of its TSBKs with calls still fine, which the old 5 % line read as
+  poor).
   The number behind it is beside the chip (`TSBK err 20.3%`, `BSCH err` on
   TETRA; the tooltip gives the attempt count), and in the row as
   `decode_error_rate_pct` and `decode_error_attempts` once 20 frames have been
   attempted (#1600). A hunted system shows the same, counted since the decoder
   tuned its control channel rather than over 30 seconds. The number is what
-  tells two `poor` channels apart, for instance C4FM against CQPSK on the same
-  site. Other protocols do not count their failures, so their chip stays
+  tells two channels in one bucket apart, and what to compare when trying a
+  gain, an antenna or C4FM against CQPSK on the same site. Other protocols do not count their failures, so their chip stays
   `decode: —` while the state reads `locked`. Hold, resume and retune do not apply to a
   wideband system: nothing hunts it.
   Every system row also carries `symbol_proto`, the symbol receiver its own

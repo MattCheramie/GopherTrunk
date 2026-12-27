@@ -654,8 +654,8 @@ type SiteDTO struct {
 	// attempts the rate was measured over (a confidence weight).
 	ControlChannelTSBKErrorRate *float64 `json:"control_channel_tsbk_error_rate,omitempty"`
 	ControlChannelTSBKCount     int64    `json:"control_channel_tsbk_count,omitempty"`
-	// ControlChannelDecodeQuality buckets the error rate into clean / marginal /
-	// poor (SDRTrunk-style), for consumers that want a category rather than a
+	// ControlChannelDecodeQuality buckets the error rate into clean / fair /
+	// marginal / poor, for consumers that want a category rather than a
 	// number. Empty when there is no TSBK data yet. See decodeQuality.
 	ControlChannelDecodeQuality string `json:"control_channel_decode_quality,omitempty"`
 	Name                        string `json:"name"`
@@ -684,11 +684,15 @@ type SiteDTO struct {
 }
 
 // TSBK frame-error-rate thresholds (percent) that bucket a control channel's
-// decode quality for ControlChannelDecodeQuality. Starting values chosen to be
-// legible as percentages; tune as field data accumulates (issue #858).
+// decode quality for ControlChannelDecodeQuality. The first values (#858: 1 %
+// and 5 %) were placeholders and read every working CQPSK control channel
+// (5-30 % on the #1603 field figures, calls fine) as poor; #1603 added fair and
+// moved poor above 25 %. The same thresholds are in ccdecoder
+// (bucketErrorRate) and widebandt2 (bucketFrameErrors): change all three.
 const (
-	tsbkCleanMaxPct    = 1.0 // ≤ this → "clean"
-	tsbkMarginalMaxPct = 5.0 // ≤ this → "marginal"; above → "poor"
+	tsbkCleanMaxPct    = 1.0  // ≤ this → "clean"
+	tsbkFairMaxPct     = 10.0 // ≤ this → "fair"
+	tsbkMarginalMaxPct = 25.0 // ≤ this → "marginal"; above → "poor"
 )
 
 // decodeQuality buckets a TSBK frame-error rate (percent) into an SDRTrunk-style
@@ -698,6 +702,8 @@ func decodeQuality(ratePct float64) string {
 	switch {
 	case ratePct <= tsbkCleanMaxPct:
 		return "clean"
+	case ratePct <= tsbkFairMaxPct:
+		return "fair"
 	case ratePct <= tsbkMarginalMaxPct:
 		return "marginal"
 	default:

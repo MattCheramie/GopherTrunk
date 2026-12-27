@@ -1254,17 +1254,24 @@ type bschHealthReporter interface {
 // live per-system status. ccQualityMinAttempts gates a bucket until enough frames
 // have been attempted that the rate is meaningful (not a fresh-lock 0/0 or a
 // single-frame fluke).
+// The thresholds are #1603's (clean ≤ 1 %, fair ≤ 10 %, marginal ≤ 25 %, poor
+// above); the same values are in internal/api (decodeQuality) and widebandt2
+// (bucketFrameErrors): change all three.
 const (
 	ccQualityCleanMaxPct    = 1.0
-	ccQualityMarginalMaxPct = 5.0
+	ccQualityFairMaxPct     = 10.0
+	ccQualityMarginalMaxPct = 25.0
 	ccQualityMinAttempts    = 20
 )
 
-// bucketErrorRate maps a frame-error rate (percent) to clean / marginal / poor.
+// bucketErrorRate maps a frame-error rate (percent) to clean / fair /
+// marginal / poor.
 func bucketErrorRate(ratePct float64) string {
 	switch {
 	case ratePct <= ccQualityCleanMaxPct:
 		return "clean"
+	case ratePct <= ccQualityFairMaxPct:
+		return "fair"
 	case ratePct <= ccQualityMarginalMaxPct:
 		return "marginal"
 	default:
@@ -1273,7 +1280,7 @@ func bucketErrorRate(ratePct float64) string {
 }
 
 // DecodeHealth returns the active control channel's decode-quality bucket
-// (clean/marginal/poor), total carrier offset (Hz), numeric frame-error
+// (clean/fair/marginal/poor), total carrier offset (Hz), numeric frame-error
 // percentage and attempt count when `system` is the one this decoder is
 // currently locked to. Quality comes from the P25 TSBK or TETRA BSCH frame-error
 // rate, counted over the pipeline's life: since this decoder tuned the channel,

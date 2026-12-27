@@ -41,13 +41,33 @@ function frameErrorLabel(protocol?: string | null): string {
   }
 }
 
-// SignalQualityChip is the DECODE-health indicator: a clean/marginal/poor pill
-// (green/amber/red), with the measured carrier offset in its tooltip, plus the
-// numeric frame-error percentage and attempt count behind that bucket when the
-// backend provides them (P25 TSBK / TETRA BSCH). Showing the number matters:
-// the bucket collapses every rate above 5 % into "poor", so 6 % and 44 % would
-// otherwise look identical. Decode SUCCESS is a different axis from the raw
-// symbol SNR (SymbolQualityChip) and the front-end level.
+// decodeQualityTone colours the backend's decode bucket (#1603): clean (≤ 1 %)
+// and fair (≤ 10 %) are healthy, marginal (≤ 25 %) is amber, poor is red. A
+// word this page does not know is neutral, not red, so a bucket a newer
+// daemon adds does not paint a healthy channel as a fault.
+export function decodeQualityTone(
+  quality: string,
+): "ok" | "warn" | "err" | "neutral" {
+  switch (quality) {
+    case "clean":
+    case "fair":
+      return "ok";
+    case "marginal":
+      return "warn";
+    case "poor":
+      return "err";
+    default:
+      return "neutral";
+  }
+}
+
+// SignalQualityChip is the DECODE-health indicator: a clean/fair/marginal/poor
+// pill (decodeQualityTone), with the measured carrier offset in its tooltip,
+// plus the numeric frame-error percentage and attempt count behind that bucket
+// when the backend provides them (P25 TSBK / TETRA BSCH). Showing the number
+// matters: each bucket covers a range, so 30 % and 60 % both read "poor".
+// Decode SUCCESS is a different axis from the raw symbol SNR
+// (SymbolQualityChip) and the front-end level.
 export function SignalQualityChip({
   quality,
   offsetHz,
@@ -63,8 +83,7 @@ export function SignalQualityChip({
   protocol?: string | null;
   wideband?: boolean;
 }) {
-  const tone =
-    quality === "clean" ? "ok" : quality === "marginal" ? "warn" : "err";
+  const tone = decodeQualityTone(quality);
   const offset =
     offsetHz != null ? ` · offset ${offsetHz > 0 ? "+" : ""}${offsetHz} Hz` : "";
   const hasRate = errorRatePct != null && Number.isFinite(errorRatePct);

@@ -7,6 +7,15 @@ for tagged releases.
 
 ## [Unreleased]
 ### Added
+- **A `fair` decode tier, and `poor` now starts above 25 % (#1603, from
+  mmiller7's field figures).** The decode chip and `decode_quality` /
+  `control_channel_decode_quality` read clean up to 1 % of P25 TSBKs or TETRA
+  BSCH bursts failed, `fair` up to 10 %, marginal up to 25 % and poor above;
+  it was clean / marginal up to 5 % / poor, placeholder values from #858. A
+  working CQPSK control channel loses 5 to 30 % of its TSBKs with calls still
+  fine, and every one read poor in red. `fair` is green like clean; marginal
+  stays amber and poor red. The numbers behind the chip are unchanged. A
+  script that reads the bucket will see the new `fair` value.
 - **The control channel's frame-error rate as a number, beside the decode chip
   (#1600, from mmiller7's patch).** The Dashboard, Scanner and Plots pages
   showed only `decode: clean / marginal / poor`, and everything above 5 % read

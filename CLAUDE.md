@@ -1453,7 +1453,7 @@ confirmation before any close-as-completed.
   `decode: —` beside a cleanly decoding CC (PR #1384's notes).** `widebandt2.Engine.ChannelHealth`
   now reports each wideband CC (decoding = a frame within `lowPowerDecodeGrace`, frame-error
   bucket over a ROLLING 30 s span — not lifetime, an engine runs for days — on P25 P1 TSBKs /
-  TETRA BSCH only, ccdecoder's 1 % / 5 % / 20-attempt limits) and `mergeWidebandSystems` adds one
+  TETRA BSCH only, ccdecoder's 1 / 10 / 25 % and 20-attempt limits, #1603) and `mergeWidebandSystems` adds one
   row per system (`wideband_serial`, state `locked` / `listening` / `camped`; hunt controls hidden).
   The spectrum devices' `control_channel_hz` (where the symbol panels rest, #1384) reads the same
   live set via `scannerCockpit.LiveControlChannels` — never the `SiteTracker`, whose entries

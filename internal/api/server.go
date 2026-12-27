@@ -290,7 +290,7 @@ type SystemHuntStatusDTO struct {
 	BackoffMs       int       `json:"backoff_ms,omitempty"`
 	LastGrantAt     time.Time `json:"last_grant_at,omitempty"`
 	// DecodeQuality / CarrierOffsetHz surface the locked control channel's live
-	// signal quality (clean/marginal/poor) and carrier offset for the Web UI's
+	// signal quality (clean/fair/marginal/poor) and carrier offset for the Web UI's
 	// signal indicator. HasDecodeHealth distinguishes a real 0 offset from no data.
 	// DecodeErrorRatePct is the numeric frame-error percentage behind that bucket
 	// (P25 TSBK Viterbi+CRC failures / attempts, TETRA BSCH equivalent); it is a

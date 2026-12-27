@@ -571,7 +571,7 @@ export interface SystemHuntStatusDTO {
   last_failed_at?: string;
   backoff_ms?: number;
   last_grant_at?: string;
-  // Live control-channel signal quality (clean/marginal/poor), carrier offset
+  // Live control-channel signal quality (clean/fair/marginal/poor), carrier offset
   // (Hz), and the numeric frame-error rate behind that bucket for the locked
   // CC. has_decode_health distinguishes a real 0 offset / 0.0% from "no data
   // yet"; decode_quality, decode_error_rate_pct and decode_error_attempts are

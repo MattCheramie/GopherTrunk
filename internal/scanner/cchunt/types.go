@@ -76,7 +76,7 @@ type SystemStatus struct {
 	BackoffMs       int       `json:"backoff_ms,omitempty"`
 	LastGrantAt     time.Time `json:"last_grant_at,omitempty"`
 	// DecodeQuality buckets the locked control channel's frame-error rate as
-	// clean / marginal / poor (from P25 TSBK or TETRA BSCH decode counts), for the
+	// clean / fair / marginal / poor (from P25 TSBK or TETRA BSCH decode counts), for the
 	// live signal-quality indicator. Empty when not locked or too few frames yet.
 	// DecodeErrorRatePct is the numeric percentage behind that bucket and
 	// DecodeErrorAttempts the total attempts behind it; both are meaningful only
