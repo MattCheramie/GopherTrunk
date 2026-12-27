@@ -637,6 +637,18 @@ on one dongle" above): the voice composer can only follow a grant once
 the decoder has resolved its LCN to a frequency, so a T3 system without
 a band plan emits no voice grants for the taps to serve.
 
+**Which SDR a call takes when two spans overlap.** A free `role: voice`
+SDR is used first, as before. Otherwise a grant takes a voice tap on the
+wideband SDR that decodes its system's control channel (`channels:`,
+`control_hunt` / `control_system`, or `control_hunts:`), even when a
+wideband SDR listed earlier in `sdr.devices` also covers the frequency
+(#1602). That SDR is usually the one aimed at the site: on the report
+that led to this, the other SDR received the same calls 19 dB weaker.
+When that SDR has no free tap that can reach the frequency, the call
+takes the first free one that can, in `sdr.devices` order, so the
+preference never drops a call. A system no wideband SDR decodes keeps
+that order.
+
 **Timeslots count as separate calls.** A DMR carrier is 2-slot TDMA, so
 one 12.5 kHz repeater can run *two* independent voice calls at once —
 one on TS1, one on TS2. GopherTrunk treats `(frequency, timeslot)` as

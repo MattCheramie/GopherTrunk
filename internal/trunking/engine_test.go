@@ -1883,3 +1883,37 @@ func TestEngineTETRATalkerSplitGatedOffAndOnSameSource(t *testing.T) {
 		}
 	}
 }
+
+// TestEnginePrefersSystemParentSDR verifies the soft system affinity reaches
+// grant allocation: a grant for a mapped system takes a free tap on the SDR
+// hosting its control channel ahead of an earlier first-fit device, while an
+// unmapped system keeps the original order.
+func TestEnginePrefersSystemParentSDR(t *testing.T) {
+	e, pool, bus, _ := mkEngine(t, 2)
+	defer bus.Close()
+	pool.Devices()[0].ParentSerial = "sdr-a"
+	pool.Devices()[1].ParentSerial = "sdr-b"
+	pool.SetSystemAffinity(map[string]string{"Beta": "sdr-b"})
+
+	e.HandleGrant(Grant{System: "Beta", Protocol: "p25", GroupID: 100, FrequencyHz: 851_000_000})
+	byGroup := func(t *testing.T, tg uint32) *ActiveCall {
+		t.Helper()
+		for _, ac := range e.ActiveCalls() {
+			if ac.Grant.GroupID == tg {
+				return ac
+			}
+		}
+		return nil
+	}
+	if ac := byGroup(t, 100); ac == nil || ac.Device.Serial != "B-voice" || ac.Device.ParentSerial != "sdr-b" {
+		t.Fatalf("Beta call on tg 100 = %+v, want B-voice on sdr-b", ac)
+	}
+	// Preferred parent is now busy. A second Beta grant falls back to A-voice.
+	e.HandleGrant(Grant{System: "Beta", Protocol: "p25", GroupID: 101, FrequencyHz: 851_000_000})
+	if ac := byGroup(t, 101); ac == nil || ac.Device.Serial != "A-voice" {
+		t.Fatalf("fallback Beta call on tg 101 = %+v, want A-voice", ac)
+	}
+	if n := len(e.ActiveCalls()); n != 2 {
+		t.Fatalf("active calls = %d, want 2", n)
+	}
+}

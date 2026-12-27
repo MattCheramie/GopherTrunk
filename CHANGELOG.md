@@ -30,6 +30,18 @@ for tagged releases.
   same frequency, so after hours on one channel it moves slowly. The chip and
   its thresholds are unchanged.
 
+### Changed
+- **A trunked call records from the wideband SDR that decodes its system's
+  control channel (#1602, from mmiller7's patch).** With two wideband SDRs
+  whose spans overlap, every call took a voice tap on the first SDR listed in
+  `sdr.devices`, whichever system granted it. On the report, every call of one
+  system was recorded from the other system's SDR, 19 dB weaker and with
+  about four times the AMBE bit errors, while its own SDR's taps sat idle. A
+  grant now takes a free tap on the SDR that decodes its system's control
+  channel (`channels:`, `control_hunt` or `control_hunts:`) when that tap can
+  reach the frequency, and otherwise the first free tap as before; a free
+  `role: voice` SDR is still used first. No new settings.
+
 ## [v1.5.4] — 2026-12-24
 ### Added
 - **2.4 GHz LoRa in the LoRa decoder (ESP-SDR phase 7 of 7; not tested on
