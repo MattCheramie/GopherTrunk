@@ -1025,12 +1025,14 @@ func (e *Engine) HandleGrant(g Grant) {
 		return
 	}
 
-	// 1) Free device available? Allocate. FindFreeForFrequency skips
-	// virtual voice tuners whose wideband window doesn't cover the
+	// 1) Free device available? Allocate. FindFreeForFrequencyForSystem
+	// skips virtual voice tuners whose wideband window doesn't cover the
 	// grant — so a P25 voice grant outside the wideband band falls
 	// through to a physical role: voice SDR (when one is configured)
-	// instead of bouncing on a tap that would reject it at Bind time.
-	if free := e.pool.FindFreeForFrequency(g.FrequencyHz); free != nil {
+	// instead of bouncing on a tap that would reject it at Bind time —
+	// and, between wideband SDRs, prefers a tap on the one decoding this
+	// system's control channel (#1602).
+	if free := e.pool.FindFreeForFrequencyForSystem(g.FrequencyHz, g.System); free != nil {
 		e.startCall(free, g, tg)
 		return
 	}

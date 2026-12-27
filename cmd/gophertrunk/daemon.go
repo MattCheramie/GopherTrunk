@@ -572,6 +572,11 @@ type Daemon struct {
 	// voice pool via collectVoiceDevices and into the composer via
 	// poolDevices.virtualMap. See internal/sdr/wbvoice.
 	virtualVoiceTuners []*wbvoice.VirtualTuner
+	// wbTapParent maps each wideband-derived voice tap serial (virtual voice
+	// tap or same-carrier wideband source) to its physical wideband SDR
+	// serial. collectVoiceDevices copies it onto VoiceDevice.ParentSerial so
+	// the voice pool can prefer the SDR hosting a system's control channel.
+	wbTapParent map[string]string
 	// wbTapsBySerial indexes every wbvoice.VirtualTuner (voice taps and
 	// P25 Phase 2 signalling taps) by the wideband SDR it reads, so the
 	// engine built later for that SDR can hand them shared taps when it
@@ -1648,7 +1653,7 @@ func NewDaemonWithPath(cfg config.Config, cfgPath string, version string, log *s
 		d.convDedicated = convDedicatedSerials(cfg.Scanner.Conventional, d.pool.FindBySerial)
 	}
 	// Voice device list from the pool; empty when no SDRs.
-	d.voicePool = trunking.NewVoicePool(d.collectVoiceDevices())
+	d.voicePool = d.buildVoicePool(cfg)
 	// Wire the voice pool's reacquire hook so a USB disconnect
 	// that left a voice dongle's handle stale gets the device
 	// re-opened from sdr.Pool on the next Bind, before the call
@@ -5117,6 +5122,88 @@ func cchuntSystems(systems []trunking.System, devices []config.DeviceConfig) []t
 // who want more (or none) set voice_taps explicitly.
 const autoVoiceTaps = 2
 
+// noteWidebandVoiceParent records which physical wideband SDR a
+// wideband-derived voice tap (a VirtualTuner or a same-carrier TETRA source)
+// reads, so collectVoiceDevices can stamp it onto VoiceDevice.ParentSerial.
+func (d *Daemon) noteWidebandVoiceParent(tapSerial, parentSerial string) {
+	if tapSerial == "" || parentSerial == "" {
+		return
+	}
+	if d.wbTapParent == nil {
+		d.wbTapParent = make(map[string]string)
+	}
+	d.wbTapParent[tapSerial] = parentSerial
+}
+
+// buildVoicePool builds the trunking voice pool from collectVoiceDevices and
+// installs the soft system → wideband SDR preference (#1602): a grant takes a
+// voice tap on the wideband SDR that decodes its system's control channel
+// before a tap on another wideband SDR whose span also covers the channel.
+func (d *Daemon) buildVoicePool(cfg config.Config) *trunking.VoicePool {
+	vp := trunking.NewVoicePool(d.collectVoiceDevices())
+	vp.SetSystemAffinity(voiceSDRPreferences(cfg, d.openSDRSerial))
+	return vp
+}
+
+// openSDRSerial returns the serial an open SDR reports (sdr.Info.Serial) for
+// a serial as sdr.devices writes it, or "" when no open SDR matches. The two
+// differ in form: the pool matches "637862DC2E490BD7" to an Airspy that
+// reports "AIRSPY SN:637862DC2E490BD7", ignoring case, and the voice taps
+// carry the reported form.
+func (d *Daemon) openSDRSerial(configured string) string {
+	if d.pool == nil {
+		return ""
+	}
+	if e := d.pool.FindBySerial(configured); e != nil {
+		return e.Info.Serial
+	}
+	return ""
+}
+
+// voiceSDRPreferences returns system name -> wideband SDR serial for every
+// trunking system whose control channel is decoded on a `role: wideband` SDR
+// (control_hunt / control_system, control_hunts[], or fixed channels[]). The
+// serial is the one the open SDR reports, through resolve, because that is
+// the form VoiceDevice.ParentSerial carries; an SDR resolve cannot find is
+// left out. It feeds VoicePool.SetSystemAffinity, a soft preference: a
+// system not listed keeps the first-fit order. When a system's control
+// channels are on more than one SDR, the first in sdr.devices order wins.
+func voiceSDRPreferences(cfg config.Config, resolve func(configured string) string) map[string]string {
+	out := make(map[string]string)
+	add := func(system, serial string) {
+		system = strings.TrimSpace(system)
+		if system == "" || serial == "" {
+			return
+		}
+		if _, exists := out[system]; !exists {
+			out[system] = serial
+		}
+	}
+	for _, dev := range cfg.SDR.Devices {
+		if dev.Role != "wideband" {
+			continue
+		}
+		serial := resolve(dev.Serial)
+		if serial == "" {
+			continue
+		}
+		if dev.ControlHunt {
+			name := strings.TrimSpace(dev.ControlSystem)
+			if name == "" && len(cfg.Trunking.Systems) == 1 {
+				name = cfg.Trunking.Systems[0].Name
+			}
+			add(name, serial)
+		}
+		for _, h := range dev.ControlHunts {
+			add(h.System, serial)
+		}
+		for _, ch := range dev.Channels {
+			add(ch.System, serial)
+		}
+	}
+	return out
+}
+
 // buildVirtualVoiceTuners spins up one wbvoice.VirtualTuner per voice tap
 // on every `role: wideband` dongle. The taps subscribe to the dongle's
 // iqtap broker on each StreamIQ call, run a single-tap DDC, and emit
@@ -5194,6 +5281,7 @@ func (d *Daemon) buildVirtualVoiceTuners(cfg config.Config, log *slog.Logger) er
 			}
 			d.virtualVoiceTuners = append(d.virtualVoiceTuners, vt)
 			d.noteWidebandTap(entry.Info.Serial, vt)
+			d.noteWidebandVoiceParent(vt.Serial(), entry.Info.Serial)
 			log.Info("daemon: wideband: virtual voice tap registered",
 				"wideband_serial", entry.Info.Serial,
 				"tap_serial", vt.Serial())
@@ -5236,9 +5324,11 @@ func (d *Daemon) buildWidebandSameCarrierVoiceTaps(cfg config.Config, log *slog.
 			}
 			taps := sameCarrierVoiceTaps(trunking.ProtocolTETRA)
 			for i := 1; i <= taps; i++ {
-				d.wbVoiceSources = append(d.wbVoiceSources, widebandt2.NewChannelVoiceSource(
+				src := widebandt2.NewChannelVoiceSource(
 					get, ch.FrequencyHz,
-					fmt.Sprintf("wb:%s:same-carrier:%d:%d", serial, ch.FrequencyHz, i)))
+					fmt.Sprintf("wb:%s:same-carrier:%d:%d", serial, ch.FrequencyHz, i))
+				d.wbVoiceSources = append(d.wbVoiceSources, src)
+				d.noteWidebandVoiceParent(src.Serial(), serial)
 			}
 			log.Info("daemon: wideband: same-carrier TETRA voice taps registered — grants on this control carrier follow on its own 144 kHz tap",
 				"wideband_serial", serial, "system", ch.System, "freq_hz", ch.FrequencyHz, "taps", taps)
@@ -5356,8 +5446,9 @@ func (d *Daemon) collectVoiceDevices() []*trunking.VoiceDevice {
 	// grant on any other carrier from the taps below.
 	for _, wb := range d.wbVoiceSources {
 		voices = append(voices, &trunking.VoiceDevice{
-			Tuner:  wb,
-			Serial: wb.Serial(),
+			Tuner:        wb,
+			Serial:       wb.Serial(),
+			ParentSerial: d.wbTapParent[wb.Serial()],
 		})
 	}
 	// Append virtual voice tuners after physical ones so the engine's
@@ -5367,8 +5458,9 @@ func (d *Daemon) collectVoiceDevices() []*trunking.VoiceDevice {
 	// retry — see engine.HandleGrant.
 	for _, vt := range d.virtualVoiceTuners {
 		voices = append(voices, &trunking.VoiceDevice{
-			Tuner:  vt,
-			Serial: vt.Serial(),
+			Tuner:        vt,
+			Serial:       vt.Serial(),
+			ParentSerial: d.wbTapParent[vt.Serial()],
 		})
 	}
 	// The same-carrier CC taps go last so a physical role:voice SDR or a

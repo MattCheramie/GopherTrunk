@@ -14,6 +14,12 @@ import (
 type VoiceDevice struct {
 	Tuner  Tuner
 	Serial string
+	// ParentSerial is the physical wideband SDR whose IQ stream a virtual
+	// voice tap (or same-carrier wideband tap) is carved from, as the SDR
+	// pool reports it (sdr.Info.Serial); empty for a physical voice SDR. The
+	// voice pool's soft system preference uses it to prefer the wideband SDR
+	// that hosts a system's control channel (#1602).
+	ParentSerial string
 }
 
 // VoicePool manages the set of Voice-role devices and the call currently
@@ -22,6 +28,11 @@ type VoicePool struct {
 	mu      sync.Mutex
 	devices []*VoiceDevice
 	active  map[string]*ActiveCall // by device serial
+	// systemParent maps a trunking system name to the serial of the wideband
+	// SDR hosting its control channel (from the daemon's config). Soft
+	// preference only, between wideband SDRs: see
+	// FindFreeForFrequencyForSystem. Installed by SetSystemAffinity.
+	systemParent map[string]string
 	// reacquire, when set, is called by Bind on a SetCenterFreq
 	// failure to ask the SDR pool to re-open the device by serial
 	// (typically after a transient USB disconnect / re-enumerate).
@@ -108,6 +119,24 @@ func NewVoicePool(devices []*VoiceDevice) *VoicePool {
 	return &VoicePool{devices: devices, active: make(map[string]*ActiveCall)}
 }
 
+// SetSystemAffinity installs the soft system → parent-SDR preference used by
+// FindFreeForFrequencyForSystem. A system absent from prefer, or a pool with
+// no preference, keeps the original first-fit order. The map is copied.
+func (p *VoicePool) SetSystemAffinity(prefer map[string]string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(prefer) == 0 {
+		p.systemParent = nil
+		return
+	}
+	p.systemParent = make(map[string]string, len(prefer))
+	for system, parent := range prefer {
+		if system != "" && parent != "" {
+			p.systemParent[system] = parent
+		}
+	}
+}
+
 // SetReacquire installs the SDR-pool reacquire callback. After this
 // is set, Bind retries SetCenterFreq once via the callback when the
 // initial tune fails — recovering from a USB disconnect / re-
@@ -159,8 +188,29 @@ type FrequencyChecker interface {
 // taps after) is preserved. Returns nil when every free device
 // rejects the target — the engine then falls back to preemption.
 func (p *VoicePool) FindFreeForFrequency(hz uint32) *VoiceDevice {
+	return p.FindFreeForFrequencyForSystem(hz, "")
+}
+
+// FindFreeForFrequencyForSystem is FindFreeForFrequency with the soft
+// system affinity installed by SetSystemAffinity (#1602). It chooses only
+// between WIDEBAND SDRs: when the first free, frequency-capable device is a
+// tap carved from a wideband SDR other than the one hosting the system's
+// control channel, a free capable tap on that host SDR is taken instead.
+// Two wideband SDRs whose spans overlap both cover a voice channel, and the
+// one that decodes the system's control channel is the one aimed at that
+// site. Everything else is first-fit as before: a free physical role: voice
+// SDR (listed first) still wins, a system with no mapping keeps pool order,
+// and when the host SDR has no free tap that can reach the frequency the
+// first-fit device is returned, so the preference never drops or delays a
+// grant.
+func (p *VoicePool) FindFreeForFrequencyForSystem(hz uint32, system string) *VoiceDevice {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	prefer := ""
+	if system != "" {
+		prefer = p.systemParent[system]
+	}
+	var first *VoiceDevice
 	for _, d := range p.devices {
 		if _, busy := p.active[d.Serial]; busy {
 			continue
@@ -168,9 +218,18 @@ func (p *VoicePool) FindFreeForFrequency(hz uint32) *VoiceDevice {
 		if fc, ok := d.Tuner.(FrequencyChecker); ok && !fc.CanTune(hz) {
 			continue
 		}
-		return d
+		if first == nil {
+			first = d
+			if prefer == "" || d.ParentSerial == "" || d.ParentSerial == prefer {
+				return d
+			}
+			continue
+		}
+		if d.ParentSerial == prefer {
+			return d
+		}
 	}
-	return nil
+	return first
 }
 
 // LowestPriorityActive returns the active call with the lowest priority

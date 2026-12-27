@@ -290,3 +290,86 @@ func contains(s, sub string) bool {
 	}
 	return false
 }
+
+func TestFindFreeForFrequencyForSystemPrefersParentSerial(t *testing.T) {
+	p := NewVoicePool([]*VoiceDevice{
+		{Tuner: &fakeVoiceTuner{}, Serial: "a-tap", ParentSerial: "sdr-a"},
+		{Tuner: &fakeVoiceTuner{}, Serial: "b-tap", ParentSerial: "sdr-b"},
+	})
+	p.SetSystemAffinity(map[string]string{"Beta": "sdr-b"})
+
+	got := p.FindFreeForFrequencyForSystem(851_000_000, "Beta")
+	if got == nil || got.Serial != "b-tap" {
+		t.Fatalf("Beta allocation = %+v, want b-tap (parent sdr-b)", got)
+	}
+	// An unmapped system, and the legacy helper with no system, keep first-fit.
+	if got := p.FindFreeForFrequencyForSystem(851_000_000, "Alpha"); got == nil || got.Serial != "a-tap" {
+		t.Errorf("Alpha allocation = %+v, want a-tap (first-fit)", got)
+	}
+	if got := p.FindFreeForFrequency(851_000_000); got == nil || got.Serial != "a-tap" {
+		t.Errorf("legacy FindFreeForFrequency = %+v, want a-tap", got)
+	}
+
+	// Clearing the preference restores plain first-fit for the mapped system.
+	p.SetSystemAffinity(nil)
+	if got := p.FindFreeForFrequencyForSystem(851_000_000, "Beta"); got == nil || got.Serial != "a-tap" {
+		t.Errorf("after clearing affinity Beta = %+v, want a-tap", got)
+	}
+}
+
+func TestFindFreeForFrequencyForSystemFallsBackWhenPreferredUnavailable(t *testing.T) {
+	preferred := &constrainedTuner{lo: 851_000_000, hi: 852_000_000}
+	p := NewVoicePool([]*VoiceDevice{
+		{Tuner: &fakeVoiceTuner{}, Serial: "fallback", ParentSerial: "sdr-a"},
+		{Tuner: preferred, Serial: "preferred", ParentSerial: "sdr-b"},
+	})
+	p.SetSystemAffinity(map[string]string{"Beta": "sdr-b"})
+
+	// In range: preferred parent wins even though it is second in pool order.
+	if got := p.FindFreeForFrequencyForSystem(851_500_000, "Beta"); got == nil || got.Serial != "preferred" {
+		t.Fatalf("in-band Beta = %+v, want preferred", got)
+	}
+	// Out of the preferred tap's IQ window: fall back to the first capable
+	// device instead of dropping the grant.
+	if got := p.FindFreeForFrequencyForSystem(900_000_000, "Beta"); got == nil || got.Serial != "fallback" {
+		t.Errorf("out-of-window Beta = %+v, want fallback", got)
+	}
+	// Preferred busy: fall back to the free device in pool order.
+	if _, err := p.Bind(p.Devices()[1], Grant{FrequencyHz: 851_500_000}, nil, time.Now()); err != nil {
+		t.Fatalf("bind preferred: %v", err)
+	}
+	if got := p.FindFreeForFrequencyForSystem(851_500_000, "Beta"); got == nil || got.Serial != "fallback" {
+		t.Errorf("preferred busy Beta = %+v, want fallback", got)
+	}
+	// All applicable devices busy: still nil.
+	if _, err := p.Bind(p.Devices()[0], Grant{FrequencyHz: 851_500_000}, nil, time.Now()); err != nil {
+		t.Fatalf("bind fallback: %v", err)
+	}
+	if got := p.FindFreeForFrequencyForSystem(851_500_000, "Beta"); got != nil {
+		t.Errorf("all busy Beta = %+v, want nil", got)
+	}
+}
+
+// TestFindFreeForFrequencyForSystemKeepsPhysicalVoiceSDRFirst: the system
+// preference only chooses between wideband SDRs (#1602). A free role: voice
+// SDR, which the daemon lists ahead of every wideband tap, still takes the
+// grant; once it is busy the grant goes to the tap on the system's own
+// wideband SDR, not the first-listed tap.
+func TestFindFreeForFrequencyForSystemKeepsPhysicalVoiceSDRFirst(t *testing.T) {
+	p := NewVoicePool([]*VoiceDevice{
+		{Tuner: &fakeVoiceTuner{}, Serial: "voice-sdr"},
+		{Tuner: &fakeVoiceTuner{}, Serial: "a-tap", ParentSerial: "sdr-a"},
+		{Tuner: &fakeVoiceTuner{}, Serial: "b-tap", ParentSerial: "sdr-b"},
+	})
+	p.SetSystemAffinity(map[string]string{"Beta": "sdr-b"})
+
+	if got := p.FindFreeForFrequencyForSystem(851_000_000, "Beta"); got == nil || got.Serial != "voice-sdr" {
+		t.Fatalf("Beta with the voice SDR free = %+v, want voice-sdr", got)
+	}
+	if _, err := p.Bind(p.Devices()[0], Grant{FrequencyHz: 851_000_000}, nil, time.Now()); err != nil {
+		t.Fatalf("bind voice-sdr: %v", err)
+	}
+	if got := p.FindFreeForFrequencyForSystem(851_000_000, "Beta"); got == nil || got.Serial != "b-tap" {
+		t.Fatalf("Beta with the voice SDR busy = %+v, want b-tap", got)
+	}
+}
