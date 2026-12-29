@@ -1,6 +1,9 @@
 package acelp
 
-import "testing"
+import (
+	"sync"
+	"testing"
+)
 
 // makeFrame builds a plausible 24-word parameter array with valid-range field
 // values driven by a seed, so tests exercise the real decode paths.
@@ -71,6 +74,31 @@ func TestDecodeDeterministic(t *testing.T) {
 			t.Fatalf("seed %d: non-deterministic output", seed)
 		}
 	}
+}
+
+// Separate calls have independent decoders. Run with -race to catch shared
+// arithmetic state even when it doesn't affect the PCM samples.
+func TestConcurrentDecoders(t *testing.T) {
+	const frames = 8
+	decode := func(seed int) [frames][frameLen]int16 {
+		d := NewDecoder()
+		var pcm [frames][frameLen]int16
+		for i := range pcm {
+			pcm[i] = d.DecodeFrame(makeFrame(seed+i), false)
+		}
+		return pcm
+	}
+
+	want := [2][frames][frameLen]int16{decode(0), decode(frames)}
+	var wg sync.WaitGroup
+	for i := range want {
+		wg.Go(func() {
+			if decode(i*frames) != want[i] {
+				t.Errorf("decoder %d: PCM differs from sequential decode", i)
+			}
+		})
+	}
+	wg.Wait()
 }
 
 // TestDecodeProducesSignal checks a non-trivial parameter stream yields

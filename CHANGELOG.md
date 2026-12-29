@@ -42,6 +42,10 @@ for tagged releases.
   reach the frequency, and otherwise the first free tap as before; a free
   `role: voice` SDR is still used first. No new settings.
 
+### Fixed
+- Fixed a data race between concurrent TETRA calls. The ACELP decoders
+  wrote to a shared overflow flag that no decoder read.
+
 ## [v1.5.4] — 2026-12-24
 ### Added
 - **2.4 GHz LoRa in the LoRa decoder (ESP-SDR phase 7 of 7; not tested on
