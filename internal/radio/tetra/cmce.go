@@ -62,15 +62,13 @@ type VoiceGrant struct {
 	SourceSSI      uint32 // 24-bit
 	DestSSI        uint32 // 24-bit
 	CarrierNumber  uint16 // 12-bit
-	Timeslot       uint8  // 2-bit (0..3)
 	// TimeslotMap is the channel allocation's 4-bit "timeslot assigned"
 	// element as sent (§21.5.2): a bit map, 8 = timeslot 1, 4 = timeslot 2,
-	// 2 = timeslot 3, 1 = timeslot 4, 0 = go to the common control channel
-	// (Wireshark's Timeslot-Assigned: 1 is timeslot-4, 15 all-four-timeslots).
-	// Timeslot above is the older low-two-bits reading of the same element
-	// and does not name the physical slot (the voice chain demultiplexes by
-	// usage marker for that reason). Only the traffic-activity tracker reads
-	// the map. Zero on a grant not built from a channel allocation.
+	// 2 = timeslot 3, 1 = timeslot 4 (Wireshark's Timeslot-Assigned: 1 is
+	// timeslot-4, 15 all-four-timeslots). Never 0 on a grant built from a
+	// channel allocation: 0000 is a return to the common control channel,
+	// which publishGrantFromMAC does not turn into a grant. Timeslot() reads
+	// the physical timeslot from it.
 	TimeslotMap uint8
 	UsageMarker uint8 // downlink usage marker (AACH §21.4.7); 0 = none
 	// Individual marks a grant whose DestSSI is an individual subscriber ISSI
@@ -85,6 +83,10 @@ type VoiceGrant struct {
 	// derived from it. Zero when no CMCE priority element was decoded.
 	Priority uint8
 }
+
+// Timeslot is the physical timeslot the grant assigns, 1..4: the first of
+// them when the channel has several, 0 when the grant names none.
+func (g VoiceGrant) Timeslot() uint8 { return firstAssignedTimeslot(g.TimeslotMap) }
 
 // Voice grants and call teardown are decoded bit-accurately from the MAC layer
 // (see downlink.go ingestMAC / ParseCMCE), not from this byte-aligned PDU view:

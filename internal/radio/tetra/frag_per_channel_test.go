@@ -32,7 +32,8 @@ func enrichedGrants(sub *events.Subscription) map[uint32][]trunking.Grant {
 }
 
 // fragCall is one fragmented D-SETUP: its MAC-RESOURCE address and channel
-// allocation, and the L3 bits split into a start fragment and the rest.
+// allocation (carrier and the timeslot it assigns, 1..4), and the L3 bits
+// split into a start fragment and the rest.
 type fragCall struct {
 	gssi     uint32
 	carrier  uint16
@@ -46,10 +47,15 @@ func newFragCall(gssi uint32, carrier uint16, ts uint8, callID uint16, party uin
 		full: cmceSetupEmergencyParty(callID, party)}
 }
 
+// assigned is the "timeslot assigned" bit map that assigns f's timeslot.
+func (f fragCall) assigned() uint8 {
+	return [...]uint8{1: assignTS1, 2: assignTS2, 3: assignTS3, 4: assignTS4}[f.timeslot]
+}
+
 const fragCallSplit = 24
 
 func (f fragCall) start() []byte {
-	return macResourceStartFragment(f.gssi, f.carrier, f.timeslot, f.full[:fragCallSplit])
+	return macResourceStartFragment(f.gssi, f.carrier, f.assigned(), f.full[:fragCallSplit])
 }
 
 func (f fragCall) end() []byte { return macEndPDU(f.full[fragCallSplit:]) }
@@ -64,8 +70,7 @@ func checkCompleted(t *testing.T, got map[uint32][]trunking.Grant, f fragCall, n
 		t.Errorf("%s: %d enriched grants for party %#x, want 1 (%+v)", name, len(gs), f.party, gs)
 		return
 	}
-	// The grant's timeslot is 1-based, from the allocation's 2-bit field.
-	if g, wantTS := gs[0], f.timeslot&3+1; g.GroupID != f.gssi || g.Timeslot != wantTS {
+	if g, wantTS := gs[0], f.timeslot; g.GroupID != f.gssi || g.Timeslot != wantTS {
 		t.Errorf("%s: party %#x attributed to group %#x ts %d, want group %#x ts %d (cross-attributed)",
 			name, f.party, g.GroupID, g.Timeslot, f.gssi, wantTS)
 	}

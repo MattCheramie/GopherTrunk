@@ -12,7 +12,7 @@ import (
 // the channel-allocation element — is complete, but the TM-SDU is truncated and
 // continues in a following MAC-FRAG/MAC-END. It is macResourceGrant with the
 // length field swapped for the marker.
-func macResourceStartFragment(ssi uint32, carrier uint16, timeslot uint8, partial []byte) []byte {
+func macResourceStartFragment(ssi uint32, carrier uint16, assigned uint8, partial []byte) []byte {
 	w := &cmceBitWriter{}
 	w.u(uint64(MACPDUResource), 2)      // MAC PDU type
 	w.u(0, 1)                           // fill bit
@@ -26,7 +26,7 @@ func macResourceStartFragment(ssi uint32, carrier uint16, timeslot uint8, partia
 	w.u(0, 1)                           // slot granting absent
 	w.u(1, 1)                           // channel allocation present
 	w.u(0, 2)                           // allocation type
-	w.u(uint64(timeslot), 4)            // assigned timeslot
+	w.u(uint64(assigned), 4)            // timeslot assigned (bit map)
 	w.u(1, 2)                           // up/downlink (nonzero → skip augmented branch)
 	w.u(0, 1)                           // CLCH permission
 	w.u(0, 1)                           // cell change
@@ -116,7 +116,7 @@ func TestIngestMACReassemblesFragmentedTMSDU(t *testing.T) {
 		party    = 0x0123AB
 		callID   = 0x1234
 		carrier  = 2716
-		timeslot = 1
+		timeslot = assignTS4 // the allocation's "timeslot assigned" bit map
 	)
 	full := cmceSetupEmergencyParty(callID, party)
 
@@ -174,7 +174,7 @@ func TestIngestMACReassemblesThreeBlockTMSDU(t *testing.T) {
 		party    = 0x0123AB
 		callID   = 0x1234
 		carrier  = 2716
-		timeslot = 1
+		timeslot = assignTS4 // the allocation's "timeslot assigned" bit map
 	)
 	full := cmceSetupEmergencyParty(callID, party)
 	splitA, splitB := 24, 40 // start | FRAG | END, both cuts inside the CMCE mandatory block

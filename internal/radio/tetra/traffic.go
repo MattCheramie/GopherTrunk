@@ -43,8 +43,8 @@ import (
 // present and decodes in every downlink slot, and a call's marker matches the
 // usage marker carried in its grant. The TDMA timeslot number is retained for
 // telemetry, but on real air it is NOT a reliable demux key — the SB anchor's
-// intra-slot rounding jitters a call's bursts across adjacent slot numbers, and
-// the channel-allocation grant timeslot field does not map to the physical slot.
+// intra-slot rounding jitters a call's bursts across adjacent slot numbers, so
+// it cannot be matched against the timeslot a grant assigns.
 //
 // The slot number is derived from the synchronisation burst (SB): the SB's
 // synchronisation training sequence is transmitted in slot 1 (TN1) of frame 18,

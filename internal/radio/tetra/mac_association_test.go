@@ -96,8 +96,8 @@ const (
 // the single-PDU ingestMAC, which publishes only the first.
 func TestIngestMACHandlesAssociatedChannelAllocation(t *testing.T) {
 	cc, sub := newAssociationCC(t)
-	first := padMACResource(macResourceGrant(assocGroupA, 2716, 1, cmceSetupTMSDU(0x1234)))
-	second := padMACResource(macResourceGrant(assocGroupB, 2717, 2, cmceSetupTMSDU(0x1235)))
+	first := padMACResource(macResourceGrant(assocGroupA, 2716, assignTS4, cmceSetupTMSDU(0x1234)))
+	second := padMACResource(macResourceGrant(assocGroupB, 2717, assignTS3, cmceSetupTMSDU(0x1235)))
 	cc.ingestMAC(associatedBlock(t, first, second))
 
 	groups := grantGroups(sub)
@@ -114,8 +114,8 @@ func TestIngestMACHandlesAssociatedChannelAllocation(t *testing.T) {
 // single-PDU ingestMAC.
 func TestIngestMACHandlesAssociatedRelease(t *testing.T) {
 	cc, sub := newAssociationCC(t)
-	first := padMACResource(macResourceGrant(assocGroupA, 2716, 1, cmceSetupTMSDU(0x1234)))
-	second := padMACResource(macResourceGrant(assocGroupB, 2717, 2, cmceReleaseTMSDU(0x0777, 13)))
+	first := padMACResource(macResourceGrant(assocGroupA, 2716, assignTS4, cmceSetupTMSDU(0x1234)))
+	second := padMACResource(macResourceGrant(assocGroupB, 2717, assignTS3, cmceReleaseTMSDU(0x0777, 13)))
 	cc.ingestMAC(associatedBlock(t, first, second))
 
 	counts := drainKinds(sub)
@@ -133,10 +133,10 @@ func TestIngestMACHandlesAssociatedRelease(t *testing.T) {
 // where a naive walk would find it, and must not be published.
 func TestIngestMACAssociationStopRules(t *testing.T) {
 	first := func() []byte {
-		return padMACResource(macResourceGrant(assocGroupA, 2716, 1, cmceSetupTMSDU(0x1234)))
+		return padMACResource(macResourceGrant(assocGroupA, 2716, assignTS4, cmceSetupTMSDU(0x1234)))
 	}
 	second := func() []byte {
-		return padMACResource(macResourceGrant(assocGroupB, 2717, 2, cmceSetupTMSDU(0x1235)))
+		return padMACResource(macResourceGrant(assocGroupB, 2717, assignTS3, cmceSetupTMSDU(0x1235)))
 	}
 	setLI := func(pdu []byte, li uint8) []byte {
 		for i := 0; i < 6; i++ {

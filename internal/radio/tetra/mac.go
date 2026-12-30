@@ -104,10 +104,11 @@ type MACAddress struct {
 
 // ChannelAllocation is the MAC channel-allocation element (§21.5.2): the
 // physical traffic resource assigned to a call. CarrierNumber resolves to Hz
-// via the band plan; Timeslot is the assigned downlink slot.
+// via the band plan; Timeslot is the "timeslot assigned" element as sent, a
+// bit map and not a number (see firstAssignedTimeslot).
 type ChannelAllocation struct {
 	AllocationType uint8
-	Timeslot       uint8 // 4-bit assigned-timeslot field
+	Timeslot       uint8 // 4-bit "timeslot assigned" bit map: 8 = timeslot 1 ... 1 = timeslot 4
 	ULDL           uint8 // 2-bit up/downlink assignment
 	CLCHPermission bool
 	CellChange     bool
@@ -136,6 +137,25 @@ type MACResource struct {
 	SlotGranting   bool
 	ChanAlloc      *ChannelAllocation // nil when no allocation present
 	TMSDUBitOffset int
+}
+
+// firstAssignedTimeslot reads a channel allocation's 4-bit "timeslot
+// assigned" element (EN 300 392-2 §21.5.2, Table 21.87) and returns the
+// lowest-numbered timeslot it assigns, 1..4, or 0 when it assigns none.
+//
+// The element is a bit map, first bit sent = timeslot 1: 1000 is "allocation
+// of timeslot 1" (§23.5.4.2.1), 0001 "Timeslot number 4" and 1111 "All four
+// timeslots" (Table 21.87). 0000 assigns no channel: it sends the MS to its
+// common control channel (§23.5.4.3.2). A voice channel is one timeslot; a
+// channel of several (multi-slot data, a two-slot SCCH) is named here by its
+// first.
+func firstAssignedTimeslot(assigned uint8) uint8 {
+	for tn := uint8(1); tn <= 4; tn++ {
+		if assigned&timeslotBit(tn) != 0 {
+			return tn
+		}
+	}
+	return 0
 }
 
 // parseChanAlloc reads the channel-allocation element at the reader's cursor

@@ -251,7 +251,7 @@ func TestHandleCMCEReleaseDedupsRetransmissions(t *testing.T) {
 	// A new call for the same group re-arms the release path even inside the
 	// dedup window: its teardown is a distinct event and must publish.
 	now = now.Add(time.Second)
-	cc.publishGrant(VoiceGrant{DestSSI: gssi, CarrierNumber: 1000, Timeslot: 1})
+	cc.publishGrant(VoiceGrant{DestSSI: gssi, CarrierNumber: 1000, TimeslotMap: assignTS4})
 	now = now.Add(500 * time.Millisecond)
 	release()
 	if n := countReleases(); n != 1 {

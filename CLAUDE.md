@@ -1108,12 +1108,8 @@ confirmation before any close-as-completed.
   `slotOf` / `ndbSBSlotShift` guess (a sync burst anchors a fixed slot) is NOT that: sync bursts fill
   whichever timeslots are unallocated. (3) **A channel allocation's "timeslot assigned" is a 4-bit
   MAP** (8 = timeslot 1 ... 1 = timeslot 4, 0 = go to the common control channel; Wireshark's
-  `Timeslot-Assigned`: 1 is `timeslot-4`, 15 `all-four-timeslots`). `publishGrantFromMAC` still sets
-  `VoiceGrant.Timeslot = field & 3`, which is right for timeslots 1 and 3 and names timeslot 2 as 1
-  and timeslot 4 as 2: that is the "distinct calls collide on one value, the field does not map to
-  the physical slot" the voice chain's comments record. NOT changed here (the fixtures encode an
-  index, and the engine keys calls on it); `VoiceGrant.TimeslotMap` carries the raw field for the
-  tracker only. A run = one marker on one timeslot: announced after 3 confident slots and 1.1 s (a
+  `Timeslot-Assigned`: 1 is `timeslot-4`, 15 `all-four-timeslots`). The grant's own timeslot was
+  read as `field & 3`, plus one, until 30 Dec; fixed then, see the note after this one. A run = one marker on one timeslot: announced after 3 confident slots and 1.1 s (a
   rebroadcast grant about a multiframe later must be able to explain it first), ended by 3 slots in a
   row read as anything else, by 2 s without the marker, by a grant decoded late, or by cc.lost. A
   grant accounts for a run by its usage marker, or, when it names none, by the map. Positions are
@@ -1123,6 +1119,27 @@ confirmation before any close-as-completed.
   fail a unit test; the real-air test fails none of them (a marker once a multiframe is 1.02 s
   apart, just over the 1 s build gap), so it pins the clock and the run, not those rules. No
   encrypting cell has been decoded here (#764/#771).
+- **A TETRA grant's timeslot is read from the allocation's bit map (30 Dec), and "timeslot assigned"
+  0000 is not a grant.** `publishGrantFromMAC` published `(field & 3) + 1`: right for timeslots 1
+  (1000) and 3 (0010), but timeslot 2 (0100) came out as 1 and timeslot 4 (0001) as 2, and two calls
+  on timeslots 1 and 2 of one carrier shared label 1, so the engine's TETRA channel fold (a grant on
+  an active call's frequency + timeslot is a repeat) swallowed the second call. That misreading is
+  what the old comments called "the channel-allocation timeslot does not map to the physical slot on
+  real air". The standard settles the bit order in its own words (EN 300 392-2 V3.8.1): Table 21.87
+  has 0001 "Timeslot number 4" and 1111 "All four timeslots", and 23.5.4.2.1 says "'timeslot
+  assigned' = 1000, i.e. allocation of timeslot 1". Now `firstAssignedTimeslot` (`mac.go`),
+  `VoiceGrant.Timeslot()` (the `Timeslot` field is gone; `TimeslotMap` is the one source, and the
+  grant dedupe keys on it); a channel of several timeslots is named by its first. 0000 is "go to
+  the appropriate common control channel" (23.5.4.3.2), how a call ends for a radio: it was
+  published as a grant on timeslot 1 unless the TM-SDU beside it decoded as a teardown (the
+  ghost-call gate); it now publishes nothing whatever the TM-SDU is (`chan_alloc_to_control` in the
+  decode-status line). The voice chains still pick their slot by usage marker and only LOG the
+  grant's timeslot, so audio is unchanged. Test builders take the bit map (`assignTS1..4` in
+  `grant_timeslot_test.go`), never an index. The one real grant in the repo (the SCBS block in
+  `mac_test.go` / `downlink_test.go`) carries 0001 and now reads timeslot 4; the capture slice with
+  that call's traffic is not committed, so no call has been checked against the timeslot its
+  traffic was on (#764/#771). The ETSI ENs download from `etsi.org/deliver` and `pdftotext` is
+  installed: read the standard's own table before deriving a layout from a decoder.
 - **TETRA control-plane decode surface (the "advanced D-SYSINFO / D-ATTACH/DETACH / D-NEW-CELL /
   SCCH" request) — what's decoded vs deliberately raw.** `ParseSysInfoExtended` (`sysinfo_ext.go`)
   decodes the rest of the 124-bit SYSINFO: common-SCCH count (+ TS2..TS4 mapping),

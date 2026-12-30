@@ -26,8 +26,8 @@ func hexToBits(t *testing.T, s string) []byte {
 // the 467.913 MHz SCBS capture (issue: TETRA voice grants never decoded because
 // the MAC header was fed straight to the L3 parser). This SCH/F block carries a
 // channel-allocation element granting a call onto the cell's own carrier 2716
-// (= 467.913 MHz), timeslot 1, for individual SSI 1005356 — one of the two
-// calls in the capture. The bytes are the exact type-1 payload the receiver
+// (= 467.913 MHz), timeslot 4 (the "timeslot assigned" bit map reads 0001),
+// for individual SSI 1005356 — one of the two calls in the capture. The bytes are the exact type-1 payload the receiver
 // recovered (burst at dibit L=270183).
 func TestParseMACResourceRealGrant(t *testing.T) {
 	const pdu = "20760f572c3c83d538c90a1fe305009e0f92813c83d538c91e1fe301304a1eae5880"
@@ -49,8 +49,8 @@ func TestParseMACResourceRealGrant(t *testing.T) {
 	if m.ChanAlloc.CarrierNumber != 2716 {
 		t.Errorf("grant carrier = %d, want 2716 (467.913 MHz, the cell's own carrier)", m.ChanAlloc.CarrierNumber)
 	}
-	if m.ChanAlloc.Timeslot != 1 {
-		t.Errorf("grant timeslot = %d, want 1", m.ChanAlloc.Timeslot)
+	if m.ChanAlloc.Timeslot != 0b0001 {
+		t.Errorf("timeslot assigned = %04b, want 0001 (timeslot 4)", m.ChanAlloc.Timeslot)
 	}
 }
 

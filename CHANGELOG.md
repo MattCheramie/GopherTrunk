@@ -89,6 +89,25 @@ for tagged releases.
   four cells). The slowest chunks are no faster: those are the receivers' own
   block work. Not measured on a Raspberry Pi.
 
+### Fixed
+- **TETRA: a call's timeslot is the one its grant assigns.** The channel
+  allocation's "timeslot assigned" element is a bit map (1000 = timeslot 1,
+  0100 = 2, 0010 = 3, 0001 = 4; EN 300 392-2 Table 21.87 and clause
+  23.5.4.2.1). It was read as a number, which is right for timeslots 1 and 3
+  only: a call on timeslot 2 was shown as timeslot 1 and one on timeslot 4
+  as timeslot 2 (call rows, events, sidecars, the `{ts}` file-name token, the
+  voice diagnostics record).
+  Two calls on timeslots 1 and 2 of one carrier got the same label, and
+  since a second grant on an active call's frequency and timeslot is taken
+  for a repeat of that call, the second call was not followed. A channel of
+  several timeslots is named by its first. Audio was not affected: the voice
+  chains pick their slot by usage marker. Also, an allocation that assigns
+  no timeslot (0000, "go to the common control channel", sent to end a call
+  for a radio) is no longer published as a grant on timeslot 1; it is
+  counted as `chan_alloc_to_control` in the TETRA decode-status line. From
+  the standard's text and one captured grant (0001, now timeslot 4); not
+  yet checked against a live call on a known timeslot.
+
 ## [v1.5.4] — 2026-12-24
 ### Added
 - **2.4 GHz LoRa in the LoRa decoder (ESP-SDR phase 7 of 7; not tested on

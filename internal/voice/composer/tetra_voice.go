@@ -195,10 +195,13 @@ func drainTETRAIQ(ch <-chan []complex64, process func([]complex64)) {
 // The grant carries the call's usage marker (grantUsage). When both are present
 // and differ, the burst belongs to another call sharing the carrier and is
 // dropped — this is what lets up to four concurrent same-carrier calls decode
-// into independent recordings. The channel-allocation timeslot field is NOT used:
-// on real air it does not map to the physical slot (distinct calls collide on one
-// value), which silently starved every mis-mapped call; the AACH usage marker is
-// the reliable per-slot call identifier.
+// into independent recordings. The grant's timeslot is NOT used to pick the slot.
+// An earlier version matched it against each burst's slot number and silently
+// starved calls: the grant's value was wrong for timeslots 2 and 4 (the
+// allocation's "timeslot assigned" bit map was read as a number, fixed since),
+// and the extractor's own slot number, taken from the sync burst, is not
+// dependable either. The AACH usage marker needs no slot numbering and is the
+// reliable per-slot call identifier.
 //
 // Fallbacks (never discard the granted call's own speech on a guess):
 //   - grantUsage == 0 (the grant was addressed by plain SSI, no usage marker):
@@ -291,10 +294,11 @@ func (c *Composer) decodeTETRASpeech(bt *boundaryTracker, rs rawFrameSink, seria
 // tetraSlotDemux replaces the per-call extractors with ONE receiver + extractor
 // for the whole carrier whose AACH/SB state stays warm across calls. It routes
 // each decoded burst to the single call that owns that burst's AACH downlink
-// usage marker (the reliable per-call identifier — the channel-allocation timeslot
-// does not map to the physical slot on real air, and the SB slot index jitters
-// across adjacent slots). owners is keyed by usage marker with most-recent-grant-
-// wins, so a new call for a reused marker immediately displaces the lingering one.
+// usage marker (the reliable per-call identifier — it needs no slot numbering,
+// and the extractor's SB slot index jitters across adjacent slots, so the grant's
+// timeslot has nothing dependable to be matched against). owners is keyed by
+// usage marker with most-recent-grant-wins, so a new call for a reused marker
+// immediately displaces the lingering one.
 // One demux exists per carrier for the composer's lifetime; per-call chains are
 // thin owners that register/unregister a marker.
 type tetraSlotDemux struct {

@@ -83,11 +83,12 @@ func TestDiscriminatorClassification(t *testing.T) {
 // addressed to the group SSI), replacing the byte-aligned D-CONNECT the deleted
 // AsVoiceGrant used to parse. The bit-accurate CMCE parse itself is covered by
 // cmce_parse_test.go and the end-to-end MAC path by downlink_test.go.
-func grantMAC(dst uint32, carrier uint16, slot uint8, enc bool) MACResource {
+// assigned is the allocation's "timeslot assigned" bit map (assignTS1..4).
+func grantMAC(dst uint32, carrier uint16, assigned uint8, enc bool) MACResource {
 	return MACResource{
 		Encrypted: enc,
 		Address:   MACAddress{Type: addrSSI, SSI: dst},
-		ChanAlloc: &ChannelAllocation{CarrierNumber: carrier, Timeslot: slot},
+		ChanAlloc: &ChannelAllocation{CarrierNumber: carrier, Timeslot: assigned},
 	}
 }
 
@@ -308,10 +309,10 @@ func TestControlChannelEmitsGrant(t *testing.T) {
 		Now:         func() time.Time { return fixed },
 	})
 
-	// A MAC-RESOURCE grant for dest 0x00ABCD on carrier 200 / slot 1, encrypted,
+	// A MAC-RESOURCE grant for dest 0x00ABCD on carrier 200 / timeslot 4, encrypted,
 	// with a D-SETUP CMCE PDU supplying the source SSI (0x000123), non-emergency.
 	cc.publishGrantFromMAC(
-		grantMAC(0x00ABCD, 200, 1, true),
+		grantMAC(0x00ABCD, 200, assignTS4, true),
 		CMCEMessage{Type: CMCETypeDSetup, PartySSI: 0x000123},
 		true,
 	)
@@ -366,7 +367,7 @@ func TestControlChannelGrantWithoutResolver(t *testing.T) {
 	defer sub.Close()
 
 	cc := New(Options{Bus: bus, FrequencyHz: 380_500_000})
-	cc.publishGrantFromMAC(grantMAC(3, 42, 0, false), CMCEMessage{}, false)
+	cc.publishGrantFromMAC(grantMAC(3, 42, assignTS1, false), CMCEMessage{}, false)
 
 	<-sub.C // cc.locked
 	ev := <-sub.C

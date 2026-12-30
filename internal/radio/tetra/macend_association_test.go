@@ -39,8 +39,8 @@ func TestIngestMACWalksPastMACEnd(t *testing.T) {
 	tmsdu := cmceSetupTMSDU(0x1234)
 	split := len(tmsdu) - 16
 	ingestMACAt(cc, 0, macResourceStartNoAlloc(assocGroupA, 0, tmsdu[:split]))
-	end := padMACEnd(macEndWithAlloc(2716, 1, tmsdu[split:]))
-	next := padMACResource(macResourceGrant(assocGroupB, 2717, 2, cmceSetupTMSDU(0x1235)))
+	end := padMACEnd(macEndWithAlloc(2716, assignTS4, tmsdu[split:]))
+	next := padMACResource(macResourceGrant(assocGroupB, 2717, assignTS3, cmceSetupTMSDU(0x1235)))
 	ingestMACAt(cc, 1020, associatedBlock(t, end, next))
 
 	groups := grantGroups(sub)
@@ -58,8 +58,8 @@ func TestIngestMACWalksPastMACEnd(t *testing.T) {
 // itself.
 func TestIngestMACWalksPastStrayMACEnd(t *testing.T) {
 	cc, sub := newAssociationCC(t)
-	end := padMACEnd(macEndWithAlloc(2716, 1, cmceSetupTMSDU(0x1234)[:16]))
-	next := padMACResource(macResourceGrant(assocGroupB, 2717, 2, cmceSetupTMSDU(0x1235)))
+	end := padMACEnd(macEndWithAlloc(2716, assignTS4, cmceSetupTMSDU(0x1234)[:16]))
+	next := padMACResource(macResourceGrant(assocGroupB, 2717, assignTS3, cmceSetupTMSDU(0x1235)))
 	ingestMACAt(cc, 0, associatedBlock(t, end, next))
 
 	groups := grantGroups(sub)
@@ -76,9 +76,9 @@ func TestIngestMACWalksPastStrayMACEnd(t *testing.T) {
 // room for a Null PDU. In each case a grant for group B sits where a naive
 // walk would find it.
 func TestIngestMACEndWalkStopRules(t *testing.T) {
-	end := func() []byte { return padMACEnd(macEndWithAlloc(2716, 1, cmceSetupTMSDU(0x1234)[:16])) }
+	end := func() []byte { return padMACEnd(macEndWithAlloc(2716, assignTS4, cmceSetupTMSDU(0x1234)[:16])) }
 	next := func() []byte {
-		return padMACResource(macResourceGrant(assocGroupB, 2717, 2, cmceSetupTMSDU(0x1235)))
+		return padMACResource(macResourceGrant(assocGroupB, 2717, assignTS3, cmceSetupTMSDU(0x1235)))
 	}
 	cases := []struct {
 		name  string
