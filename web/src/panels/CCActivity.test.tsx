@@ -63,6 +63,40 @@ describe("CCActivity panel", () => {
     expect(screen.getByText(/Nothing here yet/)).toBeInTheDocument();
   });
 
+  it("renders traffic with no decoded grant: timeslot, frequency and, at its end, its length", () => {
+    // The payload is the daemon's trunking.TrafficActivity (snake_case);
+    // there is no talkgroup or radio in it to show.
+    const run = {
+      system: "Net",
+      protocol: "tetra",
+      frequency_hz: 467912500,
+      timeslot: 3,
+      usage_marker: 10,
+      started_at: "2026-12-30T10:00:00Z",
+      slots: 20,
+    };
+    setEvents([
+      {
+        kind: "traffic.end",
+        timestamp: "2026-12-30T10:00:13Z",
+        payload: { ...run, state: "end", duration_ms: 12300, encrypted: false, end_reason: "grant_decoded" },
+      },
+      {
+        kind: "traffic.start",
+        timestamp: "2026-12-30T10:00:01Z",
+        payload: { ...run, state: "start", duration_ms: 1100, encrypted: true },
+      },
+    ]);
+    renderPanel();
+    // The kind labels are also <option>s of the kind filter, so find each
+    // row by its details cell.
+    const start = screen.getByText("timeslot 3 · 467.9125 MHz · encrypted cell").closest("tr");
+    expect(start!.textContent).toMatch(/Traffic, no grant/);
+    expect(start!.textContent).toMatch(/Net/);
+    const end = screen.getByText("timeslot 3 · 467.9125 MHz · 12.3 s · grant decoded").closest("tr");
+    expect(end!.textContent).toMatch(/Traffic ended/);
+  });
+
   it("renders grant events with talkgroup and frequency", () => {
     setEvents([
       {

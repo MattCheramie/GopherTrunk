@@ -18,7 +18,7 @@ const CHANNEL_TYPES = [
 ];
 
 const EVENT_KINDS =
-  "call.start, call.end, call.complete, grant, tone.alert, cc.locked, cc.lost, affiliation, registration, patch, call.encryption, talker.alias, location";
+  "call.start, call.end, call.complete, grant, tone.alert, cc.locked, cc.lost, affiliation, registration, patch, call.encryption, talker.alias, location, traffic.start, traffic.end";
 
 function formatNumList(v: number[] | null): string {
   return (v ?? []).join(", ");
@@ -182,7 +182,7 @@ export function AlertsSection() {
                   ]}
                   onChange={(v) => setR({ ...r, Encrypted: v })}
                 />
-                <NumberField label="Min duration (ms)" value={r.MinDurationMs} onChange={(v) => setR({ ...r, MinDurationMs: v })} help="call.end / call.complete only." />
+                <NumberField label="Min duration (ms)" value={r.MinDurationMs} onChange={(v) => setR({ ...r, MinDurationMs: v })} help="call.end / call.complete / traffic.end only." />
                 <TextField label="Cooldown" value={r.Cooldown} onChange={(v) => setR({ ...r, Cooldown: v })} help="e.g. 30s, 5m — per system + talkgroup." />
                 <TextField label="Keywords" value={formatCommaList(r.Keywords)} onChange={(v) => setR({ ...r, Keywords: parseCommaList(v) })} help="Fire only when a transcript / alias / reason contains one of these (comma-separated, case-insensitive). Use with on: call.transcript." />
                 <BoolField label="Attach audio" value={r.AttachAudio} onChange={(v) => setR({ ...r, AttachAudio: v })} help="call.complete rules: attach the recording (Discord / Telegram / webhook)." />

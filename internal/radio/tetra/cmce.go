@@ -63,7 +63,16 @@ type VoiceGrant struct {
 	DestSSI        uint32 // 24-bit
 	CarrierNumber  uint16 // 12-bit
 	Timeslot       uint8  // 2-bit (0..3)
-	UsageMarker    uint8  // downlink usage marker (AACH §21.4.7); 0 = none
+	// TimeslotMap is the channel allocation's 4-bit "timeslot assigned"
+	// element as sent (§21.5.2): a bit map, 8 = timeslot 1, 4 = timeslot 2,
+	// 2 = timeslot 3, 1 = timeslot 4, 0 = go to the common control channel
+	// (Wireshark's Timeslot-Assigned: 1 is timeslot-4, 15 all-four-timeslots).
+	// Timeslot above is the older low-two-bits reading of the same element
+	// and does not name the physical slot (the voice chain demultiplexes by
+	// usage marker for that reason). Only the traffic-activity tracker reads
+	// the map. Zero on a grant not built from a channel allocation.
+	TimeslotMap uint8
+	UsageMarker uint8 // downlink usage marker (AACH §21.4.7); 0 = none
 	// Individual marks a grant whose DestSSI is an individual subscriber ISSI
 	// (a unit-to-unit / individual-addressed call), not a talkgroup GSSI — so the
 	// engine and UI do not surface the radio ID as a phantom talkgroup. Set by

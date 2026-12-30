@@ -38,6 +38,8 @@ const CC_KINDS: Record<string, string> = {
   "talker.alias": "Talker alias",
   "cc.locked": "CC locked",
   "cc.lost": "CC lost",
+  "traffic.start": "Traffic, no grant",
+  "traffic.end": "Traffic ended",
   "cchunt.progress": "CC hunt",
   "cchunt.failed": "CC hunt failed",
   "dmr.grant.observed": "DMR grant",
@@ -407,6 +409,23 @@ function renderRow(
       const details =
         freq ? `@ ${(freq / 1e6).toFixed(4)} MHz` : "";
       return { ts: ev.timestamp, kind: ev.kind, label, system, details, raw: ev.payload };
+    }
+    case "traffic.start":
+    case "traffic.end": {
+      // Traffic on a decoded carrier that no decoded grant accounts for
+      // (TETRA: read from the slots' access-assignment channel). There is
+      // no talkgroup or radio to show, only where and for how long.
+      const system = str(payload.system);
+      const freq = num(payload.frequency_hz);
+      const parts = [`timeslot ${num(payload.timeslot)}`];
+      if (freq) parts.push(`${(freq / 1e6).toFixed(4)} MHz`);
+      if (payload.encrypted === true) parts.push("encrypted cell");
+      if (ev.kind === "traffic.end") {
+        parts.push(`${(num(payload.duration_ms) / 1000).toFixed(1)} s`);
+        const reason = str(payload.end_reason);
+        if (reason) parts.push(reason.replace(/_/g, " "));
+      }
+      return { ts: ev.timestamp, kind: ev.kind, label, system, details: parts.join(" · "), raw: ev.payload };
     }
     case "cchunt.progress": {
       const system = str(payload.system);

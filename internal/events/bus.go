@@ -303,6 +303,17 @@ const (
 	// logging, operator surfacing, and optional config writeback. Payload is
 	// DMRBandPlanLearned.
 	KindDMRBandPlanLearned Kind = "dmr.bandplan.learned"
+
+	// KindTrafficStart / KindTrafficEnd report traffic on a decoded carrier
+	// that no decoded grant accounts for (issue #1607): a timeslot whose
+	// access-assignment channel names a traffic usage marker while the
+	// control channel announced no call for it. On a TETRA cell with
+	// air-interface encryption the channel allocation is ciphertext, so
+	// this is the only sign a call is in progress. Payload is
+	// trunking.TrafficActivity. It is NOT a call: no talkgroup, no radio
+	// ID, nothing is followed or recorded. One start and one end per run.
+	KindTrafficStart Kind = "traffic.start"
+	KindTrafficEnd   Kind = "traffic.end"
 )
 
 // Stage names a particular FEC / parser checkpoint inside a protocol

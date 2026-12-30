@@ -125,6 +125,15 @@ backend's text for a finished recording: `system`, `protocol`, `group_id`,
 `source_id`, `frequency_hz`, `device_serial`, `call_started_at`, `segment`,
 `audio_path`, `text`, `at`).
 
+`traffic.start` and `traffic.end` (passthrough, snake_case) report traffic on
+a decoded TETRA carrier that no decoded grant accounts for, as on a cell that
+encrypts its signalling: `system`, `protocol`, `frequency_hz`, `timeslot`,
+`usage_marker`, `state` (`start` / `end`), `started_at`, `duration_ms`,
+`slots`, `encrypted` (the cell's signalling, not the call), `end_reason` on
+the end (`released`, `timeout`, `grant_decoded`, `cc_lost`), `at`. They are
+not calls: no talkgroup, no radio, nothing recorded. `GET /api/v1/traffic` is
+the pollable form. See [TETRA traffic activity](tetra-traffic-activity.md).
+
 The in-call passthrough kinds `call.source`, `call.talker`, `call.release` and
 `call.segment` now carry snake_case field names matching the grant DTO
 (`system`, `group_id`, `source_id`, `frequency_hz` on `call.source`, `at`, …)

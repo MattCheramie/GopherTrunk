@@ -141,6 +141,9 @@ func (c *ControlChannel) Process(dibits []uint8, baseIdx int) int {
 			p.ncdb = newDownlinkNCDB(c.decodeDownlinkSlot)
 		}
 		p.ncdb.process(dibits, diffs, baseIdx)
+		// Traffic runs are timed in signal: let them age (and end) on a
+		// stretch that decoded no slot at all.
+		c.tickTraffic(baseIdx + len(dibits))
 	}
 
 	p.matchScratch, _ = p.det.Process(p.matchScratch[:0], dibits, baseIdx)
@@ -349,6 +352,9 @@ func (c *ControlChannel) decodeSB(p *processState, L int) {
 	c.noteSlotSeenLocked(L + sbNCDBOffset)
 	c.mcchSharing = sync.Sharing == SharingMCCH
 	c.mu.Unlock()
+	// The SYNC PDU names its own timeslot and frame: the slot clock the
+	// traffic-activity tracker reads every other slot's AACH against (#1607).
+	c.observeSyncBurst(L+sbNCDBOffset, sync)
 	if c.syncRotationSink != nil {
 		c.syncRotationSink(bschRot, L-sbBSCHDibits)
 	}

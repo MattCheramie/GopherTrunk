@@ -695,6 +695,77 @@ func TestConfigValidation(t *testing.T) {
 
 // TestNormalizeUnitSignalling: the P25 unit-signalling kinds map onto the
 // common fields with a kind-specific Detail, and get a default message.
+// TestNormalizeTrafficActivity: traffic with no decoded grant (#1607)
+// reaches the rule engine with its timeslot, frequency, the cell's
+// encryption and, on the end event, its length, so the ordinary conditions
+// (`encrypted: only`, `min_duration_ms`, `systems`) apply to it.
+func TestNormalizeTrafficActivity(t *testing.T) {
+	at := time.Unix(1700000000, 0)
+	a := trunking.TrafficActivity{
+		System: "Net", Protocol: "tetra", FrequencyHz: 467_912_500,
+		Timeslot: 3, UsageMarker: 10, State: trunking.TrafficStateStart,
+		StartedAt: at.Add(-time.Second), DurationMs: 1100, Slots: 19, Encrypted: true, At: at,
+	}
+	e, ok := Normalize(events.Event{Kind: events.KindTrafficStart, Payload: a})
+	if !ok {
+		t.Fatal("traffic.start not normalised")
+	}
+	if e.System != "Net" || e.Protocol != "tetra" || e.Timeslot != 3 || e.FrequencyHz != 467_912_500 ||
+		!e.Encrypted || !e.At.Equal(at) || e.Talkgroup != 0 || e.Source != 0 {
+		t.Errorf("traffic.start normalised to %+v", e)
+	}
+	if got, want := defaultMessage(e), "Net · traffic on timeslot 3 with no decoded grant (encrypted cell) · 467.9125 MHz"; got != want {
+		t.Errorf("message = %q, want %q", got, want)
+	}
+	if e.Title() != "Traffic, no grant" {
+		t.Errorf("title = %q", e.Title())
+	}
+
+	a.State, a.DurationMs, a.EndReason, a.Encrypted = trunking.TrafficStateEnd, 12_300, trunking.TrafficEndReleased, false
+	end, ok := Normalize(events.Event{Kind: events.KindTrafficEnd, Payload: a})
+	if !ok {
+		t.Fatal("traffic.end not normalised")
+	}
+	if end.Duration != 12_300*time.Millisecond || end.EndReason != "released" || end.Encrypted {
+		t.Errorf("traffic.end normalised to %+v", end)
+	}
+	if got, want := defaultMessage(end), "Net · traffic on timeslot 3 with no decoded grant · 467.9125 MHz · ended after 12.3 s"; got != want {
+		t.Errorf("message = %q, want %q", got, want)
+	}
+	if end.Title() != "Traffic ended" {
+		t.Errorf("title = %q", end.Title())
+	}
+
+	// The conditions a rule would put on it.
+	cfg := config.AlertRuleConfig{Name: "busy", On: []string{"traffic.start", "traffic.end"}, Channels: []string{"c"}}
+	if errs := (config.Config{Alerts: config.AlertsConfig{
+		Channels: []config.AlertChannelConfig{{Name: "c", Type: "discord", URL: "https://x"}},
+		Rules:    []config.AlertRuleConfig{cfg},
+	}}).ValidateSection("alerts"); len(errs) != 0 {
+		t.Fatalf("a rule on traffic.start / traffic.end does not validate: %v", errs)
+	}
+	r, _ := NewRule(cfg)
+	if !r.Matches(e) || !r.Matches(end) {
+		t.Error("a rule on both kinds did not match them")
+	}
+	cfg.Encrypted = "only"
+	r, _ = NewRule(cfg)
+	if !r.Matches(e) || r.Matches(end) {
+		t.Error("encrypted: only should keep the run on the encrypting cell and drop the other")
+	}
+	cfg.Encrypted, cfg.MinDurationMs = "", 5000
+	cfg.On = []string{"traffic.end"}
+	r, _ = NewRule(cfg)
+	if !r.Matches(end) {
+		t.Error("min_duration_ms: 5000 dropped a 12.3 s run")
+	}
+	a.DurationMs = 2000
+	short, _ := Normalize(events.Event{Kind: events.KindTrafficEnd, Payload: a})
+	if r.Matches(short) {
+		t.Error("min_duration_ms: 5000 kept a 2 s run")
+	}
+}
+
 func TestNormalizeUnitSignalling(t *testing.T) {
 	at := time.Unix(1700000000, 0)
 	cases := []struct {

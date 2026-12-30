@@ -235,6 +235,9 @@ func (c *ControlChannel) decodeDownlinkSlot(pos int, bkn1, aach1, aach2, bkn2 []
 			aa, aachTrusted = parsed, true
 		}
 	}
+	// The slot's usage marker feeds the traffic-activity tracker (#1607),
+	// which also needs to hear about a slot it cannot classify, to keep time.
+	c.observeSlotAACH(pos, aa, aachTrusted)
 	rots := []uint8{0}
 
 	// Soft data (the per-symbol differentials) lets the longer SCH/F and SCH/HD
@@ -483,6 +486,11 @@ func (c *ControlChannel) ingestMACPDU(recovered []byte) int {
 		if !ok || m.NullPDU {
 			return 0
 		}
+		if m.Encrypted {
+			// The cell encrypts its signalling: the reason a traffic run
+			// may have no decodable grant (see activity.go).
+			c.traffic.noteEncrypted()
+		}
 		return c.ingestResource(m, recovered)
 	case MACPDUFragEnd:
 		// Continuation of a start-fragment TM-SDU (§21.4.3.3/.4). MAC-FRAG appends;
@@ -709,6 +717,7 @@ func (c *ControlChannel) publishGrantFromMAC(m MACResource, msg CMCEMessage, hav
 		DestSSI:       m.Address.SSI,
 		CarrierNumber: m.ChanAlloc.CarrierNumber,
 		Timeslot:      m.ChanAlloc.Timeslot & 0x3,
+		TimeslotMap:   m.ChanAlloc.Timeslot & 0xF,
 		// The MAC address usage marker (present when the party is addressed by
 		// SSI+usage, §21.4.3.1) is the call's downlink usage marker — the reliable
 		// key the voice chain uses to demultiplex concurrent same-carrier calls by

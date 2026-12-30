@@ -470,7 +470,10 @@ type Daemon struct {
 	affiliations *trunking.AffiliationTracker
 	siteTracker  *trunking.SiteTracker
 	grantTracker *trunking.GrantTracker
-	recorder     *voice.Recorder
+	// trafficTracker keeps the traffic runs no decoded grant accounts for
+	// (traffic.start / traffic.end, #1607) for GET /api/v1/traffic.
+	trafficTracker *trunking.TrafficTracker
+	recorder       *voice.Recorder
 	// voiceDecoder is the recorder the composer decodes digital voice through
 	// and taps PCM from for the live web/gRPC stream. It equals `recorder` when
 	// a recordings directory is configured; otherwise it is a decode-only
@@ -2307,6 +2310,17 @@ func (d *Daemon) buildLogsTrackersAndSinks(cfg config.Config, log *slog.Logger, 
 		d.grantTracker = gt
 	}
 
+	// Traffic tracker — always on, like the grant tracker: the runs of
+	// traffic that no decoded grant accounts for (a TETRA cell that encrypts
+	// its signalling shows its calls only this way), at GET /api/v1/traffic.
+	{
+		tt, err := trunking.NewTrafficTracker(trunking.TrafficTrackerOptions{Bus: d.bus})
+		if err != nil {
+			return fmt.Errorf("daemon: traffic tracker: %w", err)
+		}
+		d.trafficTracker = tt
+	}
+
 	// Tone-out detector — optional. Built before the composer so it can
 	// share the composer's PCM sink via fanoutSink.
 	if len(cfg.ToneOut.Profiles) > 0 {
@@ -3402,6 +3416,9 @@ func (d *Daemon) buildAPIServer(cfg config.Config, version string, log *slog.Log
 		if d.grantTracker != nil {
 			opts.Grants = grantsProvider{d.grantTracker}
 		}
+		if d.trafficTracker != nil {
+			opts.Traffic = d.trafficTracker
+		}
 		if d.metrics != nil {
 			opts.MetricsHandler = d.metrics.Handler()
 			d.registerPullMetrics(log)
@@ -3846,6 +3863,11 @@ func (d *Daemon) Run(ctx context.Context) error {
 	if d.grantTracker != nil {
 		d.spawn(runCtx, "grant-tracker", false, func(ctx context.Context) error {
 			return d.grantTracker.Run(ctx)
+		})
+	}
+	if d.trafficTracker != nil {
+		d.spawn(runCtx, "traffic-tracker", false, func(ctx context.Context) error {
+			return d.trafficTracker.Run(ctx)
 		})
 	}
 	if d.p25p2Follower != nil {
@@ -4384,6 +4406,9 @@ func (d *Daemon) Close() {
 		}
 		if d.grantTracker != nil {
 			_ = d.grantTracker.Close()
+		}
+		if d.trafficTracker != nil {
+			_ = d.trafficTracker.Close()
 		}
 		if d.siteTracker != nil {
 			_ = d.siteTracker.Close()

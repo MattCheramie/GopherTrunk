@@ -57,13 +57,14 @@ alerts:
 | `call.encryption` | a call's algorithm / key id is decoded mid-call, or the call goes clear (algorithm 128); `encrypted: only` skips the clear ones | algorithm, key id |
 | `talker.alias` | an over-the-air alias decodes | alias |
 | `location` | a subscriber GPS fix decodes | latitude, longitude |
+| `traffic.start` / `traffic.end` | a TETRA timeslot carries traffic that no decoded grant accounts for, as on a cell that encrypts its signalling (see [TETRA traffic activity](tetra-traffic-activity.md)) | system, frequency, timeslot, encrypted (the cell's), duration and end reason on the end |
 
 ## Conditions
 
 `systems`, `talkgroups` (a patched supergroup matches when any member is
 listed), `radios` (source IDs), `emergency: true`, `encrypted: only |
 exclude`, `tone_profiles` (tone.alert), `min_duration_ms` (call.end /
-call.complete). `cooldown: 30s` suppresses repeat firings for the same
+call.complete / traffic.end). `cooldown: 30s` suppresses repeat firings for the same
 system + talkgroup (or tone profile) inside the window, so a busy dispatch
 channel does not page you on every over while a different talkgroup still
 gets through.
