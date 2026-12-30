@@ -126,7 +126,8 @@ in-binary vocoders against a `.raw` frame stream out-of-band:
 
 ```sh
 gophertrunk decode -in call.raw -out call.wav -vocoder imbe
-gophertrunk decode -in dmr.raw  -out dmr.wav  -vocoder ambe2-dmr   # also P25 Phase 2 / NXDN / dPMR / YSF
+gophertrunk decode -in dmr.raw  -out dmr.wav  -vocoder ambe2-dmr   # also P25 Phase 2 / NXDN / dPMR / YSF (DN, V/D mode 1)
+gophertrunk decode -in ysf-vw.raw -out ysf-vw.wav -vocoder imbe     # a YSF Voice Full Rate (VW) call: IMBE frames
 gophertrunk decode -in dstar.raw -out dstar.wav -vocoder ambe2      # D-STAR only (AMBE 3600x2400)
 gophertrunk decode -list-vocoders   # enumerate registered names
 ```

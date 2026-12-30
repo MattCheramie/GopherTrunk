@@ -29,6 +29,20 @@ for tagged releases.
   the decoder tuned that control channel, across resyncs and relocks on the
   same frequency, so after hours on one channel it moves slowly. The chip and
   its thresholds are unchanged.
+- **System Fusion: V/D mode 1 and Voice Full Rate ("VW") calls are decoded
+  (#1261).** A `ysf` channel decoded only V/D mode 2, the "DN" mode radios use
+  by default; a call in either other voice mode was logged and recorded
+  nothing. The mode is read from each frame, so there is nothing to set. V/D
+  mode 1 carries the same AMBE+2 half-rate frames as DN. Voice Full Rate
+  carries the IMBE frames of P25 Phase 1 under its own interleave, so a
+  `ysf` recording now picks its vocoder from the frames it is handed
+  (`ambe2-dmr` or `imbe`), and a VW call's `.raw` file decodes with
+  `gophertrunk decode -vocoder imbe`. The Voice Full Rate layout is held to
+  frames from OP25's own encoder, and both layouts to two reference decoders.
+  Neither mode has been tried on a real transmission: please report a call in
+  one of them that records noise or nothing. The chain's end-of-call line
+  gains `vd1_frames` and `voice_fr_frames`; `undecoded_mode_frames` is now
+  `data_frames` (Data FR, which carries no voice).
 
 ### Changed
 - **A trunked call records from the wideband SDR that decodes its system's

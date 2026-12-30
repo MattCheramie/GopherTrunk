@@ -1327,11 +1327,15 @@ scanner:
   scanner moves on past a beacon. To check, it may stay on a DMR channel
   whose carrier is up for up to half a second; a silent channel costs no
   extra time.
-- **System Fusion: DN mode only.** A `ysf` channel decodes V/D mode 2,
-  the "DN" mode Yaesu radios use by default. Calls in V/D mode 1 or
-  Voice Full Rate ("VW") are recognised and logged but not decoded.
-  Wires-X / network traffic relayed by a repeater is ordinary DN audio
-  on air and decodes the same way.
+- **System Fusion voice modes.** A `ysf` channel decodes all three: V/D
+  mode 2 (the "DN" mode Yaesu radios use by default), V/D mode 1, and
+  Voice Full Rate ("VW"). The mode is read from each frame, so nothing
+  is configured. DN is confirmed on a real radio. V/D mode 1 and VW are
+  built from the reference decoders and have not been tried on a real
+  transmission yet: if a call in one of them records noise or nothing,
+  please report it with the debug log. Wires-X / network traffic relayed
+  by a repeater is ordinary DN audio on air and decodes the same way.
+  Data FR transmissions carry no voice and record nothing.
 - **System Fusion channels open only on a Fusion transmission.** Like a
   DMR channel, a `ysf` channel opens when it hears a YSF frame sync, not
   on any carrier: an analog FM signal on the frequency (a test tone, an

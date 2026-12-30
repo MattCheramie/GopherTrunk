@@ -90,7 +90,9 @@ real-air confirmation**. A single labeled capture closes each one.
   mode, three keyups, every frame decoded (header, V/D mode 2, terminator)
   once the receiver had a symbol AGC; a 1.2 s slice of it is a regression
   fixture. A second radio, a repeater, or a Wires-X relay would still add
-  something.
+  something. **Wanted most: a transmission in VW mode (Voice Full Rate)
+  or in V/D mode 1.** Both are decoded from the reference decoders'
+  layouts and neither has met a real radio.
 - **What to capture:** A YSF carrier (Pi-Star/reflector or a keyed HT).
 - **Format:** complex float32 `.cfile` / int16 `.bin` (or stereo IQ WAV).
 - **Sample rate:** ≥ 48 kHz nominal.
@@ -287,10 +289,10 @@ false-positive coverage but **not blocking**.
   pinned to dsdcc's routines, but no real beacon has been decoded.
 
 ### Separate from captures: digital-voice composer chains
-YSF and EDACS ProVoice voice are followed and logged but **not yet
-turned into PCM** — that's an *implementation* gap (vocoder/composer
-wiring), not something a capture unblocks. (TETRA, NXDN, dPMR, and
-D-STAR voice now decode to PCM — TETRA verified bit-exact against the
+EDACS ProVoice voice is followed and logged but **not yet turned into
+PCM** — that's an *implementation* gap (vocoder/composer wiring), not
+something a capture unblocks. (TETRA, NXDN, dPMR, D-STAR and YSF voice
+now decode to PCM — TETRA verified bit-exact against the
 ETSI EN 300 395-2 reference, NXDN on real captures. dPMR and D-STAR
 voice follow their air formats as two reference decoders each have
 them — dPMR per ETSI TS 102 658, with the AMBE+2 frame layout DMR and

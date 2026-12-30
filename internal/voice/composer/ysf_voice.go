@@ -27,18 +27,24 @@ func newYSFVoiceFrontEnd(iqHz float64, bw uint32) *decimatingFIR {
 
 // runYSFVoiceChain consumes IQ for one System Fusion call (issue #1261): the
 // YSF receiver recovers dibits, ysf.AirFramer cuts them into frames at each
-// sync word, the on-air FICH says which frames carry voice and in which
-// mode, and ysf.DecodeVD2Voice extracts the five AMBE+2 frames of each
-// V/D mode 2 frame. Those go to the recorder as 7-byte frames, which maps
-// "ysf" to the "ambe2-dmr" vocoder (the same 49-bit AMBE+2 payload DMR
-// carries; pinned by ysf.TestDecodeVD2VoiceMatchesDMRSilence).
+// sync word, and the on-air FICH says which frames carry voice and in which
+// of the three voice modes:
 //
-// Only V/D mode 2 (the "DN" mode radios use by default) is decoded. V/D
-// mode 1 and Voice Full Rate ("VW") frames are counted and logged, not
-// decoded.
+//   - V/D mode 2 (the "DN" mode radios use by default): ysf.DecodeVD2Voice,
+//     five AMBE+2 frames a frame;
+//   - V/D mode 1: ysf.DecodeVD1Voice, five AMBE+2 frames a frame;
+//   - Voice Full Rate ("VW"): ysf.DecodeVFRVoice, five IMBE frames a frame,
+//     two in the first frame of a transmission.
 //
-// ⚠️ UNVERIFIED ON AIR. The FICH and VD2 layouts are pinned against
-// MMDVMHost's encoder and YSF2DMR's constants, not against a capture.
+// AMBE+2 frames go to the recorder as 7 bytes and IMBE frames as 11; the
+// recorder decodes a "ysf" call with the vocoder the frame size names
+// (voice.frameVocoders: "ambe2-dmr", the 49-bit AMBE+2 payload DMR carries,
+// or "imbe", the P25 Phase 1 vocoder).
+//
+// V/D mode 2 has decoded a real radio (the 23 Dec capture, see
+// ysf_voice_realair_test.go). V/D mode 1 and Voice Full Rate have NOT: their
+// layouts are held to the reference decoders and, for Voice Full Rate, to
+// OP25's encoder (ysf/airvoice_test.go).
 func (c *Composer) runYSFVoiceChain(ctx context.Context, serial, system string, iqCh <-chan []complex64, iqHz float64, groupID uint32, done chan<- struct{}) {
 	defer close(done)
 	defer gtlog.Recover(c.log, "voice-chain-ysf:"+serial, nil)
@@ -47,7 +53,7 @@ func (c *Composer) runYSFVoiceChain(ctx context.Context, serial, system string, 
 	bt := c.newBoundaryTracker(serial, 0, nil)
 	go bt.run(ctx)
 
-	c.log.Info("composer: ysf voice chain started (V/D mode 2 only; unverified on air — experimental)",
+	c.log.Info("composer: ysf voice chain started",
 		"serial", serial, "system", system, "group", groupID)
 
 	fe := newYSFVoiceFrontEnd(iqHz, c.bw)
@@ -57,28 +63,31 @@ func (c *Composer) runYSFVoiceChain(ctx context.Context, serial, system string, 
 	var (
 		voiceFrames  atomic.Uint64
 		vd2Frames    atomic.Uint64
-		otherFrames  atomic.Uint64 // V/D mode 1 / voice FR / data: not decoded
+		vd1Frames    atomic.Uint64
+		vfrFrames    atomic.Uint64
+		otherFrames  atomic.Uint64 // Data FR: carries no voice
 		fichFailures atomic.Uint64
 		syncHits     atomic.Uint64 // frames cut at a frame sync, FICH good or bad
-		warnedMode   bool
 		rail         iqRailMeter
 		iqSamples    uint64
-		// lastVD2 lets a frame whose FICH failed its CRC still decode
-		// when the call's last good FICH said V/D mode 2 voice, as
-		// MMDVMHost does with its last FICH.
-		lastVD2 bool
+		// lastMode is the voice mode the call's last good FICH named, so
+		// that a frame whose FICH failed its CRC still decodes, as
+		// MMDVMHost does with its last FICH. A header or terminator
+		// clears it.
+		lastMode = ysfModeNone
+		// saidMode is the last mode logged, so each change is logged once.
+		saidMode = ysfModeNone
 	)
 	framer := ysf.NewAirFramer(2)
-	write := func(fr ysf.VD2Frame) {
-		packed := framing.PackBitsMSB(fr.Info)
+	write := func(frame []byte, corrected int) {
 		voiceFrames.Add(1)
 		bt.onVoice(0)
 		var werr error
 		switch {
 		case ers != nil:
-			werr = ers.WriteRawFrameWithErrors(serial, packed, fr.Corrected)
+			werr = ers.WriteRawFrameWithErrors(serial, frame, corrected)
 		case rs != nil:
-			werr = rs.WriteRawFrame(serial, packed)
+			werr = rs.WriteRawFrame(serial, frame)
 		}
 		if werr != nil {
 			c.log.Warn("composer: ysf raw-frame write failed", "serial", serial, "err", werr)
@@ -87,29 +96,42 @@ func (c *Composer) runYSFVoiceChain(ctx context.Context, serial, system string, 
 	rx := newYSFVoiceReceiver(fe.OutRateHz(), func(dibits []uint8, baseIdx int) {
 		for _, af := range framer.Process(dibits, baseIdx) {
 			syncHits.Add(1)
-			isVoice := false
-			switch {
-			case af.FICHOK:
-				lastVD2 = af.FICH.FI == ysf.AirFIComms && af.FICH.DT == ysf.AirDTVDMode2
-				isVoice = lastVD2
-				if af.FICH.FI == ysf.AirFIComms && !lastVD2 {
-					otherFrames.Add(1)
-					if !warnedMode {
-						warnedMode = true
-						c.log.Warn("composer: ysf call is not V/D mode 2 (DN); only V/D mode 2 voice is decoded",
-							"serial", serial, "data_type", af.FICH.DT)
-					}
+			mode := lastMode
+			subHeader := false
+			if af.FICHOK {
+				mode = ysfVoiceMode(af.FICH)
+				lastMode = mode
+				subHeader = ysf.VFRSubHeader(af.FICH)
+				if mode != saidMode && af.FICH.FI == ysf.AirFIComms {
+					saidMode = mode
+					c.log.Info("composer: ysf voice mode", "serial", serial,
+						"mode", mode.String(), "data_type", af.FICH.DT)
 				}
-			default:
+				if mode == ysfModeNone && af.FICH.FI == ysf.AirFIComms {
+					otherFrames.Add(1)
+				}
+			} else {
 				fichFailures.Add(1)
-				isVoice = lastVD2
 			}
-			if !isVoice {
-				continue
-			}
-			vd2Frames.Add(1)
-			for _, fr := range ysf.DecodeVD2Voice(af.Payload) {
-				write(fr)
+			switch mode {
+			case ysfModeVD2:
+				vd2Frames.Add(1)
+				for _, fr := range ysf.DecodeVD2Voice(af.Payload) {
+					write(framing.PackBitsMSB(fr.Info), fr.Corrected)
+				}
+			case ysfModeVD1:
+				vd1Frames.Add(1)
+				for _, fr := range ysf.DecodeVD1Voice(af.Payload) {
+					write(framing.PackBitsMSB(fr.Info), fr.Corrected)
+				}
+			case ysfModeVoiceFR:
+				vfrFrames.Add(1)
+				// A frame whose FICH failed is read as an ordinary
+				// frame: the sub header is the first frame after the
+				// header, and a header clears the mode.
+				for _, fr := range ysf.DecodeVFRVoice(af.Payload, subHeader) {
+					write(fr.Frame, fr.Corrected)
+				}
 			}
 		}
 	})
@@ -119,7 +141,8 @@ func (c *Composer) runYSFVoiceChain(ctx context.Context, serial, system string, 
 	ended := func(how string) {
 		attrs := []any{"serial", serial,
 			"voice_frames", voiceFrames.Load(), "vd2_frames", vd2Frames.Load(),
-			"undecoded_mode_frames", otherFrames.Load(), "fich_failures", fichFailures.Load(),
+			"vd1_frames", vd1Frames.Load(), "voice_fr_frames", vfrFrames.Load(),
+			"data_frames", otherFrames.Load(), "fich_failures", fichFailures.Load(),
 			"sync_hits", syncHits.Load(), "adc_rail_pct", rail.pct(), "iq_samples", iqSamples}
 		c.log.Info("composer: ysf voice chain ended"+how, attrs...)
 		bt.recordDecode(attrs)
@@ -150,6 +173,46 @@ func (c *Composer) runYSFVoiceChain(ctx context.Context, serial, system string, 
 			rx.Process(fe.Process(nil, iq))
 		}
 	}
+}
+
+// ysfMode is the voice mode of a System Fusion frame, from its FICH.
+type ysfMode uint8
+
+const (
+	ysfModeNone    ysfMode = iota // header, terminator, data: no voice frames
+	ysfModeVD1                    // V/D mode 1
+	ysfModeVD2                    // V/D mode 2 ("DN")
+	ysfModeVoiceFR                // Voice Full Rate ("VW")
+)
+
+func (m ysfMode) String() string {
+	switch m {
+	case ysfModeVD1:
+		return "V/D mode 1"
+	case ysfModeVD2:
+		return "V/D mode 2 (DN)"
+	case ysfModeVoiceFR:
+		return "Voice Full Rate (VW)"
+	}
+	return "data (no voice)"
+}
+
+// ysfVoiceMode reads a frame's voice mode from its FICH: a communications
+// frame's data type, and no voice in a header, a terminator or a Data FR
+// frame.
+func ysfVoiceMode(f ysf.AirFICH) ysfMode {
+	if f.FI != ysf.AirFIComms {
+		return ysfModeNone
+	}
+	switch f.DT {
+	case ysf.AirDTVDMode1:
+		return ysfModeVD1
+	case ysf.AirDTVDMode2:
+		return ysfModeVD2
+	case ysf.AirDTVoiceFR:
+		return ysfModeVoiceFR
+	}
+	return ysfModeNone
 }
 
 // iqRailMeter counts input samples whose I or Q sits at the ADC rail, on
