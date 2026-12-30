@@ -41,6 +41,19 @@ for tagged releases.
   channel (`channels:`, `control_hunt` or `control_hunts:`) when that tap can
   reach the frequency, and otherwise the first free tap as before; a free
   `role: voice` SDR is still used first. No new settings.
+- **The resampler is about twice as fast, with identical output (#1321).**
+  Every channel GopherTrunk takes out of an SDR's stream goes through a
+  resampler: wideband taps, control-channel down-converters, the scan list's
+  channel front ends, `sdr.input_sample_rate`. It now computes four output
+  samples side by side and steps over input samples that produce no output.
+  Each output is the same sum of the same products in the same order, so
+  the result is identical bit for bit; a test holds it to the original loop.
+  Measured on one 2.6 GHz Xeon core of a cloud machine: the stage ahead of
+  3 MS/s wideband taps 2.0x, a 144 kHz TETRA tap taken straight from 3 MS/s
+  2.3x, and a whole wideband SDR with four or five TETRA cells at 3 MS/s
+  spends about 20 % less time per chunk (median 305 to 247 microseconds with
+  four cells). The slowest chunks are no faster: those are the receivers' own
+  block work. Not measured on a Raspberry Pi.
 
 ## [v1.5.4] — 2026-12-24
 ### Added

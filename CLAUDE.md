@@ -1851,6 +1851,28 @@ confirmation before any close-as-completed.
   receiver's channel + matched filters run `filter.FIR.EnableFolded` (symmetric taps, opt-in so the shared FIR stays
   bit-exact). Folding is worth only ~1.2x in scalar Go: a float32 multiply costs what an add does, so a tap PAIR is 10
   ops vs 12 — don't expect 2x from it. What remains: the folded channel FIR (~33 %) and the DDC resamplers (~37 %).
+- **`dsp.Resampler` computes four outputs side by side, bit-exact, and that is the lever a single dot
+  product does not have (#1321, 30 Dec).** By then the resampler was 54 % of the two-cell 3 MS/s TETRA
+  pump (`computeBranch` 41 %, the per-input push loop 12 %). One output is one running sum per
+  component, each add waiting on the last, so the loop ran at a float add's LATENCY (about 4 cycles a
+  tap) however few instructions it had: bounds-check removal buys nothing there, and more accumulators
+  per output change the rounding (the opt-in `FIR.EnableFolded` trade). Different OUTPUTS are
+  independent sums, so `dot4` walks four windows in one loop: eight running sums, each output still
+  its own products in its own order, identical bit for bit to the phase-by-phase walk
+  (`TestResamplerFastPathMatchesReference`, `TestResamplerBlocksAndChunksMatchReference`). It needs
+  every window contiguous, so the mirrored ring became a linear work buffer (the N-1 samples before
+  the block, then the block, 2048 inputs at a time); and a decimating ratio steps over the inputs
+  with no output due in one go (`skipInputs`: the count is at most L after an output, so a table of
+  L+1 entries, with a division only for a block that begins in mid-skip). Measured on a quiet 2.6 GHz
+  x86 core: decimate-by-8 through 96 taps 0.59 → 0.29 ms per 30,000 samples, the 6/125 250-tap TETRA
+  tap 0.65 → 0.27 ms, the two-cell pump single-threaded 1.74 → 1.35 s per 10 s (median of six), the
+  four-cell stall bench p50 305 → 247 µs a chunk and five cells 347 → 280 µs. **p99 did not move**
+  (1.9 and 2.3 ms): the tail is the receivers' block work, as the 4 Nov note says, so this buys
+  average load, not stall margin. Two measuring traps: a `make test` running beside the benchmark
+  shrank the gain to almost nothing (throughput-bound code loses more to a busy sibling core than
+  latency-bound code does), and single runs of the old code varied 1.7 to 3.1 s; take the median of
+  several on an idle machine. The same four-at-a-time trick would speed up the plain (not folded)
+  `filter.FIR.Process` that the P25 / DMR / NXDN channel filters use; NOT done. Not measured on ARM.
 - **An Airspy reading near full scale on EVERY sample, whatever the gain, is sample PACKING left on, not
   overload (#1518).** The firmware keeps `SET_PACKING` (request 26, value in wIndex, as libairspy sends it) while
   powered; a program that left it on (`airspy_rx -p 1`) made the driver read the packed 12-bit stream as uint16
