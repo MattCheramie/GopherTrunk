@@ -477,6 +477,7 @@ type Server struct {
 	transcription TranscriptionProvider
 	sites         SitesProvider
 	grants        GrantsProvider
+	traffic       TrafficProvider
 	metrics       http.Handler
 	log           *slog.Logger
 	version       string
@@ -1029,6 +1030,9 @@ type ServerOptions struct {
 	// Grants is optional. When non-nil the server exposes
 	// GET /api/v1/grants (the recent control-channel grant log, issue #915).
 	Grants GrantsProvider
+	// Traffic is optional. When non-nil the server exposes
+	// GET /api/v1/traffic (traffic no decoded grant accounts for, #1607).
+	Traffic TrafficProvider
 	// MetricsHandler is optional. When non-nil it is mounted at
 	// GET /metrics; the daemon passes internal/metrics.Metrics.Handler()
 	// here. Decoupling via http.Handler keeps the api package free of a
@@ -1371,6 +1375,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 		transcription:  opts.Transcription,
 		sites:          opts.Sites,
 		grants:         opts.Grants,
+		traffic:        opts.Traffic,
 		metrics:        opts.MetricsHandler,
 		log:            log,
 		version:        opts.Version,
@@ -1574,6 +1579,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /api/v1/transcription", s.handleTranscriptionStatus)
 	mux.HandleFunc("POST /api/v1/alerts/test/{channel}", s.gate(s.handleAlertsTest))
 	mux.HandleFunc("GET /api/v1/grants", s.handleGrants)
+	mux.HandleFunc("GET /api/v1/traffic", s.handleTraffic)
 	mux.HandleFunc("GET /api/v1/sites", s.handleListSites)
 	mux.HandleFunc("GET /api/v1/rids", s.handleListRIDs)
 	mux.HandleFunc("GET /api/v1/rids/{id}", s.handleGetRID)

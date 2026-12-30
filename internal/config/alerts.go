@@ -74,7 +74,8 @@ type AlertRuleConfig struct {
 	// registration, patch, call.encryption, talker.alias, location, and
 	// the P25 unit signalling unit.status, unit.message, call.alert,
 	// unit.ack, unit.queued, unit.deny, unit.function (radio check /
-	// inhibit), unit.monitor. Empty = call.start.
+	// inhibit), unit.monitor, and traffic.start / traffic.end (TETRA
+	// traffic with no decoded grant). Empty = call.start.
 	On []string `yaml:"on"`
 	// Systems restricts to these trunking-system names (empty = any).
 	Systems []string `yaml:"systems"`
@@ -91,8 +92,8 @@ type AlertRuleConfig struct {
 	// ToneProfiles restricts tone.alert events to these tone-out profile
 	// names (empty = any profile).
 	ToneProfiles []string `yaml:"tone_profiles"`
-	// MinDurationMs drops call.end / call.complete events shorter than this
-	// (squelch crackle, failed decodes). 0 = any length.
+	// MinDurationMs drops call.end / call.complete / traffic.end events
+	// shorter than this (squelch crackle, failed decodes). 0 = any length.
 	MinDurationMs int `yaml:"min_duration_ms"`
 	// Cooldown suppresses repeat firings of this rule for the same
 	// (system, talkgroup/profile) key within the window, e.g. "30s", "5m".
@@ -127,6 +128,7 @@ var AlertRuleEventKinds = []string{
 	"call.encryption", "talker.alias", "location",
 	"unit.status", "unit.message", "call.alert", "unit.ack", "unit.queued",
 	"unit.deny", "unit.function", "unit.monitor", "call.transcript",
+	"traffic.start", "traffic.end",
 }
 
 // NormalizedType returns the lower-cased, trimmed channel type.

@@ -247,6 +247,10 @@ type ControlChannel struct {
 	// four chains side by side (see fragChain, fragChainAtLocked). Guarded by
 	// mu.
 	fragChains [4]fragChain
+	// traffic follows the usage markers of the slots' access-assignment
+	// channel to report traffic no decoded grant accounts for (activity.go,
+	// issue #1607). It has its own lock.
+	traffic trafficActivity
 	// alReassembly rebuilds advanced-link TL-SDUs from their segments
 	// (llc_advanced.go). Guarded by mu.
 	alReassembly alReassembler
@@ -786,6 +790,9 @@ type Stats struct {
 	// refuseMACEndAllocation.
 	MACEndAllocFollowed int64
 	MACEndAllocRefused  int64
+	// TrafficRuns counts traffic runs announced with no decoded grant
+	// (traffic.start, see activity.go).
+	TrafficRuns int64
 }
 
 // addStat adds n to a decode-health counter when debug telemetry is on. A
@@ -1323,6 +1330,9 @@ func (s grantSnapshot) sameContent(o grantSnapshot) bool {
 const grantDedupWindow = 5 * time.Second
 
 func (c *ControlChannel) publishGrant(g VoiceGrant) {
+	// Every decoded grant, rebroadcasts included, tells the traffic-activity
+	// tracker which traffic on this carrier is accounted for.
+	c.noteGrantForTraffic(g)
 	if c.bus == nil {
 		return
 	}
@@ -2273,6 +2283,8 @@ func (c *ControlChannel) markLostAt(now time.Time, reason string, attrs ...any) 
 	// loss; a fresh first lock adopts immediately anyway.
 	c.pendingLockVotes = 0
 	c.bus.Publish(events.Event{Kind: events.KindCCLost, Payload: c.last})
+	// Nothing is being decoded any more: every traffic run in progress ends.
+	c.publishTraffic(c.traffic.endAll(trunking.TrafficEndControlLost))
 	args := []any{"freq", c.last.FrequencyHz, "mcc", c.last.MCC, "mnc", c.last.MNC}
 	if c.last.LocationArea != 0 || c.sysLAKnown {
 		args = append(args, "la", c.last.LocationArea)
@@ -2330,4 +2342,6 @@ func (c *ControlChannel) ResyncReset() {
 		c.dropFragmentLocked(&c.fragChains[i])
 	}
 	c.seenSlots = c.seenSlots[:0]
+	// The receiver's dibit index starts again from zero.
+	c.traffic.resync()
 }

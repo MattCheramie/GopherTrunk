@@ -262,6 +262,18 @@ func Normalize(ev events.Event) (Event, bool) {
 		if !p.At.IsZero() {
 			e.At = p.At
 		}
+	case trunking.TrafficActivity:
+		// Traffic no decoded grant accounts for (#1607): no talkgroup, no
+		// radio. Encrypted is the cell's, so `encrypted: only` keeps a rule
+		// to cells that encrypt their signalling.
+		e.System, e.Protocol, e.FrequencyHz = p.System, p.Protocol, p.FrequencyHz
+		e.Timeslot, e.Encrypted = p.Timeslot, p.Encrypted
+		e.Duration = time.Duration(p.DurationMs) * time.Millisecond
+		e.EndReason = p.EndReason
+		e.Detail = fmt.Sprintf("usage marker %d", p.UsageMarker)
+		if !p.At.IsZero() {
+			e.At = p.At
+		}
 	default:
 		switch ev.Kind {
 		case events.KindCCLocked, events.KindCCLost:
@@ -375,6 +387,10 @@ func (e Event) Title() string {
 		return "Radio monitor"
 	case "call.transcript":
 		return "Transcript"
+	case "traffic.start":
+		return "Traffic, no grant"
+	case "traffic.end":
+		return "Traffic ended"
 	}
 	return strings.ToUpper(e.Kind[:1]) + e.Kind[1:]
 }

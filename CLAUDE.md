@@ -1097,6 +1097,32 @@ confirmation before any close-as-completed.
   completes (lost, never mis-joined). Decode-status line: `al_segments`, `al_link_pdus`,
   `al_tlsdu_pass/fail/unchecked`, `macend_alloc_followed/refused`. Synthetic only; no capture here
   holds an advanced-link PDU or a MAC-END (#764/#771).
+- **TETRA traffic with no decoded grant is reported from the AACH (#1607, `tetra/activity.go`), and
+  three facts about the air interface decide how.** (1) The usage marker is only in frames 1..17: in
+  frame 18 the same AACH bits are access fields (§21.4.7.2), and on the real-air capture
+  (`tetra_cc_sync_loss_2s_144k.cs16`) timeslots 3 and 4 read "traffic, marker 9" there (9 is the
+  cell's access field; timeslot 1 shows the same 9 in every frame). (2) So a slot's timeslot AND frame
+  number have to be known, and they come from the SYNC PDUs (`slotClock`): each names its own slot
+  (TN sent 0..3, FN 1..18, MN 1..60), two must agree before the clock is read, and on both real
+  captures every consecutive pair agreed (35 of 35, 77 of 77, residual 3 dibits or less). The older
+  `slotOf` / `ndbSBSlotShift` guess (a sync burst anchors a fixed slot) is NOT that: sync bursts fill
+  whichever timeslots are unallocated. (3) **A channel allocation's "timeslot assigned" is a 4-bit
+  MAP** (8 = timeslot 1 ... 1 = timeslot 4, 0 = go to the common control channel; Wireshark's
+  `Timeslot-Assigned`: 1 is `timeslot-4`, 15 `all-four-timeslots`). `publishGrantFromMAC` still sets
+  `VoiceGrant.Timeslot = field & 3`, which is right for timeslots 1 and 3 and names timeslot 2 as 1
+  and timeslot 4 as 2: that is the "distinct calls collide on one value, the field does not map to
+  the physical slot" the voice chain's comments record. NOT changed here (the fixtures encode an
+  index, and the engine keys calls on it); `VoiceGrant.TimeslotMap` carries the raw field for the
+  tracker only. A run = one marker on one timeslot: announced after 3 confident slots and 1.1 s (a
+  rebroadcast grant about a multiframe later must be able to explain it first), ended by 3 slots in a
+  row read as anything else, by 2 s without the marker, by a grant decoded late, or by cc.lost. A
+  grant accounts for a run by its usage marker, or, when it names none, by the map. Positions are
+  signal time and survive `ResyncReset` (`base`). `encrypted` needs TWO encrypted MAC-RESOURCEs
+  within 30 s (one noise block can pass the 16-bit CRC). Counterfactuals run: no frame-18 rule, no
+  grid check, a clock that trusts one burst, the low-two-bits reading and no resync handling each
+  fail a unit test; the real-air test fails none of them (a marker once a multiframe is 1.02 s
+  apart, just over the 1 s build gap), so it pins the clock and the run, not those rules. No
+  encrypting cell has been decoded here (#764/#771).
 - **TETRA control-plane decode surface (the "advanced D-SYSINFO / D-ATTACH/DETACH / D-NEW-CELL /
   SCCH" request) — what's decoded vs deliberately raw.** `ParseSysInfoExtended` (`sysinfo_ext.go`)
   decodes the rest of the 124-bit SYSINFO: common-SCCH count (+ TS2..TS4 mapping),

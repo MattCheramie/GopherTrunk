@@ -129,6 +129,20 @@ func defaultMessage(e Event) string {
 		}
 	case "unit.monitor":
 		add(fmt.Sprintf("radio %d opened by %s", e.Target, e.SourceLabel()))
+	case "traffic.start", "traffic.end":
+		what := fmt.Sprintf("traffic on timeslot %d with no decoded grant", e.Timeslot)
+		if e.Encrypted {
+			what += " (encrypted cell)"
+		}
+		add(what)
+		if f := e.FrequencyMHz(); f != "" {
+			add(f + " MHz")
+		}
+		if e.Kind == "traffic.end" {
+			if d := e.DurationSeconds(); d != "" {
+				add("ended after " + d + " s")
+			}
+		}
 	case "call.transcript":
 		if tl := e.TalkgroupLabel(); tl != "" {
 			add("TG " + tl)

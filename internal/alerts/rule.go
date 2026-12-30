@@ -118,7 +118,7 @@ func (r *Rule) Matches(e Event) bool {
 	if e.Kind == "tone.alert" && len(r.toneProfiles) > 0 && !r.toneProfiles[strings.ToLower(e.ToneProfile)] {
 		return false
 	}
-	if r.minDuration > 0 && (e.Kind == "call.end" || e.Kind == "call.complete") && e.Duration < r.minDuration {
+	if r.minDuration > 0 && (e.Kind == "call.end" || e.Kind == "call.complete" || e.Kind == "traffic.end") && e.Duration < r.minDuration {
 		return false
 	}
 	if len(r.keywords) > 0 {

@@ -298,6 +298,9 @@ function summarizeEvent(ev: EventDTO): string {
   if (typeof src === "number" && src !== 0) parts.push(`← ${src}`);
   const target = o.target_id;
   if (typeof target === "number" && target !== 0) parts.push(`→ ${target}`);
+  // traffic.start / traffic.end name no talkgroup or radio, only a timeslot.
+  if (ev.kind.startsWith("traffic.") && typeof o.timeslot === "number")
+    parts.push(`timeslot ${o.timeslot}`);
   const detail = o.reason_name ?? o.function_name;
   if (typeof detail === "string" && detail) parts.push(detail);
   const sys = o.system ?? g.system ?? g.System;

@@ -1085,6 +1085,7 @@ func (p *tetraPipeline) maybeLogStatus() {
 		"sch_pdus_fail", st.SCHPDUsFail,
 		"frag_abandons", st.FragAbandons,
 		"encrypted_tmsdus", st.EncryptedTMSDUs,
+		"traffic_runs", st.TrafficRuns,
 		"llc_fcs_pass", st.LLCFCSPass,
 		"llc_fcs_fail", st.LLCFCSFail,
 		"al_segments", st.ALSegments,

@@ -16,6 +16,26 @@ for tagged releases.
   fine, and every one read poor in red. `fair` is green like clean; marginal
   stays amber and poor red. The numbers behind the chip are unchanged. A
   script that reads the bucket will see the new `fair` value.
+- **TETRA: traffic on a cell whose grants cannot be read is reported (#1607,
+  requested by cents71).** A cell with air-interface encryption encrypts the
+  channel allocation with the rest of its signalling, so no grant was
+  published and the cell looked idle while it was busy. Every downlink slot
+  still names, in clear, the usage marker of the traffic channel it carries
+  (the access-assignment channel), so a run of slots on one timeslot with one
+  marker is one call. GopherTrunk now reports each run that no decoded grant
+  accounts for: the events `traffic.start` and `traffic.end` (system,
+  frequency, timeslot, usage marker, start time, duration, and whether the
+  cell was sending encrypted signalling), `GET /api/v1/traffic` (runs in
+  progress and recent ones), rows in the web console's CC Activity panel,
+  two INFO log lines a run, and both events as alert-rule kinds
+  (`encrypted: only` and `min_duration_ms` apply). It is not decryption:
+  there is no talkgroup or radio ID, and nothing is followed or recorded. A
+  call with a decoded grant is unchanged and produces no traffic event. Only
+  the carrier being decoded is covered. On by default, no setting, no extra
+  decode work. Checked on a real-air recording that carries such a timeslot
+  (reported as one run on timeslot 3) and on one with control channels only
+  (nothing reported); not yet run against a live encrypting cell. See
+  [TETRA traffic activity](docs/tetra-traffic-activity.md).
 - **The control channel's frame-error rate as a number, beside the decode chip
   (#1600, from mmiller7's patch).** The Dashboard, Scanner and Plots pages
   showed only `decode: clean / marginal / poor`, and everything above 5 % read

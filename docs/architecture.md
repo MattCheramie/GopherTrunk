@@ -163,6 +163,12 @@ constructed only when its config section is present:
   read the source RID (plus talkgroup, frequency and encryption) straight
   off the control-channel grant — the way SDRtrunk's grant log exposes it —
   without holding an SSE connection (issue #915).
+- **`trunking.TrafficTracker`** — the traffic runs no decoded grant
+  accounts for, built from `KindTrafficStart` / `KindTrafficEnd` events
+  (published by the TETRA control channel from the slots' access-assignment
+  channel, `internal/radio/tetra/activity.go`) and served at
+  `GET /api/v1/traffic`: the runs in progress and a bounded log of the ones
+  that ended (issue #1607).
 - **`trunking.SiteTracker`** — an in-memory table of the P25 sites
   discovered from the control channel, built from `KindSiteUpdate`
   events (published on each RFSS Status Broadcast) and served at
