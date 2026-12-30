@@ -701,7 +701,7 @@ const (
 	voiceKindNXDN     // nxdn
 	voiceKindDPMR     // dpmr (Mode 3) — experimental, unverified on air
 	voiceKindDSTAR    // dstar — experimental, unverified on air
-	voiceKindYSF      // ysf — V/D mode 2 only, experimental, unverified on air (#1261)
+	voiceKindYSF      // ysf — V/D modes 1 and 2 and Voice FR (#1261); only V/D mode 2 has decoded a real radio
 )
 
 // classifyVoiceKind maps a grant to its voiceKind. Digital protocols are matched

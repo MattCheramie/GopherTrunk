@@ -1710,8 +1710,8 @@ confirmation before any close-as-completed.
   payload) by YSF2DMR's silence pair: YSF_SILENCE through this package and DMR_SILENCE through the DMR
   AMBE decoder give the SAME 49 bits. Test-fixture trap that cost a round: YSF is RRC-shaped (α 0.20)
   like DMR, so fixtures use `demod.ModulateC4FM`; `ModulateP25C4FM` gives ~45 % dibit agreement through
-  the YSF receiver and looks like a receiver bug. Only V/D mode 2 is decoded; V/D mode 1 and Voice FR are
-  logged. Unverified on air. The YSF and D-STAR voice receivers had NO carrier correction and NO channel
+  the YSF receiver and looks like a receiver bug. Only V/D mode 2 was decoded then; V/D mode 1 and Voice FR
+  came on 30 Dec (see the note on them below). The YSF and D-STAR voice receivers had NO carrier correction and NO channel
   filter (#1261): measured on synthetic streams, D-STAR decoded nothing from ~150 Hz of carrier offset and YSF failed
   from ~200 Hz. Both now run `EnableAFC` (CoarseAFC on the discriminator, ahead of the timing loop) + `EnableChannelFilter`
   (±4 kHz / ±6.25 kHz) via `newDStarVoiceReceiver` / `newYSFVoiceReceiver`; either fix alone still decodes 0 of a
@@ -3446,6 +3446,33 @@ confirmation before any close-as-completed.
   (`ysf/receiver/testdata/ysf_issue1261_dn_keyup_448900k_48k.cs16`) through the receiver (10 offsets, plus
   noise), the scan-list gate (opens at 420 ms at 2.4 MS/s), the composer and the CC pipeline (±600 Hz).
   M17's receiver has no symbol AGC either (not touched). Not yet run live (#764/#771).
+- **YSF V/D mode 1 and Voice Full Rate are decoded (#1261, 30 Dec), reference-pinned, and neither has
+  met a real radio; DN was confirmed live by the reporter on 24 Dec.** `ysf/airvoice.go`. V/D mode 1
+  (FICH DT 0): five sections of a 36-dibit DCH then a 36-dibit VCH; the VCH is the 72-bit AMBE+2 frame
+  in DMR's rW..rZ layout, NOT repeated or whitened like a V/D mode 2 VCH (dsdcc `processVD1`, DSD-FME
+  `ysf.c`; OP25 does not decode it), so `dmrvoice.DecodeAMBEFrame`. Voice FR (DT 3): five 144-bit
+  IMBE 7200x4400 frames back to back, P25 Phase 1's frame under YSF's own interleave. Three
+  references carry that interleave and agree entry for entry (dsdcc `m_vfrInterleave`; OP25
+  `ysf_permutation` and YSF2P25 `IMBE_INTERLEAVE` are its inverse); `vfrVectorBit` is its generator
+  (12 rows of 12: columns 0-5 go to 24·col + 2·row, columns 6-11 to the same columns one place on,
+  pairs swapped). The table's target is the frame word after word with each word's first-sent bit
+  FIRST; GT's `imbe` package indexes a word by codeword column, first-sent bit in the HIGHEST, so
+  each word is turned round before `imbe.DecodeVectorsToFrame` (the vector-order half of
+  `DecodeChannelToFrame`, exported for this). Pinned by six frames from OP25's own encoder compiled
+  outside the repo (`testdata/vfr_op25_vectors.txt`: `imbe_header_encode` + `ysf_permutation`).
+  **Trap that cost a round: OP25's encoder takes u7 with bit 0 free (`imbe_store_bits(cw, 137, 144,
+  c7 >> 1)`), so hand it the seven bits shifted up one**; the first vectors read as a decoder bug in
+  the last byte. The first frame of a Voice FR transmission (FICH FT 1, FN 0: MMDVMHost
+  `processVoiceFRModeAudio2`, DSD-FME; dsdcc says "the first frame after the header", the same frame
+  on a real transmission) is the sub header: a 180-dibit DCH, 36 reserved dibits, and only the LAST
+  TWO voice frames. The recorder picks ONE vocoder per session from `Grant.Protocol`, and the mode is
+  known only from the frames, so a `ysf` session follows the frame size (`voice.frameVocoders`: 7
+  bytes = `ambe2-dmr`, 11 = `imbe`; only a session still on one of those two is moved, so an operator's
+  own mapping is left alone). A protocol with a second vocoder needs an entry there, not a new sink
+  method: the switch rides the frame through every fan-out. Synthetic fixtures must not leave unread
+  dibits zero (`airFiller`; the symbol-AGC lesson above). Not known: what FN / FT a real radio sends
+  in Voice FR frames after the sub header, and whether a real VW transmission decodes at all
+  (#764/#771).
 - **NXDN scan-list channels are call-gated too (#1261, 15 Nov), pinned on REAL air.**
   `conventional.NXDNCallDetector` (`nxdn_gate.go`) runs the voice chain's NXDN receiver config and is
   present only within 500 ms of a CONFIRMED traffic frame: a frame sync (cold tolerance 1) followed by

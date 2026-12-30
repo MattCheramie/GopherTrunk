@@ -881,6 +881,11 @@ func (r *Recorder) writeRawFrame(deviceSerial string, callID uint64, frame []byt
 		s.mu.Unlock()
 		return nil
 	}
+	if s.vocoder != nil {
+		if want := frameVocoder(s.cs.Grant.Protocol, s.vocoderName, len(frame)); want != "" {
+			r.switchVocoderLocked(s, want, deviceSerial)
+		}
+	}
 	s.rawFrames++
 	// Clear audio only once an update has SAID clear for this file: frames
 	// before the first update are unknown (an encrypted over's first
@@ -1290,6 +1295,89 @@ func (s *recordingSession) fileGrant() trunking.Grant {
 // write (openSessionFiles) so a call with no audio leaves nothing on disk.
 // Returns nil on a fatal error (already logged). The caller holds r.mu and
 // registers the returned session.
+// newCallVocoder builds the named vocoder set up as a call's decoder: the
+// recorder's enhancement, amplitude and unvoiced-level settings as they
+// stand now, and the start-up squelch.
+func (r *Recorder) newCallVocoder(name string) (Vocoder, error) {
+	v, err := DefaultRegistry.New(name)
+	if err != nil {
+		return nil, err
+	}
+	// Install the opt-in enhancement chain if this vocoder supports it
+	// and enhancement is currently enabled. Reading the config here (per
+	// call) is what makes runtime toggles via SetVoiceEnhance take effect
+	// on the next call.
+	if enh, ok := v.(VoiceEnhanceable); ok {
+		enh.SetVoiceEnhancer(r.VoiceEnhance())
+	}
+	// Enable the spec-faithful §6.2 spectral-amplitude enhancement on the
+	// live/recording path (default ON; the raw decoder leaves it off so
+	// unit tests are unaffected).
+	if sa, ok := v.(SpecAmplitudeConfigurable); ok {
+		sa.SetSpecAmplitudeEnhance(r.specAmplitude)
+	}
+	// Calibrate the unvoiced band level on the live/recording path
+	// (default mbelib-matched; the raw decoder keeps the legacy scaling
+	// so unit tests are unaffected).
+	if ug, ok := v.(UnvoicedGainConfigurable); ok {
+		ug.SetUnvoicedGain(r.unvoicedGain)
+	}
+	// Suppress the receiver-acquisition "startup scratch" on the
+	// recording/live path (opt-in on the vocoder; off in the raw decoder
+	// so unit tests are unaffected).
+	if sq, ok := v.(StartupSquelchable); ok {
+		sq.EnableStartupSquelch()
+	}
+	return v, nil
+}
+
+// frameVocoders lists, for a protocol whose voice modes use different
+// vocoders, the vocoder each raw frame size belongs to. System Fusion is the
+// one such protocol: its V/D modes carry 49-bit AMBE+2 half-rate frames
+// (7 bytes) and its Voice Full Rate mode carries 88-bit IMBE frames
+// (11 bytes), and which a transmission uses is known only from its own
+// frames, after the call has started (issue #1261).
+var frameVocoders = map[string]map[int]string{
+	"ysf": {ambeRawFrameBytes: "ambe2-dmr", imbeRawFrameBytes: "imbe"},
+}
+
+// frameVocoder names the vocoder a session should decode this frame with
+// when that is not the one it has, or "" to keep it. Only a session whose
+// vocoder is one of the protocol's own is moved, so a protocol the operator
+// mapped to another decoder, or to none, is left alone.
+func frameVocoder(protocol, current string, frameBytes int) string {
+	bySize := frameVocoders[protocol]
+	want := bySize[frameBytes]
+	if want == "" || want == current {
+		return ""
+	}
+	for _, name := range bySize {
+		if name == current {
+			return want
+		}
+	}
+	return ""
+}
+
+// switchVocoderLocked replaces a session's vocoder with the named one (see
+// frameVocoders). Both produce 8 kHz PCM, so the recording goes on in the
+// same file. Called with s.mu held.
+func (r *Recorder) switchVocoderLocked(s *recordingSession, name, deviceSerial string) {
+	v, err := r.newCallVocoder(name)
+	if err != nil {
+		r.log.Warn("recorder: cannot instantiate the vocoder this call's frames need; they are not decoded",
+			"device", deviceSerial, "protocol", s.cs.Grant.Protocol, "vocoder", name, "err", err)
+		return
+	}
+	if s.vocoder != nil {
+		_ = s.vocoder.Close()
+	}
+	r.log.Info("recorder: call's voice frames are for another vocoder; switching",
+		"device", deviceSerial, "protocol", s.cs.Grant.Protocol, "from", s.vocoderName, "to", name)
+	s.vocoder = v
+	s.vocoderName = name
+}
+
 func (r *Recorder) buildSession(cs trunking.CallStart, startedAt time.Time) *recordingSession {
 	// The talkgroup directory is NOT created here — it is made lazily in
 	// openSessionFiles, just before the first file is opened. A grant that is
@@ -1315,37 +1403,12 @@ func (r *Recorder) buildSession(cs trunking.CallStart, startedAt time.Time) *rec
 	// registry name) logs a warning and proceeds with no auto-decode —
 	// the sidecar (if any) is still the safety net.
 	if name, ok := r.vocoderForProtocol[cs.Grant.Protocol]; ok && name != "" {
-		v, err := DefaultRegistry.New(name)
+		v, err := r.newCallVocoder(name)
 		if err != nil {
 			r.log.Warn("recorder: cannot instantiate vocoder; auto-decode disabled for this call",
 				"device", cs.DeviceSerial, "protocol", cs.Grant.Protocol,
 				"vocoder", name, "err", err)
 		} else {
-			// Install the opt-in enhancement chain if this vocoder
-			// supports it and enhancement is currently enabled. Reading
-			// the config here (per call) is what makes runtime toggles via
-			// SetVoiceEnhance take effect on the next call.
-			if enh, ok := v.(VoiceEnhanceable); ok {
-				enh.SetVoiceEnhancer(r.VoiceEnhance())
-			}
-			// Enable the spec-faithful §6.2 spectral-amplitude enhancement on
-			// the live/recording path (default ON; the raw decoder leaves it
-			// off so unit tests are unaffected).
-			if sa, ok := v.(SpecAmplitudeConfigurable); ok {
-				sa.SetSpecAmplitudeEnhance(r.specAmplitude)
-			}
-			// Calibrate the unvoiced band level on the live/recording path
-			// (default mbelib-matched; the raw decoder keeps the legacy
-			// scaling so unit tests are unaffected).
-			if ug, ok := v.(UnvoicedGainConfigurable); ok {
-				ug.SetUnvoicedGain(r.unvoicedGain)
-			}
-			// Suppress the receiver-acquisition "startup scratch" on the
-			// recording/live path (opt-in on the vocoder; off in the raw
-			// decoder so unit tests are unaffected).
-			if sq, ok := v.(StartupSquelchable); ok {
-				sq.EnableStartupSquelch()
-			}
 			s.vocoder = v
 			s.vocoderName = name
 		}

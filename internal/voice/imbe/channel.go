@@ -190,15 +190,29 @@ func DecodeChannelToFrame(channel []byte) (frame []byte, errs int, err error) {
 	if err != nil {
 		return nil, 0, err
 	}
+	return DecodeVectorsToFrame(deinterleaved)
+}
+
+// DecodeVectorsToFrame is DecodeChannelToFrame for a frame whose 144 bits
+// are already in vector order (u_0..u_3 at 0/23/46/69, u_4..u_6 at
+// 92/107/122, u_7 at 137, each vector's column c at index c): the §7.4
+// descramble, the per-vector FEC and the pack to an 11-byte frame. It is
+// what an air interface that carries the same IMBE frame under its own
+// interleave calls after undoing that interleave (System Fusion Voice Full
+// Rate, internal/radio/ysf). vec is modified in place (descrambled).
+func DecodeVectorsToFrame(vec []byte) (frame []byte, errs int, err error) {
+	if len(vec) != ChannelBits {
+		return nil, 0, fmt.Errorf("%w: got %d channel bits", ErrChannelLength, len(vec))
+	}
 	// Correct u_0's Golay before deriving the descrambler seed, so a
 	// channel-bit error in u_0 doesn't desync the entire u_1..u_6
 	// descramble. mbelib runs eccImbe7200x4400C0 before
 	// mbe_demodulateImbe7200x4400Data for the same reason. DecodeChannel
 	// re-decodes u_0 from the unmodified bits afterwards, so its error
 	// telemetry still reflects the real u_0 error count.
-	u0Data, _ := golay23Decode(vectorToBlock(deinterleaved[u0Offset : u0Offset+u0Bits]))
-	descrambleWithSeed(deinterleaved, u0Data<<4)
-	info, errs, decErr := DecodeChannel(deinterleaved)
+	u0Data, _ := golay23Decode(vectorToBlock(vec[u0Offset : u0Offset+u0Bits]))
+	descrambleWithSeed(vec, u0Data<<4)
+	info, errs, decErr := DecodeChannel(vec)
 	frame, packErr := PackInfoBitsToFrame(info)
 	if decErr != nil {
 		return frame, errs, decErr
