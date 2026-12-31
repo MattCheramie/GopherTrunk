@@ -1095,6 +1095,7 @@ func (p *tetraPipeline) maybeLogStatus() {
 		"al_tlsdu_unchecked", st.ALTLSDUUnchecked,
 		"macend_alloc_followed", st.MACEndAllocFollowed,
 		"macend_alloc_refused", st.MACEndAllocRefused,
+		"chan_alloc_to_control", st.ChanAllocToControl,
 		"grants", st.Grants,
 		"colour_code", p.cc.Topology().ColourCode&0x3F,
 	)

@@ -47,7 +47,7 @@ func TestFragmentReassemblyRefusesStaleContinuation(t *testing.T) {
 		gssi     = 0x0F5670
 		party    = 0x0123AB
 		carrier  = 2716
-		timeslot = 1
+		timeslot = assignTS4 // the allocation's "timeslot assigned" bit map
 	)
 	full := cmceSetupEmergencyParty(0x1234, party)
 	split := 24
@@ -86,7 +86,7 @@ func TestFragmentReassemblyAbandonedOnUndecodedControlSlot(t *testing.T) {
 		gssi     = 0x0F5670
 		party    = 0x0123AB
 		carrier  = 2716
-		timeslot = 1
+		timeslot = assignTS4 // the allocation's "timeslot assigned" bit map
 		colour   = 0
 	)
 	full := cmceSetupEmergencyParty(0x1234, party)
@@ -129,7 +129,7 @@ func fragTestChain(t *testing.T) (*ControlChannel, *events.Subscription, []byte,
 	const (
 		gssi     = 0x0F5670
 		carrier  = 2716
-		timeslot = 1
+		timeslot = assignTS4 // the allocation's "timeslot assigned" bit map
 	)
 	full := cmceSetupEmergencyParty(0x1234, 0x0123AB)
 	split := 24

@@ -391,7 +391,7 @@ func TestMACEndAllocationCounters(t *testing.T) {
 			defer bus.Close()
 			cc := alDebugCC(bus)
 			ingestMACAt(cc, 0, macResourceStartNoAlloc(gssi, 0, tc.tmsdu[:24]))
-			ingestMACAt(cc, 1020, macEndWithAlloc(2717, 2, tc.tmsdu[24:]))
+			ingestMACAt(cc, 1020, macEndWithAlloc(2717, assignTS3, tc.tmsdu[24:]))
 			st := cc.DrainStats()
 			if st.MACEndAllocFollowed != tc.wantFollowed || st.MACEndAllocRefused != tc.wantRefused {
 				t.Errorf("followed=%d refused=%d, want %d/%d", st.MACEndAllocFollowed, st.MACEndAllocRefused,

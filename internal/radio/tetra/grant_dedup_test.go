@@ -43,7 +43,7 @@ func TestGrantRebroadcastDeduped(t *testing.T) {
 	})
 	cc.learnMainCarrier(2716)
 
-	grant := VoiceGrant{DestSSI: 1020543, CarrierNumber: 2716, Timeslot: 1}
+	grant := VoiceGrant{DestSSI: 1020543, CarrierNumber: 2716, TimeslotMap: assignTS4}
 
 	// Four rebroadcasts ~1 s apart, all inside grantDedupWindow → one event.
 	for i := 0; i < 4; i++ {
@@ -55,7 +55,7 @@ func TestGrantRebroadcastDeduped(t *testing.T) {
 	}
 
 	// A distinct concurrent call on another slot is NOT a duplicate.
-	cc.publishGrant(VoiceGrant{DestSSI: 1020544, CarrierNumber: 2716, Timeslot: 2})
+	cc.publishGrant(VoiceGrant{DestSSI: 1020544, CarrierNumber: 2716, TimeslotMap: assignTS3})
 	if g := drainGrants(sub); len(g) != 1 {
 		t.Fatalf("distinct slot grant published %d, want 1", len(g))
 	}

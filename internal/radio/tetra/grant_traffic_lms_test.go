@@ -24,7 +24,7 @@ func TestGrantCarriesTrafficLMS(t *testing.T) {
 			TrafficLMS: on,
 		})
 		cc.learnMainCarrier(2716)
-		cc.publishGrant(VoiceGrant{DestSSI: 1020543, CarrierNumber: 2716, Timeslot: 1})
+		cc.publishGrant(VoiceGrant{DestSSI: 1020543, CarrierNumber: 2716, TimeslotMap: assignTS4})
 
 		grants := drainGrants(sub)
 		if len(grants) != 1 {

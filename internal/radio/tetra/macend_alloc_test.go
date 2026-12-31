@@ -36,7 +36,7 @@ func macResourceStartNoAlloc(ssi uint32, encMode uint8, partial []byte) []byte {
 // macEndWithAlloc is a downlink MAC-END (Table 21.59) carrying a channel
 // allocation element (§21.5.2) ahead of the last fragment, with its length
 // indication stamped to the PDU's octet length.
-func macEndWithAlloc(carrier uint16, timeslot uint8, payload []byte) []byte {
+func macEndWithAlloc(carrier uint16, assigned uint8, payload []byte) []byte {
 	w := &cmceBitWriter{}
 	w.u(uint64(MACPDUFragEnd), 2)
 	w.u(uint64(macEnd), 1)
@@ -46,7 +46,7 @@ func macEndWithAlloc(carrier uint16, timeslot uint8, payload []byte) []byte {
 	w.u(0, 1)                // slot granting flag
 	w.u(1, 1)                // channel allocation flag
 	w.u(0, 2)                // allocation type
-	w.u(uint64(timeslot), 4) // timeslot assigned
+	w.u(uint64(assigned), 4) // timeslot assigned (bit map)
 	w.u(1, 2)                // up/downlink assigned (nonzero: no augmented element)
 	w.u(0, 1)                // CLCH permission
 	w.u(0, 1)                // cell change
@@ -64,7 +64,7 @@ func macEndWithAlloc(carrier uint16, timeslot uint8, payload []byte) []byte {
 // runMACEndChain delivers tmsdu as a start fragment (split bits) addressed to
 // gssi plus a MAC-END carrying the allocation and the rest, one TDMA frame
 // apart, and returns the grants and the other events published.
-func runMACEndChain(t *testing.T, gssi uint32, encMode uint8, tmsdu []byte, split int, carrier uint16, timeslot uint8) ([]trunking.Grant, map[events.Kind]int) {
+func runMACEndChain(t *testing.T, gssi uint32, encMode uint8, tmsdu []byte, split int, carrier uint16, assigned uint8) ([]trunking.Grant, map[events.Kind]int) {
 	t.Helper()
 	if split >= len(tmsdu) {
 		t.Fatalf("split %d past the %d-bit TM-SDU", split, len(tmsdu))
@@ -75,7 +75,7 @@ func runMACEndChain(t *testing.T, gssi uint32, encMode uint8, tmsdu []byte, spli
 	defer sub.Close()
 	cc := New(Options{Bus: bus, SystemName: "Sys", FrequencyHz: 467_913_000})
 	ingestMACAt(cc, 0, macResourceStartNoAlloc(gssi, encMode, tmsdu[:split]))
-	ingestMACAt(cc, 1020, macEndWithAlloc(carrier, timeslot, tmsdu[split:]))
+	ingestMACAt(cc, 1020, macEndWithAlloc(carrier, assigned, tmsdu[split:]))
 	var grants []trunking.Grant
 	kinds := map[events.Kind]int{}
 	for {
@@ -124,7 +124,8 @@ func TestMACEndAllocationFollowedForChainAddressee(t *testing.T) {
 		gssi     = 0x0F5670
 		party    = 0x0123AB
 		carrier  = 2717
-		timeslot = 2
+		assigned = assignTS3 // the allocation's "timeslot assigned" bit map
+		timeslot = 3
 	)
 	for _, tc := range []struct {
 		name  string
@@ -134,7 +135,7 @@ func TestMACEndAllocationFollowedForChainAddressee(t *testing.T) {
 		{"FCS passes", withFCS(t, cmceSetupEmergencyParty(0x1234, party), false)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			grants, _ := runMACEndChain(t, gssi, 0, tc.tmsdu, 24, carrier, timeslot)
+			grants, _ := runMACEndChain(t, gssi, 0, tc.tmsdu, 24, carrier, assigned)
 			if len(grants) != 1 {
 				t.Fatalf("got %d grants, want 1: %+v", len(grants), grants)
 			}
@@ -143,9 +144,9 @@ func TestMACEndAllocationFollowedForChainAddressee(t *testing.T) {
 				t.Errorf("grant group=%#x src=%#x emergency=%v, want group=%#x src=%#x emergency=true",
 					g.GroupID, g.SourceID, g.Emergency, uint32(gssi), uint32(party))
 			}
-			if g.ChannelNum != carrier || g.Timeslot != timeslot+1 {
+			if g.ChannelNum != carrier || g.Timeslot != timeslot {
 				t.Errorf("grant carrier=%d timeslot=%d, want the MAC-END's carrier=%d timeslot=%d",
-					g.ChannelNum, g.Timeslot, carrier, timeslot+1)
+					g.ChannelNum, g.Timeslot, carrier, timeslot)
 			}
 			if g.Encrypted {
 				t.Error("clear chain published an encrypted grant")
@@ -203,10 +204,10 @@ func TestMACEndAllocationRefused(t *testing.T) {
 // for an encrypted MAC-RESOURCE.
 func TestParseMACFragmentEncryptedSkipsAllocation(t *testing.T) {
 	payload := bitString("1100 1010 0111 0001 1")
-	block := macEndWithAlloc(2717, 2, payload)
+	block := macEndWithAlloc(2717, assignTS3, payload)
 	clear, alloc := parseMACFragment(block, false)
-	if alloc == nil || alloc.CarrierNumber != 2717 || alloc.Timeslot != 2 {
-		t.Fatalf("clear MAC-END allocation = %+v, want carrier 2717 timeslot 2", alloc)
+	if alloc == nil || alloc.CarrierNumber != 2717 || alloc.Timeslot != assignTS3 {
+		t.Fatalf("clear MAC-END allocation = %+v, want carrier 2717, timeslot assigned 0010", alloc)
 	}
 	if string(clear) != string(payload) {
 		t.Fatalf("clear payload = %v, want %v", clear, payload)

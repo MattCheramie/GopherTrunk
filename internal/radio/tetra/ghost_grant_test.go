@@ -15,7 +15,7 @@ import (
 // The length indication is stamped with the PDU's real octet length — it used
 // to be a hardcoded 1 ("any non-reserved value"), which the decoder now honours
 // as an 8-bit PDU bound.
-func macResourceGrant(ssi uint32, carrier uint16, timeslot uint8, tmsdu []byte) []byte {
+func macResourceGrant(ssi uint32, carrier uint16, assigned uint8, tmsdu []byte) []byte {
 	w := &cmceBitWriter{}
 	w.u(uint64(MACPDUResource), 2) // MAC PDU type
 	w.u(0, 1)                      // fill bit
@@ -29,7 +29,7 @@ func macResourceGrant(ssi uint32, carrier uint16, timeslot uint8, tmsdu []byte) 
 	w.u(0, 1)                      // slot granting absent
 	w.u(1, 1)                      // channel allocation present
 	w.u(0, 2)                      // allocation type
-	w.u(uint64(timeslot), 4)       // assigned timeslot
+	w.u(uint64(assigned), 4)       // timeslot assigned (bit map)
 	w.u(1, 2)                      // up/downlink (nonzero → skip augmented branch)
 	w.u(0, 1)                      // CLCH permission
 	w.u(0, 1)                      // cell change
@@ -108,7 +108,7 @@ func TestIngestMACSuppressesGrantOnRelease(t *testing.T) {
 	defer sub.Close()
 
 	cc := New(Options{Bus: bus, SystemName: "Sys", FrequencyHz: 467_913_000})
-	block := macResourceGrant(0x0F5670, 2716, 1, cmceReleaseTMSDU(0x1234, 13))
+	block := macResourceGrant(0x0F5670, 2716, assignTS4, cmceReleaseTMSDU(0x1234, 13))
 	cc.ingestMAC(block)
 
 	counts := drainKinds(sub)
@@ -134,7 +134,7 @@ func TestIngestMACSuppressesGrantOnDisconnect(t *testing.T) {
 	defer sub.Close()
 
 	cc := New(Options{Bus: bus, SystemName: "Sys", FrequencyHz: 467_913_000})
-	block := macResourceGrant(0x0F5670, 2716, 1, cmceDisconnectTMSDU(0x1234, 13))
+	block := macResourceGrant(0x0F5670, 2716, assignTS4, cmceDisconnectTMSDU(0x1234, 13))
 	cc.ingestMAC(block)
 
 	counts := drainKinds(sub)
@@ -156,7 +156,7 @@ func TestIngestMACPublishesGrantOnSetup(t *testing.T) {
 	defer sub.Close()
 
 	cc := New(Options{Bus: bus, SystemName: "Sys", FrequencyHz: 467_913_000})
-	block := macResourceGrant(0x0F5670, 2716, 1, cmceSetupTMSDU(0x1234))
+	block := macResourceGrant(0x0F5670, 2716, assignTS4, cmceSetupTMSDU(0x1234))
 	cc.ingestMAC(block)
 
 	var grant *trunking.Grant

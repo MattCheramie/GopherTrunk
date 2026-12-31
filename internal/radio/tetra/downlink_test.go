@@ -67,13 +67,15 @@ func TestProcessDecodesGrantFromNCDB(t *testing.T) {
 	if grant.GroupID != 1005356 {
 		t.Errorf("grant group/dest SSI = %d, want 1005356", grant.GroupID)
 	}
-	if grant.Timeslot != 2 { // chan-alloc timeslot 1 (0-based) → 1-based 2
-		t.Errorf("grant timeslot = %d, want 2", grant.Timeslot)
+	// The block's "timeslot assigned" element is 0001: "Timeslot number 4"
+	// (EN 300 392-2 Table 21.87). It was read as a number and published as 2.
+	if grant.Timeslot != 4 {
+		t.Errorf("grant timeslot = %d, want 4", grant.Timeslot)
 	}
 	// The grant is addressed by SSI+usage (address type 6), so it carries the
 	// call's downlink usage marker — the reliable key the voice chain uses to
-	// demultiplex concurrent same-carrier calls (the channel-allocation timeslot
-	// field does not map to the physical slot on real air). It must survive the
+	// demultiplex concurrent same-carrier calls (it is read off every traffic
+	// slot's AACH, so it needs no slot numbering). It must survive the
 	// MAC → VoiceGrant → trunking.Grant plumbing so the voice chain can match it
 	// against each burst's AACH marker.
 	if grant.TETRAUsageMarker != 15 {
@@ -90,8 +92,8 @@ func TestProcessDecodesGrantFromNCDB(t *testing.T) {
 		t.Errorf("associated D-SETUP grant group=%d src=%d individual=%v, want group 1020545 from source 1005356",
 			setup.GroupID, setup.SourceID, setup.Individual)
 	}
-	if setup.ChannelNum != 2716 || setup.Timeslot != 2 || setup.TETRAUsageMarker != 15 {
-		t.Errorf("associated D-SETUP grant carrier=%d timeslot=%d usage=%d, want 2716 / 2 / 15",
+	if setup.ChannelNum != 2716 || setup.Timeslot != 4 || setup.TETRAUsageMarker != 15 {
+		t.Errorf("associated D-SETUP grant carrier=%d timeslot=%d usage=%d, want 2716 / 4 / 15",
 			setup.ChannelNum, setup.Timeslot, setup.TETRAUsageMarker)
 	}
 }
@@ -114,9 +116,9 @@ func TestGrantForeignCarrierRejected(t *testing.T) {
 
 	// carrier 6 → 467.9125 MHz + (6-2716)×25 kHz = 400.1625 MHz — a bit-alignment /
 	// false-CRC artefact 67.75 MHz from the CC. Must be dropped.
-	cc.publishGrant(VoiceGrant{DestSSI: 4603484, CarrierNumber: 6, Timeslot: 2})
+	cc.publishGrant(VoiceGrant{DestSSI: 4603484, CarrierNumber: 6, TimeslotMap: assignTS3})
 	// A legitimate same-carrier grant must still publish.
-	cc.publishGrant(VoiceGrant{DestSSI: 1020543, CarrierNumber: 2716, Timeslot: 1})
+	cc.publishGrant(VoiceGrant{DestSSI: 1020543, CarrierNumber: 2716, TimeslotMap: assignTS4})
 
 	var grants []trunking.Grant
 	for drained := false; !drained; {
@@ -149,7 +151,7 @@ func TestGrantCarriesCallPriority(t *testing.T) {
 
 	cc := New(Options{Bus: bus, Log: slog.Default(), SystemName: "Sys", FrequencyHz: 467_912_500})
 	cc.learnMainCarrier(2716)
-	cc.publishGrant(VoiceGrant{DestSSI: 1020543, CarrierNumber: 2716, Timeslot: 1, Priority: 6})
+	cc.publishGrant(VoiceGrant{DestSSI: 1020543, CarrierNumber: 2716, TimeslotMap: assignTS4, Priority: 6})
 
 	var grant *trunking.Grant
 	for drained := false; !drained; {

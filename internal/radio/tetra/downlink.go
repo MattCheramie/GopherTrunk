@@ -710,14 +710,30 @@ func refuseMACEndAllocation(m MACResource, fcs llcFCSResult, msg CMCEMessage, ha
 // come from the MAC layer (reliable, bit-accurate). When the same MAC-RESOURCE's
 // CMCE TM-SDU decoded (haveCMCE), the grant is enriched with the correctly
 // decoded emergency flag and — when present — the calling party's source SSI.
+// An allocation that assigns no timeslot is a return to the control channel and
+// publishes nothing.
 func (c *ControlChannel) publishGrantFromMAC(m MACResource, msg CMCEMessage, haveCMCE bool) {
 	// A grant on the CC is itself enough to declare the channel locked.
 	c.maybeLock(LockState{FrequencyHz: c.freqHz})
+	assigned := m.ChanAlloc.Timeslot & 0xF
+	if assigned == 0 {
+		// "Timeslot assigned" 0000 assigns no channel: the addressed MS is
+		// sent to its common control channel (§23.5.4.3.2), which is how a
+		// call ends for it. Whatever the TM-SDU beside it is (or whether it
+		// decoded at all), there is no traffic channel here to follow.
+		c.addStat(&c.stats.ChanAllocToControl, 1)
+		c.log.Debug("tetra: channel allocation returns the ms to the control channel; not a grant",
+			"system", c.systemName,
+			"dst", m.Address.SSI,
+			"carrier", m.ChanAlloc.CarrierNumber,
+			"cmce_type", msg.Type,
+			"have_cmce", haveCMCE)
+		return
+	}
 	g := VoiceGrant{
 		DestSSI:       m.Address.SSI,
 		CarrierNumber: m.ChanAlloc.CarrierNumber,
-		Timeslot:      m.ChanAlloc.Timeslot & 0x3,
-		TimeslotMap:   m.ChanAlloc.Timeslot & 0xF,
+		TimeslotMap:   assigned,
 		// The MAC address usage marker (present when the party is addressed by
 		// SSI+usage, §21.4.3.1) is the call's downlink usage marker — the reliable
 		// key the voice chain uses to demultiplex concurrent same-carrier calls by

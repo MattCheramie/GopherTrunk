@@ -790,6 +790,10 @@ type Stats struct {
 	// refuseMACEndAllocation.
 	MACEndAllocFollowed int64
 	MACEndAllocRefused  int64
+	// ChanAllocToControl counts the channel allocations whose "timeslot
+	// assigned" element was 0000: a return to the common control channel
+	// (§23.5.4.3.2), which assigns no channel and is not a grant.
+	ChanAllocToControl int64
 	// TrafficRuns counts traffic runs announced with no decoded grant
 	// (traffic.start, see activity.go).
 	TrafficRuns int64
@@ -1293,9 +1297,9 @@ func (c *ControlChannel) neighbourFrequencies(cell NeighbourCell) (dlHz, ulHz ui
 // (or individual) SSI plus the physical channel it was granted on. A repeat with
 // the same key inside grantDedupWindow is the same call's rebroadcast.
 type grantKey struct {
-	dst      uint32
-	carrier  uint16
-	timeslot uint8
+	dst     uint32
+	carrier uint16
+	slots   uint8 // the allocation's timeslot bit map
 }
 
 // grantSnapshot is the last-published content for a grantKey. `at` times the
@@ -1389,7 +1393,7 @@ func (c *ControlChannel) publishGrant(g VoiceGrant) {
 	if c.grantSeen == nil {
 		c.grantSeen = make(map[grantKey]grantSnapshot)
 	}
-	key := grantKey{dst: g.DestSSI, carrier: g.CarrierNumber, timeslot: g.Timeslot}
+	key := grantKey{dst: g.DestSSI, carrier: g.CarrierNumber, slots: g.TimeslotMap}
 	if prev, seen := c.grantSeen[key]; seen && now.Sub(prev.at) < grantDedupWindow && prev.sameContent(snap) {
 		c.mu.Unlock()
 		return
@@ -1416,11 +1420,12 @@ func (c *ControlChannel) publishGrant(g VoiceGrant) {
 			SourceID:    g.SourceSSI,
 			FrequencyHz: freq,
 			ChannelNum:  g.CarrierNumber,
-			// TETRA carries a 0-based (0..3) timeslot on the grant; the
-			// trunking engine's Timeslot is 1-based with 0 reserved for
-			// "not applicable", so map 0..3 → 1..4. The voice tap uses it
-			// to pick the granted slot out of the 4-slot TDMA frame.
-			Timeslot:         g.Timeslot + 1,
+			// The physical timeslot, 1..4, read from the allocation's bit
+			// map; the engine's Timeslot is 1-based with 0 for "not
+			// applicable". The engine keys a call on (frequency, timeslot).
+			// The voice chains do not pick their slot by it: they follow
+			// the usage marker below.
+			Timeslot:         g.Timeslot(),
 			Encrypted:        g.Encrypted,
 			Emergency:        g.Emergency,
 			Priority:         g.Priority,
@@ -1435,7 +1440,7 @@ func (c *ControlChannel) publishGrant(g VoiceGrant) {
 	c.log.Debug("tetra: grant",
 		"system", c.systemName,
 		"src", g.SourceSSI, "dst", g.DestSSI,
-		"carrier", g.CarrierNumber, "slot", g.Timeslot, "freq_hz", freq,
+		"carrier", g.CarrierNumber, "slot", g.Timeslot(), "slot_map", g.TimeslotMap, "freq_hz", freq,
 		"individual", g.Individual, "enc", g.Encrypted, "emer", g.Emergency)
 }
 
