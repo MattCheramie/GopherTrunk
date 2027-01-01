@@ -220,6 +220,11 @@ type Device struct {
 	// so a fast retune can't race the previous stream's async cleanup
 	// (#686). Non-nil whenever streaming is true.
 	streamDone chan struct{}
+	// streamStop is closed by Close to end the current stream through the
+	// stream's own teardown, so the consumer's channel closes (#1613). Made
+	// with streamDone; closed at most once, since only the Close that set
+	// `closed` reaches it.
+	streamStop chan struct{}
 	rates      []uint32 // supported sample rates, Hz
 	rateHz     uint32   // the table rate the last SetSampleRate selected
 }
@@ -411,6 +416,8 @@ func (d *Device) StreamIQ(ctx context.Context) (<-chan []complex64, error) {
 	d.streaming = true
 	done := make(chan struct{})
 	d.streamDone = done
+	stop := make(chan struct{})
+	d.streamStop = stop
 	rate := d.rateHz
 	d.mu.Unlock()
 
@@ -467,6 +474,7 @@ func (d *Device) StreamIQ(ctx context.Context) (<-chan []complex64, error) {
 		select {
 		case <-ctx.Done():
 		case <-streamDead:
+		case <-stop: // Close, under a stream whose consumer is still reading (#1613)
 		}
 		_ = d.t.StopBulkIn()
 		_ = d.setReceiver(receiverModeOff)
@@ -478,6 +486,15 @@ func (d *Device) StreamIQ(ctx context.Context) (<-chan []complex64, error) {
 }
 
 // Close stops any active stream and releases the USB handle.
+//
+// A stream that is running is ended through its own teardown (StreamIQ's
+// goroutine), which stops the bulk-IN ring, leaves receive mode and closes the
+// consumer's channel; Close waits for that before the transport goes. It used
+// to stop the ring itself. That keeps the transport from reporting the stream
+// dead, and the teardown waited only for that report or for the caller's
+// context, so a consumer whose context outlives the device was left on a
+// channel that never closed and never delivered again (#1613, found on an
+// Airspy, whose driver had the same shape).
 func (d *Device) Close() error {
 	d.mu.Lock()
 	if d.closed {
@@ -485,10 +502,14 @@ func (d *Device) Close() error {
 		return nil
 	}
 	d.closed = true
-	d.mu.Unlock()
+	var stop, done chan struct{}
 	if d.streaming {
-		_ = d.t.StopBulkIn()
-		_ = d.setReceiver(receiverModeOff)
+		stop, done = d.streamStop, d.streamDone
+	}
+	d.mu.Unlock()
+	if stop != nil {
+		close(stop)
+		<-done
 	}
 	_ = d.t.ReleaseInterface(0)
 	return d.t.Close()

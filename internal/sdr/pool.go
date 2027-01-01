@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 
@@ -76,6 +77,13 @@ type PoolEntry struct {
 	// Reported in the status snapshot so an operator can confirm each SDR's
 	// rate (#1411); zero for entries built outside OpenWith.
 	rateHz uint32
+	// generation counts the Reacquires that replaced Device. absentGen is
+	// its value at the watchdog's latest pass that found the serial missing
+	// from the bus: the two are equal exactly when the handle in Device was
+	// opened before that pass, and so went with the device (#1613). Both
+	// are guarded by the pool's mu.
+	generation uint64
+	absentGen  uint64
 }
 
 // Snapshot returns the wire-format status payload for this entry. Used
@@ -121,6 +129,13 @@ type Pool struct {
 	// concrete type keeps the pool free of a dependency on the wrapper package
 	// (which itself imports this one).
 	wrapDevice func(Device) Device
+
+	// reacqMu guards reacqLocks, one lock per serial that serialises
+	// Reacquire for that SDR, and onReacquire, the listeners told of each
+	// handle a Reacquire puts in the pool.
+	reacqMu     sync.Mutex
+	reacqLocks  map[string]*sync.Mutex
+	onReacquire []func(serial string, dev Device)
 }
 
 // NewPool constructs an empty pool. The optional bus is used to publish
@@ -798,13 +813,65 @@ func (p *Pool) Close() error {
 // serial is unknown to the pool, the driver re-enumerate misses the
 // serial, or open / sample-rate programming fails.
 func (p *Pool) Reacquire(serial string, sampleRateHz uint32) (*PoolEntry, error) {
+	entry, _, err := p.reacquire(serial, sampleRateHz, false)
+	return entry, err
+}
+
+// OnReacquire registers fn to be called with every handle a Reacquire puts in
+// the pool, whoever asked for it: a consumer's retry loop, the voice pool, or
+// the watchdog. The daemon uses it to point the serial's IQ broker at the new
+// handle. Before it existed each caller had to do that itself and the watchdog
+// did not, so a watchdog reopen left the broker on the handle it had just
+// closed (#1613).
+//
+// fn runs on the reacquiring goroutine while that serial's Reacquire is still
+// in progress, so calls for one serial arrive in the order the handles were
+// opened. It must not call Reacquire for the same serial.
+func (p *Pool) OnReacquire(fn func(serial string, dev Device)) {
+	if fn == nil {
+		return
+	}
+	p.reacqMu.Lock()
+	p.onReacquire = append(p.onReacquire, fn)
+	p.reacqMu.Unlock()
+}
+
+// reacquireLock returns the lock that serialises Reacquire for serial.
+func (p *Pool) reacquireLock(serial string) *sync.Mutex {
+	p.reacqMu.Lock()
+	defer p.reacqMu.Unlock()
+	if p.reacqLocks == nil {
+		p.reacqLocks = make(map[string]*sync.Mutex)
+	}
+	l := p.reacqLocks[serial]
+	if l == nil {
+		l = new(sync.Mutex)
+		p.reacqLocks[serial] = l
+	}
+	return l
+}
+
+// reacquire is Reacquire, one call at a time per serial. Two that overlapped
+// (a consumer's retry loop and the watchdog) each closed the handle the other
+// was opening or had just handed out.
+//
+// onlyIfStale is the watchdog's form: the SDR is reopened only when no
+// Reacquire has replaced its handle since the watchdog last found the serial
+// missing from the bus. A handle opened after that is its consumer's own
+// recovery, already in use; closing it again took the stream out from under
+// the wideband engine (#1613). reopened reports whether a new handle was
+// opened.
+func (p *Pool) reacquire(serial string, sampleRateHz uint32, onlyIfStale bool) (entry *PoolEntry, reopened bool, err error) {
 	if serial == "" {
-		return nil, errors.New("sdr: Reacquire requires a non-empty serial")
+		return nil, false, errors.New("sdr: Reacquire requires a non-empty serial")
 	}
 	rate := sampleRateHz
 	if rate == 0 {
 		rate = DefaultSampleRateHz
 	}
+	lock := p.reacquireLock(serial)
+	lock.Lock()
+	defer lock.Unlock()
 
 	// Snapshot entry identity under the lock, then drop it before the
 	// slow driver enumerate / open calls (USB I/O, potentially
@@ -813,9 +880,6 @@ func (p *Pool) Reacquire(serial string, sampleRateHz uint32) (*PoolEntry, error)
 	// pointer keep working; the actual handle swap is done under the
 	// lock at the end.
 	p.mu.RLock()
-	var (
-		entry *PoolEntry
-	)
 	for _, e := range p.entries {
 		if e.Info.Serial == serial {
 			entry = e
@@ -824,7 +888,11 @@ func (p *Pool) Reacquire(serial string, sampleRateHz uint32) (*PoolEntry, error)
 	}
 	if entry == nil {
 		p.mu.RUnlock()
-		return nil, fmt.Errorf("sdr: Reacquire: serial %q not in pool", serial)
+		return nil, false, fmt.Errorf("sdr: Reacquire: serial %q not in pool", serial)
+	}
+	if onlyIfStale && entry.generation != entry.absentGen {
+		p.mu.RUnlock()
+		return entry, false, nil
 	}
 	drv := entry.Driver
 	oldInfo := entry.Info
@@ -848,7 +916,7 @@ func (p *Pool) Reacquire(serial string, sampleRateHz uint32) (*PoolEntry, error)
 
 	infos, err := drv.Enumerate()
 	if err != nil {
-		return nil, fmt.Errorf("sdr: Reacquire: %s enumerate: %w", drv.Name(), err)
+		return nil, false, fmt.Errorf("sdr: Reacquire: %s enumerate: %w", drv.Name(), err)
 	}
 	var freshInfo Info
 	found := false
@@ -860,12 +928,12 @@ func (p *Pool) Reacquire(serial string, sampleRateHz uint32) (*PoolEntry, error)
 		}
 	}
 	if !found {
-		return nil, fmt.Errorf("sdr: Reacquire: serial %q not present after %s re-enumerate", serial, drv.Name())
+		return nil, false, fmt.Errorf("sdr: Reacquire: serial %q not present after %s re-enumerate", serial, drv.Name())
 	}
 
 	dev, err := drv.Open(freshInfo.Index)
 	if err != nil {
-		return nil, fmt.Errorf("sdr: Reacquire: open serial %q: %w", serial, err)
+		return nil, false, fmt.Errorf("sdr: Reacquire: open serial %q: %w", serial, err)
 	}
 	if p.wrapDevice != nil {
 		// Re-apply the systemwide Device-boundary stage (e.g. input_sample_rate
@@ -877,12 +945,12 @@ func (p *Pool) Reacquire(serial string, sampleRateHz uint32) (*PoolEntry, error)
 	}
 	if err := dev.SetSampleRate(rate); err != nil {
 		_ = dev.Close()
-		return nil, fmt.Errorf("sdr: Reacquire: set sample rate on serial %q: %w", serial, err)
+		return nil, false, fmt.Errorf("sdr: Reacquire: set sample rate on serial %q: %w", serial, err)
 	}
 	if hint.SampleRateHz != 0 {
 		if err := checkDeviceRate(dev, hint.SampleRateHz); err != nil {
 			_ = dev.Close()
-			return nil, fmt.Errorf("sdr: Reacquire: serial %q: %w", serial, err)
+			return nil, false, fmt.Errorf("sdr: Reacquire: serial %q: %w", serial, err)
 		}
 	}
 	// Re-apply per-device tuning (PPM, gain, bias-tee). applyHintSettings
@@ -903,11 +971,21 @@ func (p *Pool) Reacquire(serial string, sampleRateHz uint32) (*PoolEntry, error)
 	entry.Device = dev
 	entry.Info = mergedInfo
 	entry.rateHz = rate
+	entry.generation++
 	p.mu.Unlock()
+
+	// Tell the listeners before anyone else can reopen this serial, so the
+	// handle they end up holding is the one the pool holds.
+	p.reacqMu.Lock()
+	listeners := slices.Clone(p.onReacquire)
+	p.reacqMu.Unlock()
+	for _, fn := range listeners {
+		fn(serial, dev)
+	}
 
 	p.publish(events.KindSDRAttached, entry.Snapshot(true))
 	p.log.Info("sdr: reacquired",
 		"driver", drv.Name(), "serial", serial, "role", entry.Role.String(),
 		"old_index", oldInfo.Index, "new_index", freshInfo.Index)
-	return entry, nil
+	return entry, true, nil
 }

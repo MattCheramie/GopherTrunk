@@ -4271,3 +4271,32 @@ confirmation before any close-as-completed.
   wideband test passed straight through the hang because it only checked that the reopened SDR was
   tuned and streamed. A test of "it recovered" has to read data downstream of every stage the restart
   reuses.
+- **Closing an SDR handle must end the stream that is running on it, and the pool's USB watchdog
+  must not reopen an SDR its consumer already has (#1613, 31 Dec).** A wideband Airspy left the
+  bus for 6 s; `runWidebandWithRetry` reopened it; 23 s later `Pool.RunWatchdog` (missing on one
+  tick, present on the next) called `Reacquire` again. That closed the live handle, and
+  `airspy.Device.Close` stopped the bulk-IN ring itself (`StopBulkIn` suppresses `onStreamDead`)
+  while the stream's teardown goroutine waited only for the caller's context or `streamDead`: the
+  channel never closed, `widebandt2.Run` sat on `<-stream`, and the daemon ran 2 h 37 min and
+  9 h 11 min with one system dead and no log line. HackRF and Airspy HF+ had the same Close; the
+  RTL-SDR driver's Close calls `cancelStream` and was fine. Three layers now, each with a test that
+  fails without it: (1) the three drivers' Close closes a per-stream `streamStop` channel and waits
+  for the teardown (`close_midstream_test.go` in each; the Airspy records a `StreamDeadCause`).
+  (2) `Pool.reacquire` runs one at a time per serial (`reacquireLock`), counts
+  `PoolEntry.generation`, and calls `Pool.OnReacquire` listeners with every new handle; the daemon's
+  `followPoolReacquires` does `br.SetInner` there, so a watchdog reopen no longer leaves the IQ
+  broker on a closed handle. The watchdog records `absentGen = generation` on EVERY tick that finds
+  the serial missing and reopens only when they are still equal, i.e. the handle predates a moment
+  the device was off the bus (recording it only on the first missing tick left a handle that died
+  in a second drop: `TestWatchdogReopensAfterASecondDrop`). (3) `widebandt2.Run` gives its stream a
+  context of its own and returns `ErrIQStreamClosed` wrapping `ErrIQStreamStalled` after
+  `Options.StreamStallTimeout` (45 s: past the network drivers' own 30 s idle deadline) with no
+  chunk; the retry loop takes that time out of its "healthy run" credit, or an SDR whose every
+  stream stalls would be reopened for ever. `sdr.Watchdog` / `Pool.NewWatchdog().Tick()` exist so a
+  test can place the ticks: a free-running `RunWatchdog` cannot order "consumer reopens, then the
+  tick". The rig's `dropSDRDriver{closeHangsStream: true}` is the pre-fix Airspy; with the old
+  watchdog `TestWatchdogLeavesARecoveredWidebandSDRAlone` ends as the report does (0 of 40 chunks).
+  NOT done: the control-channel decoder has no stall check of its own (the first two layers cover
+  its case); a voice pool still holds its old handle after a watchdog reopen of an idle voice SDR
+  and reopens it again at the next Bind. Stand-in transports and SDRs only; the reporter offered to
+  run a build on the rig that drops (#764/#771).

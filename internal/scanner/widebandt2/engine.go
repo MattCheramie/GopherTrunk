@@ -269,6 +269,12 @@ type Options struct {
 	// set it get no warning.
 	Gain string
 
+	// StreamStallTimeout is how long Run waits on an IQ stream that is open
+	// but delivers nothing before it gives the stream up as dead (see
+	// ErrIQStreamStalled). Zero selects DefaultStreamStallTimeout; negative
+	// turns the check off.
+	StreamStallTimeout time.Duration
+
 	// AllowNoChannels lets an engine run with an empty Channels list. An
 	// sdr.groups member the planner placed only for voice-grant coverage or
 	// the stitched spectrum view has nothing to decode, but something must
@@ -367,6 +373,9 @@ type Engine struct {
 	wbClipSamples int
 	// wbClipLogAt throttles the overload WARN. Owned by the Run pump.
 	wbClipLogAt time.Time
+
+	// streamStall is the resolved Options.StreamStallTimeout (<= 0: off).
+	streamStall time.Duration
 
 	// suspended, when set, makes the Run pump drain its IQ stream without
 	// processing it: no channelization, no per-channel decode, no grants, no
@@ -859,6 +868,10 @@ func New(opts Options) (*Engine, error) {
 		group:       opts.Group,
 		now:         now,
 		nowOpt:      opts.Now,
+		streamStall: opts.StreamStallTimeout,
+	}
+	if engine.streamStall == 0 {
+		engine.streamStall = DefaultStreamStallTimeout
 	}
 
 	for i, ch := range opts.Channels {
@@ -1438,6 +1451,41 @@ func (e *Engine) DMRTier3ControlChannel(freqHz uint32) *tier3.ControlChannel {
 // ctx-cancel shutdown still returns nil.
 var ErrIQStreamClosed = errors.New("widebandt2: IQ stream closed unexpectedly")
 
+// ErrIQStreamStalled is the cause Run gives when the IQ stream stayed open
+// and delivered nothing for the stall timeout. It is always wrapped with
+// ErrIQStreamClosed: for the engine a stream that will never deliver is as
+// dead as one that closed, and only as the latter does the daemon's
+// supervisor reopen the SDR.
+//
+// A stream is expected to end when its device goes away. Issue #1613 was one
+// that did not: the SDR's handle was closed under the engine, the driver left
+// the stream's channel open, and the engine waited on it for hours with the
+// daemon up and nothing in the log. That driver is fixed; this is for the
+// next thing that hangs a stream.
+var ErrIQStreamStalled = errors.New("the stream stayed open and delivered no IQ")
+
+// DefaultStreamStallTimeout is Options.StreamStallTimeout when unset. Every
+// SDR delivers IQ many times a second, a borrowed one included (the pump
+// drains a suspended engine's stream), so this long without a chunk is not a
+// pause. It is set past the 30 s after which the network drivers (rtl_tcp,
+// SoapyRemote, ka9q-radio) end a quiet stream themselves and the ESP-SDR
+// driver restarts one, so that it never acts before a driver's own handling
+// has had its turn; it is still short beside the hours the alternative took.
+const DefaultStreamStallTimeout = 45 * time.Second
+
+// stallChecks is the number of checks the stall timeout is divided into: the
+// stream is given up after this many in a row found no new chunk.
+const stallChecks = 4
+
+// StreamStallTimeout reports how long Run waits on a silent stream before it
+// returns ErrIQStreamStalled; zero when the check is off.
+func (e *Engine) StreamStallTimeout() time.Duration {
+	if e.streamStall <= 0 {
+		return 0
+	}
+	return e.streamStall
+}
+
 // streamDeadCauser is the optional extension a driver (airspy, rtlsdr-purego,
 // or the iqtap broker that wraps them) implements to report the concrete USB
 // error that killed its last bulk-IN stream.
@@ -1467,9 +1515,27 @@ func (e *Engine) Run(ctx context.Context) error {
 		"channels", len(e.channels),
 		"strategy", e.strategyTag,
 	)
-	stream, err := e.device.StreamIQ(ctx)
+	// The stream gets a context of its own, ended when Run returns: a stream
+	// Run gives up on (see the stall check below) has not closed by itself,
+	// and must not be left running behind the SDR's next stream.
+	streamCtx, endStream := context.WithCancel(ctx)
+	defer endStream()
+	stream, err := e.device.StreamIQ(streamCtx)
 	if err != nil {
 		return fmt.Errorf("widebandt2: StreamIQ: %w", err)
+	}
+	// Stall check: count the chunks, and look at the count a few times per
+	// timeout. No clock is read per chunk.
+	var (
+		stallTick  <-chan time.Time
+		chunks     uint64
+		seenChunks uint64
+		quiet      int
+	)
+	if e.streamStall > 0 {
+		t := time.NewTicker(e.streamStall / stallChecks)
+		defer t.Stop()
+		stallTick = t.C
 	}
 	// Drop this dongle's whole-capture series on teardown so stale values
 	// don't linger in Prometheus after the engine stops (issue #749).
@@ -1485,7 +1551,17 @@ func (e *Engine) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-stallTick:
+			if chunks != seenChunks {
+				seenChunks, quiet = chunks, 0
+				continue
+			}
+			if quiet++; quiet < stallChecks {
+				continue
+			}
+			return fmt.Errorf("%w: %w for %s", ErrIQStreamClosed, ErrIQStreamStalled, e.streamStall)
 		case chunk, ok := <-stream:
+			chunks++
 			if !ok {
 				// The driver closed the IQ channel. A concurrent
 				// ctx-cancel means a clean shutdown; otherwise the

@@ -1850,6 +1850,25 @@ way out, and a shutdown waited on it in turn (#1487). If a wideband SDR
 logs `SDR reacquired` and its channels stay silent on an older build,
 restart the daemon.
 
+The engine also gives up a stream that stays open and delivers nothing.
+After 45 s without IQ it ends the stream and the loop above reopens the
+SDR:
+
+```text
+WARN  daemon: widebandt2: IQ stream died; retrying serial=AIRSPY... attempt=1 max_attempts=4 backoff=1s
+       err="widebandt2: IQ stream closed unexpectedly: the stream stayed open and delivered no IQ for 45s"
+```
+
+A stream is expected to end when its device goes away, and the 45 s is
+past the 30 s after which the network drivers end a quiet stream
+themselves. It is the backstop for one that does not: up to v1.5.4 an
+Airspy, HackRF or Airspy HF+ handle closed while the engine was
+streaming from it left the stream open and silent, and the engine
+waited on it until the daemon was restarted by hand, with the service
+up and nothing in the log (#1613). An SDR whose stream stalls again
+after every reopen uses the retry budget up and ends the daemon with a
+fatal, as one that never comes back does.
+
 ### 1c. Single-channel decoder SDR — in-stream IQ death
 
 An SDR reserved for a single-channel decoder (APRS, AIS, DSC, POCSAG,
@@ -1913,13 +1932,32 @@ INFO  sdr: reacquired driver=rtlsdr serial=76361606 role=control old_index=0 new
 ```
 
 The watchdog never reacquires a device that's been continuously
-present (no spurious churn on healthy hardware) and never proactively
-closes an in-use stream (the IQ-death path owns the in-use case).
+present (no spurious churn on healthy hardware), and it leaves alone a
+device that something else has reopened since the watchdog last found
+it missing. An SDR that was streaming when it dropped is reopened by
+its own consumer (sections 1 to 2 above), which is decoding from the
+new handle by the watchdog's next tick:
+
+```text
+WARN  sdr: watchdog: device missing from USB enumerate serial=AIRSPY...
+INFO  daemon: widebandt2: SDR reacquired serial=AIRSPY...
+INFO  sdr: watchdog: device reappeared; its consumer has already reopened it serial=AIRSPY...
+```
+
+Up to v1.5.4 the watchdog reopened such a device a second time. That
+closed the handle its consumer was streaming from, 23 s after the
+recovery in the report, and the device's IQ broker was left on the
+closed handle (#1613). If the log of an older build shows
+`watchdog: device reappeared; reacquiring` after `SDR reacquired` for
+the same serial and that SDR's systems go quiet, restart the daemon;
+`sdr.watchdog_interval_ms: -1` avoids it until you can upgrade, at the
+cost of the idle-device reopen.
 
 ### Common contract
 
 What happens inside every `Pool.Reacquire` call, regardless of the
-caller:
+caller (one call at a time per SDR; a second caller waits for the
+first):
 
 1. The original `Device` handle is `Close`d best-effort — a dead
    handle's Close return is logged and ignored.
@@ -1932,6 +1970,9 @@ caller:
    fresh handle — the operator's tuning survives the disconnect.
 5. The new `Device` is swapped into the `PoolEntry` in place, so any
    later `Pool.FindBySerial` / API snapshot returns the live handle.
+   The SDR's IQ broker is pointed at it in the same step, whoever asked
+   for the reopen, so everything that streams the SDR through the
+   broker reads the new handle.
 6. `KindSDRDetached` then `KindSDRAttached` are published so the API
    (`GET /api/v1/devices`), the TUI device line, and the web console
    reflect the gap and the recovery.
