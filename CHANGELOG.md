@@ -65,6 +65,15 @@ for tagged releases.
   `data_frames` (Data FR, which carries no voice).
 
 ### Changed
+- **The wideband engine meters its input in one pass (#1321).** Every sample
+  a wideband SDR delivers is measured for power and checked against the ADC
+  rail before anything is decimated. That was two loops over each chunk, and
+  the power sum was stored and loaded again on every sample. It is one loop
+  now, with the sum held in a register: 9.8 → 3.5 µs per 4096 samples on its
+  own, and about 4 % less CPU for two TETRA cells at 3 MS/s (4.29 → 4.11 s per
+  40 s of stream on one thread, medians of 12 alternating runs, faster in 10).
+  The power and clip readings are the same, bit for bit. Measured on an x86
+  server; not on a Raspberry Pi.
 - **A trunked call records from the wideband SDR that decodes its system's
   control channel (#1602, from mmiller7's patch).** With two wideband SDRs
   whose spans overlap, every call took a voice tap on the first SDR listed in

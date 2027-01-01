@@ -446,14 +446,11 @@ const iqClipThreshold = 0.98
 // ccdecoder's iqClipWarnRatio.
 const inputClipWarnRatio = 0.002
 
-// foldInputClip counts rail-pinned samples in one wideband chunk.
-func (e *Engine) foldInputClip(chunk []complex64) {
-	for _, c := range chunk {
-		r, i := real(c), imag(c)
-		if r >= iqClipThreshold || r <= -iqClipThreshold || i >= iqClipThreshold || i <= -iqClipThreshold {
-			e.wbClipped++
-		}
-	}
+// meterInput folds one wideband chunk into the input power window and counts
+// its rail-pinned samples, in one pass over the chunk. It runs on every
+// sample the SDR delivers, before anything is decimated (#1321).
+func (e *Engine) meterInput(chunk []complex64) {
+	e.wbClipped += e.widebandPwr.AddCountingRail(chunk, iqClipThreshold)
 	e.wbClipSamples += len(chunk)
 }
 
@@ -1503,8 +1500,7 @@ func (e *Engine) Run(ctx context.Context) error {
 				e.suspendedChunks.Add(1)
 				continue
 			}
-			e.widebandPwr.Add(chunk)
-			e.foldInputClip(chunk)
+			e.meterInput(chunk)
 			if len(e.channels) == 0 {
 				// A channel-less group member: it streams only for the
 				// subscribers on its broker (voice taps, spectrum), and

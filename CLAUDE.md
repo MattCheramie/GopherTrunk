@@ -1914,8 +1914,35 @@ confirmation before any close-as-completed.
   average load, not stall margin. Two measuring traps: a `make test` running beside the benchmark
   shrank the gain to almost nothing (throughput-bound code loses more to a busy sibling core than
   latency-bound code does), and single runs of the old code varied 1.7 to 3.1 s; take the median of
-  several on an idle machine. The same four-at-a-time trick would speed up the plain (not folded)
-  `filter.FIR.Process` that the P25 / DMR / NXDN channel filters use; NOT done. Not measured on ARM.
+  several on an idle machine. The same four-at-a-time trick for the plain (not folded)
+  `filter.FIR.Process` that the P25 / DMR / NXDN channel filters use was measured on 1 Jan and NOT
+  taken (next note). Not measured on ARM.
+- **Four outputs side by side bought nothing on the CPU the session ran on, and a running sum kept
+  in a struct field is stored and loaded again on every sample (#1321, 1 Jan).** The machine had
+  changed to a Sapphire Rapids Xeon (`grep -c avx512_fp16 /proc/cpuinfo` is not 0; check before
+  reading a benchmark against an older note). There `dot4` and four `dot1`s take the same time (about
+  430 ns for 4 x 181 taps, idle machine), and a block path for the plain FIR built the same way,
+  bit-exact against the ring-buffer reference, measured 465 → 452 µs per 4096 samples through 181
+  taps. Not taken. Why that CPU differs was not measured (faster float adds is a guess from its
+  family). #1611 as a whole is NOT in doubt there: the build before it against main, two-cell pump,
+  one thread, 5.87 → 4.51 s per 40 s of stream (7 alternating runs, faster in 7), the same quarter
+  the note above reports. So on that CPU its gain is the linear work buffer and the skipped inputs,
+  not the shared loop, and a plain FIR, which has an output for every input, has nothing of that
+  kind to gain. The two-cell 3 MS/s TETRA pump on main: `processFolded` 34 %, the resamplers' `dot4`
+  20 %, input metering 11 %, the equalizer 7 %, worker hand-off (`futex`) 5 %. The metering was the
+  one thing left that pure Go could change without changing a result: `iqpower.Accumulator.Add`
+  added to `a.sumSq` through the receiver, which the compiler stores and loads each sample (2.4 ns a
+  sample; 0.85 with the sum in a local, same additions in the same order), and the rail count was a
+  second loop over the chunk. Now one loop (`AddCountingRail`, `Engine.meterInput`): 9.8 → 3.5 µs
+  per 4096 samples in cache; in the pump, single-threaded, 0.65 → 0.47 s of metering per 40 s of
+  stream and 4.29 → 4.11 s in all (medians of 12 alternating runs, faster in 10; each version's runs
+  spread over about 10 %, so five could not show it, and the same binary read 4.29 and 4.51 an hour
+  apart: compare only runs that alternate). It is the first loop to read each chunk, so most of what
+  a profile charges it is the chunk's cache misses, which no rewrite removes.
+  `ccdecoder.observeIQPower` has the same shape (three sums and a counter through `d.`) and is NOT
+  changed. What is left for the filters is vector code with one output per lane, which keeps every
+  output's products and their order; it would be the repo's first assembly, a design decision, not
+  started.
 - **An Airspy reading near full scale on EVERY sample, whatever the gain, is sample PACKING left on, not
   overload (#1518).** The firmware keeps `SET_PACKING` (request 26, value in wIndex, as libairspy sends it) while
   powered; a program that left it on (`airspy_rx -p 1`) made the driver read the packed 12-bit stream as uint16
