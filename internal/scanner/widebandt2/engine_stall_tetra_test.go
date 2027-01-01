@@ -111,8 +111,7 @@ func TestEngineTETRAPumpStalls(t *testing.T) {
 	for i := 0; i < n; i++ {
 		c := period[i%len(period)]
 		t0 := time.Now()
-		e.widebandPwr.Add(c)
-		e.foldInputClip(c)
+		e.meterInput(c)
 		e.bank.Process(c)
 		e.maybeLogDiagnostics(e.now())
 		lat[i] = time.Since(t0)

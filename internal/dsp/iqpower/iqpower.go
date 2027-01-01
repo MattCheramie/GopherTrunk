@@ -57,12 +57,39 @@ type Accumulator struct {
 
 // Add folds one chunk of IQ samples into the running window.
 func (a *Accumulator) Add(iq []complex64) {
+	// The running sum is kept in a local for the length of the chunk. Added
+	// to through the receiver, it was stored and loaded again on every
+	// sample, and that round trip through memory, not the arithmetic, set
+	// the loop's speed: this runs on every sample of a wideband stream
+	// (#1321). The additions and their order are unchanged.
+	sum := a.sumSq
 	for _, c := range iq {
 		r := float64(real(c))
 		i := float64(imag(c))
-		a.sumSq += r*r + i*i
+		sum += r*r + i*i
 	}
+	a.sumSq = sum
 	a.n += len(iq)
+}
+
+// AddCountingRail is Add that, in the same pass, counts the samples with an
+// I or Q component at or beyond ±rail: the ADC-rail check an engine runs on
+// the same full-rate chunk. One loop over the chunk, not two; the sum is
+// Add's, addition for addition.
+func (a *Accumulator) AddCountingRail(iq []complex64, rail float32) (atRail int) {
+	sum := a.sumSq
+	for _, c := range iq {
+		re, im := real(c), imag(c)
+		if re >= rail || re <= -rail || im >= rail || im <= -rail {
+			atRail++
+		}
+		r := float64(re)
+		i := float64(im)
+		sum += r*r + i*i
+	}
+	a.sumSq = sum
+	a.n += len(iq)
+	return atRail
 }
 
 // Samples reports how many samples have accumulated since the last
