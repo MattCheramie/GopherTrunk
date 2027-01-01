@@ -4831,7 +4831,15 @@ func (d *Daemon) runWidebandWithRetry(ctx context.Context, eng *widebandt2.Engin
 		// run that made real progress decays it by one. A flapping-but-
 		// recovering Airspy therefore self-heals indefinitely instead of
 		// escalating the whole daemon to a fatal after a handful of deaths.
-		switch ran := time.Since(started); {
+		// The time a run spent waiting on a stream that delivered nothing
+		// (widebandt2.ErrIQStreamStalled) is not time it survived: counted,
+		// an SDR whose every reopened stream stalls would look like one that
+		// keeps recovering, and the loop would reopen it for ever.
+		ran := time.Since(started)
+		if errors.Is(err, widebandt2.ErrIQStreamStalled) {
+			ran -= eng.StreamStallTimeout()
+		}
+		switch {
 		case ran >= ccDecoderHealthyRunDuration:
 			attempt = 0
 		case ran >= ccDecoderHealthyProgressDuration && attempt > 0:
@@ -6075,12 +6083,13 @@ func (d *Daemon) wrapBasebandRecorders(cfg config.Config, log *slog.Logger) {
 // d.iqBrokers[serial] in as their IQSource + Tuner; the broker
 // forwards every Device method to its inner.
 //
-// After a successful pool.Reacquire, the daemon must call
-// broker.SetInner(newEntry.Device) so the next StreamIQ session
-// streams from the fresh handle. Note: Reacquire returns the raw new
-// device, not a RecordingDevice — baseband recording stops across a
-// USB-disconnect cycle, which is an existing behavior the broker
-// inherits rather than fixes.
+// After a successful pool.Reacquire the serial's broker has to wrap the new
+// handle (broker.SetInner), so that the next StreamIQ session streams from
+// it. followPoolReacquires does that for every reopen, whoever asked for it;
+// the retry loops also do it themselves, which is the same call again. Note:
+// Reacquire returns the raw new device, not a RecordingDevice — baseband
+// recording stops across a USB-disconnect cycle, which is an existing
+// behavior the broker inherits rather than fixes.
 func (d *Daemon) wrapIQBrokers(cfg config.Config, log *slog.Logger) {
 	if d.pool == nil {
 		return
@@ -6100,6 +6109,25 @@ func (d *Daemon) wrapIQBrokers(cfg config.Config, log *slog.Logger) {
 		br.Seed(0, e.SampleRateHz(rate)) // a per-device sample_rate (#1260) wins
 		d.iqBrokers[e.Info.Serial] = br
 	}
+	d.followPoolReacquires()
+}
+
+// followPoolReacquires points an SDR's IQ broker at each handle the pool
+// reopens it on. Each consumer's retry loop did this for its own Reacquire;
+// the pool's USB watchdog reopens SDRs too and had no way to, so after a
+// watchdog reopen the broker still wrapped the handle that had just been
+// closed and everything streaming through it was reading a dead device
+// (#1613). Call it once, after d.iqBrokers is final: the map is read from the
+// reacquiring goroutine.
+func (d *Daemon) followPoolReacquires() {
+	if d.pool == nil {
+		return
+	}
+	d.pool.OnReacquire(func(serial string, dev sdr.Device) {
+		if br := d.iqBrokers[serial]; br != nil {
+			br.SetInner(dev)
+		}
+	})
 }
 
 // singleChannelRetryBackoff is the wait before the (attempt+1)th retry of

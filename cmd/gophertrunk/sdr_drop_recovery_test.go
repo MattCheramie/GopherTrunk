@@ -36,10 +36,21 @@ type dropSDRDevice struct {
 	streams   int
 	gone      chan struct{} // closed by drop() or Close(): ends every stream
 	once      sync.Once
+
+	// closeHangsStream makes Close under an open stream behave as the Airspy
+	// driver's did before #1613: the stream stops delivering and its channel
+	// is never closed. hung is closed when that happens.
+	closeHangsStream bool
+	hung             chan struct{}
+	hungOnce         sync.Once
+	// stallAfter, when positive, stalls each stream by itself after that
+	// many chunks. ended counts the streams whose goroutine has returned.
+	stallAfter int
+	ended      atomic.Int32
 }
 
 func newDropSDRDevice(info sdr.Info) *dropSDRDevice {
-	return &dropSDRDevice{info: info, gone: make(chan struct{})}
+	return &dropSDRDevice{info: info, gone: make(chan struct{}), hung: make(chan struct{})}
 }
 
 func (d *dropSDRDevice) Info() sdr.Info             { return d.info }
@@ -66,9 +77,17 @@ func (d *dropSDRDevice) Close() error {
 	d.mu.Lock()
 	d.closed = true
 	d.mu.Unlock()
+	if d.closeHangsStream {
+		d.stall()
+		return nil
+	}
 	d.drop()
 	return nil
 }
+
+// stall leaves every open stream open and silent: a stream that neither ends
+// nor delivers.
+func (d *dropSDRDevice) stall() { d.hungOnce.Do(func() { close(d.hung) }) }
 
 // drop pulls the device off the bus: every open stream ends.
 func (d *dropSDRDevice) drop() { d.once.Do(func() { close(d.gone) }) }
@@ -83,14 +102,26 @@ func (d *dropSDRDevice) StreamIQ(ctx context.Context) (<-chan []complex64, error
 	d.mu.Unlock()
 	ch := make(chan []complex64)
 	go func() {
+		defer d.ended.Add(1)
 		defer close(ch)
 		tick := time.NewTicker(2 * time.Millisecond)
 		defer tick.Stop()
-		for {
+		for sent := 0; ; sent++ {
+			if d.stallAfter > 0 && sent >= d.stallAfter {
+				d.stall()
+			}
 			select {
 			case <-ctx.Done():
 				return
 			case <-d.gone:
+				return
+			case <-d.hung:
+				// Closed under the stream: nothing more is delivered and the
+				// channel stays open until the consumer's own context ends.
+				select {
+				case <-ctx.Done():
+				case <-d.gone:
+				}
 				return
 			case <-tick.C:
 				select {
@@ -99,6 +130,7 @@ func (d *dropSDRDevice) StreamIQ(ctx context.Context) (<-chan []complex64, error
 					return
 				case <-d.gone:
 					return
+				case <-d.hung:
 				}
 			}
 		}
@@ -130,6 +162,9 @@ func (d *dropSDRDevice) streamCount() int {
 type dropSDRDriver struct {
 	name, serial string
 	absent       atomic.Int32 // enumerations that still find nothing
+	// closeHangsStream and stallAfter are handed to every device Open makes.
+	closeHangsStream bool
+	stallAfter       int
 
 	mu      sync.Mutex
 	devices []*dropSDRDevice
@@ -149,6 +184,8 @@ func (r *dropSDRDriver) Enumerate() ([]sdr.Info, error) {
 
 func (r *dropSDRDriver) Open(idx int) (sdr.Device, error) {
 	d := newDropSDRDevice(sdr.Info{Driver: r.name, Index: idx, Serial: r.serial})
+	d.closeHangsStream = r.closeHangsStream
+	d.stallAfter = r.stallAfter
 	r.mu.Lock()
 	r.devices = append(r.devices, d)
 	r.mu.Unlock()

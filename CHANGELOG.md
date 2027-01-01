@@ -99,6 +99,33 @@ for tagged releases.
   block work. Not measured on a Raspberry Pi.
 
 ### Fixed
+- **A wideband SDR no longer goes silent for good after a USB drop
+  (#1613, reported and diagnosed by mmiller7).** His wideband Airspy left
+  the bus for six seconds. The engine's retry loop reopened it and was
+  decoding again; 23 s later the pool's USB watchdog, which had seen the
+  serial missing on one tick and found it back on the next, reopened it a
+  second time. That closed the handle the engine was streaming from, and an
+  Airspy handle closed under a stream left the stream open and silent: the
+  engine waited on it for 2 h 37 min, and after a restart for 9 h 11 min,
+  with the service up, the other systems decoding and no line in the log.
+  Three changes, each of which alone ends it:
+  - Closing an Airspy, HackRF or Airspy HF+ ends the stream that is
+    running on it, so whatever reads that stream sees it end and reopens
+    the SDR. (The RTL-SDR driver already did.)
+  - The watchdog leaves alone an SDR that something else has reopened since
+    it last found the SDR missing; it logs `device reappeared; its consumer
+    has already reopened it`. It still reopens an idle SDR that comes back.
+    Reopens of one SDR now run one at a time, and each one, the watchdog's
+    included, moves the SDR's IQ broker to the new handle: after a watchdog
+    reopen the broker used to stay on the handle that had just been closed.
+  - A wideband engine whose stream stays open and delivers nothing for 45 s
+    ends the stream and has the SDR reopened (`the stream stayed open and
+    delivered no IQ for 45s` in the `IQ stream died; retrying` line).
+
+  The same watchdog race could close the handle under a control-channel
+  decoder or a voice call; the first two changes cover those. On an older
+  build, `sdr.watchdog_interval_ms: -1` avoids it. Tested against stand-in
+  USB transports and SDRs; not run on a dongle that drops.
 - **TETRA: a call's timeslot is the one its grant assigns.** The channel
   allocation's "timeslot assigned" element is a bit map (1000 = timeslot 1,
   0100 = 2, 0010 = 3, 0001 = 4; EN 300 392-2 Table 21.87 and clause

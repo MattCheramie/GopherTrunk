@@ -309,6 +309,11 @@ type Device struct {
 	// so a fast retune can't race the previous stream's async cleanup
 	// (#686). Non-nil whenever streaming is true.
 	streamDone chan struct{}
+	// streamStop is closed by Close to end the current stream through the
+	// stream's own teardown, so the consumer's channel closes (#1613). Made
+	// with streamDone; closed at most once, since only the Close that set
+	// `closed` reaches it.
+	streamStop chan struct{}
 	rates      []uint32     // supported sample rates, Hz, descending order
 	cnv        *iqConverter // real-to-IQ converter, fresh per stream
 	// lastReqRate is the IQ rate (Hz) from the most recent SetSampleRate,
@@ -731,6 +736,8 @@ func (d *Device) StreamIQ(ctx context.Context) (<-chan []complex64, error) {
 	d.streaming = true
 	done := make(chan struct{})
 	d.streamDone = done
+	stop := make(chan struct{})
+	d.streamStop = stop
 	d.mu.Unlock()
 
 	// Clear any cause recorded by a previous stream's death so it can't be
@@ -875,6 +882,15 @@ func (d *Device) StreamIQ(ctx context.Context) (<-chan []complex64, error) {
 		select {
 		case <-ctx.Done():
 		case <-streamDead:
+		case <-stop:
+			// Close, under a stream whose consumer is still reading: the
+			// pool reopening the SDR (#1613). Name it, so the consumer's
+			// "IQ stream died" line has a reason; a stream whose own
+			// context has ended as well is an ordinary shutdown.
+			if ctx.Err() == nil {
+				cause := fmt.Errorf("%s: device closed while streaming", d.info.Driver)
+				d.streamDeadErr.CompareAndSwap(nil, &cause)
+			}
 		}
 		// StopBulkIn is the barrier: after it returns, no reaper onPacket is
 		// running or will run again, so closing rawCh cannot race a send.
@@ -890,6 +906,15 @@ func (d *Device) StreamIQ(ctx context.Context) (<-chan []complex64, error) {
 }
 
 // Close stops any active stream and releases the USB handle.
+//
+// A stream that is running is ended through its own teardown (StreamIQ's
+// goroutine), which stops the bulk-IN ring, turns the receiver off and closes
+// the consumer's channel; Close waits for that before the transport goes. It
+// used to stop the ring itself. That keeps the transport from reporting the
+// stream dead, and the teardown waited only for that report or for the
+// caller's context, so a consumer whose context outlives the device (the
+// wideband engine, when the pool reopened its SDR under it) was left on a
+// channel that never closed and never delivered again (#1613).
 func (d *Device) Close() error {
 	d.mu.Lock()
 	if d.closed {
@@ -897,13 +922,17 @@ func (d *Device) Close() error {
 		return nil
 	}
 	d.closed = true
+	var stop, done chan struct{}
+	if d.streaming {
+		stop, done = d.streamStop, d.streamDone
+	}
 	d.mu.Unlock()
 	if d.onClose != nil {
 		d.onClose()
 	}
-	if d.streaming {
-		_ = d.t.StopBulkIn()
-		_ = d.setReceiver(receiverModeOff)
+	if stop != nil {
+		close(stop)
+		<-done
 	}
 	_ = d.t.ReleaseInterface(0)
 	return d.t.Close()
