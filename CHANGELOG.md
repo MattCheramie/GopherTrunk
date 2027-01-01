@@ -144,6 +144,10 @@ for tagged releases.
   the standard's text and one captured grant (0001, now timeslot 4); not
   yet checked against a live call on a known timeslot.
 
+### Fixed
+- Fixed a data race between concurrent TETRA calls. The ACELP decoders
+  wrote to a shared overflow flag that no decoder read.
+
 ## [v1.5.4] — 2026-12-24
 ### Added
 - **2.4 GHz LoRa in the LoRa decoder (ESP-SDR phase 7 of 7; not tested on

@@ -23,21 +23,14 @@ const (
 	minWord32 = int32(-0x80000000) // -2147483648
 )
 
-// overflow / carry mirror the reference codec's global flags. A few blocks read
-// overflow after a shift/normalise; carry is retained for completeness.
-var overflow, carry bool
-
-// sature clamps a 32-bit value into the 16-bit range, setting overflow.
+// sature clamps a 32-bit value into the 16-bit range.
 func sature(l int32) int16 {
 	switch {
 	case l > int32(maxWord16):
-		overflow = true
 		return maxWord16
 	case l < int32(minWord16):
-		overflow = true
 		return minWord16
 	default:
-		overflow = false
 		return int16(l)
 	}
 }
@@ -90,14 +83,12 @@ func lMult(a, b int16) int32 {
 	if l != 0x40000000 {
 		return l * 2
 	}
-	overflow = true
 	return maxWord32
 }
 
 func lAdd(a, b int32) int32 {
 	out := a + b
 	if (a^b)&minWord32 == 0 && (out^a)&minWord32 != 0 {
-		overflow = true
 		if a < 0 {
 			return minWord32
 		}
@@ -109,7 +100,6 @@ func lAdd(a, b int32) int32 {
 func lSub(a, b int32) int32 {
 	out := a - b
 	if (a^b)&minWord32 != 0 && (out^a)&minWord32 != 0 {
-		overflow = true
 		if a < 0 {
 			return minWord32
 		}
@@ -147,7 +137,6 @@ func shl(v, n int16) int16 {
 	}
 	l := int32(v) << uint(n)
 	if l != int32(int16(l)) {
-		overflow = true
 		if v > 0 {
 			return maxWord16
 		}
@@ -178,11 +167,9 @@ func lShl(l int32, n int16) int32 {
 	}
 	for ; n > 0; n-- {
 		if l > 0x3fffffff {
-			overflow = true
 			return maxWord32
 		}
 		if l < int32(-0x40000000) {
-			overflow = true
 			return minWord32
 		}
 		l *= 2
