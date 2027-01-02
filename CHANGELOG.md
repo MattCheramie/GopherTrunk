@@ -99,6 +99,19 @@ for tagged releases.
   block work. Not measured on a Raspberry Pi.
 
 ### Fixed
+- **The USB watchdog no longer reopens healthy SDRs after a tick on which it
+  could not list them.** When a driver's device listing fails outright (the
+  operating system's USB listing returned an error), that tick says nothing
+  about where the driver's SDRs are. The watchdog read it as every one of them
+  having left the bus: it announced them detached, and on the next tick it
+  reopened each, closing handles that had been streaming the whole time (a
+  stream restart of a second or two since #1614; before it, the hang of
+  #1613). Such a tick now leaves those SDRs as they were. After three failed
+  listings in a row the watchdog warns once that it is not watching them, and
+  says when it is again. Found by reading the code, not in a log, and tested
+  with stand-in drivers only. Not covered: on macOS a failed USB listing is
+  reported as an empty list, which the watchdog cannot tell from the devices
+  having left.
 - **A wideband SDR no longer goes silent for good after a USB drop
   (#1613, reported and diagnosed by mmiller7).** His wideband Airspy left
   the bus for six seconds. The engine's retry loop reopened it and was

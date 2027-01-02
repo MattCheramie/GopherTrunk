@@ -1953,6 +1953,23 @@ the same serial and that SDR's systems go quiet, restart the daemon;
 `sdr.watchdog_interval_ms: -1` avoids it until you can upgrade, at the
 cost of the idle-device reopen.
 
+A tick on which a driver cannot list its devices at all (the operating
+system's USB listing failed) says nothing about where they are, so the
+watchdog leaves that driver's SDRs as they were: not marked missing,
+not reopened. Up to v1.5.4 such a tick read as every one of them
+having left the bus, and the next tick reopened each, including SDRs
+that had been streaming the whole time. One failed listing is logged
+at debug level only. After three in a row the watchdog says that it is
+not watching those SDRs, and says so again when the listing works:
+
+```text
+WARN  sdr: watchdog: cannot list this driver's devices; its SDRs are not being checked for USB drops driver=rtlsdr failed_passes=3 sdrs=2 err="rtlsdr: enumerate: ..."
+INFO  sdr: watchdog: the driver lists its devices again; its SDRs are being checked driver=rtlsdr failed_passes=7
+```
+
+An SDR that is streaming is still recovered by its own consumer while
+that warning stands; what is lost is the reopen of an idle one.
+
 ### Common contract
 
 What happens inside every `Pool.Reacquire` call, regardless of the

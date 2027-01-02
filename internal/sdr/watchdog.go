@@ -41,6 +41,14 @@ const DefaultWatchdogInterval = 30 * time.Second
 // without waiting for the next consumer to surface the failure. See
 // issue #345.
 //
+// A driver that cannot list its devices on a pass says nothing about where
+// they are, so that pass leaves them as they were: not marked missing, not
+// reopened. The failed listing used to read as every one of the driver's
+// devices having left the bus, and the next pass that listed them reopened
+// each, closing handles that had been streaming throughout. A driver that
+// cannot list for watchdogUnlistedWarnPasses passes in a row is reported,
+// because its SDRs are then not being watched at all.
+//
 // Returns ctx.Err() on shutdown. Pass interval <= 0 to disable the
 // watchdog entirely (returns ctx.Err() after ctx cancels, no ticks).
 func (p *Pool) RunWatchdog(ctx context.Context, interval time.Duration, sampleRateHz uint32) error {
@@ -73,42 +81,96 @@ type Watchdog struct {
 	// tick and back to false (delete) on a reappear. Owned by the
 	// goroutine that calls Tick.
 	missing map[string]bool
+	// unlisted counts, per driver name, the passes in a row on which the
+	// driver's Enumerate failed; unlistedWarned holds the drivers that
+	// streak has been reported for. Owned by the goroutine that calls Tick.
+	unlisted       map[string]int
+	unlistedWarned map[string]bool
 }
+
+// watchdogUnlistedWarnPasses is how many passes in a row a driver may fail to
+// list its devices before the watchdog says so. One failed listing is routine
+// (a permissions race, a busy bus) and stays at debug level; this many means
+// the driver's SDRs have gone unwatched for that many intervals.
+const watchdogUnlistedWarnPasses = 3
 
 // NewWatchdog returns a watchdog over the pool's devices. sampleRateHz is the
 // rate a reopened device is programmed to when it has none of its own.
 func (p *Pool) NewWatchdog(sampleRateHz uint32) *Watchdog {
-	return &Watchdog{p: p, sampleRateHz: sampleRateHz, missing: map[string]bool{}}
+	return &Watchdog{
+		p: p, sampleRateHz: sampleRateHz,
+		missing: map[string]bool{}, unlisted: map[string]int{}, unlistedWarned: map[string]bool{},
+	}
+}
+
+// watchdogTick is one pass over the caller's own missing map, with no memory
+// of earlier failed listings.
+func (p *Pool) watchdogTick(missing map[string]bool, sampleRateHz uint32) {
+	w := p.NewWatchdog(sampleRateHz)
+	w.missing = missing
+	w.Tick()
 }
 
 // Tick runs one pass: enumerate, note what left the bus, reopen what came
 // back and nobody else has reopened. Not safe for concurrent use.
-func (w *Watchdog) Tick() { w.p.watchdogTick(w.missing, w.sampleRateHz) }
+func (w *Watchdog) Tick() {
+	p, missing, sampleRateHz := w.p, w.missing, w.sampleRateHz
 
-func (p *Pool) watchdogTick(missing map[string]bool, sampleRateHz uint32) {
-	infos, errs := EnumerateAll()
-	for _, err := range errs {
-		// Enumerate failures are usually transient (permissions
-		// race, USB bus busy); log and move on so a single bad
-		// driver doesn't stall the watchdog.
-		p.log.Debug("sdr: watchdog enumerate error", "err", err)
+	// Each driver is asked on its own, so that one whose listing fails is
+	// known by name: its devices are then left out of this pass.
+	present := make(map[string]struct{})
+	type failedListing struct {
+		driver string
+		err    error
 	}
-	present := make(map[string]struct{}, len(infos))
-	for _, info := range infos {
-		present[info.Serial] = struct{}{}
+	var failed []failedListing
+	cannotList := make(map[string]bool)
+	for _, d := range Drivers() {
+		name := d.Name()
+		infos, err := d.Enumerate()
+		if err != nil {
+			failed = append(failed, failedListing{name, err})
+			cannotList[name] = true
+			continue
+		}
+		if n := w.unlisted[name]; n > 0 {
+			delete(w.unlisted, name)
+			if w.unlistedWarned[name] {
+				delete(w.unlistedWarned, name)
+				p.log.Info("sdr: watchdog: the driver lists its devices again; its SDRs are being checked",
+					"driver", name, "failed_passes", n)
+			}
+		}
+		for _, info := range infos {
+			present[info.Serial] = struct{}{}
+		}
 	}
 
 	// Snapshot the pool's expected serials under the read lock so we
 	// don't race with concurrent Open / Close / Reacquire.
+	type expectedSDR struct{ serial, driver string }
 	p.mu.RLock()
-	expected := make([]string, 0, len(p.entries))
+	expected := make([]expectedSDR, 0, len(p.entries))
 	for _, e := range p.entries {
-		expected = append(expected, e.Info.Serial)
+		x := expectedSDR{serial: e.Info.Serial}
+		if e.Driver != nil {
+			x.driver = e.Driver.Name()
+		}
+		expected = append(expected, x)
 	}
 	p.mu.RUnlock()
 
-	for _, serial := range expected {
+	unchecked := make(map[string]int)
+	for _, x := range expected {
+		serial := x.serial
 		_, here := present[serial]
+		if !here && cannotList[x.driver] {
+			// Its driver could not list this pass: where the device is
+			// is not known. Whatever the last pass that could list
+			// found stands.
+			unchecked[x.driver]++
+			continue
+		}
 		if !here {
 			// Pool expects this serial, enumerate doesn't see it. Every
 			// pass that finds it missing notes how many times its handle
@@ -152,6 +214,21 @@ func (p *Pool) watchdogTick(missing map[string]bool, sampleRateHz uint32) {
 					"serial", serial)
 			}
 		}
+	}
+
+	for _, f := range failed {
+		w.unlisted[f.driver]++
+		n := w.unlisted[f.driver]
+		if n >= watchdogUnlistedWarnPasses && unchecked[f.driver] > 0 && !w.unlistedWarned[f.driver] {
+			w.unlistedWarned[f.driver] = true
+			p.log.Warn("sdr: watchdog: cannot list this driver's devices; its SDRs are not being checked for USB drops",
+				"driver", f.driver, "failed_passes", n, "sdrs", unchecked[f.driver], "err", f.err)
+			continue
+		}
+		// One failed listing is usually transient (a permissions race,
+		// a busy bus), and a driver with no SDR in the pool is nobody's
+		// problem: log and move on.
+		p.log.Debug("sdr: watchdog enumerate error", "driver", f.driver, "err", f.err)
 	}
 }
 

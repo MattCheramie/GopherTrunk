@@ -4327,3 +4327,20 @@ confirmation before any close-as-completed.
   its case); a voice pool still holds its old handle after a watchdog reopen of an idle voice SDR
   and reopens it again at the next Bind. Stand-in transports and SDRs only; the reporter offered to
   run a build on the rig that drops (#764/#771).
+- **A watchdog pass on which a driver cannot LIST its devices says nothing about them (2 Jan,
+  follow-up to #1613).** `EnumerateAll` drops a driver whose `Enumerate` errs, and `watchdogTick`
+  built its present set from what was left, so one failed listing marked every SDR of that driver
+  missing (the WARN, an `sdr.detached` event) and the next good pass reopened each, closing live
+  handles: a stream restart since #1614, the #1613 hang before it. `Watchdog.Tick` now asks each
+  driver itself and leaves the pool entries of one that failed as they were (an SDR already counted
+  missing stays missing). `watchdogUnlistedWarnPasses` (3) failed passes in a row WARN once, only
+  for a driver with an SDR in the pool, and an INFO marks the end; one failed pass stays at debug.
+  Which listings can fail: Linux, `os.ReadDir` of the sysfs USB directory (a directory that does
+  not exist is an empty list); Windows, the SetupDi calls. The RTL-SDR, Airspy, Airspy HF+ and
+  HackRF drivers share one enumerator, so they fail together; the network drivers list their
+  configuration and never fail. NOT covered: macOS `darwinEnumerator.List` logs a failed IOKit
+  class at debug and returns what it has, so a failed listing there is an empty list, which nothing
+  downstream can tell from the devices leaving; and on Linux a device whose sysfs attributes cannot
+  be read in the middle of a re-enumeration is skipped the same way. Found by reading the code,
+  never seen in a log. `watchdog_unlisted_test.go` (`reacquireDriver.enumErr`): the old watchdog
+  fails `TestWatchdogDoesNotReopenAfterAFailedListing` on every assertion.
